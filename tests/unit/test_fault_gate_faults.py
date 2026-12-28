@@ -127,11 +127,13 @@ def test_a_catch_up_waits_for_what_the_log_held_when_it_began() -> None:
     the entries logged by its first reading are done, whatever was logged since."""
     waiting = CatchUp()
     fetch, late = (99, "GET_PART", ""), (101, "GET_PART", "")
-    assert waiting.left(_waiting(5, 7, 100), {}) == ["memory (log pointer 5 of 7, queued {})"]
-    assert waiting.left(_waiting(8, 7, 101, fetch, late), {}) == [
+    assert waiting.left(_waiting(5, 7, 100), {"memory": 0}) == [
+        "memory (log pointer 5 of 7, queued {})"
+    ]
+    assert waiting.left(_waiting(8, 7, 101, fetch, late), {"memory": 0}) == [
         "memory (log pointer 8 of 7, queued {'GET_PART': 1})"
     ]
-    assert waiting.left(_waiting(9, 12, 102, late), {}) == []
+    assert waiting.left(_waiting(9, 12, 102, late), {"memory": 0}) == []
 
 
 def test_a_catch_up_sees_an_entry_copied_from_the_log_while_it_reads() -> None:
@@ -143,12 +145,12 @@ def test_a_catch_up_sees_an_entry_copied_from_the_log_while_it_reads() -> None:
         now = _waiting(8, 7, 100, entry) if next(copied) else _waiting(7, 7, 100)
         return now(sql)
 
-    assert CatchUp().left(query, {}) != []
+    assert CatchUp().left(query, {"memory": 0}) != []
 
 
 def test_a_catch_up_names_the_error_a_table_is_stuck_on() -> None:
     stuck = (90, "MUTATE_PART", "Code: 236")
-    assert CatchUp().left(_waiting(8, 7, 100, stuck), {}) == [
+    assert CatchUp().left(_waiting(8, 7, 100, stuck), {"memory": 0}) == [
         "memory (log pointer 8 of 7, queued {'MUTATE_PART': 1}, Code: 236)"
     ]
 
@@ -158,18 +160,21 @@ def test_a_catch_up_marks_a_table_once_its_log_can_be_read() -> None:
     waiting = CatchUp()
     unread = ["memory (its log cannot be read)"]
     assert waiting.left(_waiting(0, 0, 100, unread=1), {"memory": 8}) == unread
-    assert waiting.left(_waiting(5, 7, 110), {}) != []
-    assert waiting.left(_waiting(8, 8, 111), {}) == []
+    assert waiting.left(_waiting(5, 7, 110), {"memory": 0}) != []
+    assert waiting.left(_waiting(8, 8, 111), {"memory": 0}) == []
 
 
 def test_a_catch_up_waits_for_the_tables_a_starting_replica_does_not_list() -> None:
     waiting = CatchUp()
     assert waiting.left(lambda sql: [(1,)] if "now()" in sql else [], {}) == ["it lists no table"]
     assert waiting.left(_waiting(8, 7, 100), {"memory": 8, "tasks": 3}) == ["tasks (not listed)"]
+    # Its pointers show the only entry of a log, so the other replica must list the table too.
+    unlisted = ["memory (the other replica does not list it)"]
+    assert waiting.left(_waiting(8, 7, 100), {}) == unlisted
 
 
 def test_a_catch_up_waits_for_the_only_entry_of_a_log() -> None:
-    assert CatchUp().left(_waiting(0, 0, 100), {}) == []
+    assert CatchUp().left(_waiting(0, 0, 100), {"memory": 0}) == []
     assert CatchUp().left(_waiting(0, 0, 100), {"memory": 1}) != []
     assert CatchUp().left(_waiting(1, 0, 100), {"memory": 1}) == []
 
@@ -187,14 +192,14 @@ class _Waited(ClickHouseDeployment):
 
 
 def test_a_wait_that_ends_short_says_what_is_left() -> None:
-    """The error names the tables, or the replica that does not answer or lists none. A wait
+    """The error names the tables, or the replica that does not answer. A wait
     does not pass without the other replica, whose pointers show what this one lacks."""
     done, short = _waiting(8, 7, 100), _waiting(5, 7, 100)
     _Waited(done, done).catch_up(1, 0)
     for replica in (1, 2):
         with pytest.raises(GateError, match=f"{replica} catching up.*1 left: replica 2 does not"):
             _Waited(done).catch_up(replica, 0)
-    with pytest.raises(GateError, match="1 left: replica 2 lists no table"):
+    with pytest.raises(GateError, match="1 left: memory .the other replica does not list it"):
         _Waited(done, lambda sql: []).catch_up(1, 0)
     # An unread log reads as empty, which would hide the only entry replica 1 lacks.
     empty, unread = _waiting(0, 0, 100), _waiting(0, 0, 100, unread=1)

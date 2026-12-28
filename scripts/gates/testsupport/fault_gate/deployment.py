@@ -140,7 +140,8 @@ class CatchUp:
     ) -> list[str]:
         """The tables still short of their mark, each with what it waits for. `passed` is the
         other replica's log pointers, which tell an empty log from one entry (`_uncopied`) and
-        name the tables a replica that is starting does not list yet."""
+        name the tables a replica that is starting does not list yet; a table those pointers
+        leave out waits until the other replica lists it."""
         # An entry the log held at the first statement was logged by the clock, and is in the
         # queue by the last one unless it is done or the pointer is still short of it.
         positions = query(_POSITIONS)
@@ -157,8 +158,11 @@ class CatchUp:
                 out.append(f"{table} (its log cannot be read)")
                 continue
             mark, by = self._marks.setdefault(table, (newest, now))
+            if table not in passed:
+                out.append(f"{table} (the other replica does not list it)")
+                continue
             old = [e for e in queued[table] if e[0] <= by]
-            if old or _uncopied(pointer, mark, passed.get(table, 0)):
+            if old or _uncopied(pointer, mark, passed[table]):
                 kinds = Counter(kind for _, kind, _ in old)
                 said = next((e for _, _, e in old if e), "")
                 out.append(
@@ -689,8 +693,6 @@ class ReplicatedDeployment(Deployment):
             except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
                 left = [f"replica {replica} does not answer: {type(e).__name__}: {str(e)[:200]}"]
                 return False
-            if not rows:
-                left.append(f"replica {peer} lists no table")
             if unread := [table for table, blocked, *_ in rows if blocked]:
                 left.append(f"replica {peer} cannot read the logs of {unread[:12]}")
             return not left
