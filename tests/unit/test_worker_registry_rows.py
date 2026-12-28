@@ -40,6 +40,7 @@ _POSTGRES_ROWS = {
     "org_usage_recount",
     "usage_reconcile",
     "worker_account_link_sweep",
+    "record_relabel",
 }
 _CELL_ROWS = {"org_directory_sync", "org_backfill"}
 

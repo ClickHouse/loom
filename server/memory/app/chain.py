@@ -501,8 +501,12 @@ def _leg_edges(
 
 
 def _newest(heads: Iterable[KindHead]) -> list[KindHead]:
-    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN."""
-    return sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)[:ROWS_SHOWN]
+    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN. A mined
+    row older than those takes the last place, since a decision link's sentence names its
+    end by that row (`_linked`) and must name a row its node shows."""
+    ordered = sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)
+    mined = next((h for h in ordered[ROWS_SHOWN:] if _mined(h)), None)
+    return ordered[:ROWS_SHOWN] if mined is None else [*ordered[: ROWS_SHOWN - 1], mined]
 
 
 class _Facts(NamedTuple):
