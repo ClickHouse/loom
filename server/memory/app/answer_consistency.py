@@ -174,13 +174,15 @@ def _fenced_memories(
 
 def _stored_key(named: str, memories: list[Any]) -> str:
     """The stored key of the memory a judge named. A judge reads each key as its prompt
-    prints it (`_fenced_memories`) and names it that way or as stored, so `named` is a
-    stored key, or the printed form of the first memory that prints so; `named` itself
-    when it is neither."""
-    keys = [str(getattr(m, "memory_key", "") or "") for m in memories]
-    if named in keys:
-        return named
-    return next((k for k in keys if k and printed_key(k) == named), named)
+    prints it (`_fenced_memories`) and names it that way or as stored, so `named` is the
+    stored key or the printed form of one memory. It is `named` itself when it is
+    neither, and `''` when it names more than one: two keys that print alike reach the
+    judge alike, and a verdict marks one row."""
+    keys = dict.fromkeys(str(getattr(m, "memory_key", "") or "") for m in memories)
+    meant = [k for k in keys if k and named in (k, printed_key(k))]
+    if len(meant) > 1:
+        return ""
+    return meant[0] if meant else named
 
 
 def _dated(m: Any, _key: str) -> str:
@@ -196,7 +198,8 @@ def build_user_prompt(question: str, answer: str, cited: list[Any]) -> str:
 
 async def check(llm: Any, question: str, answer: str, cited: list[Any]) -> Verdict:
     """One judge call; ordinary failures return an empty Verdict, access loss propagates.
-    The verdict names the contradicted memory by its stored key (`_stored_key`)."""
+    The verdict names the contradicted memory by its stored key, and none where the key
+    the judge wrote names more than one cited memory (`_stored_key`)."""
     if llm is None or not (answer or "").strip() or not cited:
         return Verdict()
     from server.observability.genai import llm_stage

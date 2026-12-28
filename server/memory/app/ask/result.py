@@ -229,6 +229,9 @@ _CITE_MARKER_RE = re.compile(r"\[([^\[\]]+)\]")
 # holds it (`turn:<session>:<minute>#2`): a key that holds `@`, `+` or a letter outside
 # ASCII is read whole, and "#a/#b" stays two tokens.
 _CITE_HASH_RE = re.compile(r"#\s*`?([^\W\d_][\w.:/@+\-]{2,}(?:#\d+)?)`?")
+# The ASCII run such a token starts with, where a letter of another script follows it:
+# an answer in a script written without spaces cites "#ci_cacheによると".
+_CITE_ASCII_HEAD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.:/@+\-]{2,}(?=[^\x00-\x7f])")
 _CITE_PAREN_RE = re.compile(r"\(([^()]{3,400})\)")
 
 
@@ -254,8 +257,11 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
         for tok in re.split(r"[,\s;]+", m.group(1)):
             marked.add(tok.strip().strip("`").lstrip("#").rstrip(".").strip())
     for m in _CITE_HASH_RE.finditer(answer):
+        token = m.group(1)
         # With and without the punctuation a sentence or a next token leaves at its end.
-        marked.update((m.group(1).rstrip("."), m.group(1).rstrip(".:/@+-")))
+        marked.update((token.rstrip("."), token.rstrip(".:/@+-")))
+        if head := _CITE_ASCII_HEAD_RE.match(token):
+            marked.add(head.group(0).rstrip(".:/@+-"))
     marked.discard("")
     if not marked:
         return []

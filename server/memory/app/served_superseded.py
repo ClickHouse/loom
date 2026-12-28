@@ -79,7 +79,7 @@ def superseded_label(m: Any, *, label: Callable[[str], str] = str) -> str:
     at another time (`matched_on`) shows no date: its `superseded_at` is when the key's
     next version was committed, not when the fact was replaced. `m` is a hit or its dump.
     `label` is how the successor's key prints: as stored for a reader that reads the
-    successor by it, and by the fence's label rule (`prompt_fence.fence_label`) on a
+    successor by it, and by the fence's label rule (`prompt_fence.printed_key`) on a
     line of a prompt, where a key is its writer's text outside every fence."""
     if isinstance(m, Mapping):
         m = SimpleNamespace(**m)

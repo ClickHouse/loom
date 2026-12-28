@@ -472,7 +472,7 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
     drawn from the block's own turns so the same turns render the same block. The role
     and the keys stand outside the fence: the role is named from a closed set
     (`prompt_fence.turn_role`) and each key prints by the fence's label rule
-    (`prompt_fence.fence_label`), an empty key empty, as the window prints it, so a
+    (`prompt_fence.printed_key`), an empty key empty, as the window prints it, so a
     citation of it names the same row (`result._keys_cited`)."""
 
     if not turns:

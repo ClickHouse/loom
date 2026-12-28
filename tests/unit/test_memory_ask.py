@@ -1630,6 +1630,9 @@ def test_a_bare_citation_reads_a_key_over_the_characters_a_printed_key_holds() -
         assert _keys_cited(f"It was said #{key}.", mems) == [key]
     assert _keys_cited("Both #ci_cache+#db_pool hold it.", mems) == ["ci_cache", "db_pool"]
     assert _keys_cited("Both #ci_cache/#db_pool: yes.", mems) == ["ci_cache", "db_pool"]
+    # a script written without spaces runs on from the key
+    assert _keys_cited("#ci_cacheによると金曜日です。", mems) == ["ci_cache"]
+    assert _keys_cited("#turn:s1:08:10#2によると金曜日です。", mems) == ["turn:s1:08:10#2"]
 
 
 def test_a_citation_of_a_key_as_printed_names_its_row() -> None:

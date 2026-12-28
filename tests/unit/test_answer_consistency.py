@@ -144,6 +144,31 @@ async def test_check_names_the_contradicted_memory_by_its_stored_key(named: str)
     assert (v.label, v.contradicted_key) == ("contradicted", "another")
 
 
+@pytest.mark.asyncio
+async def test_check_names_no_memory_for_a_key_two_cited_memories_print_alike() -> None:
+    """Two cited keys that print alike reach the judge alike, so the key it names back
+    could mean either row: the verdict names none, and the ask marks no row and says a
+    cited memory is contradicted. Fails when one of the two rows is marked for a key
+    that names both; a key that names one of them as stored still names it."""
+
+    class Says:
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        async def complete(self, *a: Any, **k: Any) -> Any:
+            verdict = {"label": "contradicted", "contradicted_key": self.key}
+            return SimpleNamespace(text=json.dumps(verdict))
+
+    cited = [
+        SimpleNamespace(memory_key="billing policy", content_excerpt="Net 30."),
+        SimpleNamespace(memory_key="billing_policy", content_excerpt="Net 60."),
+    ]
+    v = await ac.check(Says("billing_policy"), "What are the terms?", "Net 45.", cited)
+    assert (v.label, v.contradicted_key) == ("contradicted", "")
+    v = await ac.check(Says("billing policy"), "What are the terms?", "Net 45.", cited)
+    assert (v.label, v.contradicted_key) == ("contradicted", "billing policy")
+
+
 def test_build_user_prompt_shows_cited_only() -> None:
     m = SimpleNamespace(memory_key="m1", content_excerpt="x" * 5000, valid_at="2026-09-01 00:00:00")
     text = ac.build_user_prompt("q", "a", [m])

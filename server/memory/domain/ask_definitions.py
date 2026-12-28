@@ -127,7 +127,7 @@ class WindowClaims:
         """The lines printed under the definition at `at`, each claim's text fenced
         under its own key, and last the line that says the claims are cut. A claim's
         key stands outside its fence and prints by the fence's label rule
-        (`fence_label`), as a window row's does."""
+        (`prompt_fence.printed_key`), as a window row's does."""
         lines = [
             f"[undated] [{printed_key(other.memory_key)}] (definition; {mark}) "
             f"{_NO_TEXT if other.body is None else fence(other.memory_key, other.body, nonce)}"
