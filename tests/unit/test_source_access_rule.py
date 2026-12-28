@@ -753,9 +753,10 @@ def test_the_dashboard_words_every_code_a_rule_carries() -> None:
     assert codes - worded == set()
 
 
-def test_the_dashboard_and_the_cli_say_who_reads_in_one_word_each() -> None:
+def test_the_dashboard_and_the_cli_give_each_policy_one_label() -> None:
     # The source card's "Who reads" and `loom knowledge source inspect` give one policy one
-    # word: a policy worded in one alone, or worded two ways, reads differently by surface.
+    # label: a policy labelled in one alone, or labelled two ways, reads differently by
+    # surface.
     lib = (Path(__file__).resolve().parents[2] / "frontend/src/lib/knowledgeSources.ts").read_text()
     table = lib[lib.index("const POLICY_SHORT") : lib.index("]);", lib.index("const POLICY_SHORT"))]
     assert dict(re.findall(r'\["([a-z_]+)", "([^"]+)"\]', table)) == dict(domain.WHO_READS)

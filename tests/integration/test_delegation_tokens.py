@@ -2,15 +2,16 @@
 process: the person approves on the page, the bot redeems the code with a proof of its key
 for a token that reads as the person and a refresh grant, and exchanges the grant for the
 next token. The token reaches a namespace the person approved and holds a grant on, at the
-lower of the role approved and the bot's, and answers every other as missing: one past the bot's roles, another person's
-own, another org's, a repository the person may not read; `/v1/whoami` and the request
-ledger name the bot and the consent, and `loom whoami` with the token prints whoami's
-answer. It reads the person's mirrored copy, which neither the bot's own token nor a
-trusted caller acting for the person reads, and the observed copies the person's own fresh
-listing admits, which neither reads either and none of the three is told to connect to. Revoking the consent, disabling the bot,
-deactivating the person over SCIM or turning delegation off ends it on the next request,
-and the next exchange is refused; another bot cannot exchange the person's grant. These
-run in this process, which turns delegation on: the suite's server keeps it off."""
+lower of the role approved and the bot's, and answers every other as missing: one past
+the bot's roles, another person's own, another org's, a repository the person may not
+read; `/v1/whoami` and the request ledger name the bot and the consent, and `loom whoami`
+with the token prints whoami's answer. It reads the person's mirrored copy, which neither
+the bot's own token nor a trusted caller acting for the person reads, and the observed
+copies the person's own fresh listing admits, which neither reads either and none of the
+three is told to connect to. Revoking the consent, disabling the bot, deactivating the
+person over SCIM or turning delegation off ends it on the next request, and the next
+exchange is refused; another bot cannot exchange the person's grant. These run in this
+process, which turns delegation on: the suite's server keeps it off."""
 
 from __future__ import annotations
 

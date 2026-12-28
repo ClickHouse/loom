@@ -5250,8 +5250,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # Of a connected page store or tracker source, to its owner whose standing holds: the
     # items its last complete pass did not store because a central copy of the same
     # upstream holds them and admits the owner, who reads them there. Of an observed
-    # source, to a caller shown its details: the items its last pass did not store because
-    # a collection-wide source of the same upstream holds them in its collection. None
+    # source, to a platform admin: the items its last pass did not store because a
+    # collection-wide source of the same upstream holds them in its collection. None
     # before such a pass counted them, to anyone else and for any other source.
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of

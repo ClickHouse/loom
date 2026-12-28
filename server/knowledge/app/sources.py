@@ -3106,17 +3106,17 @@ async def _fill_overlaps(
     details: bool,
 ) -> None:
     """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
-    its details: the items a connected source of a kind that covers, or an observed
-    source, left to a central copy at its last complete turn, None before such a turn
-    counted them, and the items each other registration of its upstream also holds
-    (`overlap.shown`), from the sync state its turns write them to: the namespace row's
-    `detail`, or a mirrored or observed source's own row under its namespace's mirror. A
-    count describes copies of both registrations, so a shared source whose copies are
-    read per item answers its overlaps only to a caller shown a mirror's figures
-    (`mirror_figures_shown`), from the row `side` holds, the request's one read of the
-    mirror (`_fill_inspected_coverage`). A connected source's owner, who reads every copy
-    of it, reads its row as that read does. A state that does not read leaves them out
-    and is noted."""
+    its details: the items a connected source of a kind that covers left to a central copy
+    at its last complete turn, or an observed source to a collection-wide copy at its last
+    pass, None before such a turn counted them, and the items each other registration of
+    its upstream also holds (`overlap.shown`), from the sync state its turns write them
+    to: the namespace row's `detail`, or a mirrored or observed source's own row under its
+    namespace's mirror. A count describes copies of both registrations, so a shared source
+    whose copies are read per item, an observed one included, answers its counts only to
+    a caller shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds,
+    the request's one read of the mirror (`_fill_inspected_coverage`). A connected
+    source's owner, who reads every copy of it, reads its row as that read does. A state
+    that does not read leaves them out and is noted."""
     if not details:
         return
     output.duplicate_reason = src.duplicate_reason

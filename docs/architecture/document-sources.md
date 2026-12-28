@@ -5224,14 +5224,20 @@ An observed source's listing pass builds a cover (`source_covering.cover_for`) o
 tenant its options keep and hands it to `observed_listing.run_pass`, binding none, so the
 sync steps that read the bound cover count no item twice. A collection-wide source of
 that tenant in the source's own collection covers its items for every presenter, with no
-role read, since each presenter reads that collection. The pass decides each page of
-current addresses before it holds any back (`observed_listing._uncovered`): a covered
-address is not stored, a copy stored before is retired with the absent ones, and the turn
-records the count under `covered` in its sync state. The other way, a connected source's
-cover counts an observed source of its tenant (`source_covering._presented`) while the
-owner's own presenter row there is presenting with a fresh complete listing, and a copy's
-set must name the owner (one `presenters.sets_naming` statement per decided page). A presenter read that fails drops
-only the per-item and observed central copies for that pass.
+role read, since each presenter reads that collection. The pass decides the current
+addresses, a page at a time, before it holds any back (`observed_listing._uncovered`): a
+covered address is not stored, a copy stored before is retired with the absent ones, and
+the turn records the count under `covered` in its sync state. Inspect answers that count
+and the source's `overlaps` only to a platform admin, as it answers those of any source
+whose copies are read per item: both come from the presenters' own listings, while every
+reader of the collection is shown a shared source's other details. The other way, a connected source's cover counts an
+observed source of its tenant (`source_covering._presented`) while the owner's own
+presenter row there is presenting with a fresh complete listing, and a copy's set must
+name the owner (one `presenters.sets_naming` statement per decided page). A presenter
+read that fails drops only the per-item and observed central copies for that pass. While
+a previous build serves beside this one, that cover makes the owner's connected copies
+alternate between retired and fetched again
+([rolling upgrades](rolling-upgrades.md), rule 929).
 
 ### A collection-wide copy of per-item content
 

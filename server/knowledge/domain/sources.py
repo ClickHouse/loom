@@ -1772,8 +1772,8 @@ LIMIT_ENUMERATION_INCOMPLETE = "enumeration_incomplete"
 # to one person, is stored only once that presenter opts in.
 LIMIT_SINGLE_PRESENTER_ITEMS_HELD = "single_presenter_items_held"
 
-# The one word of each `reader_policy` a person reads on a source's card, in `loom
-# knowledge source inspect` and in the dashboard's "Who reads" (`knowledgeSources.ts`
+# The short label of each `reader_policy` a person reads on a source's card, in
+# `loom knowledge source inspect` and in the dashboard's "Who reads" (`knowledgeSources.ts`
 # POLICY_SHORT, which a unit test holds equal to this).
 WHO_READS: Final[Mapping[str, str]] = MappingProxyType(
     {

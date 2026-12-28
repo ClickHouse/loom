@@ -249,9 +249,6 @@ class Cover:
         self._held = copy_freshness.Withheld()
         self._suffix = mirror_uri_suffix(src.source_id)
         self._decided: dict[str, bool] = {}
-        # The (home, set id) of the observed central sets the page being decided names
-        # that name the owner (`_named_sets`).
-        self._named: set[tuple[str, str]] = set()
         self.covered = 0
         self.left: list[str] = []
 
@@ -380,7 +377,7 @@ class Cover:
                     got, got_heads = await source_access.evidence_rows(self.src.org, part)
                     rows += got
                     heads |= got_heads
-                self._named = await self._named_sets(rows, wanted)
+                owner_sets = await self._named_sets(rows, wanted)
         except Exception as e:  # noqa: BLE001 — an unread central copy covers nothing this pass
             log.warning(
                 "source %s: central copies unread, nothing covered: %s",
@@ -395,7 +392,9 @@ class Cover:
             head = heads.get(pair)
             if row.get("superseded_at") is not None or (head and head.serving.deleted):
                 continue
-            admitted.update(a for c, a in wanted.get(pair, ()) if self._admits(c, row))
+            admitted.update(
+                a for c, a in wanted.get(pair, ()) if self._admits(c, row, owner_sets)
+            )
         self._decided.update({uri: address in admitted for uri, address in addresses.items()})
 
     async def _named_sets(
@@ -426,11 +425,12 @@ class Cover:
             spellings,
         )
 
-    def _admits(self, c: _Central, row: dict[str, Any]) -> bool:
+    def _admits(self, c: _Central, row: dict[str, Any], owner_sets: set[tuple[str, str]]) -> bool:
         """Whether `row`, a live copy at `c`'s home, is `c`'s and admits the owner, whose
         own grants read `c`'s namespace (`_standing`): a collection-wide one while a read
         of its namespace serves it, a per-item one when its list names a spelling of the
-        owner's, an observed one when its presenter set names the owner (`_named_sets`)."""
+        owner's, an observed one when its presenter set is among `owner_sets`, the (home,
+        set id) of the page's sets that name the owner (`_named_sets`)."""
         tags = row.get("tags") or ()
         if copy_tag(c.src) not in tags:
             return False
@@ -439,7 +439,7 @@ class Cover:
             return not self._held.hides_address(c.home, uri, tags=tags)
         access = access_list.from_json(str(row.get("access_json") or ""))
         if c.presenter_spellings:
-            return bool(access.presenters) and (c.home, access.presenters) in self._named
+            return bool(access.presenters) and (c.home, access.presenters) in owner_sets
         named = access_list.named_only(access)
         return access_list.allows(named, subject=self.src.owner_subject, emails=self._spellings)
 

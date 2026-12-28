@@ -461,10 +461,11 @@ the answer serves: each was admitted by its stored access list and is served as 
 synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
 longer read is dropped with no trace in coverage. A hit of an observed source in one of
 the first `rechecked` places is always named: no credential of the source rechecks it. An
-answer served from several searches follows one rule per search. Under a code scope, `search.query` and `knowledge.search`
-carry the notes of the scoped repository's search beside the base search's whenever the
-repository search answered, whether or not one of its hits is served, so a repository
-source the caller must connect to read is named even when that search found nothing.
+answer served from several searches follows one rule per search. Under a code scope,
+`search.query` and `knowledge.search` carry the notes of the scoped repository's search
+beside the base search's whenever the repository search answered, whether or not one of
+its hits is served, so a repository source the caller must connect to read is named even
+when that search found nothing.
 With `glossary`, `knowledge.search` carries the notes of the glossary's pass beside the
 ordinary search's once a passage of the pass is served.
 

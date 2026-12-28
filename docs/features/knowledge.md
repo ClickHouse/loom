@@ -969,9 +969,10 @@ policy, one line per limit and how a token that is no person reads where the pro
 permissions decide; **Overview** shows every reader whether Loom keeps a copy and imports
 later matches, each only when the answer carries it, and the verified owner of a connected
 source that is served also reads there that their own searches get live results from the
-provider. The source list's **Who reads** column gives the policy in a few words (Collection-wide, Per item, Own
-account, Observed, Nobody for now), and `loom knowledge source inspect` leads its `access_rule` block with the same
-words as `who_reads`. In Add a source, the Account choice says that everyone who can see the place
+provider. The source list's **Who reads** column gives the policy in a few words
+(Collection-wide, Per item, Own account, Observed, Nobody for now), and
+`loom knowledge source inspect` leads its `access_rule` block with the same label as
+`who_reads`. In Add a source, the Account choice says that everyone who can see the place
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
@@ -4349,12 +4350,14 @@ Every read of the source's copies applies one check, judged when the read runs:
 facets admit a copy to a reader its presenter set names while their own presenter row is
 presenting with a complete listing that ended within
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. A read takes the reader's own row once per
-request and asks only whether the sets of the copies it found name them, never reading a
-set whole; a set that does not read admits nobody. A presenter whose listing aged past
-the bound reads nothing of the source until their next complete listing, and a search
-counts what it left out for them under `acl_stale`. No other reader of the collection
-reads the copies, nor a service token; a bot reads them only under a person's delegation,
-as that person. The copies are served only while mirror readiness is green.
+request and asks only whether the sets of the copies it found name them, an answer that
+holds no member of a set (ClickHouse still scans the members of each set it matches, so
+the work grows with the sets' sizes); a set that does not read admits nobody. A
+presenter whose listing aged past the bound reads nothing of the source until their next
+complete listing, and a search counts what it left out for them under `acl_stale`. No
+other reader of the collection reads the copies, nor a service token; a bot reads them
+only under a person's delegation, as that person. The copies are served only while
+mirror readiness is green.
 
 A search tells a person who reads the collection and does not present to the source to
 connect and present: `coverage.connect_to_read` names the source, its collection and the
@@ -4371,7 +4374,9 @@ An observed source stores no copy of an item that a source of the same workspace
 in the same collection with a shared credential, read by every reader of the
 collection: each presenter reads that collection, so they read the item there. The pass
 counts such items, retires a copy it stored before, and `knowledge.source.inspect`
-answers the count as `covered` to a caller shown the source's details.
+answers the count as `covered`, and the source's `overlaps`, to a platform admin alone, as
+for any source whose copies are read per item: both come from the presenters' own
+listings.
 
 `knowledge.source.inspect` answers `observed` to an administrator of the source's
 namespace, counts only: `presenters`, `stale` (presenting with no complete listing within

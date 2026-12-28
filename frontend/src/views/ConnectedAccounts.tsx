@@ -141,12 +141,12 @@ function OwnConnections({
   useEffect(() => {
     if (selected && connections) focusProvider(selected);
   }, [selected, connections !== null, navSeq]);
-  // A failed read hands on no connection: Present to then offers Present alone, which the
-  // server refuses with the step to connect.
+  // A failed read hands on nothing: Present to offers Present alone, which the server
+  // refuses with the step to connect, and keeps a present waiting for the return from a
+  // consent until a list reads, since a failed read says nothing about the account.
   useEffect(() => {
     if (connections !== null) onConnections(connections);
-    else if (error) onConnections([]);
-  }, [connections, error, onConnections]);
+  }, [connections, onConnections]);
 
   useAbortableEffect(
     async (signal, live) => {

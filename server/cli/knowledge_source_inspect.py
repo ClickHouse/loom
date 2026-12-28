@@ -525,19 +525,19 @@ def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _who_reads_worded(out: dict[str, Any]) -> dict[str, Any]:
-    """`out` with its `access_rule` led by `who_reads`, the word the source's card and the
+    """`out` with its `access_rule` led by `who_reads`, the label the source's card and the
     dashboard's Who reads give its `reader_policy` (`sources.WHO_READS`); `out` itself for
-    a policy with no word."""
+    a policy with no label."""
     # Imported here: the domain module would load at every start of `loom`.
     from server.knowledge.domain.sources import WHO_READS
 
     rule = out.get("access_rule")
     if not isinstance(rule, dict):
         return out
-    word = WHO_READS.get(str(rule.get("reader_policy") or ""))
-    if word is None:
+    label = WHO_READS.get(str(rule.get("reader_policy") or ""))
+    if label is None:
         return out
-    return {**out, "access_rule": {"who_reads": word, **rule}}
+    return {**out, "access_rule": {"who_reads": label, **rule}}
 
 
 def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:

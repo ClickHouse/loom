@@ -25979,9 +25979,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person while N-1 serves. A copy's access list names its presenter set
       (`{"presenters": "<set id>", "unread": false}`), a key N-1's parser does not know:
       N-1 reads the list as unread and admits nobody to the copy, the closed side, and
-      N-1's sync pass skips an observed source. N's access check admits nobody by a
-      presenter set either, so the copies of an observed source answer no read on any
-      build. N-1 ignores both new tables and the three counts, which default to 0. A
+      N-1's sync pass skips an observed source. Only N reads observed copies: it admits a
+      copy to a reader its presenter set names while that reader's own presenter row is
+      fresh (`source_access.ReadPlan`) and adds `connect_to_read` notes, and N-1 does
+      neither. N-1 ignores both new tables and the three counts, which default to 0. A
       present N-1 answers writes its row without the counts, which read 0 until the next
       pass counts them, and starts it `presenting` without the rate check, so the next
       pass lists that person as any other presenter. The `listing_cadence_s` and
@@ -25995,10 +25996,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step for them, and nothing N-1 runs deletes a set row: once N serves again, file
       each such erasure again, which deletes them. Removing each observed source while N
       still serves deletes its listing rows, but not the sets, which are the mirror's.
-      `tests/unit/test_observed_domain.py` checks that the constant names the migration,
-      `tests/unit/test_observed_listing.py` that a turn lists nothing until every live
-      process runs it, and `tests/unit/test_access_list.py` that a list naming a set and
-      anything else reads unread; the mixed-version gate does not check this rule.
+      N's connected turn also leaves to an observed copy an item whose presenter set names
+      the source's owner while the owner's own presenter row there is fresh, and retires
+      the owner's connected copy of it (`source_covering._presented`). N-1's connected
+      turn counts no observed copy, so it fetches and stores the item again: while both
+      serve, their turns alternate between retiring and fetching the item, which spends
+      upstream requests through the owner's connection, and after an N turn the owner
+      reads the item only on N until an N-1 turn stores it again. N's listing pass stores
+      no item a collection-wide source holds in the observed source's own collection, and
+      retires a copy stored before (`observed_listing._uncovered`). No gate holds the
+      rollout: the cost is those requests, and it ends once no N-1 replica serves. After a
+      rollback, a connected copy N retired stays missing until the source's next
+      connected turn stores it again. `tests/unit/test_observed_domain.py` checks that the
+      constant names the migration, `tests/unit/test_observed_listing.py` that a turn
+      lists nothing until every live process runs it, `tests/unit/test_access_list.py`
+      that a list naming a set and anything else reads unread, and
+      `tests/unit/test_source_covering.py` which observed copies a connected turn leaves
+      its items to; the mixed-version gate does not check this rule.
 
 1042. **An ingest pass of N-1 under ClickHouse alone writes without the entry's refresh
       lease** (`code_refresh:<org>/<namespace>`; no migration). N's `code_ingest` pass holds

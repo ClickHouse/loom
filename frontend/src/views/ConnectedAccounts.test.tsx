@@ -976,6 +976,36 @@ describe("Present to", () => {
     expect(presenterApi.setPresenting).not.toHaveBeenCalled();
   });
 
+  it("keeps the present when the connections do not read on return, and sends it once they do", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(false) });
+    vi.mocked(presenterApi.setPresenting).mockResolvedValue(presented);
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect and present to team-wiki" }));
+    await waitFor(() => expect(goToConnectionConsent).toHaveBeenCalled());
+    cleanup();
+    // A failed read is no answer about the account: nothing is said of it, and nothing sent.
+    vi.mocked(api.listConnections)
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockResolvedValue({ connections: withNotion(true) });
+    render(<ConnectedAccounts />);
+    expect(await screen.findByText("Couldn't load connected accounts")).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Present to team-wiki" });
+    expect(toast).not.toHaveBeenCalledWith(
+      "Your account is not connected, so you do not present to team-wiki",
+      "error",
+    );
+    expect(presenterApi.setPresenting).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, true, 1, {
+        signal: expect.any(AbortSignal),
+        singlePresenterOptIn: false,
+      }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("You present to team-wiki", "ok"));
+  });
+
   it("reads the person's connections once for the page", async () => {
     vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
     render(<ConnectedAccounts />);
