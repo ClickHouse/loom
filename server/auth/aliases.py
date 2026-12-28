@@ -73,6 +73,7 @@ from server.core.ascii_case import ascii_lower
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.settings.catalog import alias_max_cap
@@ -85,6 +86,10 @@ _CACHE: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
 )
 # Bumped by each invalidation of an org: a read in flight across one is not kept.
 _GENERATION: dict[str, int] = {}
+# The cache's reads running, by (org, subject, `_GENERATION`): a miss joins the read of its
+# subject begun since the org's last invalidation rather than sending its own. Other
+# requests may await a read, so it runs outside its starter's best-effort claim and cut.
+_READS: SingleFlight[tuple[str, str, int], list[str]] = SingleFlight()
 
 
 def lowered(subjects: Iterable[str]) -> list[str]:
@@ -195,18 +200,30 @@ async def _or_alone(org: str, subject: str, read: Callable[[], Awaitable[list[st
 
 async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject_aliases`, cached the same way, raising when the directory cannot be read:
-    for a caller that must not take a failed read for a subject nothing is tied to."""
+    for a caller that must not take a failed read for a subject nothing is tied to. Misses
+    of a subject at the same time share one read (`_READS`); one that fails raises for each
+    of them and leaves nothing cached."""
     if not has_aliases(subject):
         return [subject] if subject else []
-    key = (org, subject)
-    hit = _CACHE.get(key)
+    hit = _CACHE.get((org, subject))
     if hit is not None:
         return list(hit)
-    started = time.monotonic()
+    from server.core.ch import shared_context
+
     generation = _GENERATION.get(org, 0)
+    out = await _READS.run(
+        (org, subject, generation),
+        lambda: _read_and_keep(org, subject, ch, generation),
+        context=shared_context(),
+    )
+    return list(out)
+
+
+async def _read_and_keep(org: str, subject: str, ch: object | None, generation: int) -> list[str]:
+    started = time.monotonic()
     out = await read_aliases(org, subject, ch)
     if _GENERATION.get(org, 0) == generation:  # else the directory changed while it ran
-        _CACHE.put(key, tuple(out), started=started)
+        _CACHE.put((org, subject), tuple(out), started=started)
     return out
 
 

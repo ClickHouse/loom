@@ -25,7 +25,7 @@ from server.core import pg, request_work
 from server.core.ch import decision_reads
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
-from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION
@@ -452,9 +452,9 @@ async def shared_definitions(
 
 
 async def live_copies(
-    org: str, namespace: str, keys: Sequence[str], *, ch: _CHClient | None = None
+    org: str, namespace: str, keys: Sequence[str], *, ch: _Reads | None = None
 ) -> dict[str, dict[str, Any]]:
-    """The live shared row under each of `keys` (its `value`, JSON text, its version and its
+    """The live shared row under each of `keys` (its JSON `value`, type, version and
     `promoted_from`), by key: under the Postgres authority each live head's."""
     if not keys:
         return {}
@@ -464,7 +464,7 @@ async def live_copies(
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
-        SELECT memory_key, value, version, promoted_from FROM loom.shared FINAL
+        SELECT memory_key, value, memory_type, version, promoted_from FROM loom.shared FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
         """,

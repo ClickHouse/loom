@@ -73,6 +73,7 @@ def test_a_rows_cadences_use_numbers_or_numeric_settings(row: registry._Worker) 
 _CADENCE_SETTINGS = {
     "usage_fold": "usage_fold_interval_seconds",
     "keeper_sweep": "keeper_sweep_interval_seconds",
+    "capture_sweep": "capture_sweep_interval_seconds",
     "instance_transfers": "instance_transfer_interval_seconds",
     "conflict_resolver": "memory_conflict_resolver_interval_seconds",
     "oauth_signin_state_sweep": "oauth_signin_state_sweep_interval_seconds",

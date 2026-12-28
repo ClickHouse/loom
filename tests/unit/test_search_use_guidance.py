@@ -943,6 +943,68 @@ async def test_a_tier_hit_inherits_review_only_when_the_served_body_is_the_revie
         assert hit.use_guidance is not None and hit.use_guidance.review == review
 
 
+@pytest.mark.parametrize("guidance_ready", [True, False])
+@pytest.mark.parametrize("changed", [True, False])
+async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
+    monkeypatch, guidance_ready: bool, changed: bool
+):
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.domain.search_types import SearchHit
+
+    key = _KEY[-1]
+    identity = ("_shared", "-", "-")
+    digest = "a" * 64
+    fact = SearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        source="fact",
+        identity=identity,
+        content_excerpt="The full note",
+        distance=0.4,
+        rank_score=0.6,
+        version=8,
+        content_sha256=digest,
+    )
+    chunk = SearchHit(
+        memory_key=f"chunk:memory.set:{key}:0",
+        memory_type="episodic",
+        source="chunk",
+        identity=("a", "u", f"memory.set:{key}"),
+        parent_memory_key=key,
+        content_excerpt="The matching passage",
+        chunk_sha256="c" * 64,
+        distance=0.1,
+        rank_score=0.9,
+    )
+    rows = {
+        ChunkId("a", "u", key, 0, "c" * 64): SetChunkRow(
+            identity, 8, (), "asserted", False, digest, "semantic"
+        )
+    }
+    (lifted,) = fold_set_chunks([fact, chunk], rows, shared=True)
+    hit = _stamp_row_fields(lifted, _hit(version=8))
+    hit.content_excerpt = lifted.content_excerpt
+    assert hit.content_excerpt == chunk.content_excerpt
+    assert hit._row_chunk and not hit._chunk_typed
+    head = {"version": 8, "content_sha256": digest, "memory_type": "semantic"}
+
+    async def shared_heads(org, keys):
+        if not guidance_ready and head["version"] == 8:
+            raise TimeoutError
+        return {("n", key): head}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    page = search_pages.unparked(search_pages.parked_row(hit))
+    assert page is not None
+    head.update(version=9, content_sha256="b" * 64 if changed else digest)
+    kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert kept == ([] if changed else [page])
+    assert page._guidance_content_sha256 == digest
+    assert not page.verified
+
+
 @pytest.mark.parametrize("parked", [False, True])
 async def test_a_live_shared_hit_stays_served_without_guidance_when_a_newer_head_holds_other_content(
     monkeypatch, parked

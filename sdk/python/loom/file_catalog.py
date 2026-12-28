@@ -144,10 +144,10 @@ class FileCatalog:
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Return the full source list only if a local-first lookup can use it.
+        """Return source paths for a possible local lookup or live preview check.
 
-        An empty tuple skips loading source for this question. Use the declaration
-        shortlist first and keep live search available for an unresolved question.
+        An empty tuple skips the local source lookup. A live preview can
+        supply more evidence and let a deferred reader check the source.
         """
         if type(query) is not str or expected_commit != self.commit:
             return ()

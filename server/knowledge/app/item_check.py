@@ -462,13 +462,9 @@ async def disclosable(
     org: str, items: Sequence[ItemRef], *, decision: bool = False
 ) -> frozenset[ItemRef]:
     """The items of `items` whose source allows disclosure (`sources_of`): a registered
-    source whose `disclosure` control is not `off`. An item, a document or a source that
-    cannot be read allows none."""
-    try:
-        found = await sources_of(org, items, decision=decision)
-    except Exception as e:  # noqa: BLE001 — an unread source allows no disclosure
-        log.warning("disclosure controls of %s unread: %s", log_value(org), error_summary(e))
-        return frozenset()
+    source whose `disclosure` control is not `off`. Raises what a read raises, so the
+    rights check tells a source that cannot be read from one that allows no disclosure."""
+    found = await sources_of(org, items, decision=decision)
     return frozenset(i for i, held in found.items() if held.discloses)
 
 
