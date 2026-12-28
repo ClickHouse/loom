@@ -98,9 +98,9 @@ async def fixed_rows(
     when the response ends inside a row."""
     width = layout.itemsize
     buf = bytearray()
-    tables: dict[str, Any] = {} if external_data is None else {"external_data": external_data}
-    sql = f"{sql}\nFORMAT RowBinary"
-    async with ch.raw_stream(sql, params, settings=settings, **tables) as stream:
+    async with ch.raw_stream(
+        f"{sql}\nFORMAT RowBinary", params, settings=settings, external_data=external_data
+    ) as stream:
         async for chunk in stream:
             buf += chunk
             whole = len(buf) // width

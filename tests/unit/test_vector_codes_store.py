@@ -475,16 +475,18 @@ async def test_a_recompute_inserts_its_centres_then_deletes_the_rows_they_replac
 
 
 def _uncoded_keys(chunks: list[int]) -> bytes:
-    """The anti-join's rows of `chunks`, a document each, in content versions 5 and 6."""
+    """The anti-join's rows of `chunks`, each in a document and an access group of its
+    own, in content versions 5 and 6."""
     keys = np.zeros(len(chunks), dtype=store._UNCODED_KEY)
     for i, c in enumerate(chunks):
-        keys[i] = (bytes([c]) * 16, 5 + c % 2, c, b"\x01" * 16)
+        keys[i] = (bytes([c]) * 16, 5 + c % 2, c, bytes([0x80 + c]) * 16)
     return keys.tobytes()
 
 
 def _uncoded_vectors(chunks: list[int]) -> Callable[[Any], list[bytes]]:
     """A page's read of its vectors: the vector of each key it sends whose chunk is in
-    `chunks`, by its place in the page, in two pieces that end inside a row."""
+    `chunks`, by its place in the page, last key first (a join answers in no set order),
+    in two pieces that end inside a row."""
 
     def answer(table: Any) -> list[bytes]:
         [wanted] = table.files
@@ -492,7 +494,7 @@ def _uncoded_vectors(chunks: list[int]) -> Callable[[Any], list[bytes]]:
         sent = np.frombuffer(wanted.data, dtype=store._UNCODED_WANTED)
         rows = [
             {"at": k["at"], "vec": [int(k["chunk"]), -int(k["chunk"])]}
-            for k in sent
+            for k in sent[::-1]
             if k["chunk"] in chunks
         ]
         body = _rowbinary(store._UNCODED_PAGE_ROW, 2, rows)
@@ -503,12 +505,12 @@ def _uncoded_vectors(chunks: list[int]) -> Callable[[Any], list[bytes]]:
 
 async def test_the_uncoded_keys_are_read_whole_before_each_page_reads_its_vectors() -> None:
     keys = _uncoded_keys([0, 1, 2, 3, 4, 7, 8])
-    # Chunks 3, 7 and 8 lost their vectors.
+    # Chunks 2, 7 and 8 lost their vectors: a page's first key, a page's last, a whole page.
     client = _Shard(
         streams={
             # Chunks that end inside a row.
             "uncoded_vectors": [keys[:30], keys[30:200], keys[200:]],
-            "uncoded_page": _uncoded_vectors([0, 1, 2, 4]),
+            "uncoded_page": _uncoded_vectors([0, 1, 3, 4]),
         }
     )
     pages = store.uncoded(client, 7, 9, "m", 1, dim=2, rows=2)  # type: ignore[arg-type]
@@ -522,11 +524,17 @@ async def test_the_uncoded_keys_are_read_whole_before_each_page_reads_its_vector
         ("closed", "uncoded_page"),
     ]
     rest = [p async for p in pages]
-    # A key whose vector is gone is left out, and a page left with none is skipped.
-    assert [p.chunks.tolist() for p in [first, *rest]] == [[0, 1], [2], [4]]
-    assert first.doc_keys == [b"\x00" * 16, b"\x01" * 16]
-    assert first.versions.tolist() == [5, 6] and first.groups == [b"\x01" * 16] * 2
-    assert rest[1].values.dtype == np.int8 and rest[1].values.tolist() == [[4, -4]]
+    # A key whose vector is gone is left out, and a page left with none is skipped. Each
+    # vector, in the order the read answers, keeps its own key's document, version and
+    # group.
+    assert [p.chunks.tolist() for p in [first, *rest]] == [[1, 0], [3], [4]]
+    for page in [first, *rest]:
+        chunks = page.chunks.tolist()
+        assert page.doc_keys == [bytes([c]) * 16 for c in chunks]
+        assert page.versions.tolist() == [5 + c % 2 for c in chunks]
+        assert page.groups == [bytes([0x80 + c]) * 16 for c in chunks]
+        assert page.values.dtype == np.int8
+        assert page.values.tolist() == [[c, -c] for c in chunks]
     [(sql, params, settings), *reads] = client.sent
     assert sql.startswith("/* content:uncoded_vectors */") and "LIMIT {rows" not in sql
     # The scan reads keys alone, with no time limit.
