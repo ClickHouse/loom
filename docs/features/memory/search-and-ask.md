@@ -570,6 +570,29 @@ of the key. For what held on a day, send `as_of`, with `include_superseded: true
 fact may have been replaced since; `known_as_of` answers what Loom served then
 ([past-time reads](./past-time-reads.md#search-and-ask)).
 
+### Query snippets
+
+Set `snippet_chars` to 40–4,000 on `memory.search` to focus each `content_excerpt` on the
+query. For example, `{"query": "src/net.py retry_delay", "snippet_chars": 320}` asks
+for the lines with the most distinct query terms. Each `…` at a cut counts toward the
+limit. A short excerpt stays whole and a hit with no matching words keeps the prefix
+within the limit. Decisions and constraints keep their stored excerpts, even if they
+exceed the requested length. When fitting snippets to the memories section, a context pack
+omits a decision or constraint that exceeds its share. Earlier sections can still
+leave the final pack too little space to show the whole memories section.
+
+Loom selects snippets after ranking, without a model call. For a clipped fact it can
+read past the first 1,200 characters when the stored revision still matches. The search
+examines up to 128,000 characters of whole values across the hits and uses the stored
+excerpts for the rest. Private notes and hits from taken-up namespaces use their
+returned excerpts so those reads stay within their deadlines.
+A snippet can show a late match in a retrieved note. It does
+not add words to the search index. Omit the field to keep the usual prefix.
+With `bodies: "excerpt"`, the configured excerpt limit still applies.
+With `short_summaries`, a summary cut to a snippet keeps `body_truncated: true` and
+the `memory.get` call in `next` that reads the whole summary.
+`bodies: "none"`, `"unit"` and `"source"` keep their own behavior.
+
 ### Kinds
 
 A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,

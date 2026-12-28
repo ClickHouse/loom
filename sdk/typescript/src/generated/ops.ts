@@ -5566,6 +5566,8 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  /** Limit each recalled memory to this many characters around query terms. Omit to keep the prefix. */
+  snippet_chars?: number | null;
   exclude_keys?: string[];
   read_scope?: "namespace" | "own_user" | "own_session";
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
@@ -5592,6 +5594,7 @@ export interface ContextPackInput {
   vocabulary_seen?: string[];
   vocabulary_query?: string | null;
   vocabulary_manifest?: boolean;
+  kept_count?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -5770,6 +5773,12 @@ export interface OutOfDateGap {
   once?: boolean;
 }
 
+export interface KeptCount {
+  count?: number;
+  capped?: boolean;
+  link?: string;
+}
+
 export interface VocabularyManifest {
   version?: 1;
   label: string;
@@ -5824,6 +5833,7 @@ export interface ContextPackOutput {
   partial_reason?: string;
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
+  kept?: KeptCount | null;
   coverage?: Coverage | null;
   vocabulary_manifest?: VocabularyManifest | null;
   applied?: Applied[];
@@ -24092,6 +24102,8 @@ export interface MemorySearchInput {
   until?: string | null;
   entity_type?: string | null;
   coverage?: "summary" | "full";
+  /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
+  snippet_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -31838,7 +31850,11 @@ export interface DerivedTable {
   family: "issue" | "change";
   /** A facet field: one row per value of it. */
   explode?: string | null;
-  /** Contract column -> facet:<field>, item:<column> or explode, each optionally followed by |upper or |lower. */
+  /** A link relation: one row per strong link of it from an item to one of targets. */
+  explode_links?: string | null;
+  /** With explode_links, link target -> the value the target source reads for it, e.g. a board's address github://<owner>/projects/<n> -> its release version. */
+  targets?: Record<string, string>;
+  /** Contract column -> facet:<field>, item:<column>, explode, target or link:<attribute>, each optionally followed by |upper or |lower. */
   columns?: Record<string, string>;
 }
 
@@ -32315,9 +32331,12 @@ export interface WorkingMemoryAppendInput {
   block_key?: string;
   addition: string;
   separator?: string;
+  on_overflow?: "error" | "compact";
+  compact_summary?: string;
+  ttl_seconds?: number;
 }
 
-export interface WorkingMemoryMutationOutput {
+export interface WorkingMemoryAppendOutput {
   /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
   applied?: Applied[] | null;
   /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
@@ -32333,6 +32352,41 @@ export interface WorkingMemoryMutationOutput {
   char_limit: number;
   value_length: number;
   fill_ratio?: number;
+  archived_blob_key?: string | null;
+  archived_chars?: number;
+  pointer?: string | null;
+}
+
+export interface WorkingMemoryCompactInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  block_key?: string;
+  replace_prefix_chars?: number | null;
+  target_text?: string | null;
+  keep_tail_chars?: number | null;
+  summary?: string;
+  ttl_seconds?: number;
+}
+
+export interface WorkingMemoryCompactOutput {
+  block_key: string;
+  version: number;
+  char_limit: number;
+  value_length: number;
+  fill_ratio?: number;
+  archived_blob_key?: string;
+  archived_chars?: number;
+  pointer?: string;
 }
 
 export interface WorkingMemoryDeleteInput {
@@ -32431,6 +32485,24 @@ export interface WorkingMemoryReplaceInput {
   block_key?: string;
   old: string;
   new?: string;
+}
+
+export interface WorkingMemoryMutationOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
+  /** True when the server computed this write's label; null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
+  block_key: string;
+  version: number;
+  char_limit: number;
+  value_length: number;
+  fill_ratio?: number;
 }
 
 export interface WorkingMemorySetInput {
@@ -33116,6 +33188,7 @@ export type OpName =
   | "webhook.register"
   | "webhook.remove"
   | "working_memory.append"
+  | "working_memory.compact"
   | "working_memory.delete"
   | "working_memory.get"
   | "working_memory.render"
@@ -33756,7 +33829,8 @@ export interface OpMap {
   "webhook.list": { input: WebhookListInput; output: WebhookListOutput };
   "webhook.register": { input: WebhookRegisterInput; output: WebhookRegisterOutput };
   "webhook.remove": { input: WebhookRemoveInput; output: WebhookRemoveOutput };
-  "working_memory.append": { input: WorkingMemoryAppendInput; output: WorkingMemoryMutationOutput };
+  "working_memory.append": { input: WorkingMemoryAppendInput; output: WorkingMemoryAppendOutput };
+  "working_memory.compact": { input: WorkingMemoryCompactInput; output: WorkingMemoryCompactOutput };
   "working_memory.delete": { input: WorkingMemoryDeleteInput; output: WorkingMemoryDeleteOutput };
   "working_memory.get": { input: WorkingMemoryGetInput; output: WorkingMemoryGetOutput };
   "working_memory.render": { input: WorkingMemoryRenderInput; output: WorkingMemoryRenderOutput };
@@ -33875,7 +33949,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "content.screen_terms.set", group: "content", method: "screenTermsSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "context.fetch", group: "context", method: "fetch", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "context.offload", group: "context", method: "offload", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"kept_count": "", "audience": "audience"} },
   { name: "conversation.append", group: "conversation", method: "append", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "conversation.compact", group: "conversation", method: "compact", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "conversation.create", group: "conversation", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30, audit: false, readOnly: false },
@@ -34398,6 +34472,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "webhook.register", group: "webhook", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "webhook.remove", group: "webhook", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": ""}, storesContent: true },
+  { name: "working_memory.compact", group: "working_memory", method: "compact", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "working_memory.delete", group: "working_memory", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
   { name: "working_memory.get", group: "working_memory", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "working_memory.render", group: "working_memory", method: "render", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -34876,6 +34951,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_webhook_register": "webhook.register",
   "loom_webhook_remove": "webhook.remove",
   "loom_working_memory_append": "working_memory.append",
+  "loom_working_memory_compact": "working_memory.compact",
   "loom_working_memory_delete": "working_memory.delete",
   "loom_working_memory_get": "working_memory.get",
   "loom_working_memory_render": "working_memory.render",

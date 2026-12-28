@@ -17,7 +17,7 @@ import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -40,6 +40,10 @@ class GitHubError(RuntimeError):
 
 class RateLimited(GitHubError):
     pass
+
+
+# What a forge answers for a PR it does not hold, and for a repository the token cannot read.
+GONE: Final = frozenset({404, 410})
 
 
 @dataclass(frozen=True)
@@ -235,14 +239,14 @@ async def merged_prs_window(
     day: str,
     *,
     base: str = "",
-    skip: Collection[int] = (),
+    skip: Collection[tuple[int, datetime]] = (),
     pace: Callable[[], Awaitable[None]] = _unpaced,
 ) -> AsyncGenerator[MergedPR, None]:
-    """The PRs merged on one UTC day, via the search API, except the numbers in `skip`,
-    each yielded as it is read, so a caller that stops early or meets an error keeps
-    the ones before. `pace` is awaited before each search request (GitHub allows 30 a
-    minute). A search GitHub did not finish (`incomplete_results`) is a GitHubError,
-    so a caller's day cursor stays on that day.
+    """The PRs merged on one UTC day, via the search API, except those in `skip` (a number
+    and the naive UTC time it merged), each yielded as it is read, so a caller that stops
+    early or meets an error keeps the ones before. `pace` is awaited before each search
+    request (GitHub allows 30 a minute). A search GitHub did not finish
+    (`incomplete_results`) is a GitHubError, so a caller's day cursor stays on that day.
 
     merged_at is immutable, so day windows are a gapless, resumable
     backfill cursor (walk backward one day at a time). GitHub search caps
@@ -269,7 +273,12 @@ async def merged_prs_window(
             return
         for item in items:
             number = int(item.get("number") or 0) if isinstance(item, dict) else 0
-            if not number or number in skip:
+            if not number:
+                continue
+            at = _parse_dt(
+                (item.get("pull_request") or {}).get("merged_at") or item.get("closed_at")
+            )
+            if (number, at) in skip:
                 continue
             pr = await _get_object(f"{_API}/repos/{repo}/pulls/{number}", token)
             merged = _parse_dt(pr.get("merged_at"))
@@ -287,8 +296,10 @@ async def _hydrate_pr(
     pr: dict[str, Any],
     merged: datetime,
     updated: datetime | None,
+    *,
+    files: bool = True,
 ) -> MergedPR:
-    files = await pr_files(repo, token, int(pr["number"]))
+    paths = await pr_files(repo, token, int(pr["number"])) if files else []
     return MergedPR(
         number=int(pr["number"]),
         title=str(pr.get("title") or "")[:500],
@@ -300,7 +311,7 @@ async def _hydrate_pr(
         opened_at=_parse_dt(pr.get("created_at")),
         additions=int(pr.get("additions") or 0),
         deletions=int(pr.get("deletions") or 0),
-        files=files,
+        files=paths,
         assignees=pr_assignees(pr),
         body=str(pr.get("body") or ""),
         target_branch=pr_base_ref(pr),
@@ -316,6 +327,27 @@ async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
     if merged is None:
         return None
     return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
+
+
+async def merged_pr_into(
+    repo: str, token: str, number: int, base: str, *, files: bool = True
+) -> MergedPR | None:
+    """PR `number` of `repo` (owner/name), its files read where `files`, or None when it is
+    not merged into `base` ('' = any branch) or the repository holds no such PR. GitHub
+    answers 404 too for a repository the token cannot read, so that answer is None only
+    once the repository itself was read; a failed read of it or of the files raises."""
+    try:
+        pr = await _get_object(f"{_API}/repos/{repo}/pulls/{int(number)}", token)
+    except GitHubError as e:
+        if e.status not in GONE:
+            raise
+        await _get_object(f"{_API}/repos/{repo}", token)
+        return None
+    merged = _parse_dt(pr.get("merged_at"))
+    if merged is None or (base and pr_base_ref(pr) != base):
+        return None
+    updated = _parse_dt(pr.get("updated_at"))
+    return await _hydrate_pr(repo, token, pr, merged, updated, files=files)
 
 
 async def merged_pr_body(repo: str, token: str, number: int) -> str | None:
@@ -345,8 +377,8 @@ def pr_head_ref(pr: dict[str, Any]) -> str:
     return str(head.get("ref") or "")[:200] if same else ""
 
 
-async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str]:
-    """One PR's `head.sha` and `base.sha` (`GET /pulls/{number}`; the
+async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str, datetime | None]:
+    """One PR's `head.sha`, `base.sha` and when it was opened (`GET /pulls/{number}`; the
     fallback for an open PR whose head the mirror has not fetched).
     GitHub's `base.sha` is the base branch's tip at the PR's last update, not
     the merge-base — the mirror path replaces it once the head is fetched."""
@@ -356,6 +388,7 @@ async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str
     return (
         str(head.get("sha") or "")[:40] if isinstance(head, dict) else "",
         str(base.get("sha") or "")[:40] if isinstance(base, dict) else "",
+        _parse_dt(pr.get("created_at")),
     )
 
 
@@ -570,12 +603,12 @@ async def merged_pr_assignees(
     pages: int = 20,
     per_page: int = 100,
     base: str = "",
-) -> dict[int, list[str]]:
-    """pr_number -> assignees for the newest `pages` × `per_page` closed PRs
+) -> dict[int, tuple[str, list[str]]]:
+    """pr_number -> (merge commit, assignees) for the newest `pages` × `per_page` closed PRs
     (merged only). One request per page, no per-PR hydration: the list
     endpoint already carries assignees and requested_reviewers. Feeds
     `loom code backfill-assignees`."""
-    out: dict[int, list[str]] = {}
+    out: dict[int, tuple[str, list[str]]] = {}
     for page in range(1, pages + 1):
         prs = await _get_list(
             f"{_API}/repos/{repo}/pulls",
@@ -593,7 +626,7 @@ async def merged_pr_assignees(
             break
         for pr in prs:
             if pr.get("merged_at"):
-                out[int(pr["number"])] = pr_assignees(pr)
+                out[int(pr["number"])] = (str(pr.get("merge_commit_sha") or ""), pr_assignees(pr))
         if len(prs) < per_page:
             break
     return out

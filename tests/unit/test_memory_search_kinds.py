@@ -22,7 +22,7 @@ from server.core.read_envelope import Coverage, HeldBack
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
-from server.memory.app.search.payload import _apply_bodies
+from server.memory.app.search.payload import _apply_bodies, _apply_snippets
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
 from server.memory.domain.search_types import SHARED_AGENT, SearchHit
@@ -242,6 +242,25 @@ def test_none_blanks_a_summary_without_marking_it(excerpt_chars: int):
     summary, _, _ = hits = _bodies_pool()
     assert _apply_bodies(hits, _input("none", True)) == 0
     assert summary.content_excerpt == "" and summary.body_truncated is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["constraint", "decision"])
+async def test_a_snippet_keeps_the_condition_on_a_whole_summary(tag: str) -> None:
+    text = "Never change without approval. " + "Details. " * 20 + "Update retry_delay to 30."
+    hit = _hit("c", 0.9, "kind:summary", tag, text=text)
+    request = MemorySearchInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        query="retry_delay",
+        bodies="excerpt",
+        short_summaries=True,
+        snippet_chars=40,
+    )
+    await _apply_snippets([hit], request)
+    _apply_bodies([hit], request)
+    assert hit.content_excerpt == text and not hit.body_truncated and not hit.next
 
 
 def test_a_summary_that_is_a_constraint_is_read_whole(excerpt_chars: int):
@@ -497,17 +516,60 @@ def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch
     ]
 
 
-def test_the_search_serves_a_summary_by_its_head(search_state):
+@pytest.mark.parametrize("chars", [200, 500])
+def test_excerpt_snippets_find_a_match_after_an_encoded_newline(search_state, monkeypatch, chars):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.domain.excerpt import build_excerpt
+
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 200)
+    text = build_excerpt(json.dumps("Background. " * 25 + "\nbackoff = 3"), memory_key="network")
+    search_state.hits_by_ns["ns"] = [_svc("network", 0.9, text=text)]
+    out = _search(query="backoff", bodies="excerpt", snippet_chars=chars)
+    (hit,) = out.results
+    assert "backoff = 3" in hit.content_excerpt
+    assert len(hit.content_excerpt) <= 200
+
+    pack = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="backoff",
+                only_sections=["memories"],
+                snippet_chars=chars,
+                section_token_budgets={"memories": 80},
+            )
+        )
+    )
+    assert "backoff = 3" in pack.rendered
+
+
+@pytest.mark.parametrize("snippet_chars", [None, 80])
+def test_the_search_serves_a_summary_by_its_head(search_state, snippet_chars):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
         _svc("fp", 0.55, "kind:false_positive"),
     ]
-    out = _search(top_k=2, bodies="full", short_summaries=True)
+    out = _search(top_k=2, bodies="full", short_summaries=True, snippet_chars=snippet_chars)
     summary, lesson = out.results
-    assert summary.body_truncated is True and len(summary.content_excerpt) <= 200
+    assert summary.body_truncated is True and len(summary.content_excerpt) <= (snippet_chars or 200)
     assert summary.next == 'memory.get(namespace="ns", memory_key="pr/136432")'
     assert lesson.body_truncated is False
     assert out.retrieval_work["summaries_short"] == 1
+
+
+def test_a_snippet_that_only_drops_the_key_keeps_the_whole_summary(search_state):
+    text = "Use lightweight updates for TTL."
+    search_state.hits_by_ns["ns"] = [
+        _svc("pr/136432", 0.60, "kind:summary", text=f'"{text}" (#pr/136432)')
+    ]
+    out = _search(short_summaries=True, snippet_chars=40)
+    hit = out.results[0]
+    assert hit.content_excerpt == text
+    assert not hit.body_truncated and not hit.next
+    assert not out.retrieval_work.get("summaries_short")
 
 
 def test_the_reader_block_ends_each_summary_served_short_with_its_call(search_state):
@@ -1302,7 +1364,66 @@ def test_the_plugins_keep_the_call_a_pack_line_ends_with(search_state, monkeypat
         assert f" ...[cut here: {found[1]} reads the whole record]" in out, (plugin, out)
 
 
-def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
+@pytest.mark.parametrize("snippet_chars", [None, 80])
+def test_a_pack_charges_only_the_summary_head_and_keeps_the_chunk(search_state, snippet_chars):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    summary = ("PR summary words. " * 60 + "Check the backoff. " + "Details. " * 20)[:1200]
+    chunk = _svc("c1", 0.8, text="the update path refuses the column " * 5)
+    search_state.hits_by_ns["ns"] = [
+        _svc("k0", 0.9, "kind:summary", text=summary),
+        replace(chunk, source="chunk"),
+    ]
+    pack = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="backoff",
+                only_sections=["memories"],
+                include_chunks=True,
+                snippet_chars=snippet_chars,
+                section_token_budgets={"memories": 300},
+            )
+        )
+    )
+    assert "memory:ns/k0" in pack.rendered
+    assert "memory:ns/c1" in pack.rendered
+    if snippet_chars is not None:
+        assert "Check the backoff." in pack.rendered
+
+
+def test_a_small_pack_keeps_the_leading_summary_and_its_call(search_state):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    search_state.hits_by_ns["ns"] = [
+        _svc(f"pr/{i}", 0.9 - i * 0.05, "kind:summary", text=f"TTL columns in {name}. " * 40)
+        for i, name in enumerate(("events", "metrics", "samples", "users", "logs"))
+    ]
+    pack = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(
+                org="o",
+                namespace="ns",
+                agent="a",
+                query="lightweight update of TTL columns",
+                only_sections=["memories"],
+                snippet_chars=80,
+                token_budget=200,
+                section_token_budgets={"memories": 80},
+            )
+        )
+    )
+    assert "TTL columns in events" in pack.rendered
+    assert 'memory.get(namespace="ns", memory_key="pr/0")' in pack.rendered
+    assert len(pack.rendered) <= 800
+
+
+@pytest.mark.parametrize("snippet_chars", [None, 80, 300])
+def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch, snippet_chars):
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
 
@@ -1310,7 +1431,8 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
         return SimpleNamespace(matches=[])
 
     monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", no_procedures)
-    search_state.hits_by_ns["ns"] = [_svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY)]
+    summary = LONG_SUMMARY if snippet_chars is None else "Preamble. " * 40 + LONG_SUMMARY[:500]
+    search_state.hits_by_ns["ns"] = [_svc("pr/136432", 0.60, "kind:summary", text=summary)]
     pack = asyncio.run(
         handle_context_pack(
             ContextPackInput(
@@ -1319,11 +1441,14 @@ def test_context_pack_serves_a_summary_by_its_head(search_state, monkeypatch):
                 agent="claude-code",
                 query="lightweight update of TTL columns",
                 only_sections=["memories"],
+                snippet_chars=snippet_chars,
             )
         )
     )
     assert "PR#136432" in pack.rendered
     assert "changes " * 30 not in pack.rendered
+    if snippet_chars is not None:
+        assert "TTL columns" in pack.rendered and "Preamble. " * 20 not in pack.rendered
     # the line says the record goes on, and the call that reads it
     assert (
         '… [cut here: memory.get(namespace="ns", memory_key="pr/136432") reads the whole record]'

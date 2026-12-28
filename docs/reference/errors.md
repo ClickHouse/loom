@@ -1285,6 +1285,10 @@ HTTP 409, raised as `server.core.errors.KeyTakenError`. 409 — `memory.move_to_
 
 HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field. Category `input`, retryable: no.
 
+#### `LABELLED_COMPACTION_UNSUPPORTED`
+
+Raised in `server/memory/app/working_memory.py`.
+
 #### `LABELLED_COPY_REFUSED`
 
 HTTP 422, raised as `server.core.errors.LabelledCopyRefusedError`. 422 — no row that carries a label is copied out of its namespace as it is stored (`memory.promote`, `memory.move_to_team`, `knowledge.move`): one written from reads of other namespaces, served only… Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
@@ -2042,6 +2046,10 @@ HTTP 422, raised as `server.core.errors.VectorInputTooLargeError`. 422 — an en
 Raised in `server/tracker/app/sources.py`.
 
 #### `WORKING_MEMORY_BLOCK_NOT_FOUND`
+
+Raised in `server/memory/app/working_memory.py`.
+
+#### `WORKING_MEMORY_EMPTY`
 
 Raised in `server/memory/app/working_memory.py`.
 

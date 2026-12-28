@@ -937,6 +937,39 @@ def test_a_section_budget_above_300_tokens_is_spent_from_the_token_budget(world:
     assert out.section_meta["taken_up_memories"]["added_chars"] == 300 * 4 + _TAGS
 
 
+def test_a_taken_up_snippet_keeps_the_match_and_read_call_in_a_smaller_share(world: _World) -> None:
+    from unittest.mock import AsyncMock
+
+    world.take_up("team")
+    text = "Release history. " * 65 + "Never deploy on Friday. " + "More notes. " * 20
+    hit = _hit("team", "rules/freeze", text)
+    hit.content_excerpt = build_excerpt(text, memory_key=hit.memory_key)
+    hit._row_identity = ("writer", "-", "-")
+    world.search_answers(taken=[hit])
+    read = AsyncMock(return_value=[])
+    world.monkeypatch.setattr("server.memory.store.get_many_by_keys", read)
+    out = world.pack(**_SCOPED, snippet_chars=1500, section_token_budgets={"taken_up_memories": 80})
+    read.assert_not_awaited()  # The taken-up search's deadline covers all its reads.
+    body = out.sections["taken_up_memories"]
+    assert "Never deploy on Friday." in body
+    assert 'memory.get(namespace="team", memory_key="rules/freeze", agent="writer")' in body
+    assert len(body) <= 80 * 4
+
+
+def test_taken_up_snippets_reserve_read_calls_for_the_leading_matches(world: _World) -> None:
+    world.take_up("team")
+    text = "Release history. " * 40 + "Never deploy on Friday."
+    taken = [_hit("team", f"rule/{i}", text, sim=0.9 - i / 10) for i in range(3)]
+    world.search_answers(taken=taken)
+    out = world.pack(**_SCOPED, snippet_chars=800, section_token_budgets={"taken_up_memories": 110})
+    body = out.sections["taken_up_memories"]
+    assert len(body) <= 110 * 4
+    assert body.count("Never deploy on Friday.") == 2
+    for i in range(2):
+        assert f'memory.get(namespace="team", memory_key="rule/{i}")' in body
+    assert "rule/2" not in body
+
+
 def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(
     world: _World,
 ) -> None:

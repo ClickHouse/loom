@@ -107,6 +107,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
    *  `kind_options.rolling_days`. */
   modes?: Record<string, RungView | null>;
+  /** A namespace admin's choice of what reads do once the deletion clock is past its
+   *  bound: `flag` shows the clock behind, `withhold` leaves the documents out. */
+  deletion_lag_action?: "flag" | "withhold";
   /** The card's description; "" clears it. A card field is sent apart from any other
    *  change, beside the other card fields. */
   description?: string;
@@ -291,8 +294,18 @@ export function pauseSource(id: Ns, name: string, paused: boolean): Promise<Know
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
-export async function listKnowledgeSources(id: Ns, opts: RequestOpts = {}): Promise<KnowledgeSourceList> {
-  return post<KnowledgeSourceList>("/v1/knowledge.source.list", { org: id.org, namespace: id.namespace }, opts.signal);
+/** `knowledge.source.list`. `unresolved` asks for each source's unresolved-reference
+ *  report, which a namespace admin is answered; it is sent only when true, so the body is
+ *  otherwise unchanged. */
+export async function listKnowledgeSources(
+  id: Ns,
+  opts: RequestOpts & { unresolved?: boolean } = {},
+): Promise<KnowledgeSourceList> {
+  return post<KnowledgeSourceList>(
+    "/v1/knowledge.source.list",
+    { org: id.org, namespace: id.namespace, ...(opts.unresolved ? { unresolved: true } : {}) },
+    opts.signal,
+  );
 }
 
 /** One document source of an org as Health → Sources lists it (`knowledge.source.list_org`). */
@@ -505,6 +518,19 @@ export async function syncKnowledgeSourceNow(
     namespace: id.namespace,
     name,
     ...(retry?.length ? { retry } : acceptAbsent ? { full: true, accept_absent: true } : { full }),
+  });
+}
+
+/** Ask the worker of a source assigned to a worker subject to qualify the source's spec at
+ *  its next claim, or, with `profileDigest`, the revision of that digest mounted beside it.
+ *  `qualify` runs alone; `profile_digest` is sent only for a revision. */
+export function requestQualification(id: Ns, name: string, profileDigest = ""): Promise<KnowledgeSourceSyncNowResult> {
+  return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    qualify: true,
+    ...(profileDigest ? { profile_digest: profileDigest } : {}),
   });
 }
 
@@ -1002,6 +1028,22 @@ export interface WorkerProfileChoice {
   /** What the operator states the profile lets leave the worker: null when it states
    *  nothing, absent from a server that sends no statement. */
   fields?: { keep: string[]; redact: string[] } | null;
+  /** What the profile's spec is proven to do, from the newest qualification report of its
+   *  digest on a source of this collection: null when no source here holds one, absent
+   *  from a server that sends none. */
+  spec?: WorkerSpecSummary | null;
+}
+
+/** A worker profile's spec as its newest report proves it: the highest ceiling of its data
+ *  sets, and each data set's declared words and ceiling. */
+export interface WorkerSpecSummary {
+  /** The upstream API version the spec's mapping was reviewed against; "" for none. */
+  api_version: string;
+  /** `http` or `mcp`; a later server may send another. */
+  transport: string;
+  ceiling: string;
+  data_sets: { name: string; declared_words: string[]; ceiling: string }[];
+  qualified_at?: string | null;
 }
 
 export interface WorkerProfilesPage {
