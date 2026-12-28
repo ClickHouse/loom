@@ -17,7 +17,7 @@ import pytest
 from pydantic import BaseModel
 
 from server.auth import authz, fail_closed, field_access, reach, sharing
-from server.core import label_scope
+from server.core import ch_params, label_scope
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
 from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
@@ -85,6 +85,7 @@ from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit._field_class_world import ClassedWorld, classed_world
+from tests.unit.ch_fake import RecordingCH, Statement
 from tests.unit.principals import acting_as, over_http, principal
 
 ORG = "acme"
@@ -811,9 +812,12 @@ async def test_a_linked_node_is_masked_by_its_own_items_values(world: ClassedWor
     assert seed.title == f"{VALUE} escalation"  # a copy: a cache may share the node
 
 
-async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_own_item(
+async def test_the_graph_of_several_documents_masks_a_node_by_its_item_and_an_edge_by_its_items(
     world: ClassedWorld,
 ) -> None:
+    """Each node is masked by its own item, and an edge by the items it records, here its
+    two ends: its attribute reads `masked` in the place of each one's value. Fails when
+    an edge is masked by the node it is from alone."""
     world.value("t/1", VALUE)
     world.value("t/2", "ACME-9")
     one = GraphNode(address="t/1", title=f"{VALUE} escalation", kind="doc", state="live", hop=0)
@@ -831,32 +835,37 @@ async def test_the_graph_of_several_documents_masks_each_node_and_edge_by_its_ow
         attributes={"note": "ACME-9 and ACME-7"},
         hop=1,
     )
+    edge._masked_under = (("support", "t/2"), ("support", "t/1"))
     out = KnowledgeGetOutput(found=True, source_uri="")
     out.graph = Graph(nodes=[one, two], edges=[edge])
     await field_masking.mask_graph(ORG, out)
     assert out.graph is not None
+    # A node by its own item: ACME-7 is no value of t/2.
     assert [n.title for n in out.graph.nodes] == [f"{MASKED} escalation", f"{MASKED} and ACME-7"]
-    # An edge by the item it is from: ACME-7 is no value of t/2.
-    assert out.graph.edges[0].attributes == {"note": f"{MASKED} and ACME-7"}
+    assert out.graph.edges[0].attributes == {"note": f"{MASKED} and {MASKED}"}
     assert one.title == f"{VALUE} escalation"  # a copy: a cache may share the node
+    assert edge.attributes == {"note": "ACME-9 and ACME-7"}
 
 
-async def test_an_answer_of_several_items_is_masked_once_by_the_names_and_values_of_them_all(
+async def test_an_edge_is_masked_once_by_the_names_and_values_of_every_item_it_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An edge that carries the text of two items, stored in namespaces that hide
-    different names, reads `masked` under each name and in the place of each item's value,
-    a value that holds the other item's among them, each cell and the one text counted
-    once; an item whose namespace hides no name adds nothing. With the values past one
-    read's bound the text reads `masked` whole."""
+    """An edge that records two items stored in namespaces that hide different names
+    reads `masked` under each name and in the place of each item's value, a value that
+    holds the other item's among them, each cell and the one text counted once under the
+    fetch's surface; an item it records whose namespace hides no name adds nothing, and
+    the one values read names the two that do. With the values past one read's bound the
+    text reads `masked` whole. Fails when the graph's values read leaves out an item only
+    an edge records, or the edge is masked in a pass per item."""
     declared = [*DECLARED, Declaration("sales", "owner", "contact", "facet:deals/owner")]
     world = classed_world(monkeypatch, declared)
     world.value("t/1", "ACME")
     world.value("d/1", "ACME-7", ns="sales", field="owner")
-    keys = [("support", "t/1"), ("sales", "d/1"), ("open", "x/1")]
+    keys = (("support", "t/1"), ("sales", "d/1"), ("open", "x/1"))
 
-    def edge(attributes: dict[str, str]) -> GraphEdge:
-        return GraphEdge(
+    async def served(attributes: dict[str, str]) -> dict[str, str]:
+        """The attributes a graph of the one edge serves, the edge recording `keys`."""
+        edge = GraphEdge(
             from_="d/1",
             to="t/1",
             relation="mentions",
@@ -867,18 +876,76 @@ async def test_an_answer_of_several_items_is_masked_once_by_the_names_and_values
             attributes=attributes,
             hop=1,
         )
+        edge._masked_under = keys
+        out = KnowledgeGetOutput(found=True, source_uri="")
+        out.graph = Graph(nodes=[], edges=[edge])
+        await field_masking.mask_graph(ORG, out)
+        assert out.graph is not None
+        return out.graph.edges[0].attributes
 
-    joint = edge({"customer": "c", "owner": "o", "note": "ACME-7 for ACME"})
-    await field_masking.mask_joint_answers(ORG, [(keys, joint)], "search")
+    joint = await served({"customer": "c", "owner": "o", "note": "ACME-7 for ACME"})
 
-    masked = {"customer": MASKED, "owner": MASKED, "note": f"{MASKED} for {MASKED}"}
-    assert joint.attributes == masked
-    assert world.counted == [("contact", "search", 2), ("customer_id", "search", 2)]
+    assert joint == {"customer": MASKED, "owner": MASKED, "note": f"{MASKED} for {MASKED}"}
+    assert world.counted == [("contact", "fetch", 2), ("customer_id", "fetch", 2)]
     assert [sorted(items) for items, _, _ in world.reads] == [sorted(keys[:2])]
     monkeypatch.setattr(settings, "knowledge_facets_per_item_max", 0)
-    bounded = edge({"note": "nothing here names a value"})
-    await field_masking.mask_joint_answers(ORG, [(keys, bounded)], "search")
-    assert bounded.attributes == {"note": MASKED}
+    assert await served({"note": "nothing here names a value"}) == {"note": MASKED}
+
+
+async def _values_read(
+    items: Sequence[tuple[str, str]], pairs: Sequence[tuple[str, str]]
+) -> Statement:
+    """The one statement a values read of `items` under `pairs` sends, with the limit 7."""
+    ch = RecordingCH().on("FROM loom.document_facet_items", [])
+    assert await store.item_values(ORG, items, pairs, limit=7, ch=ch) == []
+    [sent] = ch.calls
+    return sent
+
+
+@pytest.mark.parametrize("split", ["items", "pairs"])
+async def test_the_values_read_binds_each_list_in_as_many_parameters_as_it_needs(
+    split: str,
+) -> None:
+    """A list longer than one form field carries is bound in several parameters of the
+    one statement: each fits a field, together they hold the list in its order, each
+    value once, and their terms are joined inside one pair of parentheses, so the other
+    list and the limit still bound every row. Fails when one parameter holds the list
+    whole, which ClickHouse refuses past its field limit."""
+    long = [("support", f"t/{n:06d}") for n in range(4_000)]
+    short = [("support", "t/1")]
+    assert not ch_params.fits(long)
+
+    sent = await _values_read(*((long, short) if split == "items" else (short, long)))
+
+    names = [name for name in sent.params if name == split or name.startswith(f"{split}_")]
+    bound = [sent.params[name] for name in names]
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
+    assert [value for part in bound for value in part] == long
+    column = "(namespace, source_uri)" if split == "items" else "(namespace, field)"
+    terms = " OR ".join(f"{column} IN {{{name}:Array(Tuple(String, String))}}" for name in names)
+    assert f" AND ({terms}) " in sent.sql
+    other = "pairs" if split == "items" else "items"
+    assert sent.params[other] == short and f"{{{other}:Array(Tuple(String, String))}}" in sent.sql
+    assert sent.sql.endswith(" LIMIT {lim:UInt32}") and sent.params["lim"] == 7
+    assert set(sent.params) == {"org", "lim", other, *names}
+
+
+async def test_a_values_read_whose_lists_fit_binds_each_whole_in_the_same_statement() -> None:
+    """Two lists that each fit one form field are bound whole, one parameter each, in
+    the statement the analyzer corpus holds for this read."""
+    items, pairs = [("support", "t/1"), ("support", "t/2")], [("support", "customer")]
+
+    sent = await _values_read(items, pairs)
+
+    assert sent.sql == (
+        "SELECT DISTINCT namespace, source_uri, field, value, toString(value_type) AS value_type "
+        "FROM loom.document_facet_items "
+        "WHERE org = {org:String} "
+        "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} "
+        "AND (namespace, field) IN {pairs:Array(Tuple(String, String))} "
+        "LIMIT {lim:UInt32}"
+    )
+    assert sent.params == {"org": ORG, "items": items, "pairs": pairs, "lim": 7}
 
 
 def _derived_edge(to: str, values: list[str], end: tuple[str, str] | None) -> GraphEdge:
