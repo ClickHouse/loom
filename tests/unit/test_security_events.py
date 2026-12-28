@@ -51,6 +51,8 @@ class World:
         self.store_down = False
         self.keys_down = False
         self.marks_down = False
+        # The orgs where more pairs name the email than the directory read takes.
+        self.over_bound: set[str] = set()
         self.revoked: list[tuple[str, str, str, datetime | None]] = []
         # The sign-in state's single-use marks: key -> when it expires.
         self.marks: dict[str, int] = {}
@@ -88,6 +90,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         if w.store_down:
             raise BackendUnavailableError("down", operation="revocation")
         w.revoked.append((org, subject, by, at))
+        if org in w.over_bound:
+            raise aliases.TooManySpellings
         return []
 
     def counted(*, outcome: str) -> None:
@@ -380,6 +384,18 @@ def test_keys_or_stores_that_cannot_be_read_answer_a_retryable_503(world: World,
     setattr(world, down, True)
     r = _push(_event(world))
     assert (r.status_code, r.headers["Retry-After"]) == (503, "30")
+    assert world.outcomes == ["unavailable"] and world.marks == {}
+
+
+def test_an_email_past_the_directory_reads_bound_is_revoked_in_every_org_and_retried(
+    world: World,
+) -> None:
+    world.held = {"acme", "globex"}
+    world.over_bound = {"acme"}
+    r = _push(_event(world))
+    assert (r.status_code, r.headers["Retry-After"]) == (503, "30")
+    # The org past the bound is revoked in as written, and the org after it still is.
+    assert [org for org, *_ in world.revoked] == ["acme", "globex"]
     assert world.outcomes == ["unavailable"] and world.marks == {}
 
 

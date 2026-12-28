@@ -25938,7 +25938,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `aliases.spellings` take their spellings from the same list. A subject that more
       than 1000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
       records the subject as written, an email under its lower case too, and then fails
-      (409 `PRECONDITION_FAILED` on the route), and every other caller of
+      (409 `PRECONDITION_FAILED` on the route; a security event revokes in each of its
+      orgs, answers 503 and is delivered again), and every other caller of
       `aliases.spellings` changes nothing. N-1 reads eight of the accounts that name the
       subject, in no order, and its change reaches the spellings of those eight. Both
       builds store a revocation as one row a spelling, and the token check of either
