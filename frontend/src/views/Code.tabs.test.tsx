@@ -64,6 +64,20 @@ describe("a repository's tabs", () => {
     expect(window.location.search).toBe("?namespace=default&repo=code-app");
   });
 
+  it("keeps the card’s org when two readable entries have the same namespace", async () => {
+    const user = userEvent.setup();
+    const other = { ...MAIN, repo: "acme/other", org: "other" };
+    stubCodeFetch(() => [MAIN, other], { "/v1/code.index_status": null });
+    window.history.replaceState(null, "", "/repositories");
+    render(<CodeView />);
+    const card = await screen.findByRole("region", { name: other.repo });
+    await user.click(within(card).getByRole("button", { name: "Open" }));
+    await screen.findByRole("heading", { name: other.repo });
+    expect(new URLSearchParams(window.location.search).get("repo_org")).toBe(other.org);
+    await user.click(screen.getByRole("button", { name: "Repositories" }));
+    await waitFor(() => expect(window.location.search).toBe(""));
+  });
+
   it("opens the tab the address names", async () => {
     window.history.replaceState(null, "", "/repositories?repo=code-app&tab=agent-use");
     render(<CodeView />);

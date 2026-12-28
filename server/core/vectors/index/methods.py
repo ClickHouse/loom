@@ -375,6 +375,14 @@ def scope_scan(cls: VectorClass, scope: str = "") -> Scan:
     return shadow_scan(cls) if scope == DERIVED_SCOPE else class_scan(cls)
 
 
+def served_scan(cls: VectorClass, scope: str = "") -> Scan:
+    """The scan that serves a scope of the class while no graph or clusters do: that of
+    the scope's own base table (`_SCOPE_BASES`, the chunk table for memory's `chunks`,
+    whose leg reads it), else the scope's (`scope_scan`)."""
+    base = _SCOPE_BASES.get((cls, scope))
+    return scope_scan(cls, scope) if base is None else scan_method(base)
+
+
 def scope_default(cls: VectorClass, scope: str = "") -> Method:
     """The method a scope with no `method` row takes: for the scope `derived`, its scan,
     whatever the class default, which can be a graph no shadow takes; the class default
@@ -699,7 +707,7 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     ranked = [class_scan("memory") if asking and not _asked(m) else m.configured for m in scopes]
     configured = chunks_method(*ranked)
     picked = private if ranked[0] == configured else shared
-    serving: Method = scan_method(_CHUNKS_TABLE)
+    serving: Method = served_scan("memory", CHUNKS_SCOPE)
     if configured == "codes_first" and serving == "exact":
         configured = "exact"
     phase: MethodPhase = "ready"
@@ -1197,6 +1205,22 @@ async def plan(
         return change
     held = await state.fresh_build_state(spec, org, ns)
     return replace(change, kept=vi.kept_graph(held))
+
+
+async def copy_filled_scopes(
+    org: str, ns: str, cls: VectorClass, *, spec: vi.IndexSpec
+) -> frozenset[str]:
+    """The scopes of `cls` on which a set of `ivf` queues no build
+    (`Switch.namespace_copy`): the namespace's one `ivf` build, asked for by another scope
+    and not failed, already fills its copy with their rows. None of a class whose scopes
+    do not build apart (`IndexSpec.scopes`), which reads no state, nor while the state
+    cannot be read."""
+    if spec.scope_class != cls or not spec.scopes:
+        return frozenset()
+    values = await state.slot_values(spec, org)
+    if values is None:
+        return frozenset()
+    return frozenset(s for s in spec.scopes if _namespace_copy(values, ns, cls, s, spec))
 
 
 def _namespace_copy(

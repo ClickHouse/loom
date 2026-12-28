@@ -869,6 +869,23 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
     _record(walk.counts, surface)
 
 
+async def masked_attributes(
+    org: str, links: Sequence[tuple[Sequence[Item], Mapping[str, str]]]
+) -> list[Mapping[str, str]]:
+    """Each link's attributes as an edge serves them: masked once under the maskings of
+    the items stored at its keys joined, as an edge is under the items it records
+    (`GraphEdge._masked_under`), in one values read, for a filter that matches only what
+    the reader is served. A link that hides nothing keeps its attributes. Nothing is
+    served, so nothing is counted; a masking that cannot be read raises
+    `FieldClassesUnavailable`."""
+    walk = await _page(org, [], placed=[key for keys, _ in links for key in keys])
+    if walk is None:
+        return [attributes for _, attributes in links]
+    return [
+        walk.value(dict(attributes), walk.joined(keys), text=True) for keys, attributes in links
+    ]
+
+
 async def mask_list_rows(org: str, rows: Sequence[_KnowledgeListEntry]) -> None:
     """Mask each row of a list in place, under the namespace that stores it."""
     await mask_answers(org, [(_row_at(r), r) for r in rows], "list")

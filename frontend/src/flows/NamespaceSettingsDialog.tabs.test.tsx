@@ -107,9 +107,10 @@ describe("NamespaceSettingsDialog tabs", () => {
       ]);
       expect(view.getByTestId("settings-locked")).toHaveTextContent("Needs admin on team.");
       expect(view.getByLabelText("Description")).toBeDisabled();
+      // The methods read-only: the rows, and no Change.
       const vector = view.getByRole("region", { name: "Vector search" });
-      expect(await within(vector).findByLabelText("Vector search method")).toBeDisabled();
-      expect(within(vector).queryAllByRole("button", { name: /index/ })).toEqual([]);
+      expect(await within(vector).findByRole("table", { name: "Documents" })).toBeInTheDocument();
+      expect(within(vector).queryAllByRole("button")).toEqual([]);
     });
   });
 
@@ -126,7 +127,9 @@ describe("NamespaceSettingsDialog tabs", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     expect(within(panel("Governance")).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
-    expect(await within(panel("Vector search")).findByLabelText("Vector search method")).toBeInTheDocument();
+    expect(
+      await within(panel("Vector search")).findByRole("button", { name: "Change method: Documents, Whole namespace" }),
+    ).toBeInTheDocument();
     expect(panel("General")).toHaveAttribute("data-state", "inactive");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "General" }));
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
@@ -149,9 +152,12 @@ describe("NamespaceSettingsDialog tabs", () => {
     expect(screen.queryByLabelText("Archived since")).toBeNull();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
     expect(screen.getByRole("tabpanel", { name: "Governance" })).toHaveTextContent(REPOSITORY_GOVERNANCE);
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
-    expect(screen.getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent("Nothing to set here yet.");
+    // Its methods are listed and set as any namespace's.
     expect(api.vectorSearchStatus).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
+    const vector = screen.getByRole("tabpanel", { name: "Vector search" });
+    expect(await within(vector).findByRole("table", { name: "Documents" })).toBeInTheDocument();
+    expect(api.vectorSearchStatus).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a server a release behind, which omits a field, gets a control that sends

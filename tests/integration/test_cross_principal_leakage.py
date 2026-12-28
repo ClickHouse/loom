@@ -2344,9 +2344,11 @@ async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_n
     """A github source whose item selects a board, synced in this process over the GitHub
     fake: a viewer of another namespace calling `knowledge.source.inspect` on it gets the
     role gate's 403 on the source's namespace, which its token does not name, and the 404
-    of a missing source on its own, and its `knowledge.get` of the board's address names
-    no member link and no member. The control: a viewer of the source's namespace reads
-    the issue's member link."""
+    of a missing source on its own, its `knowledge.get` of the board's address names no
+    member link and no member, and its search by `linked_to` at the board's address, in
+    either namespace or naming the source's from its own, lists no member. The control: a
+    viewer of the source's namespace reads the issue's member link and lists the issue
+    by that search."""
     from server.knowledge.app.source_sync import run_sync
 
     org, ns = unique_org("leak-github-boards"), f"gb-{uuid.uuid4().hex[:8]}"
@@ -2369,6 +2371,21 @@ async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_n
         asked = {"org": org, "namespace": ns, "source_uri": GITHUB_BOARD_ISSUE, "links": links}
         read = await _ok_in_process(client, viewer, "knowledge.get", asked)
         assert [e["to"] for e in _member_edges(read)] == [GITHUB_BOARD]
+        on_board = {"address": GITHUB_BOARD, "relations": ["member_of"]}
+        listing = {"org": org, "query": "", "order": "recent", "linked_to": on_board}
+        listed = await _ok_in_process(
+            client, viewer, "knowledge.search", {**listing, "namespace": ns}
+        )
+        assert [h["source_uri"] for h in listed["results"]] == [GITHUB_BOARD_ISSUE]
+        searches = [
+            {**listing, "namespace": ns},
+            {**listing, "namespace": other_ns},
+            {**listing, "namespace": other_ns, "linked_to": {**on_board, "namespace": ns}},
+        ]
+        for search in searches:
+            got = await _post_in_process(client, outsider, "knowledge.search", search)
+            assert got.status_code in _OK_STATUSES, got.text[:300]
+            assert GITHUB_BOARD_ISSUE not in got.text
         for at in (ns, other_ns):
             named = {**source, "namespace": at}
             found = await _post_in_process(client, outsider, "knowledge.source.inspect", named)

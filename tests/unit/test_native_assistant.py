@@ -792,7 +792,7 @@ def test_an_assistant_worklist_answer_that_lists_no_rows_and_fits_carries_every_
 def test_an_assistant_worklist_answer_that_lists_no_rows_carries_kinds_as_counts_to_fit(
     monkeypatch: pytest.MonkeyPatch, idle: str
 ) -> None:
-    """Fails when the worklist answer of a catalogue ten kinds longer than this build's,
+    """Fails when the worklist answer of a catalogue thirty kinds longer than this build's,
     which lists no rows, is over the tool result bound as an assistant connection returns
     it; when the kinds it carries as their counts are not the first of the order it takes
     them in, the kinds with nothing waiting from the last, then the others from the last;
@@ -801,7 +801,7 @@ def test_an_assistant_worklist_answer_that_lists_no_rows_carries_kinds_as_counts
 
     from server.memory.domain import worklist
 
-    more = tuple(replace(worklist.KINDS[-1], kind=f"synthetic_{n}") for n in range(10))
+    more = tuple(replace(worklist.KINDS[-1], kind=f"synthetic_{n}") for n in range(30))
     monkeypatch.setattr(worklist, "KINDS", worklist.KINDS + more)
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
     monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)

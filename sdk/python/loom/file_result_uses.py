@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_keyed_records
+from loom import file_flow_roles, file_keyed_records
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
@@ -112,7 +112,11 @@ def _encoding(report: str, receiver: str, terms: _Terms) -> Encoding | None:
     return Encoding(frozenset(terms(text)), initials, codec, frozenset(terms(objects)))
 
 
-def request(query: str, terms: _Terms) -> Request | Encoding | file_keyed_records.Request | None:
+_Flow = Request | Encoding | file_keyed_records.Request | file_flow_roles.Request
+Evidence = Use | file_keyed_records.Records | file_flow_roles.Use
+
+
+def request(query: str, terms: _Terms) -> _Flow | None:
     pair = paired_locations(query)
     if not pair or _OTHER_INTENT.search(query) or _OTHER_OWNER.search(query):
         return None
@@ -120,6 +124,8 @@ def request(query: str, terms: _Terms) -> Request | Encoding | file_keyed_record
         return None if _SCOPE.search(keyed.query) else keyed
     if _ordered_anchors(query):
         return None
+    if flow := file_flow_roles.request(query, pair):
+        return flow
     if _ORDER.fullmatch(pair.first) and (decode := _DECODE.fullmatch(pair.second)):
         return _encoding(pair.report, decode[1], terms)
     if (
@@ -146,10 +152,8 @@ def request(query: str, terms: _Terms) -> Request | Encoding | file_keyed_record
     return Request(frozenset(terms(pair.report)), producer, use)
 
 
-def candidate(
-    link: Link, req: Request | Encoding | file_keyed_records.Request, terms: _Terms
-) -> bool:
-    if isinstance(req, file_keyed_records.Request):
+def candidate(link: Link, req: _Flow, terms: _Terms) -> bool:
+    if isinstance(req, (file_keyed_records.Request, file_flow_roles.Request)):
         return req.candidate(link)
     return (
         link.kind == "calls"
@@ -553,6 +557,8 @@ class ResultIndex:
         self._replacements = cache(file_keyed_records.replacements)
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
+        self._package_names = cache(file_flow_roles.package_names)
+        self._frame = cache(file_flow_roles.frame)
         self._functions: dict[_Declaration, _Function] = {}
 
     def record(
@@ -562,7 +568,7 @@ class ResultIndex:
         if row.qualified == row.path[:-3].replace("/", ".") + "::" + parent + node.name:
             self._functions[row] = node, owner, tree
 
-    def use(self, link: Link) -> Use | file_keyed_records.Records | None:
+    def use(self, link: Link) -> Evidence | None:
         caller = self._functions.get(link.caller)
         target = self._functions.get(link.target)
         if (
@@ -577,7 +583,8 @@ class ResultIndex:
         if any(getattr(decl, "type_params", ()) for decl in (cls, fn, target[0])):
             return None
         owner = cls.name if cls else ""
-        use: Use | file_keyed_records.Records | None
+        use: Evidence | None
+        module = ""
         if fn.decorator_list:
             if (
                 not cls
@@ -620,15 +627,47 @@ class ResultIndex:
                     owner,
                     lambda: self._formats(target[0], target[2], self._zeros),
                 )
+            if (
+                not use
+                and cls
+                and file_flow_roles.candidate(fn, target[0], link)
+                and self._frame(target[0])
+            ):
+                module = file_flow_roles.module_import(tree, link, self._sources)
+                if module:
+                    package = link.target.path.rpartition("/")[0] + "/__init__.py"
+                    if {module, "*", "__getattr__"} & self._package_names(
+                        self._sources.get(package, "")
+                    ):
+                        return None
+                use = file_flow_roles.inspect_call(
+                    fn,
+                    cls,
+                    target[0],
+                    module,
+                    tree,
+                    self._bindings(tree),
+                    self._scope(tree).redirected,
+                    self._bindings(fn),
+                    self._frame(fn),
+                    builtin_len=not self._bindings(target[2])["len"]
+                    and "len" not in self._scope(target[2]).redirected,
+                )
+                # An explicit replacement can use an alias for the class or module.
+                if use and any(
+                    attr == fn.name or (module and attr == link.target.name)
+                    for _, attr in self._replacements(tree)
+                ):
+                    return None
         if (
             not use
             or self._generator(fn)
             or self._generator(target[0])
-            or not _direct_import(tree, link, self._sources)
+            or not (module or _direct_import(tree, link, self._sources))
         ):
             return None
         for scope, name in (
-            (tree, link.target.name),
+            (tree, module or link.target.name),
             (target[2], link.target.name),
             (tree, cls.name if cls else fn.name),
         ):

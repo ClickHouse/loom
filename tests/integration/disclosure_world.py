@@ -5,8 +5,9 @@ in to the dashboard (`xd`, a token the dashboard's sign-in minted). x reads the 
 and `Q`, whose lists name x, and writes into `eng`, which l and r read too: `P`'s list
 names l, neither list names r. `disclose` sends a disclosure's preview (`dry_run`) and
 then its confirm with the preview's hash and items; `grant` and `dashboard` give a person
-another grant and a dashboard token. The cases read the stored rows from ClickHouse, so
-they skip under the Postgres authority, as `served` does.
+another grant and a dashboard token. The deployment journals its governance changes in
+ClickHouse, so a confirm's widening is journaled. The cases read the stored rows from
+ClickHouse, so they skip under the Postgres authority, as `served` does.
 """
 
 from __future__ import annotations
@@ -15,9 +16,11 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
+from server.core import governance_journal, grant_cache
 from server.core.datetimes import naive_utc_now
 from tests.integration._resources import grant_rows
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
@@ -51,11 +54,14 @@ class Disclosing:
         return self.writes.w
 
     async def grant(self, subject: str, namespace: str, role: str, version: int = 1) -> None:
-        """A grant of `role` on `namespace` to `subject`, over its grants of lower versions."""
+        """A grant of `role` on `namespace` to `subject`, over its grants of lower versions.
+        The row is stored directly, so this process's cached grants are dropped here, as a
+        grant the server writes drops them (`grant_cache.changed`)."""
         now = naive_utc_now()
         row = {"org": self.w.org, "namespace": namespace, "subject": subject, "role": role}
         granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
         await grant_rows(self.w.store, [{**row, "version": version, **granted}])
+        grant_cache.clear()
 
     def dashboard(self, who: str, *namespaces: str, session: str = "") -> str:
         """The name of `who`'s token the dashboard's sign-in minted, on `namespaces`, whose
@@ -77,10 +83,12 @@ class Disclosing:
         sent = {"Authorization": f"Bearer {self.w.tokens[who]}"}
         return await self.w.http.post(f"/v1/{op}", json={"org": self.w.org, **body}, headers=sent)
 
-    async def kept(self, key: str, *items: Any) -> str:
-        """x's row of `key` kept after reading `items`; its memory id."""
+    async def kept(self, key: str, *items: Any, value: str = TEXT) -> str:
+        """x's row of `key`, holding `value`, kept after reading `items`; its memory id. A
+        second kept row takes a text of its own: a write that restates a live row of its
+        writer is merged into that row and answers its id."""
         await self.writes.read(*items)
-        out = await self.writes.ok(key, TEXT)
+        out = await self.writes.ok(key, value)
         assert out["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, out
         return str(out["memory_id"])
 
@@ -141,7 +149,9 @@ class Disclosing:
 
 
 @pytest_asyncio.fixture
-async def disclosing(writes: Writes) -> Disclosing:  # noqa: F811
+async def disclosing(writes: Writes, monkeypatch: pytest.MonkeyPatch) -> Disclosing:  # noqa: F811
+    # A deployment with no journal store journals nothing (`governance_journal.record`).
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
     w = writes.w
     now = naive_utc_now()
     granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}

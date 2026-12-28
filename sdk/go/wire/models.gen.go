@@ -14824,6 +14824,7 @@ type KnowledgeSourceDocument struct {
 // KnowledgeSourceEntry is a model used by Loom operations.
 type KnowledgeSourceEntry struct {
 	Name                    string                                 `json:"name"`
+	SourceID                *string                                `json:"source_id,omitempty"`
 	Kind                    string                                 `json:"kind"`
 	CredentialMode          *string                                `json:"credential_mode,omitempty"`
 	OwnedByCaller           *bool                                  `json:"owned_by_caller,omitempty"`
@@ -15008,6 +15009,13 @@ type KnowledgeSourceHeldOutput struct {
 	State       *string            `json:"state,omitempty"`
 	Rewritten   *bool              `json:"rewritten,omitempty"`
 	Revision    *int64             `json:"revision,omitempty"`
+}
+
+// KnowledgeSourceHeldPartition is a model used by Loom operations.
+type KnowledgeSourceHeldPartition struct {
+	Partition string `json:"partition"`
+	Absent    int64  `json:"absent"`
+	Copies    int64  `json:"copies"`
 }
 
 // KnowledgeSourceIdentities is a model used by Loom operations.
@@ -15740,6 +15748,7 @@ type KnowledgeSourceSync struct {
 	HintShare                     Optional[float64]                       `json:"hint_share,omitempty"`
 	AbsentHeld                    *int64                                  `json:"absent_held,omitempty"`
 	Copies                        *int64                                  `json:"copies,omitempty"`
+	HeldPartitions                *[]KnowledgeSourceHeldPartition         `json:"held_partitions,omitempty"`
 	Silent                        *bool                                   `json:"silent,omitempty"`
 	CopiesWithheldAt              *string                                 `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt                *string                                 `json:"copies_delete_at,omitempty"`
@@ -16253,6 +16262,7 @@ type KnowledgeSourceWorkerBatchEntry struct {
 	Links           *[]map[string]json.RawMessage `json:"links,omitempty"`
 	Facets          *map[string]json.RawMessage   `json:"facets,omitempty"`
 	MovedFrom       *string                       `json:"moved_from,omitempty"`
+	Partition       *string                       `json:"partition,omitempty"`
 }
 
 // KnowledgeSourceWorkerBatchResult is a model used by Loom operations.
@@ -16367,56 +16377,58 @@ type KnowledgeSourceWorkerCommitInput struct {
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitOutput struct {
-	IgnoredArgs   *[]string                             `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string                    `json:"did_you_mean,omitempty"`
-	Mirrored      *bool                                 `json:"mirrored,omitempty"`
-	Degraded      *[]string                             `json:"degraded,omitempty"`
-	Status        string                                `json:"status"`
-	NextDueS      *int64                                `json:"next_due_s,omitempty"`
-	SourceID      *string                               `json:"source_id,omitempty"`
-	Retired       *int64                                `json:"retired,omitempty"`
-	AbsentHeld    *int64                                `json:"absent_held,omitempty"`
-	Qualification *string                               `json:"qualification,omitempty"`
-	Budget        Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
+	IgnoredArgs    *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                                 `json:"mirrored,omitempty"`
+	Degraded       *[]string                             `json:"degraded,omitempty"`
+	Status         string                                `json:"status"`
+	NextDueS       *int64                                `json:"next_due_s,omitempty"`
+	SourceID       *string                               `json:"source_id,omitempty"`
+	Retired        *int64                                `json:"retired,omitempty"`
+	AbsentHeld     *int64                                `json:"absent_held,omitempty"`
+	HeldPartitions *[]KnowledgeSourceWorkerHeldPartition `json:"held_partitions,omitempty"`
+	Qualification  *string                               `json:"qualification,omitempty"`
+	Budget         Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts struct {
-	Listed           *int64            `json:"listed,omitempty"`
-	Uploaded         *int64            `json:"uploaded,omitempty"`
-	Unchanged        *int64            `json:"unchanged,omitempty"`
-	TooLarge         *int64            `json:"too_large,omitempty"`
-	Failed           *int64            `json:"failed,omitempty"`
-	OverCap          *int64            `json:"over_cap,omitempty"`
-	OverCapMoved     *int64            `json:"over_cap_moved,omitempty"`
-	OverBudget       *int64            `json:"over_budget,omitempty"`
-	Absent           *int64            `json:"absent,omitempty"`
-	AccessMissing    *int64            `json:"access_missing,omitempty"`
-	ACLStale         *int64            `json:"acl_stale,omitempty"`
-	WithheldN1       *int64            `json:"withheld_n1,omitempty"`
-	MailboxRefused   *int64            `json:"mailbox_refused,omitempty"`
-	FieldsDropped    *int64            `json:"fields_dropped,omitempty"`
-	RedactionsDomain *int64            `json:"redactions_domain,omitempty"`
-	RedactionsMask   *int64            `json:"redactions_mask,omitempty"`
-	RedactionsDrop   *int64            `json:"redactions_drop,omitempty"`
-	ProfileRefused   *int64            `json:"profile_refused,omitempty"`
-	Queued           *int64            `json:"queued,omitempty"`
-	NoExtractor      *int64            `json:"no_extractor,omitempty"`
-	ObjectMissing    *int64            `json:"object_missing,omitempty"`
-	ObjectMismatch   *int64            `json:"object_mismatch,omitempty"`
-	ObjectRefused    *int64            `json:"object_refused,omitempty"`
-	ObjectOutside    *int64            `json:"object_outside,omitempty"`
-	ExtractionFailed *int64            `json:"extraction_failed,omitempty"`
-	ObjectsAudio     *int64            `json:"objects_audio,omitempty"`
-	ObjectsVideo     *int64            `json:"objects_video,omitempty"`
-	ObjectsDocument  *int64            `json:"objects_document,omitempty"`
-	LinksInvalid     *int64            `json:"links_invalid,omitempty"`
-	FacetsInvalid    *int64            `json:"facets_invalid,omitempty"`
-	LinksRefused     *map[string]int64 `json:"links_refused,omitempty"`
-	LinksCapped      *int64            `json:"links_capped,omitempty"`
-	FacetsDropped    *int64            `json:"facets_dropped,omitempty"`
-	Pages            Optional[int64]   `json:"pages,omitempty"`
-	Passed           Optional[int64]   `json:"passed,omitempty"`
+	Listed            *int64            `json:"listed,omitempty"`
+	Uploaded          *int64            `json:"uploaded,omitempty"`
+	Unchanged         *int64            `json:"unchanged,omitempty"`
+	TooLarge          *int64            `json:"too_large,omitempty"`
+	Failed            *int64            `json:"failed,omitempty"`
+	OverCap           *int64            `json:"over_cap,omitempty"`
+	OverCapMoved      *int64            `json:"over_cap_moved,omitempty"`
+	OverBudget        *int64            `json:"over_budget,omitempty"`
+	Absent            *int64            `json:"absent,omitempty"`
+	AbsentByPartition *map[string]int64 `json:"absent_by_partition,omitempty"`
+	AccessMissing     *int64            `json:"access_missing,omitempty"`
+	ACLStale          *int64            `json:"acl_stale,omitempty"`
+	WithheldN1        *int64            `json:"withheld_n1,omitempty"`
+	MailboxRefused    *int64            `json:"mailbox_refused,omitempty"`
+	FieldsDropped     *int64            `json:"fields_dropped,omitempty"`
+	RedactionsDomain  *int64            `json:"redactions_domain,omitempty"`
+	RedactionsMask    *int64            `json:"redactions_mask,omitempty"`
+	RedactionsDrop    *int64            `json:"redactions_drop,omitempty"`
+	ProfileRefused    *int64            `json:"profile_refused,omitempty"`
+	Queued            *int64            `json:"queued,omitempty"`
+	NoExtractor       *int64            `json:"no_extractor,omitempty"`
+	ObjectMissing     *int64            `json:"object_missing,omitempty"`
+	ObjectMismatch    *int64            `json:"object_mismatch,omitempty"`
+	ObjectRefused     *int64            `json:"object_refused,omitempty"`
+	ObjectOutside     *int64            `json:"object_outside,omitempty"`
+	ExtractionFailed  *int64            `json:"extraction_failed,omitempty"`
+	ObjectsAudio      *int64            `json:"objects_audio,omitempty"`
+	ObjectsVideo      *int64            `json:"objects_video,omitempty"`
+	ObjectsDocument   *int64            `json:"objects_document,omitempty"`
+	LinksInvalid      *int64            `json:"links_invalid,omitempty"`
+	FacetsInvalid     *int64            `json:"facets_invalid,omitempty"`
+	LinksRefused      *map[string]int64 `json:"links_refused,omitempty"`
+	LinksCapped       *int64            `json:"links_capped,omitempty"`
+	FacetsDropped     *int64            `json:"facets_dropped,omitempty"`
+	Pages             Optional[int64]   `json:"pages,omitempty"`
+	Passed            Optional[int64]   `json:"passed,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
@@ -16430,6 +16442,13 @@ type KnowledgeSourceWorkerEnrollInput = WorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = WorkerEnrollOutput
+
+// KnowledgeSourceWorkerHeldPartition is a model used by Loom operations.
+type KnowledgeSourceWorkerHeldPartition struct {
+	Partition string `json:"partition"`
+	Absent    int64  `json:"absent"`
+	Copies    int64  `json:"copies"`
+}
 
 // KnowledgeSourceWorkerIdentityGroup is a model used by Loom operations.
 type KnowledgeSourceWorkerIdentityGroup struct {
@@ -16580,6 +16599,7 @@ type KnowledgeSourceWorkerPutInput struct {
 	Links            *[]map[string]json.RawMessage           `json:"links,omitempty"`
 	Facets           *map[string]json.RawMessage             `json:"facets,omitempty"`
 	MovedFrom        *string                                 `json:"moved_from,omitempty"`
+	Partition        *string                                 `json:"partition,omitempty"`
 	PayloadKind      *string                                 `json:"payload_kind,omitempty"`
 	UploadID         *string                                 `json:"upload_id,omitempty"`
 	Filename         *string                                 `json:"filename,omitempty"`
@@ -16686,6 +16706,7 @@ type KnowledgeSourceWorkerStoredItem struct {
 	ContentSHA256   string  `json:"content_sha256"`
 	Searchable      bool    `json:"searchable"`
 	AccessCheckedAt *string `json:"access_checked_at,omitempty"`
+	Partition       *string `json:"partition,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
@@ -17528,11 +17549,12 @@ type LinkedRun struct {
 
 // LinkedTo is a model used by Loom operations.
 type LinkedTo struct {
-	Address   string             `json:"address"`
-	Namespace Optional[string]   `json:"namespace,omitempty"`
-	Relations Optional[[]string] `json:"relations,omitempty"`
-	Direction *string            `json:"direction,omitempty"`
-	Authority *string            `json:"authority,omitempty"`
+	Address    string                               `json:"address"`
+	Namespace  Optional[string]                     `json:"namespace,omitempty"`
+	Relations  Optional[[]string]                   `json:"relations,omitempty"`
+	Direction  *string                              `json:"direction,omitempty"`
+	Authority  *string                              `json:"authority,omitempty"`
+	Attributes Optional[map[string]json.RawMessage] `json:"attributes,omitempty"`
 }
 
 // LinksRequest is a model used by Loom operations.
@@ -24703,6 +24725,15 @@ type OpsHeldCatalogue struct {
 	Status       *string `json:"status,omitempty"`
 }
 
+// OpsHeldPartition is a model used by Loom operations.
+type OpsHeldPartition struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Partition string `json:"partition"`
+	Absent    int64  `json:"absent"`
+	Copies    int64  `json:"copies"`
+}
+
 // OpsIncident is a model used by Loom operations.
 type OpsIncident struct {
 	Kind     string            `json:"kind"`
@@ -24720,6 +24751,8 @@ type OpsIncidentSources struct {
 	NoticeWaitingSample  *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
 	CataloguesHeld       *int64              `json:"catalogues_held,omitempty"`
 	CataloguesHeldSample *[]OpsHeldCatalogue `json:"catalogues_held_sample,omitempty"`
+	PartitionsHeld       *int64              `json:"partitions_held,omitempty"`
+	PartitionsHeldSample *[]OpsHeldPartition `json:"partitions_held_sample,omitempty"`
 	Read                 *string             `json:"read,omitempty"`
 }
 
@@ -33962,18 +33995,21 @@ type WebhookDeliveriesOutput struct {
 
 // WebhookDelivery is a model used by Loom operations.
 type WebhookDelivery struct {
-	EventID       string `json:"event_id"`
-	WebhookID     string `json:"webhook_id"`
-	EventType     string `json:"event_type"`
-	MemoryKey     string `json:"memory_key"`
-	MemoryID      string `json:"memory_id"`
-	Version       int64  `json:"version"`
-	OccurredAt    string `json:"occurred_at"`
-	Status        string `json:"status"`
-	Attempts      int64  `json:"attempts"`
-	NextAttemptAt string `json:"next_attempt_at"`
-	LastStatus    int64  `json:"last_status"`
-	LastError     string `json:"last_error"`
+	EventID       string  `json:"event_id"`
+	WebhookID     string  `json:"webhook_id"`
+	EventType     string  `json:"event_type"`
+	MemoryKey     string  `json:"memory_key"`
+	MemoryID      string  `json:"memory_id"`
+	Version       int64   `json:"version"`
+	SourceID      *string `json:"source_id,omitempty"`
+	SourceState   *string `json:"source_state,omitempty"`
+	PreviousState *string `json:"previous_state,omitempty"`
+	OccurredAt    string  `json:"occurred_at"`
+	Status        string  `json:"status"`
+	Attempts      int64   `json:"attempts"`
+	NextAttemptAt string  `json:"next_attempt_at"`
+	LastStatus    int64   `json:"last_status"`
+	LastError     string  `json:"last_error"`
 }
 
 // WebhookInfo is a model used by Loom operations.

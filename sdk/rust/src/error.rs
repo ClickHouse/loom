@@ -319,7 +319,10 @@ impl ApiError {
     }
 
     /// The server's `detail.reason`: which refusal of its code this is, the word to
-    /// branch on. `None` when the body names none.
+    /// branch on. Of a [`ErrorKind::WrongCell`] answer it says why the org is not here:
+    /// `moved` (it moved to the cell [`ApiError::cell`] names), `incoming` (it is moving
+    /// here and that cell still serves it), or empty when no move is why. `None` when the
+    /// body names none.
     pub fn reason(&self) -> Option<&str> {
         self.detail.get("reason").and_then(Value::as_str)
     }
@@ -391,13 +394,6 @@ impl ApiError {
     /// for every other class and when the server named none.
     pub fn host(&self) -> Option<&str> {
         self.detail_of(ErrorKind::WrongCell, "host")
-    }
-
-    /// Why the org of a [`ErrorKind::WrongCell`] answer is not here: `moved` (it
-    /// moved to that cell) or `incoming` (it is moving here and is still served
-    /// there); `None` for every other class and when the server named none.
-    pub fn reason(&self) -> Option<&str> {
-        self.detail_of(ErrorKind::WrongCell, "reason")
     }
 
     /// The SDK's class for a body that names none: a code it never retries
