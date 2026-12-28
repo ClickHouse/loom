@@ -63,10 +63,21 @@ _NO_COUNTS = dict.fromkeys(
         "access_missing",
         "acl_stale",
         "withheld_n1",
+        "mailbox_refused",
         "links_invalid",
         "facets_invalid",
         "links_capped",
         "facets_dropped",
+        "queued",
+        "no_extractor",
+        "object_missing",
+        "object_mismatch",
+        "object_refused",
+        "object_outside",
+        "extraction_failed",
+        "objects_document",
+        "objects_audio",
+        "objects_video",
     ),
     0,
 )
@@ -584,7 +595,8 @@ async def test_a_server_without_lists_gets_no_permissioned_copy(
     # none of its work, and the relation registry refused none of its links.
     profiled = ("fields_dropped", "redactions_domain", "redactions_mask", "redactions_drop")
     zero = dict.fromkeys((*profiled, "profile_refused"), 0)
-    assert _committed_counts(ch_client, org) == {**counts, **zero, "links_refused": {}}
+    page = {"pages": 1, "passed": 2}  # one listing page, which named both documents
+    assert _committed_counts(ch_client, org) == {**counts, **zero, **page, "links_refused": {}}
 
 
 @pytest.mark.asyncio

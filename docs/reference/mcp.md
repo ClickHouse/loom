@@ -1641,15 +1641,16 @@ so during a rolling upgrade only the token limits the connection: point a client
   with `explain: false`, so its hits carry no per-hit score breakdown. A
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
-  A call that names no kind answers every kind whole (its `total`, `reason` and settling
-  role) and no rows. A call that names one kind lists up to five of its rows, as many as
-  fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind
-  `truncated`). An answer that lists rows keeps the listed kind whole and every other kind
-  as its counts: `kind`, `total`, `truncated`, `capped`, and `groups_total`,
-  `open_conflicts` or `paused_reason` where set, without `reason`, `settle_op`,
-  `settle_role` and `listing_role`, which leaves the bound to the rows. A call that names
-  two kinds is refused with
-  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
+  A call that names no kind answers every kind's `total`, `reason` and settling role,
+  without the counts that are null, and no rows. A call that names one kind lists up to
+  five of its rows, as many as fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to
+  fit mark the kind `truncated`). An answer that lists rows keeps the listed kind whole
+  and every other kind as its counts: `kind`, `total`, `truncated`, `capped`, and
+  `groups_total`, `open_conflicts`, `open_total` or `paused_reason` where set, without
+  `reason`, `settle_op`, `settle_role` and `listing_role`, which leaves the bound to the
+  rows. An answer with no rows that is over the bound carries kinds as those counts until
+  it fits, the kinds with nothing waiting first. A call that names two kinds is refused
+  with `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
   `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
   `limit`, and `truncated` says when more groups matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and

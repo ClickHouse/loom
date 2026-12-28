@@ -47,9 +47,13 @@ _CODED = (
 )
 
 
-def _documents() -> list[dict[str, str]]:
+def _documents() -> list[dict[str, Any]]:
     return [
-        {"source_uri": f"doc://{s}/{p.replace(' ', '-')}", "content": f"{s} {s} at the {p}"}
+        {
+            "source_uri": f"doc://{s}/{p.replace(' ', '-')}",
+            "content": f"{s} {s} at the {p}",
+            "labels": [],
+        }
         for s in SUBJECTS
         for p in PLACES
     ]
@@ -68,6 +72,13 @@ def _ranked(answer: dict[str, Any]) -> list[tuple[float, str, int]]:
         (round(hit["distance"], 6), hit["source_uri"], hit["chunk_idx"])
         for hit in answer["results"]
     )
+
+
+def _settled(answer: dict[str, Any]) -> tuple[list[float], list[tuple[float, str, int]]]:
+    """A page's distances, and its hits nearer than its last: which of the documents tied at
+    the page's edge it holds is not stated."""
+    ranked = _ranked(answer)
+    return [hit[0] for hit in ranked], [hit for hit in ranked if hit[0] < ranked[-1][0]]
 
 
 class _Namespace:
@@ -175,7 +186,7 @@ async def test_a_method_this_build_does_not_serve_reads_as_the_exact_scan(
             skipped,
         )
         exact = await ns.search(query, brute_force=True)
-        assert _ranked(served) == _ranked(exact) and len(_ranked(served)) == 5, query
+        assert _settled(served) == _settled(exact) and len(_ranked(served)) == 5, query
     status = await ns.op("knowledge.vector_search_status")
     for held in (_scope(status, "documents"), _scope(status, cls, scope)):
         assert held["serving"] in ("exact", "codes_first"), status

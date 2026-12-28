@@ -1189,7 +1189,7 @@ _WORKERS: tuple[_Worker, ...] = (
     # method is `hnsw`, then clusters and checks the coded copy of each whose method is
     # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
     # rows of no cluster, counting each hourly, then counts every namespace's copy once a
-    # day.
+    # day and fills the copy of each derived shadow it counts.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",

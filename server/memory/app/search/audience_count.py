@@ -204,8 +204,8 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
 
 async def _labelled(nested: SearchContext, namespaces: list[str]) -> list[tuple[str, list[Any]]]:
     """The main vector search of the rows of each of `namespaces` the audience withheld for
-    their label (`_withheld_scopes`), at once (`_gathered`), once their label scopes are
-    loaded: none, which marks the tally, when the pool then has no free slot for each
+    their label (`_withheld_scopes`), read together (`_gathered`) after their label scopes
+    load: none, which marks the tally, when the pool then has no free slot for each
     statement they send. The scope loads' own statements (an incarnation read, for one)
     run in the count's step and block too, so a cancel stops them; the gate checks and
     cache fills a load starts are shared work, which a cancel does not stop

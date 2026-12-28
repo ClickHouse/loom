@@ -131,6 +131,7 @@ OPEN_ENUMS = frozenset(
         "KnowledgeSearchHitMatchedByItem",
         "KnowledgeSourceRateState",
         "KnowledgeSourceRepositoryStateStatus",
+        "KnowledgeSourceRevalidationLastPass",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
         "ProbeOutStatus",

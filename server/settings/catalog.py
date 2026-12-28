@@ -6193,9 +6193,9 @@ class MemoryAskSettings(BaseModel):
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
     # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
     # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks neither reuses nor stores one, nor does an ask that shows source passages, and
-    # an ask that read a raw session turn stores none. A per-request precedents field
-    # overrides.
+    # blocks neither reuses nor stores one, nor does an ask that shows source passages or
+    # one for an audience that narrows the read, and an ask that read a raw session turn
+    # stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0

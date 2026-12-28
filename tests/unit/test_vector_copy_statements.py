@@ -356,9 +356,10 @@ def _tied(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 def test_a_tie_group_over_a_copy_ranks_a_readable_shadow_on_its_chunks_beside_it(
     shadowed: bool,
 ) -> None:
-    """Fails when a tie group drops a readable shadow's chunks, which no copy holds, or
-    ranks the other namespaces' chunks on their own vectors for it; or when the two
-    lists are not merged by distance to the group's places."""
+    """Fails when a tie group drops a readable shadow's chunks, whose copy may lack rows,
+    or ranks the other namespaces' chunks on their own vectors for it; when the copy
+    statement ranks the shadow's copy rows too, a second rank of each of its keys; or
+    when the two lists are not merged by distance to the group's places."""
     shadow = naming.shadow_of("kb")
     nss = ["kb", shadow] if shadowed else ["kb"]
     params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"], "top_k": 5}
@@ -375,6 +376,8 @@ def test_a_tie_group_over_a_copy_ranks_a_readable_shadow_on_its_chunks_beside_it
     (beside,) = [call for call in ch.calls if "FROM loom.chunk_ivf" not in call[0]]
     assert f"AND {lexical.IN_SHADOWS} ORDER BY distance ASC" in beside[0]
     assert beside[1]["shadows"] == [shadow] and beside[1]["places"] == 2
+    (copied,) = [call for call in ch.calls if "FROM loom.chunk_ivf" in call[0]]
+    assert f"AND NOT {lexical.IN_SHADOWS}" in copied[0] and copied[1]["shadows"] == [shadow]
     assert [(r["namespace"], r["source_uri"]) for r in got] == [
         ("kb", "doc://b"),
         (shadow, "doc://s"),

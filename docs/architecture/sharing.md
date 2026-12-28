@@ -327,11 +327,18 @@ Under any other audience a read also leaves out:
 - personal collections, and the rows of any one user: it reads the rows of no user
   (`user_id` `-`), as every reader of the namespace does. A document's end user records
   who wrote it, so a document is read as its namespace is;
+- the turns of a session that only its writers read: a read inside the
+  [session reach](security.md#session-reach) takes turns only from a namespace that
+  records conversations, where every reader of the namespace reads every session, so it
+  takes none of the caller's own sessions elsewhere;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
   live sources' search operations of the namespaces read were searched, and a
   `live.query` call to a source that reads a person's account answers `skipped` with
   reason `audience`;
+- an earlier answer of `memory.ask` (`LOOM_MEMORY_ASK_PRECEDENTS`, or `precedents` in
+  the request): the ask serves no stored answer and stores none, as a stored answer
+  names no audience;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));

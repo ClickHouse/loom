@@ -107,6 +107,8 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
+from tests.integration.test_derived_shadow_methods import Served as _ShadowServed
+from tests.integration.test_derived_shadow_methods import serving as _shadow_serving
 from tests.integration.test_entity_catalog import live_catalogue_stub as live_catalogue_stub
 from tests.integration.test_knowledge_github_boards import BOARD as GITHUB_BOARD
 from tests.integration.test_knowledge_github_boards import ISSUE as GITHUB_BOARD_ISSUE
@@ -27594,13 +27596,15 @@ async def _lapsed_finding(
     finding = (await space.write(found.ISSUE_3))["finding"]
     removed = f"r-{uuid.uuid4().hex[:6]}"
     found.carry_removal(ch_client, space.org, finding, _ENTRY.format(removed=removed))
-    _removals(ch_client, space.org, corpus.ENG, removed)
+    removed_at = _removals(ch_client, space.org, corpus.ENG, removed)
 
     async def hidden() -> bool:
         return not found.findings(await space.graph(space.admin, found.ISSUE_3))
 
     # Each process holds the org's removals for one cache life.
     await eventually(hidden, max_wait=_REMOVALS_ADOPTED_S, interval=1.0, description="lapsed")
+    # The read that hid it shows only that the process it reached read them.
+    await asyncio.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
     holder = space.token(
         f"lee-{removed}@example.com",
         ["admin"],
@@ -28374,7 +28378,9 @@ async def test_a_stateless_call_naming_another_orgs_run_reads_under_no_run(
 
     theirs, mine = begun(tok_a, org_a), begun(tok_b, org_b)
     note = {"org": org_b, "namespace": ns, "agent": "a", "memory_key": "desk_hours"}
-    r = _post(control_plane_url, tok_b, "memory.set", {**note, "value": "Opens at nine."})
+    r = _post(
+        control_plane_url, tok_b, "memory.set", {"labels": [], **note, "value": "Opens at nine."}
+    )
     assert r.status_code == 200, r.text[:300]
     del note["org"]
     read = {"name": "loom_memory_get", "arguments": note}
@@ -28582,14 +28588,14 @@ def test_a_public_clients_token_reads_only_what_its_bot_and_its_person_both_read
     kim = _password_person(org, "kim")
     for ns in (both, person_only):
         _grant(org, ns, kim.email, "viewer", by="owner@example.com")
-    writer = mint_test_token(
-        org=org, namespaces=[both, bot_only, person_only], roles=["writer"], subject="sa:writer"
-    )
     nonces = {ns: _canary() for ns in (both, bot_only, person_only)}
     ids = {}
     for ns, nonce in nonces.items():
         body = {"org": org, "namespace": ns, "agent": "a", "memory_key": f"rota_{tag}"}
-        r = _post(base, writer, "memory.set", {**body, "value": f"The rota code is {nonce}."})
+        fact = {**body, "value": f"The rota code is {nonce}.", "labels": []}
+        # One writer for each namespace: an answer to a write is a read of its namespace.
+        writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"sa:{ns}")
+        r = _post(base, writer, "memory.set", fact)
         assert r.status_code == 200, r.text[:300]
         ids[ns] = str(r.json()["memory_id"])
     bot, url = f"pcr{tag}", host.publish(f"rota-{tag}")
@@ -29056,3 +29062,100 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
     assert await shard_segments.text_at(a, "team", later) == {
         _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
     }
+
+
+@pytest.fixture
+async def shadow_served(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> AsyncIterator[_ShadowServed]:
+    """A restricted namespace and a target with its derived shadow, served in this process
+    (`test_derived_shadow_methods.serving`)."""
+    async with _shadow_serving(monkeypatch, mint_test_token) as s:
+        yield s
+
+
+async def test_shadow_label_ranges(
+    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filled derived shadow is read codes first as key ranges of the coded copy, set 0
+    and each label set the reader holds there, under the label condition its copy rows
+    carry. A reader of the target alone, who lacks the input namespace, is served no row
+    of the shadow, a row an older writer left in set 0 included, and no search answer
+    carries its text; a reader of both is served it through those ranges (the positive
+    control)."""
+    from server.core import ch
+    from server.core.retention_stamps import STAMP_COLUMNS
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
+    from server.core.vectors.index import state as index_state
+    from server.embedding import get_embedder
+    from server.knowledge.domain.vector_copy import COPY_COLUMNS
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+    from server.knowledge.store import vector_copy as copy_repo
+
+    s = shadow_served
+    nonce = f"heron-{uuid.uuid4().hex[:10]}"
+    bot = s.bot(s.r1, s.c)
+    page = {
+        "namespace": s.c,
+        "source_uri": "notes/ranges.md",
+        "title": "Ranges",
+        "content": f"The {nonce} review lists the follow-ups for the platform team.",
+    }
+    await s.ok(bot, "knowledge.upsert", {**page, "labels": [s.r1]})
+    shadow = f"{s.c}~derived"
+    scope = {"org": s.org, "ns": shadow}
+    labels = await ch.get_client().query_all(
+        "SELECT DISTINCT set_id FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String}",
+        params=scope,
+    )
+    [label] = [int(r["set_id"]) for r in labels]
+    assert label != 0
+    # A second copy row of each chunk in set 0, as an older writer leaves one.
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
+    await ch.get_client().execute(
+        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params=scope,
+    )
+    # The shadow marked filled with its walk's start, which a search needs to read it.
+    await index_state.write_slot(
+        DOCUMENT_INDEX,
+        s.org,
+        s.c,
+        methods.SHADOW_COPY_SLOT,
+        vi.READY,
+        detail=json.dumps({"model": get_embedder().model_name}),
+        stamp=(vi.READY_AT, vi.STARTED_AT),
+        actor=DOCUMENT_INDEX.actor,
+    )
+    # The key ranges each read of the shadow's copy binds: the control must read them.
+    read: list[list[tuple[str, int]]] = []
+    real = copy_repo.shadow_ranges_sql
+
+    def recorded(pairs: Any, whole: Any, params: dict[str, Any]) -> str:
+        read.append(list(pairs))
+        return real(pairs, whole, params)
+
+    monkeypatch.setattr(copy_repo, "shadow_ranges_sql", recorded)
+    index_state.forget(DOCUMENT_INDEX, s.org)
+    admin = s.token(s.c, role="admin")
+    r = await s.set(admin, "documents", "codes_first")
+    assert r.status_code == 200, r.text[:400]
+    asked = {"namespace": s.c, "query": f"{nonce} review", "top_k": 10}
+
+    async def answered(token: str) -> str:
+        r = await s.post(token, "knowledge.search", asked)
+        assert r.status_code == 200, r.text[:400]
+        return r.text
+
+    async def control() -> bool:
+        return nonce in await answered(both)
+
+    both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
+    await eventually(control, max_wait=30.0, description="the control")
+    assert read and read[-1] == [(shadow, 0), (shadow, label)], read
+    for token in (alone, s.token(s.c, role="writer")):
+        assert nonce not in await answered(token)

@@ -154,7 +154,9 @@ def kept_elsewhere(
     at those settings they serve the token's own kept rows whatever user they name. The
     answer itself for a write of one row, each row of its `written` for a write of many."""
     kept: list[Mapping[str, Any]] = []
-    for row in (answer, *(answer.get("written") or ())):
+    # The `written` of a one-document write says whether it was stored, a flag.
+    rows = answer.get("written")
+    for row in (answer, *(rows if isinstance(rows, list) else ())):
         withheld = row.get("withheld") if isinstance(row, Mapping) else None
         if not isinstance(withheld, Mapping):
             continue

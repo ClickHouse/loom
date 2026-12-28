@@ -775,11 +775,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     omitted = {"unfurl"}
     # Derived from the state's container entries; empty for a source with none.
     contained = {"containers", "containers_total", "lagging_container"}
+    # Derived from the state's revalidation entry; null before the source's first pass.
+    rechecked = {"revalidated"}
     shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
-    shown |= governed | hinted | contained
+    shown |= governed | hinted | contained | rechecked
     assert set(sync) == shown and sync["pending_extract"] == 1
     assert not any(
-        sync[field] for field in assigned_only | derived | queued | governed | hinted | contained
+        sync[field]
+        for field in assigned_only | derived | queued | governed | hinted | contained | rechecked
     )
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {

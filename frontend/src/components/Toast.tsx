@@ -85,6 +85,9 @@ export interface ToastOpts {
   onLeave?: () => void;
 }
 
+/** A failure toast's Retry, and what gives the focus back when the toast leaves otherwise. */
+export type Retry = Pick<ToastOpts, "action" | "onLeave">;
+
 let _toastSeq = 1;
 const _listeners = new Set<(t: ToastItem) => void>();
 const _dismissers = new Set<(id: number) => void>();
@@ -115,11 +118,7 @@ export function dismissToast(id: number): void {
  *  lead-in, so humanizeError's own is left out) with the request id underneath when the
  *  failure carried one. It stays up long enough to read: 8 s plus 50 ms a character, at
  *  most 20 s, and hovering or focusing it holds it, or with an `action` (a retry) until it runs. */
-export function toastError(
-  context: string,
-  err: unknown,
-  { read, ...opts }: { read?: boolean } & Pick<ToastOpts, "action" | "onLeave"> = {},
-): void {
+export function toastError(context: string, err: unknown, { read, ...opts }: { read?: boolean } & Retry = {}): void {
   // A write that committed while only lists and search lag: not a failure, so no
   // "<context>:" in front of it. Said before the wording loads, so a chunk that cannot load
   // never turns it into "failed".
@@ -142,11 +141,7 @@ export function toastError(
 /** An error toast whose caller built its own sentence (how much of a batch went through):
  *  the request id underneath and the reading time, as toastError gives every error toast.
  *  An `action` (a retry) stays until it runs, as every action toast does. */
-export function toastErrorLine(
-  msg: string,
-  err: unknown,
-  opts: Pick<ToastOpts, "key" | "action" | "onLeave"> = {},
-): void {
+export function toastErrorLine(msg: string, err: unknown, opts: Pick<ToastOpts, "key"> & Retry = {}): void {
   toastWithId(msg, "error", err, opts);
 }
 

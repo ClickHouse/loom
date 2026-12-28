@@ -510,6 +510,9 @@ def test_kept_elsewhere_names_each_row_kept_where_the_store_does_not_read(
         ({"withheld": _withheld()}, 1),
         ({"withheld": _withheld("support", "alice")}, 1),
         ({"written": [{"withheld": _withheld("support")}, {}, {"withheld": _withheld()}]}, 2),
+        # A write of one document says in `written` whether it was stored.
+        ({"withheld": _withheld(), "written": True}, 1),
+        ({"withheld": None, "written": False}, 0),
         ({}, 0),
         ({"withheld": {"reason": "x"}}, 0),
     ],

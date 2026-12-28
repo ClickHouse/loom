@@ -39,7 +39,7 @@ def fake(monkeypatch):
         key = (self.namespace, fields.get("source_uri"))
         if op == "knowledge.upsert":
             rows[key] = json.loads(json.dumps(fields))
-            return {}
+            return {"written": True}
         if op == "knowledge.get":
             return {"found": key in rows, **rows.get(key, {})}
         if op == "knowledge.list":

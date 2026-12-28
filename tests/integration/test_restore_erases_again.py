@@ -65,6 +65,7 @@ from tests.fixtures.governance import (
 from tests.integration import _in_process, _lineage, _speakers
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -457,6 +458,7 @@ async def _restore_head(org: str) -> None:
                 "source_class": "imported",
             },
         )
+        await seal_as_boot(conn)
 
 
 async def _heads(org: str) -> int:

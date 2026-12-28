@@ -43,7 +43,7 @@ WRITE_PATH: Final = "/content-writer/write"
 VECTORS_PATH: Final = "/content-writer/vectors"
 HAND_OVER_PATH: Final = "/content-writer/hand-over"
 NOT_HOLDER: Final = "NOT_HOLDER"
-# not a setting: a listener on the pods' private network accepts a connection within
+# Not a setting: a listener on the pods' private network accepts a connection within
 # milliseconds, or its pod is gone and the request was never sent.
 CONNECT_S: Final = 2.0
 # The errors a holder's answer names that a forward raises unchanged; `error()` maps every

@@ -51,8 +51,9 @@ KEPT = "Invoices close on the fifth working day this quarter."
 
 
 async def _value(ws: Writes, who: str, key: str, **more: Any) -> str | None:
-    """The value `who`'s `memory.get` of `key` in `eng` serves, None for none."""
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, **more}
+    """The value `who`'s `memory.get` of `key` in `eng` serves among every row
+    `who`'s access admits, None for none."""
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "include_per_item": True, **more}
     got = await ws.w.ok(who, "memory.get", body)
     return str(got["value"]) if got["found"] else None
 
@@ -304,8 +305,10 @@ DOC = "notes/close.md"
 
 
 async def _document(ws: Writes, who: str) -> str:
-    """The content `who`'s `knowledge.get` of `DOC` in `eng` serves, '' for none."""
-    got = await ws.w.ok(who, "knowledge.get", {"namespace": ENG, "source_uri": DOC})
+    """The content `who`'s `knowledge.get` of `DOC` in `eng` serves among every row
+    `who`'s access admits, '' for none."""
+    body = {"namespace": ENG, "source_uri": DOC, "include_per_item": True}
+    got = await ws.w.ok(who, "knowledge.get", body)
     return str(got["content"]) if got["found"] else ""
 
 

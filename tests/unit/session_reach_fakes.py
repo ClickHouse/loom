@@ -1,5 +1,6 @@
 """Session reach stand-ins for tests: every session, only the caller's own turns, or the
-real reach of a signed-in token over a stubbed namespace directory."""
+real reach of a signed-in token over a stubbed namespace directory, read for the caller
+alone or for an audience."""
 
 from __future__ import annotations
 
@@ -10,6 +11,10 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
+from server.auth.context import current_auth
+from server.core.naming import SENTINEL
+from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.knowledge.domain.session_reach import NamespaceReach, Reach
 from server.knowledge.store import conversations as conversation_repo
 from server.memory.app.provenance import session_owner
@@ -88,3 +93,17 @@ def reader_of(
     caller = principal("viewer", org=org, namespaces=(namespace,), subject="sa:reader")
     with acting_as(caller):
         yield session_owner()
+
+
+@contextmanager
+def read_for_a_group(org: str) -> Iterator[None]:
+    """A content read for a group audience that narrows it, as a transport binds one
+    around the handler: the request's reach names the audience, and its read scope is
+    the rows of no one user (`gates.read_scope`)."""
+    group = auth_reach.Audience("group", name="readers", sent="group:readers")
+    no_user = ReadFilters(scope="own_user", user_id=SENTINEL, session_id=None)
+    with (
+        auth_reach.bound(auth_reach.Reach(org=org, audience=group)),
+        read_filters_bound(current_auth(), no_user),
+    ):
+        yield

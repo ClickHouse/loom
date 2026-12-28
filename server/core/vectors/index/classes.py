@@ -66,8 +66,9 @@ class ClassTables:
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
     # The narrow coded copy of the base table's vectors, one row per base row version;
-    # '' for a class with none. The documents' copy holds the rows of every namespace but
-    # a derived shadow (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
+    # '' for a class with none. The documents' copy holds the rows of every namespace, a
+    # derived shadow's whole once filled (`WHOLE_COPY_CLASSES`); memory's only those of its
+    # `ivf` scopes.
     copy: str = ""
 
 
@@ -75,8 +76,8 @@ class ClassTables:
 # with no graph slot row is in it.
 _DOCUMENT_GRAPHS: Final = ("chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4")
 
-# The classes whose copy holds the vectors of every namespace but those it leaves out (a
-# derived shadow), which their scans read.
+# The classes whose copy holds the vectors of every namespace, which their scans read: a
+# derived shadow's whole only once filled, until which its scan reads the base table.
 WHOLE_COPY_CLASSES: Final[frozenset[VectorClass]] = frozenset({"documents"})
 
 

@@ -243,16 +243,24 @@ async def test_a_decision_relation_is_served_only_as_lineage_asserted_it(
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("knowledge_sources"))
     drive, crawl = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f", "6a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
+    older = "7b2c3d4e-5f6a-4b7c-8d8e-9f0a1b2c3d4e"
     await ch.execute(
-        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind) VALUES "
-        f"('{ORG}', 'pub', 'drive', '{drive}', 'gdrive'), "
-        f"('{ORG}', 'pub', 'site', '{crawl}', 'crawl'), "
-        f"('other', 'pub', 'drive', '{crawl}', 'slack')"
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, kind, "
+        f"source_kind) VALUES ('{ORG}', 'pub', 'drive', '{drive}', 'gdrive', 'gdrive'), "
+        # `kind` is '' for a source a build without `source_kind` cannot run.
+        f"('{ORG}', 'pub', 'site', '{crawl}', '', 'crawl'), "
+        # A build without `source_kind` stores the kind in `kind` alone.
+        f"('{ORG}', 'pub', 'wiki', '{older}', 'notion', ''), "
+        f"('other', 'pub', 'drive', '{crawl}', '', 'slack')"
     )
 
-    got = await sources.source_kinds(ORG, [("pub", "drive")], [crawl], ch=ch)
+    got = await sources.source_kinds(ORG, [("pub", "drive")], [crawl, older], ch=ch)
 
-    assert sorted(got) == [("pub", "drive", drive, "gdrive"), ("pub", "site", crawl, "crawl")]
+    assert sorted(got) == [
+        ("pub", "drive", drive, "gdrive"),
+        ("pub", "site", crawl, "crawl"),
+        ("pub", "wiki", older, "notion"),
+    ]
     assert await sources.source_kinds(ORG, [], [], ch=ch) == []
 
 
