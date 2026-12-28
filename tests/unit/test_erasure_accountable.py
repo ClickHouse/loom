@@ -182,14 +182,14 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     async def spellings(org: str, user_id: str) -> list[str]:
         return SPELLINGS
 
-    async def run_mutation(table: str, *, mutation: str, where: str, params: Any, **_: Any) -> None:
-        assert (table, mutation) == ("loom.knowledge_sources", "DELETE")
+    async def run_lightweight_delete(table: str, *, where: str, params: Any, **_: Any) -> None:
+        assert table == "loom.knowledge_sources"
         registry.delete(params)
 
     monkeypatch.setattr(store, "_default_client", lambda: registry.ch)
     monkeypatch.setattr(source_ops, "sources_lease", registry.lease)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
-    monkeypatch.setattr(mutations, "run_mutation", run_mutation)
+    monkeypatch.setattr(mutations, "run_lightweight_delete", run_lightweight_delete)
     monkeypatch.setattr(version_steps, "_default_client", lambda: registry.ch)
     return registry
 
@@ -261,7 +261,7 @@ def test_a_row_whose_admission_does_not_read_fails_the_step_once_the_rest_is_era
             _unread(_elsewhere("ops", "wiki", ())),
         ]
     )
-    with pytest.raises(ValueError, match="1 audience admissions did not read"):
+    with pytest.raises(ValueError, match="the audience admissions of ops/wiki did not read"):
         _step()
     # The readable row is rewritten and its older version deleted; the other is left.
     assert registry.naming(SPELLINGS) == [("ops", "wiki", 2)]

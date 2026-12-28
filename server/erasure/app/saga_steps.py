@@ -1459,14 +1459,15 @@ async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     then each older ClickHouse version that still names them deleted. The bindings stay
     and admit nothing. A row whose audience admission does not read (a newer build's, or
     a corrupt one) may name them too: the step rewrites and deletes all it reads, then
-    fails, so a run on a build that reads it reaches the rest. Under the Postgres
-    authority the registry is a head, which a Postgres restore takes back: the step marks
-    nothing in the ledger row, so it runs whenever the erasure does."""
+    fails naming each such source, so a run on a build that reads it reaches the rest.
+    Under the Postgres authority the registry is a head, which a Postgres restore takes
+    back: the step marks nothing in the ledger row, so it runs whenever the erasure does."""
     spellings = await folded_spellings(org, user_id)
     rewritten, unread = await forget_accountable(org, spellings)
     deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
     if unread:
-        raise ValueError(f"{unread} audience admissions did not read")
+        named = ", ".join(f"{namespace}/{name}" for namespace, name in unread)
+        raise ValueError(f"the audience admissions of {named} did not read")
     return rewritten + deleted
 
 

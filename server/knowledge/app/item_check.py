@@ -524,22 +524,13 @@ def _lists_judged(
     admitted: list[set[str]] = [set() for _ in lists]
     for person in people:
         reader = identities.get(person)
-        if reader is None:
-            # A person not resolved: only a list open to anyone admits them.
-            for i, access in enumerate(lists):
-                if allows(access, subject=""):
-                    admitted[i].add(person)
-            continue
-        groups = frozenset(members.admitting(reader, at, bound_s).get(key, {}))
+        groups = (
+            frozenset(members.admitting(reader, at, bound_s).get(key, {}))
+            if reader is not None
+            else frozenset()
+        )
         for i, access in enumerate(lists):
-            if allows(
-                access,
-                subject=reader.subject,
-                canonical_owner=owners.get(access.owner, ""),
-                emails=reader.emails,
-                domains=reader.domains,
-                groups=groups,
-            ):
+            if _admits(access, reader, groups, owners):
                 admitted[i].add(person)
     return [frozenset(a) for a in admitted]
 
@@ -550,22 +541,32 @@ def _admits_all(
     held: Mapping[SourceKey, Mapping[str, datetime]],
     owners: Mapping[str, str],
 ) -> bool:
-    """Whether every item's list admits `reader` (None: a person not resolved, whom only a
-    list open to anyone admits), each group counted when it admits the reader under the
-    item's own source (`_Membership.admitting`)."""
+    """Whether every item's list admits `reader`, each group counted when it admits the
+    reader under the item's own source (`_Membership.admitting`)."""
+    return all(
+        _admits(access, reader, frozenset(held.get(key, {})), owners) for access, key in evidence
+    )
+
+
+def _admits(
+    access: AccessList,
+    reader: ReaderIdentity | None,
+    groups: frozenset[str],
+    owners: Mapping[str, str],
+) -> bool:
+    """Whether `access` admits `reader` (None: a person not resolved, whom only a list open
+    to anyone admits) by subject, owner (`owners` maps a list's owner to its subject),
+    email, domain, or one of the `groups` that admit them under the list's source."""
     if reader is None:
-        return all(allows(access, subject="") for access, _ in evidence)
-    for access, key in evidence:
-        if not allows(
-            access,
-            subject=reader.subject,
-            canonical_owner=owners.get(access.owner, ""),
-            emails=reader.emails,
-            domains=reader.domains,
-            groups=frozenset(held.get(key, {})),
-        ):
-            return False
-    return True
+        return allows(access, subject="")
+    return allows(
+        access,
+        subject=reader.subject,
+        canonical_owner=owners.get(access.owner, ""),
+        emails=reader.emails,
+        domains=reader.domains,
+        groups=groups,
+    )
 
 
 # --- What a disclosure reads of its items -------------------------------------------

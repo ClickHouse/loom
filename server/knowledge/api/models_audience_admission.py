@@ -56,7 +56,7 @@ class KnowledgeSourceAudienceEnrolment(ClosedModel):
 
     bot: str = Field(min_length=1, max_length=BOT_MAX_CHARS, description="The bot, by name.")
     bindings: list[KnowledgeSourceAudienceBinding] = Field(
-        min_length=1, max_length=MAX_BINDINGS, description="Its audiences."
+        min_length=1, max_length=MAX_BINDINGS, fail_fast=True, description="Its audiences."
     )
 
 

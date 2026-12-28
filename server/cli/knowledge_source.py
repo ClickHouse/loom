@@ -4910,9 +4910,11 @@ def _admission_given(args: argparse.Namespace) -> list[str]:
 
 
 def _routed_first(args: argparse.Namespace) -> int | None:
-    """`update`'s exit status when it changes the derivation or the audience admission,
-    each given alone, or names a flag that qualifies a binding without one (2), clearing
-    them included, which names none; None for any other update."""
+    """`update`'s exit status when the run changes the derivation, or the audience
+    admission by `--audience-admission` or `--no-audience-admission`; None for any other
+    update. It exits 2 for `--accountable` or `--host-enforced` without
+    `--audience-admission`, beside `--no-audience-admission` too, and for
+    `--preview-sha256` with neither."""
     if args.derivation is not None:
         return _derivation_update(args)
     qualified = args.accountable is not None or args.host_enforced

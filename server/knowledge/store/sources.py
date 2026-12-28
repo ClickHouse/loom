@@ -6,10 +6,12 @@ feeds. There each head names the registry source id it was written for, and ever
 passes the id of the source it reads, so no source reads another's state.
 
 The ClickHouse tables are ReplacingMergeTree(version): every write is a full version row
-and every read uses FINAL. A registry row changes only on add, a worker source's registration or
-assignment, update, rotate, remove and the retirement when its namespace goes (`code.repo.remove`,
-`namespace.delete`, `collection.delete`, the erasure step `knowledge_sources.retire`),
-all under the namespace's lease, and on `loom secrets reseal`. The reseal also takes the
+and every read uses FINAL. A registry row changes only on add, a worker source's
+registration or assignment, update, rotate, remove, the retirement when its namespace goes
+(`code.repo.remove`, `namespace.delete`, `collection.delete`, the erasure step
+`knowledge_sources.retire`) and a user erasure's rewrite of a binding's accountable person
+(`write_erased`, the erasure step `knowledge_sources.forget_accountable`), all under the
+namespace's lease, and on `loom secrets reseal`. The reseal also takes the
 lease, reads the row again under it, leaves one that was erased since its scan, and
 writes the rest at version + 1; a crawl approval is resealed in place across its raw
 versions, under the namespace's lease. The sync state is a separate row, so a sync never
