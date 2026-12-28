@@ -55,6 +55,9 @@ def test_precedence_comes_from_the_branches_not_the_parameter_order(query: str) 
     "old,new",
     [
         ("xml is not None", "xml"),
+        ("return None", "encode_xml: object"),
+        ("return None", "yield None"),
+        ("return None", "return (encode_xml := None)"),
         ("return None", "encode_xml = encode_text\n    return None"),
         ("return None", "from .other import encode_xml\n    return None"),
         ("xml is not None", "xml is None"),

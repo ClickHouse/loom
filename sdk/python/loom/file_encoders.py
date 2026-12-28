@@ -114,12 +114,7 @@ def _order(fn: ast.FunctionDef) -> tuple[str, ...]:
             case ast.If(
                 test=ast.Compare(ast.Name(arg), [ast.IsNot()], [ast.Constant(None)]),
                 body=[ast.Return(ast.Call(ast.Name(helper), [ast.Name(value)], []))],
-            ) if (
-                arg in params
-                and arg == value
-                and helper == "encode_" + arg
-                and helper not in params
-            ):
+            ) if arg in params and arg == value and helper == "encode_" + arg:
                 if arg in order:
                     return ()
                 order.append(arg)
@@ -128,9 +123,14 @@ def _order(fn: ast.FunctionDef) -> tuple[str, ...]:
                 return ()
     if len(order) != len(params):
         return ()
-    # A later assignment binds the helper throughout the dispatch function.
-    names = _bindings(fn, namespace_only=True)
-    if any(names["encode_" + arg] for arg in order):
+    # Even a late annotation can make an encoder local to this function.
+    # Only an optional fallback return may follow the dispatch chain.
+    tail = branches + body[1:]
+    if tail and (len(tail) != 1 or not isinstance(tail[0], ast.Return)):
+        return ()
+    if any(isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr)) for node in ast.walk(fn)):
+        return ()
+    if any("encode_" + arg in params for arg in order):
         return ()
     return tuple(order)
 
