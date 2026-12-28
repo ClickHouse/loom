@@ -3906,11 +3906,12 @@ requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_RE
 which opening or closing a request drops in its process and moves the watermark of for every
 other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`, which leaves out a soft-deleted namespace as
-every op by id does, though `namespace.delete` leaves the requests on its shadow open), then
-serve it only when a grant of the caller reaches its namespace or it is the requested
-version (`id_namespace.requested_only`); every other op addressed by id, an as-of read among
-them, answers the row as missing.
+(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
+reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
+other op addressed by id, an as-of read among them, answers the row as missing. Like every
+op by id, the lookup through the request leaves out a soft-deleted namespace, whose
+shadow's requests `namespace.delete` leaves open. A read of the requests or a check of a
+holder that fails admits no one, and marks the reply the server's.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target

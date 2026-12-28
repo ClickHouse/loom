@@ -15,21 +15,21 @@ groups:
       # Each pass with time left checks a held build again, so the build starts as soon as
       # room comes back. An index that has been ready keeps serving past the budget, and
       # the graphs already loaded past it hold every new build. A graph table at 80% of
-      # the part budget fires before any build is held for parts: a new graph goes to the
-      # class's table with the most room, and is held only once every table is at the
-      # budget.
+      # its own part budget, matched on its table, fires before any build is held for
+      # parts: a new graph goes to the class's table with the fewest active parts under
+      # its budget, and is held only once every table is at its budget.
       - alert: LoomVectorIndexBudget
         expr: |
           max by (index) (loom_vector_index_builds_waiting{job="__JOB__",state="held"}) > 0
           or max(loom_vector_index_budget_used_bytes{job="__JOB__"}) > max(loom_vector_index_budget_bytes{job="__JOB__"})
-          or max by (table) (loom_vector_index_parts{job="__JOB__"}) >= 0.8 * scalar(max(loom_vector_index_part_budget{job="__JOB__"}))
+          or max by (table) (loom_vector_index_parts{job="__JOB__"}) >= 0.8 * max by (table) (loom_vector_index_part_budget{job="__JOB__"})
         for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
           summary: "Vector index builds are held, or a vector graph table nears its part budget"
-          description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, the graphs already counted passed the budget, every graph table of a class is at vector_index_part_budget, or one graph table holds 80% of that budget in active parts. A held document namespace's searches read its fallback until room comes back, and those of any other class scan; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving, and every insert still succeeds."
+          description: "A build that filled its staging table would pass vector_index_memory_budget_bytes or its org's vector_index_memory_org_share_max, the graphs already counted passed the budget, every graph table of a class is at its part budget (vector_index_part_budget, or half the table's max_parts_in_total where that is less), or one graph table holds 80% of its part budget in active parts. A held document namespace's searches read its fallback until room comes back, and those of any other class scan; a held rebuild of a worn index keeps serving its previous graph for up to an hour from the build's start; ready indexes keep serving, and every insert still succeeds."
           runbook_url: __RUNBOOK_URL__#loomvectorindexbudget
       # Fires while some build has been queued at every evaluation for 6 hours: a queue
       # that does not move is builds in flight that do not finish, and one that moves

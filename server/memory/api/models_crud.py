@@ -1836,9 +1836,10 @@ class MemoryKeysOutput(BaseModel):
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
-    # The `include_per_item` entry, as memory.list answers it: `left_out` counts the
-    # documents of the rows carrying per-item entries that the read's label scope leaves
-    # out and the caller's per-item check admits. Left out when the read counted nothing.
+    # The `include_per_item` entry: `left_out` counts the documents of the rows carrying
+    # per-item entries that the read's label scope leaves out and the caller's per-item
+    # check admits, where memory.list counts those rows themselves. Left out when the read
+    # counted nothing.
     applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 

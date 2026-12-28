@@ -10,13 +10,14 @@ A call on an open request's version asked of other people opens it anew, a call 
 row's open request on another version as withdrawn and closes it only when it opens the
 next, so a dry run and a refused call store nothing, and a dry run naming no target names
 who could publish the row to its open request's target. Only the holder's own call declines,
-and it reads its request first, so a decline of a request that cannot be read fails. The
-worklist's cap is the cap of the read of every request naming the caller, and the Requests
-view lists every request naming the caller, reading the rows of one shadow in one read and
-their items in one read. The Requests view and the worklist leave out a request whose row's
-live head is not the version it names, and close it in one close, list one a sequentially
-consistent read finds on its version, and the worklist leaves out a declined request whose
-row has no live head."""
+and it reads its request first, then the requests naming the caller for every id, so a
+decline of a request that cannot be read fails. The worklist's cap is the cap of the read of
+every request naming the caller, and the Requests view lists every request naming the caller,
+reading the rows of one shadow in one read and their items in one read. The Requests view and
+the worklist leave out a request whose row's live head is not the version it names, and close
+it in one close, list one a sequentially consistent read finds on its version, and the
+worklist leaves out a declined request whose row has no live head. A check of a holder whose
+facts cannot be read admits no one and marks the reply the server's."""
 
 from __future__ import annotations
 
@@ -27,13 +28,18 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
+from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import OpenRequest, Requested
-from server.core import ch
-from server.core.errors import AuthInsufficientError, OverloadedError, PreconditionFailedError
+from server.core import ch, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+)
 from server.core.label_scope import LabelScope
 from server.memory.api.models_publish import MemoryPublishDeclineInput, MemoryPublishRequestInput
-from server.memory.app import publish_requests, set_commit, update
+from server.memory.app import disclosure, publish_requests, set_commit, update
 from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.observability import degradations
@@ -224,9 +230,9 @@ async def test_only_the_holders_own_call_declines(
 
 
 # Fails when a decline of a request its store cannot read is answered as for a missing one,
-# which the requests naming the caller, read as none while their store does not answer,
-# would make of it; when a request that names someone else, is closed or is not stored is
-# closed; or when a decline of one of those skips the read of the requests naming the caller.
+# which the requests naming the caller, read as none while their store does not answer, would
+# make of it; when a request that names someone else, is closed or is not stored is closed;
+# or when a decline of one of those skips the read of the requests naming the caller.
 async def test_a_decline_reads_its_request_before_the_requests_naming_the_caller(
     monkeypatch: pytest.MonkeyPatch, requests: dict[str, Any]
 ) -> None:
@@ -799,3 +805,19 @@ def test_the_requested_rows_are_read_from_the_requests_the_caller_passes() -> No
     assert Requested((first,), rows).rows == rows
     assert first.row.version == (ROW, 7, SHA)
     assert namespace_labels.NONE_REQUESTED.requests == ()
+
+
+async def test_a_request_check_that_cannot_be_made_admits_no_one_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a check of a holder whose facts cannot be read admits the holder, or
+    refuses it as though the holder had lost its place: a row read through the request
+    then answers as missing, marked as the server's failure."""
+
+    async def unread(org: str, target: str) -> bool:
+        raise BackendUnavailableError("the grants could not be read")
+
+    monkeypatch.setattr(disclosure, "writes_target", unread)
+    request_work.begin()
+    assert not await publish_requests.still_holds("acme", _open("r1", "t"))
+    assert fail_closed.answered_unverified()

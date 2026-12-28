@@ -232,7 +232,7 @@ def test_segments_postings_and_vectors() -> None:
     assert postings.columns["term"] == "UInt64"
     # The version's access-group index, as a code row carries it.
     assert postings.columns["group_index"] == "UInt32"
-    assert _setting("postings", "index_granularity") == "1024"
+    assert _setting("postings", "index_granularity") == "2048"
     assert _setting("postings", "min_compress_block_size") == "4096"
     assert _setting("postings", "max_compress_block_size") == "4096"
     assert _setting("postings", "max_bytes_to_merge_at_max_space_in_pool") == str(128 * GiB)
@@ -302,6 +302,19 @@ def test_a_file_drops_a_table_only_after_refusing_a_shard_where_it_holds_rows() 
         remade += dropped
     # The lexical layout made postings and term_df again.
     assert {"postings", "term_df"} <= set(remade)
+
+
+def test_the_granularity_file_changes_only_the_postings_granularity() -> None:
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_postings_granularity.sql")]
+    before = content_schema.tables([f for f in files if f.name < step.name])
+    after = content_schema.tables([f for f in files if f.name <= step.name])
+    assert after.keys() == before.keys()
+    assert [name for name in after if after[name] != before[name]] == ["postings"]
+    old, new = before["postings"], after["postings"]
+    assert (new.columns, new.indexes, new.clauses) == (old.columns, old.indexes, old.clauses)
+    assert list(new.settings) == list(old.settings)
+    assert new.settings == {**old.settings, "index_granularity": "2048"}
 
 
 def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
