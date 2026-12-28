@@ -534,13 +534,15 @@ export async function addNotionWorkspace(
   const picked = await accessibleName(radio);
   const ack = dialog.getByRole("checkbox", { name: /^I acknowledge that every reader of this / });
   if (offer.needs_ack === true) {
-    // The panel beside the box: each root the check counted with its pages, and the readers.
-    const panel = ack.locator("xpath=ancestor::div[.//li][1]");
+    // The panel beside the box: a table row of each root the check counted with its pages,
+    // and the readers.
+    const panel = ack.locator("xpath=ancestor::div[.//table][1]");
+    const roots = panel.getByRole("table", { name: "What the integration exposes" });
     const exposure = isRecord(checked.exposure) ? checked.exposure : {};
-    for (const root of records(exposure.roots))
-      await expect(panel.getByRole("listitem").filter({ hasText: String(root.title) })).toContainText(
-        counted(root.items),
-      );
+    for (const root of records(exposure.roots)) {
+      const row = roots.getByRole("row").filter({ hasText: String(root.title) });
+      await expect(row.getByRole("cell")).toHaveText([String(root.title), counted(root.items)]);
+    }
     await expect(panel).toContainText(counted(checked.reader_count));
     await expect(dialog.getByRole("button", { name: "Add source", exact: true })).toBeDisabled();
     await ack.click();
