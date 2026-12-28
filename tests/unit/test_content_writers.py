@@ -1248,8 +1248,8 @@ async def test_an_unanswered_send_blocks_the_bucket_until_it_can_no_longer_run(
 
 def test_a_take_waits_the_ttl_and_send_bound_unless_a_holder_released_under_sync() -> None:
     full = settings.content_writer_lease_ttl_seconds + rmt_carry.send_bound_s()
-    released = leases.WriterRow("", uuid.uuid4(), None, True)
-    lost = leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.1:9", True)
+    released = leases.WriterRow("", uuid.uuid4(), None, -1.0)
+    lost = leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.1:9", -1.0)
     assert cw.take_wait_s(released) == 0
     assert cw.take_wait_s(lost) == full
     assert cw.take_wait_s(None) == full
@@ -1259,7 +1259,7 @@ def test_a_take_of_a_released_row_waits_under_local_durability(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "pg_durability", "local")
-    released = leases.WriterRow("", uuid.uuid4(), None, True)
+    released = leases.WriterRow("", uuid.uuid4(), None, -1.0)
     assert cw.take_wait_s(released) > settings.content_writer_lease_ttl_seconds
 
 
@@ -1670,7 +1670,7 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
         return DIRECTORY
 
     async def writer_row(_name: str) -> leases.WriterRow:
-        return leases.WriterRow(b.lease.holder, b.lease.nonce, HOLDER_ADDRESS, False)
+        return leases.WriterRow(b.lease.holder, b.lease.nonce, HOLDER_ADDRESS, 30.0)
 
     async def hand_over_row(lease: leases.RowLease, to: str, nonce: uuid.UUID, address: str) -> int:
         moved.append((lease.name, to, nonce, address))
@@ -1767,6 +1767,124 @@ async def test_a_write_whose_bucket_was_handed_over_before_it_took_the_lock_star
         await cw.write("acme", "team", 0, [_write()])
     # The row went to a holder that waits for nothing: no epoch of this bucket may follow.
     assert handed == [cw.lease_name(7, NS_ID, 0)] and started == []
+
+
+async def _directory(_org: str, _ns: str) -> Directory:
+    return DIRECTORY
+
+
+async def test_a_handover_of_a_bucket_inside_its_take_wait_passes_on_the_rest_of_it(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder's take still waits out a holder that stopped unheard, whose last insert
+    can still land. The handover answers what is left of that wait, through the listener,
+    and the operation waits it out, holding the lease, before it returns it: its close does
+    not judge the unheard holder's last batch early."""
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    holder = cw._Writers(pod_address=HOLDER_ADDRESS)
+    operation = cw._writers
+    cw._writers = holder
+    b = _bucket()
+    b.started, b.starts_at = False, time.monotonic() + 0.3
+    cw._writers = operation
+
+    async def writer_row(_name: str) -> leases.WriterRow:
+        return leases.WriterRow(b.lease.holder, b.lease.nonce, HOLDER_ADDRESS, 30.0)
+
+    async def hand_over_row(lease: leases.RowLease, *_a: Any) -> int:
+        lease.lost = True
+        return 41
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", _directory)
+    monkeypatch.setattr(leases, "writer_row", writer_row)
+    monkeypatch.setattr(leases, "hand_over_writer_row", hand_over_row)
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    holding = asyncio.Event()
+    start_renewer = cw._start_renewer
+
+    def renewing() -> None:
+        holding.set()
+        start_renewer()
+
+    monkeypatch.setattr(cw, "_start_renewer", renewing)
+    _through(monkeypatch, _as_holder(holder))
+    taking = asyncio.create_task(cw.take_for_operation("acme", "team", 0))
+    await asyncio.wait_for(holding.wait(), 1)
+    # Handed over, unstarted, so with no closing record: the operation holds the lease while
+    # it waits, and forwarded writes answer writer_starting.
+    assert not taking.done() and cw.operation_holds("acme", "team", 0)
+    assert holder.buckets == {}
+    lease = await taking
+    assert lease.token == 41 and time.monotonic() >= b.starts_at
+    assert _logs(fakes) == []
+
+
+async def test_an_operation_asks_each_holder_the_row_names_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The operation reads the row released, and a write's take wins it first. The next read
+    names the write's holder, which the operation asks to hand the lease over rather than
+    waiting for the row to expire; a holder that answers None is not asked again, nor is a
+    row under the operation's own nonce, a handover whose answer was lost. The row released
+    again is taken."""
+    made: list[leases.RowLease] = []
+
+    class Recorded(leases.RowLease):
+        def __init__(self, *a: Any, **k: Any) -> None:
+            super().__init__(*a, **k)
+            made.append(self)
+
+    write = leases.WriterRow("h:2:w", uuid.uuid4(), HOLDER_ADDRESS, 30.0)
+    reads = iter([RELEASED, write, write, None, RELEASED])
+    taken = iter([False, True])
+    asked: list[uuid.UUID] = []
+
+    async def writer_row(_name: str) -> leases.WriterRow | None:
+        found = next(reads)
+        # None stands for the row under the operation's own nonce.
+        own = leases.WriterRow(made[0].holder, made[0].nonce, "10.0.0.1:7001", 30.0)
+        return own if found is None else found
+
+    async def take_row(lease: leases.RowLease, _found: Any, _address: str) -> bool:
+        if not next(taken):
+            return False
+        lease.token = 43
+        lease.renewal_landed(time.monotonic())
+        return True
+
+    async def ask_hand_over(_address: str, _lease: Any, _own: str) -> tuple[int, float] | None:
+        asked.append(write.nonce)
+        return None
+
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(delay: float, *a: Any) -> None:
+        await real_sleep(0 if delay == 1 else delay, *a)
+
+    monkeypatch.setattr(leases, "RowLease", Recorded)
+    monkeypatch.setattr(cw.content_directory, "read_for_write", _directory)
+    monkeypatch.setattr(leases, "writer_row", writer_row)
+    monkeypatch.setattr(leases, "take_writer_row", take_row)
+    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+    lease = await cw.take_for_operation("acme", "team", 0)
+    assert asked == [write.nonce] and lease.token == 43
+    assert cw.operation_holds("acme", "team", 0)
+
+    # A holder that hands the lease over: the operation takes its token and its wait.
+    reads = iter([RELEASED, write])
+    taken = iter([False])
+
+    async def hands_over(_address: str, _lease: Any, _own: str) -> tuple[int, float] | None:
+        asked.append(write.nonce)
+        return 44, 0.0
+
+    monkeypatch.setattr(writer_client, "ask_hand_over", hands_over)
+    lease = await cw.take_for_operation("acme", "team", 1)
+    assert asked == [write.nonce] * 2 and lease.token == 44
 
 
 async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(
@@ -2082,7 +2200,7 @@ async def test_a_take_refuses_a_bucket_past_the_count_before_it_takes_the_row(
 ) -> None:
     """A sender that read two buckets before a change to one names bucket 1: had the take
     held it, a later change back to two would leave bucket 1 refusing every write."""
-    sent = _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    sent = _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, -1.0))
     for call in (
         cw.write("acme", "team", 1, [_write()]),
         cw.take_vectors("acme", "team", 1, [_vector(1)]),
@@ -2109,9 +2227,9 @@ async def test_a_take_whose_read_while_holding_the_row_refuses_or_fails_lets_it_
     bucket 1 under the old count. A row taken from a holder that stopped unheard is left to
     expire, keeping the next take's wait."""
     found = (
-        leases.WriterRow("", uuid.uuid4(), None, True)
+        leases.WriterRow("", uuid.uuid4(), None, -1.0)
         if released
-        else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
+        else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", -1.0)
     )
     sent = _rows(monkeypatch, found)
     reads = iter([TWO, second_read])
@@ -2143,7 +2261,7 @@ async def test_a_take_whose_read_while_holding_the_row_refuses_or_fails_lets_it_
 async def test_a_take_keeps_the_directory_row_it_read_while_holding_the_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, -1.0))
     newer = Directory(**{**TWO.__dict__, "models": ("m", "n")})
     reads = iter([TWO, newer])
 
@@ -2155,9 +2273,9 @@ async def test_a_take_keeps_the_directory_row_it_read_while_holding_the_lease(
     assert b.entry is newer and cw._writers.buckets[b.key] is b
 
 
-RELEASED = leases.WriterRow("", uuid.uuid4(), None, True)
+RELEASED = leases.WriterRow("", uuid.uuid4(), None, -1.0)
 # Expired under a holder that stopped unheard.
-UNHEARD = leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
+UNHEARD = leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", -1.0)
 
 
 @pytest.mark.parametrize("found", [None, RELEASED, UNHEARD], ids=["missing", "released", "unheard"])
@@ -2215,12 +2333,13 @@ async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
 async def test_a_handover_asked_while_the_take_runs_waits_for_its_bucket(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A take commits the row, then reads the directory again before it registers the
-    bucket. A handover request that arrives between the two waits for the take, then hands
-    over the bucket it made, and the write that started the take answers writer_starting,
-    having written nothing. A take that fails meanwhile, or still runs after half the TTL,
-    answers None."""
-    _rows(monkeypatch, None)
+    """A take commits a released row, which owes no wait under synchronous durability, then
+    reads the directory again before it makes the bucket. A handover request that arrives
+    between the two waits for the take, then hands over the bucket it made, and the write
+    that started the take finds it let go: it answers writer_starting, having started no
+    epoch under the lease it lost. A take that fails meanwhile, or still runs after half the
+    TTL, answers None."""
+    _rows(monkeypatch, RELEASED)
     name = cw.lease_name(7, NS_ID, 0)
     reads = 0
     holding = asyncio.Event()
@@ -2247,7 +2366,7 @@ async def test_a_handover_asked_while_the_take_runs_waits_for_its_bucket(
         released.append(lease.name)
         return True
 
-    async def asked_while_taking() -> asyncio.Task[int | None]:
+    async def asked_while_taking() -> asyncio.Task[tuple[int, float] | None]:
         nonlocal second
         second = asyncio.get_running_loop().create_future()
         holding.clear()
@@ -2266,9 +2385,7 @@ async def test_a_handover_asked_while_the_take_runs_waits_for_its_bucket(
 
     asked = await asked_while_taking()
     second.set_result(DIRECTORY)
-    assert await asked == 41 and moved == ["op:1:x"]
-    # The take's wait was the full one: the write answered at once, and the bucket it
-    # would have started is gone.
+    assert await asked == (41, 0.0) and moved == ["op:1:x"]
     with pytest.raises(cw.WriterStarting):
         await writes[-1]
     assert _tables(fakes) == [] and cw._writers.buckets == {}
@@ -2321,7 +2438,9 @@ async def test_a_live_row_of_this_process_with_no_bucket_is_never_forwarded_to(
 ) -> None:
     """A placement refusal lets the bucket go and leaves its row live, under this process's
     holder, until it expires unrenewed. A write meanwhile answers writer_starting until the
-    row expires, and is never forwarded to this process's own address, which refuses it."""
+    row expires, and is never forwarded to this process's own address, which refuses it.
+    While the process is still releasing the bucket, the retry comes in a sixth of the TTL,
+    since the release frees the row."""
     b = _bucket()
 
     async def guarded(_c: Any, table: str, rows: Any, token: str = "") -> None:
@@ -2332,7 +2451,7 @@ async def test_a_live_row_of_this_process_with_no_bucket_is_never_forwarded_to(
     monkeypatch.setattr(
         cw, "is_throw_if_refusal", lambda e, m: m == content_placement.GUARD_MESSAGE
     )
-    own = leases.WriterRow(cw._writers.holder, b.lease.nonce, cw._writers.pod_address, False, 12.5)
+    own = leases.WriterRow(cw._writers.holder, b.lease.nonce, cw._writers.pod_address, 12.5)
     sent = _rows(monkeypatch, own)
     with pytest.raises(writer_client.NamespaceMoved):
         await cw.submit(DIRECTORY, [_write()])
@@ -2348,6 +2467,12 @@ async def test_a_live_row_of_this_process_with_no_bucket_is_never_forwarded_to(
         await cw.submit(DIRECTORY, [_write()])
     assert forwarded == [] and e.value.extra["retry_after_s"] == 13
     assert sent == ["state"] and cw._writers.buckets == {}
+    releasing = _bucket()
+    releasing.stopping = True
+    with pytest.raises(cw.WriterStarting) as e:
+        await cw.submit(DIRECTORY, [_write()])
+    assert forwarded == [] and e.value.extra["retry_after_s"] == 5
+    assert sent == ["state", "state"] and cw._writers.buckets == {b.key: releasing}
 
 
 async def test_submit_times_a_synchronous_write_and_routes_vectors_by_bucket(

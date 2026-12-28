@@ -222,9 +222,9 @@ class _Writers:
     operations: dict[Key, leases.RowLease] = field(default_factory=dict)
     # The takes running, one per bucket.
     taking: dict[Key, asyncio.Task[Bucket]] = field(default_factory=dict)
-    # The same takes by lease name, once their first read named the row: a handover
-    # request that arrives before the take registered its bucket waits for it.
-    taking_names: dict[str, asyncio.Task[Any]] = field(default_factory=dict)
+    # The same takes by lease name, each set when its take ends: a handover request that
+    # finds no bucket for the row waits for it (`hand_over`).
+    taking_names: dict[str, asyncio.Event] = field(default_factory=dict)
     # Its address on the writer listener: without one it takes no lease.
     pod_address: str = ""
     holder: str = field(default_factory=leases.default_holder)
@@ -309,26 +309,36 @@ async def _renew_loop() -> None:
 async def take(org: str, namespace: str, bucket: int) -> Bucket:
     """Take bucket `bucket` of `namespace`'s writer lease: NotHolder when another live
     process holds it, or when this process has no listener to be forwarded to;
-    WriterStarting, until the row expires, when this process's own row outlived its
-    bucket; NamespaceMoved for a bucket past the namespace's count, which a sender that
-    read the count before a change of it names, and for a count that changed before the
-    row was taken. The bucket starts once its take's wait has passed (`ready`)."""
+    WriterStarting when this process's own row outlived its bucket, a sixth of the TTL while
+    the bucket is being released, else until the row expires; NamespaceMoved for a bucket
+    past the namespace's count, which a sender that read the count before a change of it
+    names, and for a count that changed before the row was taken. The bucket starts once its
+    take's wait has passed (`ready`)."""
     entry = await content_directory.read_for_write(org, namespace)
     if bucket >= entry.writer_buckets:
         # Never taken: a held bucket past the count would refuse every write of the bucket
         # that a later change of count makes again.
         raise NamespaceMoved("this namespace's writer buckets changed: retry")
     name = lease_name(entry.org_id, entry.ns_id, bucket)
-    task = asyncio.current_task()
-    if task is not None:
-        _writers.taking_names[name] = task
-        task.add_done_callback(lambda _: _writers.taking_names.pop(name, None))
+    ended = _writers.taking_names[name] = asyncio.Event()
+    try:
+        return await _take(entry, bucket, name)
+    finally:
+        ended.set()
+        if _writers.taking_names.get(name) is ended:
+            del _writers.taking_names[name]
+
+
+async def _take(entry: content_directory.Entry, bucket: int, name: str) -> Bucket:
+    """`take` of lease `name`, read from the directory row `entry`."""
     found = await leases.writer_row(name)
     if found is not None and not found.stale:
         if found.holder == _writers.holder:
-            # A bucket this process let go, as a placement refusal does, with its row left
-            # to expire unrenewed: a write forwarded to this process would be refused.
-            raise WriterStarting(found.expires_in_s)
+            # A bucket this process is releasing, whose row goes within that release, or one
+            # it let go with its row left to expire unrenewed, as a placement refusal does:
+            # a write forwarded to this process would be refused.
+            releasing = _bucket_named(name) is not None
+            raise WriterStarting(_ttl() / 6 if releasing else found.expires_in_s)
         raise NotHolder(name, found.pod_address)
     if not _writers.pod_address:
         # No listener (content_writer_port 0): this process holds no writer lease.
@@ -340,7 +350,7 @@ async def take(org: str, namespace: str, bucket: int) -> Bucket:
     # A change of count may have committed and handed the row back since the first read.
     # Read while the row is held, the count is current: a change takes the lease first.
     try:
-        held = await content_directory.read_for_write(org, namespace)
+        held = await content_directory.read_for_write(entry.org, entry.namespace)
         if (held.ns_id, held.writer_buckets) != (entry.ns_id, entry.writer_buckets):
             raise NamespaceMoved("this namespace's writer buckets changed: retry")
     except BaseException:
@@ -397,23 +407,31 @@ async def _bucket(org: str, namespace: str, bucket: int) -> Bucket:
     return await asyncio.shield(task)
 
 
-async def hand_over(name: str, holder: str, nonce: uuid.UUID, address: str) -> int | None:
-    """Hand bucket `name` to the successor `holder` with `nonce` at `address`, once no
-    batch runs and no send is unanswered, after its closing record: the successor's
-    fencing token, None when this process does not hold it. A take of the row that has
-    not registered its bucket yet is waited for, at most half the TTL, inside the
-    requester's wait of the TTL (`writer_client.ask_hand_over`)."""
-    b = _held_as(name)
+async def hand_over(
+    name: str, holder: str, nonce: uuid.UUID, address: str
+) -> tuple[int, float] | None:
+    """Hand bucket `name` to the successor `holder` with `nonce` at `address`, once no batch
+    runs and no send is unanswered, after its closing record: the successor's fencing token
+    and what is left of the bucket's take wait, which the successor waits before its first
+    insert; None when this process does not hold the bucket. A take of the row that has not
+    made its bucket yet is waited for, at most half the TTL, inside the requester's wait of
+    the TTL (`writer_client.ask_hand_over`)."""
+    b = _bucket_named(name)
     taking = _writers.taking_names.get(name)
     if b is None and taking is not None:
-        await asyncio.wait([taking], timeout=_ttl() / 2)
-        b = _held_as(name)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(taking.wait(), _ttl() / 2)
+        b = _bucket_named(name)
     if b is None:
         return None
-    return await release(b, to=(holder, nonce, address))
+    token = await release(b, to=(holder, nonce, address))
+    if token is None:
+        return None
+    return token, max(0.0, b.starts_at - time.monotonic())
 
 
-def _held_as(name: str) -> Bucket | None:
+def _bucket_named(name: str) -> Bucket | None:
+    """This process's bucket of lease `name`, stopping or not."""
     return next((b for b in _writers.buckets.values() if b.name == name), None)
 
 
@@ -467,30 +485,36 @@ async def shut_down() -> None:
 
 async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.RowLease:
     """The lease of bucket `bucket` for an operation that needs the namespace's writers
-    stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over
-    by its live holder, with no wait, or taken after the full wait when it does not
-    answer within the TTL or its stop fails. The operation hands it back with
-    `hand_back`."""
+    stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
+    each live holder the row names, asked once each, or taken once the row expired or was
+    released. Either way the operation then waits what is left of the wait the row's take
+    owes (`hand_over`, `take_wait_s`). WriterStarting when it got neither within twice the
+    TTL plus the send bound. The operation hands it back with `hand_back`."""
     w = _writers
     entry = await content_directory.read_for_write(org, namespace)
     name = lease_name(entry.org_id, entry.ns_id, bucket)
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=w.holder)
-    found = await leases.writer_row(name)
-    if found is not None and not found.stale and found.pod_address:
-        token = await writer_client.ask_hand_over(found.pod_address, lease, w.pod_address)
-        if token is not None:
-            lease.token = token
-            lease.renewal_landed(time.monotonic())
-            w.operations[(org, namespace, bucket)] = lease
-            _start_renewer()
-            return lease
+    # A row under the operation's own nonce is a handover whose answer was lost: it expires.
+    asked = {lease.nonce}
     deadline = time.monotonic() + 2 * _ttl() + rmt_carry.send_bound_s()
     while time.monotonic() < deadline:
         found = await leases.writer_row(name)
-        if (found is None or found.stale) and await _take_row(lease, found):
+        wait_s: float | None = None
+        if found is None or found.stale:
+            if await _take_row(lease, found):
+                wait_s = take_wait_s(found)
+        elif found.pod_address and found.nonce not in asked:
+            # A write's take can win the row after the operation read it: its holder is
+            # asked too.
+            asked.add(found.nonce)
+            handed = await writer_client.ask_hand_over(found.pod_address, lease, w.pod_address)
+            if handed is not None:
+                lease.token, wait_s = handed
+                lease.renewal_landed(time.monotonic())
+        if wait_s is not None:
             w.operations[(org, namespace, bucket)] = lease
             _start_renewer()
-            await asyncio.sleep(take_wait_s(found))
+            await asyncio.sleep(wait_s)
             return lease
         await asyncio.sleep(1)
     raise WriterStarting(_ttl())
@@ -561,8 +585,7 @@ def _raise_first(answers: Iterable[object]) -> None:
 async def ready(b: Bucket, wait_s: float) -> None:
     """Wait out `b`'s take, then start its epoch: WriterStarting when that is more than
     `wait_s` away, once `b`'s release began, which may already have let the row go to a
-    holder that waits for nothing, or when `b` was let go before it started, as a handover
-    that waited for its take lets it go."""
+    holder that waits for nothing, or when `b` was let go or lost before it started."""
     if b.stopping:
         raise WriterStarting(_ttl() / 6)
     left = b.starts_at - time.monotonic()

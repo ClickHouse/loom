@@ -64,9 +64,12 @@ past.
   A take reads the namespace's directory row from Postgres (`read_for_write`), so a
   `dropping` namespace refuses with `ERASURE_RUNNING`. A process runs one take of a bucket
   at a time, which every write of the bucket waits for; writes of other buckets do not. A
-  live row under the process's own holder, of a bucket it no longer runs, as a placement
-  refusal leaves it unrenewed, answers `writer_starting` until the row expires: the write is
-  never forwarded to the process's own address, which would refuse it.
+  live row under the process's own holder, of a bucket it no longer runs, answers
+  `writer_starting`, and the write is never forwarded to the process's own address, which
+  would refuse it. While the process is still releasing the bucket the retry comes in a
+  sixth of the TTL. When the bucket was let go with its row left unrenewed, as a placement
+  refusal does, the retry comes when the row expires, and the next take of the expired row
+  waits the full wait.
 - **Renewal.** One statement a tick renews every writer lease a process holds
   (`WRITER_RENEW`, over arrays of names and nonces), a tick being a sixth of
   `content_writer_lease_ttl_seconds`. A lease missing from its answer was taken over and is
@@ -84,14 +87,20 @@ past.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
-  successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`), and the
-  operation needs no wait. A request that arrives while the holder's take of the row runs,
-  after the take committed the row and before it registered the bucket, waits for the take,
-  at most half the TTL, then hands over the bucket the take made; a write that waited for
-  the same take answers `writer_starting` and never starts it. A holder that does not answer
-  within the TTL, or whose stop fails and answers an error, is waited out, and the operation
-  takes the lease with the full wait. While an operation holds the lease, a write forwarded
-  to it answers `writer_starting`. Its hand-back releases the row.
+  successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
+  carries what is left of its take's wait, which the operation waits before its first
+  insert: none once the holder's bucket started. The operation reads the row each second and
+  asks each holder the row names once, so a write's take that won the row after the
+  operation read it is asked too. A request that arrives while the holder's take of the row
+  runs, after the take committed the row and before it made the bucket, waits for the take,
+  at most half the TTL, then hands over the bucket the take made. A write that waited for
+  the same take writes no batch: the take's end wakes the request first, so the write finds
+  the bucket let go and answers `writer_starting`. A request that arrives once the bucket is
+  made can find a write's epoch started; it closes it as a release does, and the write's
+  batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
+  stop fails and answers an error, is waited out, and the operation takes the lease once the
+  row expires, with the full wait. While an operation holds the lease, a write forwarded to
+  it answers `writer_starting`. Its hand-back releases the row.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.

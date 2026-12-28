@@ -13,17 +13,18 @@ row; a write forwarded through the listener lands, and a handover on request sto
 holder until the hand-back; an idle lease is released; the lease sweep keeps writer rows; a
 vector the embedder returned lands while its version is live and is dropped once it ended;
 and a change of bucket count takes every lease of the namespace, by a handover that waits
-for a take still running, after which each bucket starts above the namespace's epochs,
-closes the epoch of a holder that stopped unheard, and leaves a bucket a smaller count
-dropped untaken, even by a take that read the count before the change. A returned vector
-lands with its code row, in its nearest list of the slice's newest complete generation, and
-with bitmap rows that count it, which the batch log carries and its code row not, and which
-a replay codes again; a narrowing, a widening and a restore code the version's stored
-vectors again under its group's index, and a `hidden_visible` head codes nothing; a batch
-whose heads did not land leaves its landed versions their code rows, and its close codes a
-narrowing again under the kept head's group; the bitmap rebuild after a group's deletion
-leaves no row holding its index, for more holders than one form field carries too; and the
-read of a version's vectors selects only the part holding it."""
+for a take still running and from a write that won the row after the change read it, after
+which each bucket starts above the namespace's epochs, closes the epoch of a holder that
+stopped unheard, and leaves a bucket a smaller count dropped untaken, even by a take that
+read the count before the change. A returned vector lands with its code row, in its nearest
+list of the slice's newest complete generation, and with bitmap rows that count it, which
+the batch log carries and its code row not, and which a replay codes again; a narrowing, a
+widening and a restore code the version's stored vectors again under its group's index, and
+a `hidden_visible` head codes nothing; a batch whose heads did not land leaves its landed
+versions their code rows, and its close codes a narrowing again under the kept head's group;
+the bitmap rebuild after a group's deletion leaves no row holding its index, for more
+holders than one form field carries too; and the read of a version's vectors selects only
+the part holding it."""
 
 from __future__ import annotations
 
@@ -608,7 +609,9 @@ async def test_a_returned_vector_lands_while_its_head_is_live_and_is_dropped_onc
 def _hand_over_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
     """A handover's holder is this process: its listener's handler, called in place."""
 
-    async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> int | None:
+    async def ask_hand_over(
+        _address: str, lease: leases.RowLease, own: str
+    ) -> tuple[int, float] | None:
         return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
 
     monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
@@ -667,13 +670,16 @@ async def test_a_bucket_change_asked_while_a_take_runs_gets_its_lease_by_handove
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A change of bucket count asks for bucket 0's lease after a write's take committed the
-    row and before it registered the bucket. The handover waits for the take and hands the
-    bucket over, so the change does not wait for the row to expire, and the write answers
-    writer_starting, having written no head."""
+    released row, which owes no wait under synchronous durability, and before it made the
+    bucket. The handover waits for the take and hands the bucket over, so the change does
+    not wait for the row to expire, and the write finds the bucket let go: it answers
+    writer_starting, having started no epoch and written no head."""
     entry = await _namespace(shards, "cw-take-race")
     asked = asyncio.Event()
 
-    async def ask_hand_over(_address: str, lease: leases.RowLease, own: str) -> int | None:
+    async def ask_hand_over(
+        _address: str, lease: leases.RowLease, own: str
+    ) -> tuple[int, float] | None:
         asked.set()
         return await cw.hand_over(lease.name, lease.holder, lease.nonce, own)
 
@@ -693,6 +699,14 @@ async def test_a_bucket_change_asked_while_a_take_runs_gets_its_lease_by_handove
         return found
 
     monkeypatch.setattr(content_directory, "read_for_write", read_then_change)
+    start = cw._start
+    started: list[str] = []
+
+    async def recorded_start(b: cw.Bucket) -> None:
+        started.append(b.name)
+        await start(b)
+
+    monkeypatch.setattr(cw, "_start", recorded_start)
     write = cw.write(entry.org, entry.namespace, 0, [_write(entry, "raced")])
     [written] = await asyncio.gather(write, return_exceptions=True)
     assert change is not None
@@ -701,10 +715,39 @@ async def test_a_bucket_change_asked_while_a_take_runs_gets_its_lease_by_handove
     assert new.writer_buckets == 2 and isinstance(written, cw.WriterStarting)
     assert await _heads(entry) == [] and cw._writers.buckets == {}
     assert cw._writers.operations == {} and cw._writers.taking_names == {}
+    assert started == []
     await _released(new)
     assert await cw.submit(new, [_write(entry, "after the change")]) == [None]
     [head] = await _heads(entry)
     assert head.state == "live"
+
+
+async def test_a_bucket_change_whose_take_loses_the_row_to_a_write_asks_the_writer(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change of bucket count reads bucket 0's row released, and a write's take wins the
+    row before the change's own take lands. The change asks the write's holder to hand the
+    lease over instead of waiting twice the TTL for a row its holder keeps renewing."""
+    _hand_over_in_place(monkeypatch)
+    entry = await _namespace(shards, "cw-take-lost")
+    take_row = cw._take_row
+    raced: list[str] = []
+
+    async def write_first(lease: leases.RowLease, found: leases.WriterRow | None) -> bool:
+        if not raced:
+            raced.append(lease.name)
+            won = _write(entry, "won the row")
+            assert await cw.write(entry.org, entry.namespace, 0, [won]) == [None]
+        return await take_row(lease, found)
+
+    monkeypatch.setattr(cw, "_take_row", write_first)
+    new = await asyncio.wait_for(cw.change_buckets(entry.org, entry.namespace, 2), 10)
+    assert new.writer_buckets == 2 and cw._writers.buckets == {}
+    [head] = await _heads(entry)
+    assert head.state == "live"
+    # The write's holder stopped: its closing record went before the handover.
+    assert (await _logs(entry))[-1].kind == "closing"
+    await _released(new)
 
 
 async def test_a_bucket_change_closes_the_epoch_of_a_holder_that_stopped_unheard(
