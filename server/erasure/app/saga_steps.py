@@ -37,9 +37,9 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.listed_names import quoted_scope
 from server.core.naming import (
+    every_key_name,
     is_mirror_name,
     is_reserved_name,
-    key_names,
     shadow_of,
     shadow_targets,
 )
@@ -2427,7 +2427,7 @@ async def _step_delete_memory_copies_by_user(
     await sleep(SEARCH_HOLD_SECONDS)
     for spec in _MEMORY_COPY_SPECS:
         await wait_out_fill(spec, org, targets, sleep)
-    names = sorted({name for target in targets for name in key_names(target)})
+    names = every_key_name(targets)
     deleted = await memory_steps.delete_memory_copies(org, names)
     await delete_memory_vector_build_row(org, targets, slot=methods.MEMORY_SHADOW_BUILD_SLOT)
     await index_state.request_reset(

@@ -127,7 +127,7 @@ describe("vector method words", () => {
       const [cls, scope] = key.split("/");
       expect(settable(cls as VectorClass, scope), key).toBe(false);
     }
-    expect(settable("memory", "private") && settable("memory", "shared")).toBe(true);
+    expect(["private", "shared", "derived"].every((s) => settable("memory", s))).toBe(true);
     expect(["", "derived"].every((s) => settable("documents", s))).toBe(true);
     expect(["agent:a", "derived"].every((s) => settable("conversations", s))).toBe(true);
   });

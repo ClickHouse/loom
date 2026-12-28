@@ -879,12 +879,14 @@ on a scan or building, a reader whose label sets of the shadow the loader could 
 read whole or who holds more than 1,024 of them, a reader of its own rows of a set it
 reads on those alone (`LabelScope.own_only`), or a process below migration 515. A copy
 row carries no label column, so the copy cannot read such a reader's sets alone, and a
-read of every set would rank the nearest rows of sets the reader may not read. A
-failed read of the shadow is answered by the scan (`failed`). An erasure that reaches a
-shadow's memories resets its target, waits out the target's builds, the shadow's among
-them, and deletes the copy rows of the target and its shadow with every memory centroid
-of the target and the target's `build/memory/derived` row, whose fill cursor and recall
-reference hold keys of the shadow's memories. A turn of the build writes those keys back
+read of every set would rank the nearest rows of sets the reader may not read. On a
+scope its scan serves, such a request names that reason as one a graph would not serve
+either (`LegPlan.would_skip`), which the threshold watch counts in the scope's filtered
+share. A failed read of the shadow is answered by the scan (`failed`). An erasure that
+reaches a shadow's memories resets its target, waits out the target's builds, the
+shadow's among them, and deletes the copy rows of the target and its shadow with every
+memory centroid of the target and the target's `build/memory/derived` row, whose fill
+cursor and recall reference hold keys of the shadow's memories. A turn of the build writes those keys back
 only once it read that the target's reset is still its build's, and a stamp of its start
 writes neither, so a turn the erasure outlived does not write them into the deleted row.
 The fill writes its cursor after each stamp of a batch it copies, so a pass that ends

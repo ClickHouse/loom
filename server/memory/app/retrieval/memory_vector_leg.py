@@ -382,15 +382,6 @@ def _widened(q: SearchQuery) -> bool:
     )
 
 
-def _request_reason(q: SearchQuery) -> str:
-    """Why no graph serves this request, whatever its scope's state; '' when one may: a
-    readable shadow its copy cannot propose the rows of is one (`_shadow_ranges`)."""
-    if q.search_mode not in GRAPH_MODES or _widened(q):
-        return vi.SKIP_FILTERED
-    ranges = _shadow_ranges(q)
-    return ranges if isinstance(ranges, str) else ""
-
-
 class ShadowRead(NamedTuple):
     """The readable derived shadow of a request's namespace, read through its coded copy
     beside the namespace's index: its name, the (shadow, set id) key ranges of the label
@@ -429,27 +420,26 @@ def _shadow_ranges(q: SearchQuery) -> tuple[str, list[tuple[str, int]]] | str | 
     return vi.SKIP_FILTERED if whole else (shadow, pairs)
 
 
-async def _shadow_read(q: SearchQuery) -> ShadowRead | str | None:
-    """How the request's readable shadow is read beside its namespace's index, for a
-    request whose shadow its copy may propose the rows of (`_shadow_ranges`): None when
-    it reads none; `filtered` while a process below `MEMORY_SHADOW_MIGRATION` is live or
-    the shadow's derived scope does not serve its clusters; `failed` while this process
-    skips the shadow's reads (`_shadow_keys`). Its counts, clusters and candidates are
-    read beside the namespace's plan, and stopped when that plan turns to the scan
-    (`plan_leg`)."""
+async def _request_read(
+    q: SearchQuery, values: index_state.SlotValues | None
+) -> ShadowRead | str | None:
+    """Why no graph serves this request, whatever its scope's state; else how its
+    readable shadow is read beside the namespace's index, None when it reads none. No
+    index holds a shadow's rows, so a request that reads one is scanned (`filtered`)
+    unless the shadow's copy may propose them (`_shadow_ranges`), every process is past
+    `MEMORY_SHADOW_MIGRATION` and its derived scope serves its clusters in the org's
+    state `values`. The shadow's counts, clusters and candidates are read beside the
+    namespace's plan, and stopped when that plan turns to the scan (`_plan_leg`)."""
+    if q.search_mode not in GRAPH_MODES or _widened(q):
+        return vi.SKIP_FILTERED
     ranges = _shadow_ranges(q)
     if ranges is None or isinstance(ranges, str):
         return ranges
     shadow, pairs = ranges
     if not await instances.fleet_at_cached(MEMORY_SHADOW_MIGRATION):
         return vi.SKIP_FILTERED
-    if _shadow_skip(q) in _skips:
-        return vi.SKIP_FAILED
-    values = await index_state.slot_values(MEMORY_INDEX, q.org)
     generation = shadow_clusters.serving(shadow, values)
-    if generation is None:
-        return vi.SKIP_FILTERED
-    return ShadowRead(shadow, pairs, generation)
+    return vi.SKIP_FILTERED if generation is None else ShadowRead(shadow, pairs, generation)
 
 
 def _shadow_skip(q: SearchQuery) -> tuple[str, str, str]:
@@ -591,42 +581,49 @@ async def plan_leg(
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
     request's scope, its readable shadow read beside it (`_beside`), with why a graph
     could not serve it whatever the scope's method (`LegPlan.would_skip`): on a scope a
-    scan serves, the request's own reason or what its filters and label removals narrow;
-    on one whose graph serves, only the filter that sent the read to the scan. An
+    scan serves, the request's own reason (`_request_read`, a readable shadow whose
+    clusters do not serve among them) or what its filters and label removals narrow; on
+    one whose graph serves, only the filter that sent the read to the scan. An
     unreadable state serves the scan."""
-    state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
-    plan = await _plan_leg(q, state, where, params, ch=ch)
+    values = await index_state.slot_values(MEMORY_INDEX, q.org)
+    state = methods.method_from(values, q.namespace, "memory", q.scope)
+    request = await _request_read(q, values)
+    plan = await _plan_leg(q, state, request, where, params, ch=ch)
     would = ""
     if budget.switched_off() or state.serving != "hnsw":
         narrowing = _narrowing(q, where)
-        would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
+        reason = request if isinstance(request, str) else ""
+        would = reason or (narrowing.reason() if narrowing.terms() else "")
     return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
 
 
 async def _plan_leg(
     q: SearchQuery,
     state: methods.MethodState,
+    request: ShadowRead | str | None,
     where: Sequence[str],
     params: Mapping[str, Any],
     *,
     ch: _CHClient,
 ) -> MemoryLegPlan:
+    """The plan of the scope whose state is `state` for the request, as `_request_read`
+    weighed it (`request`): a shadow whose reads this process skips (`_shadow_keys`) is
+    scanned (`failed`)."""
     scan = await _scan(ch)
     serves, reason = _index_serves(state)
     if not serves:
         return _scanned(q, scan, reason)
-    if reason := _request_reason(q):
-        return _scanned(q, scan, reason)
-    shadow = await _shadow_read(q)
-    if isinstance(shadow, str):
-        return _scanned(q, scan, shadow)
-    if shadow is None:
+    if isinstance(request, str):
+        return _scanned(q, scan, request)
+    if request is None:
         return await _indexed(q, state, where, params, scan, ch)
+    if _shadow_skip(q) in _skips:
+        return _scanned(q, scan, vi.SKIP_FAILED)
     # The shadow's read starts once the plan first waits on a statement, so a plan that
     # scans on what the process holds sends none of it, and one that scans later stops it.
     # Its count and candidate read run beside the namespace's plan, so they add no round
     # trip.
-    keys = asyncio.ensure_future(_shadow_keys(q, shadow, where, params, ch))
+    keys = asyncio.ensure_future(_shadow_keys(q, request, where, params, ch))
     try:
         plan = await _indexed(q, state, where, params, scan, ch)
         return plan if plan.fact_keys is None else _beside(q, plan, await keys)

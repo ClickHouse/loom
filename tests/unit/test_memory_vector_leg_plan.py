@@ -8,8 +8,10 @@ is scanned, an unbuilt, unvouched or failing graph, a statement whose rows pass 
 candidate ceiling or rows past the rescoring bound; a readable shadow's clusters read
 outside the label sets the reader holds there or whole, read only once the namespace's
 graph read ended, sent beside a plan that scans on what the process holds, kept or read
-on beside a plan that scans, or a failed read of them served; a count of the shadow's
-heads whose filter reads the shadow's categories rather than the request's;
+on beside a plan that scans, or a failed read of them served; a reader of a shadow
+whose clusters do not serve named one a graph would serve on a scope a scan serves; a
+count of the shadow's heads whose filter reads the shadow's categories rather than the
+request's;
 filters or label removals that keep a small share of the scope's index rows read through
 the graph, removals named as filters, a count that found no row or failed read as a
 share, one past its time limit that turns the graph off rather than serve it with the
@@ -471,6 +473,28 @@ async def test_a_readable_shadow_without_clusters_it_may_read_is_scanned(
     plan = await _plan(_q(label=label))
 
     assert (plan.leg.skipped, plan.fact_keys) == (vi.SKIP_FILTERED, None)
+    assert world["reads"] == [] and shadow["reads"] == []
+
+
+@pytest.mark.parametrize(
+    ("case", "would"),
+    [("served", None), ("scan", vi.SKIP_FILTERED), ("older_reset", vi.SKIP_FILTERED)],
+)
+async def test_a_scanned_scope_s_shadow_reader_would_take_a_graph_beside_served_clusters(
+    world: dict[str, Any], shadow: dict[str, Any], case: str, would: str | None
+) -> None:
+    """On a scope a scan serves, a graph would serve a reader of the namespace's shadow
+    only while the shadow's clusters serve: until then no index reaches the shadow's
+    rows, and the request is one a graph does not serve (`filtered`)."""
+    world["values"][(NS, "method")] = "codes_first"
+    if case == "scan":
+        world["values"][(NS, methods.MEMORY_SHADOW_METHOD_SLOT)] = "exact"
+    elif case == "older_reset":
+        world["clustered"] = []
+
+    plan = await _plan(_q(label=SHADOW_READER))
+
+    assert (plan.leg.method, plan.leg.skipped, plan.leg.would_skip) == ("codes_first", None, would)
     assert world["reads"] == [] and shadow["reads"] == []
 
 

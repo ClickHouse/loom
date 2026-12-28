@@ -321,7 +321,7 @@ slot, builds, verifies, backfills, clusters or loads, and a screen reader hears 
 whose phase changed.
 
 An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
-(not on the `chunks` memory scope, the memory derived shadow or mirrored sources). The
+(not on the `chunks` memory scope or mirrored sources). The
 dialog lists the four methods with what each does and, while the scope has a method of its
 own, the default that clears it: **Class default** with the class default's method, or on
 a derived shadow **Default (the shadow's scan)**, which names no method. It opens on the
