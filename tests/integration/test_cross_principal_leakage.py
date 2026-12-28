@@ -28698,7 +28698,7 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
         async with pg.transaction() as conn:
             made = await source_keys.writer_keys(conn, org, [("team", cs.DIRECT)])
         keys[org] = made[("team", cs.DIRECT)]
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     text = "The board approved the merger. It closes once the regulator signs off."
     for org in (a, b):
         await _content_text(client, entries[org], _SEAL_VERSION, keys[org], text)

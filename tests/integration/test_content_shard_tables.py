@@ -272,7 +272,7 @@ async def test_a_shard_with_postings_or_term_counts_refuses_the_lexical_layout(
     database = f"cs_{uuid.uuid4().hex[:12]}"
     try:
         before = [f for f in files if f.name < layout]
-        await content_migrate.apply(settings.ch_host, int(settings.ch_port), database, before)
+        await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database, before)
         for table, row in _OLD_ROWS.items():
             ch_client.command(f"INSERT INTO {database}.{table} {row}")
             with pytest.raises(Exception, match="hold rows"):

@@ -814,6 +814,7 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
+    ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }
 _RESOLVERS = {
     "writer_client": "writer",
