@@ -521,8 +521,10 @@ The brief answer leaves `settings` out.
 In **Repositories**, open a branch and choose **Settings**. A maintainer can change one
 setting at a time on an entry added through self-service. **Depends on** replaces the
 whole list, including any names hidden from the maintainer, and asks for confirmation.
-**Readable by the whole org** also requires a platform admin. Both changes are live
-as replicas refresh the entry. A new pull request source takes effect on the next
+**Readable by the whole org** also requires a platform admin. On the trunk it also
+opens branches that inherit the trunk's readers to the org. Turning it off leaves
+other grants and inherited access in place. Both settings are live as replicas
+refresh the entry. A new pull request source takes effect on the next
 indexing pass and a new access token on the next fetch. Neither needs a restart.
 The tab also marks settings that need a configuration change and restart, settings
 that require removing and adding the entry again, and those that do not apply.

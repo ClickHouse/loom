@@ -167,9 +167,12 @@ describe("a branch's settings", () => {
   });
 
   it("lets a platform admin with a maintainer grant turn off org-wide reading", async () => {
-    answer({ ...SETTINGS, org_readable: true });
+    answer({ ...SETTINGS, org_readable: true, trunk: true });
     render(<SettingsTab id={id} canEdit operator />);
     const editor = await change("Readable by the whole org");
+    expect(editor.getByRole("checkbox")).toHaveAccessibleDescription(
+      /branches that inherit access.*Turning this off keeps.*grants and inherited access/,
+    );
     fireEvent.click(editor.getByRole("checkbox"));
     fireEvent.click(editor.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -200,7 +203,7 @@ describe("a branch's settings", () => {
   it("reads again after the registry refresh when the first read still shows the old value", async () => {
     render(<SettingsTab id={id} canEdit operator />);
     const editor = await change("Readable by the whole org");
-    vi.mocked(updateCodeRepo).mockResolvedValueOnce({ refresh_pending: true, effective_within_s: 0.05 });
+    vi.mocked(updateCodeRepo).mockResolvedValueOnce({ refresh_pending: true, effective_within_s: 0.2 });
     type Status = Awaited<ReturnType<typeof codeIndexStatus>>;
     let finish!: (status: Status) => void;
     const refreshed = new Promise<Status>((resolve) => {
@@ -211,10 +214,17 @@ describe("a branch's settings", () => {
       .mockReturnValueOnce(refreshed);
     fireEvent.click(editor.getByRole("checkbox"));
     fireEvent.click(editor.getByRole("button", { name: "Save" }));
+    await screen.findByText(/Values may still show the previous entry/);
+    const control = screen.getByRole("button", { name: "Change Readable by the whole org" });
+    control.focus();
     await waitFor(() => expect(codeIndexStatus).toHaveBeenCalledTimes(3));
-    expect(screen.queryByRole("button", { name: "Change Readable by the whole org" })).toBeNull();
+    expect(control).toHaveFocus();
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(control);
+    expect(screen.queryByRole("dialog")).toBeNull();
     finish({ settings: { ...SETTINGS, org_readable: true } } as Status);
-    await screen.findByRole("table", { name: "This branch settings" });
+    await waitFor(() => expect(control).not.toHaveAttribute("aria-disabled"));
+    expect(control).toHaveFocus();
     expect(row("This branch settings", "Readable by the whole org")).toHaveTextContent("Yes");
   });
 

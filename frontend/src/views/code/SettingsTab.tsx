@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Button } from "@clickhouse/click-ui/Button";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import type { CodeId } from "../../api";
 import { codeIndexStatus, type CodeRepoSettings, type CodeSettingApplies } from "../../api/code";
 import { EmptyState } from "../../components/EmptyState";
 import { toast } from "../../components/Toast";
 import { Loading, SectionHeading } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { useAbortableEffect } from "../../lib/hooks";
 import { type Editable, RepositorySettingEditor } from "./RepositorySettingEditor";
@@ -123,7 +123,7 @@ const BRANCH: Row[] = [
   {
     field: "org_readable",
     name: "Readable by the whole org",
-    about: "Every member of the org can read the index.",
+    about: "Whether this entry grants the whole org read access. Other grants and inherited access also apply.",
     value: (s) => yes(s.org_readable),
   },
   {
@@ -188,7 +188,13 @@ function editable(row: Row, s: CodeRepoSettings, operator: boolean): row is Edit
   }
 }
 
-function rows(of: Row[], s: CodeRepoSettings, operator: boolean, edit?: (row: EditableRow) => void): TableRowType[] {
+function rows(
+  of: Row[],
+  s: CodeRepoSettings,
+  operator: boolean,
+  refreshing: boolean,
+  edit?: (row: EditableRow) => void,
+): TableRowType[] {
   return of.map((r) => ({
     id: r.field,
     items: [
@@ -217,9 +223,15 @@ function rows(of: Row[], s: CodeRepoSettings, operator: boolean, edit?: (row: Ed
           <div className="flex items-center gap-2 flex-wrap justify-between">
             <span>{timing(r.field, s)}</span>
             {edit && editable(r, s, operator) && (
-              <Button type="secondary" htmlType="button" aria-label={`Change ${r.name}`} onClick={() => edit(r)}>
+              <BusyButton
+                busy={refreshing}
+                type="secondary"
+                htmlType="button"
+                aria-label={`Change ${r.name}`}
+                onClick={() => edit(r)}
+              >
                 Change
-              </Button>
+              </BusyButton>
             )}
           </div>
         ),
@@ -245,6 +257,7 @@ export function SettingsTab({
   const [settings, setSettings] = useState<CodeRepoSettings | null | undefined>(undefined);
   const [error, setError] = useState<unknown>(null);
   const [attempt, retry] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [refreshAt, setRefreshAt] = useState<number | null>(null);
 
   // The first read after saving can hit a replica that still has the old entry.
@@ -254,7 +267,7 @@ export function SettingsTab({
     const timer = window.setTimeout(
       () => {
         setRefreshAt(null);
-        setSettings(undefined);
+        setRefreshing(true);
         retry((n) => n + 1);
       },
       Math.max(0, refreshAt - Date.now()),
@@ -267,10 +280,14 @@ export function SettingsTab({
       setError(null);
       codeIndexStatus(id, { signal })
         .then((s) => {
-          if (live()) setSettings(s?.settings ?? null);
+          if (!live()) return;
+          setRefreshing(false);
+          setSettings(s?.settings ?? null);
         })
         .catch((e: unknown) => {
-          if (live()) setError(e);
+          if (!live()) return;
+          setRefreshing(false);
+          setError(e);
         });
     },
     // `id` is a fresh object each parent render; its two fields are the identity.
@@ -306,12 +323,14 @@ export function SettingsTab({
         {settings.source === "config"
           ? "Read-only. This entry is defined in the deployment's configuration."
           : writable
-            ? "Changes apply to this branch only. Live changes need no restart."
+            ? "Edits are saved on this branch’s entry. Live changes need no restart."
             : "Read-only. This entry was added from the dashboard or the API."}
       </p>
-      {refreshAt !== null && (
+      {(refreshing || refreshAt !== null) && (
         <p role="status" className="text-sm text-text-muted">
-          Saved. Values may still show the previous entry until the replicas refresh.
+          {refreshing
+            ? "Refreshing settings…"
+            : "Saved. Values may still show the previous entry until the replicas refresh."}
         </p>
       )}
       {(
@@ -326,7 +345,7 @@ export function SettingsTab({
             aria-label={`${title} settings`}
             size="sm"
             headers={HEADERS}
-            rows={rows(of, settings, operator, writable ? edit : undefined)}
+            rows={rows(of, settings, operator, refreshing, writable ? edit : undefined)}
           />
         </section>
       ))}
@@ -344,7 +363,7 @@ export function SettingsTab({
             );
             edit(null);
             setRefreshAt(Date.now() + effective_within_s * 1000);
-            setSettings(undefined);
+            setRefreshing(true);
             retry((n) => n + 1);
             onChanged?.();
           }}

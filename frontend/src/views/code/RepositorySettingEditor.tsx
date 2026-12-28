@@ -137,12 +137,19 @@ export function RepositorySettingEditor({
         </div>
       )}
       {field === "org_readable" && (
-        <Checkbox
-          label="Let every member of the org read this branch"
-          checked={orgReadable}
-          onCheckedChange={(v) => setOrgReadable(v === true)}
-          disabled={busy}
-        />
+        <>
+          <Checkbox
+            label="Let every member of the org read this branch"
+            aria-describedby="repository-reading-hint"
+            checked={orgReadable}
+            onCheckedChange={(v) => setOrgReadable(v === true)}
+            disabled={busy}
+          />
+          <p id="repository-reading-hint" className="mt-2 text-sm text-text-muted">
+            On the trunk, this also opens branches that inherit access from it to the whole org. Turning this off keeps
+            existing grants and inherited access.
+          </p>
+        </>
       )}
       {field === "forge" && (
         <ChoiceGroup<Forge>
