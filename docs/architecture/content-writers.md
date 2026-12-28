@@ -111,8 +111,12 @@ did not land then keep no head, and no read serves them. In both cases the names
 first marked for the recount of its term counts, before any `withdrawn` head is written.
 When the newest row below its epoch is older than the bucket's newest epoch, or there is
 none, that epoch holds no row: the take ends it with a closing row at its batch 0. It writes
-that row last: after a batch row's closing record, or, with no batch to close, before it
-inserts its own epoch, so a take that fails reads the same epochs again.
+that row after a batch row's closing record, so the retry of a take that fails before the
+record still reads the batch row as the newest and closes it, or, with no batch to close,
+before it inserts its own epoch, so a take that fails reads the same epochs again. A take
+that fails between its epoch insert and that row leaves that epoch without one, since its
+retry ends the failed take's epoch instead, and a batch row a stalled holder lands there
+stays unmarked ([the batch log](#the-batch-log)).
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
@@ -281,9 +285,12 @@ newest batch number. A take writes one at the newest row below its own epoch whe
 is a batch row, and one at batch 0 of the bucket's newest epoch when that epoch holds no row
 ([epochs](#epochs)). So a batch row above the lowest closing row of its epoch was written by
 a holder past its lease. That batch never committed: its shard inserts started after its row
-landed, past the lease, and the start guard refused them. A replay skips it. A later take
-whose newest row below its epoch is such a row writes `withdrawn` heads only for versions
-that have no head, which no read serves, so nothing changes.
+landed, past the lease, and the start guard refused them. A replay skips it. The exception
+is an epoch a take failed to end ([epochs](#epochs)): it has no closing row, so a row a
+holder lands there past its lease stays unmarked and a replay takes it for a batch, which
+needs two holders stalled past their leases and a take that fails. A later take whose newest
+row below its epoch is such a row writes `withdrawn` heads only for versions that have no
+head, which no read serves, so nothing changes.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
 mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
