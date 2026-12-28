@@ -182,6 +182,9 @@ class _Team:
         with private_work():
             rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
         held = {str(r["t"]): int(r["n"]) for r in rows}
+        # Advice computed from the namespace for every reader, stored in the background by
+        # whichever pack asks first: no save of the caller's.
+        held.pop("stored_advice", None)
         if pg.enabled():
             sql = "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2"
             held["memory_current"] = await pg.fetchval(sql, self.org, namespace)

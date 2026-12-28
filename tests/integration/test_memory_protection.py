@@ -885,14 +885,17 @@ async def _batch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:
 
 
 @pytest.mark.usefixtures("as_agent")
-@pytest.mark.parametrize("change", [_batch, _rollback, _restore])
+@pytest.mark.parametrize(("change", "left"), [(_batch, 1), (_rollback, 2), (_restore, 1)])
 def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     team: _Team,
     change: Callable[[_Team, datetime, NamespaceSnapshotOutput], Awaitable[int]],
+    left: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ann replaced a memory from what she read elsewhere, and verified it: a row in the
-    target would take its place. The rest of the batch is changed, with one round too."""
+    target would take its place. The rest of the batch is changed, with one round too.
+    A rollback plans the target and its shadow apart, and leaves two moves: the earlier
+    row it would put back in the target, and the shadow's memory it would remove."""
     monkeypatch.setattr(settings, "pg_admission_rounds", 1)
     team.set("bot")
     plain = team.set("bot", memory_key=PLAIN)["memory_id"]
@@ -902,7 +905,7 @@ def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     team.call("ann", "memory.verify", memory_id=mine)
     team.call("bot", "memory.update", memory_key=PLAIN, value=SLOW)
     before = _stored(team, SHADOW), team.head(plain).version
-    assert _in_process.run(lambda: change(team, as_of, taken)) == 1
+    assert _in_process.run(lambda: change(team, as_of, taken)) == left
     assert _stored(team, SHADOW) == before[0]
     assert team.call("ann", "memory.get", agent=AGENT, memory_key=KEY)["value"] == OTHER
     assert team.head(plain).version > before[1]

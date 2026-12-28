@@ -494,8 +494,11 @@ async def test_a_write_in_flight_across_a_sweep_is_checked_again(
             )
             stored = str(done.memory_id)
         else:
+            # It waits for its verdict, so it embeds, and the sweep lands, before its row is in.
             with pytest.raises(HTTPException) as refused:
-                await write.handle_memory_set(MemorySetInput.model_validate({**scope, **entry}))
+                await write.handle_memory_set(
+                    MemorySetInput.model_validate({**scope, **entry, "wait_for_verdict": True})
+                )
             assert refused.value.status_code == 422
             assert dict(refused.value.detail)["code"] == "BLACKLISTED"  # type: ignore[call-overload]
         assert embeds >= 1
