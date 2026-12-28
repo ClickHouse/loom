@@ -1,15 +1,21 @@
 """An observed source's copies through the real routes in this process, against the
-ClickHouse at LOOM_CH_HOST: a copy is found by `knowledge.search`, listed by
-`knowledge.list` and read by `knowledge.get` for a person its presenter set names while
-their own presenter row is presenting with a complete listing within the permission
-bound, and for nobody else: not a reader of the collection the set does not name, not a
-presenter whose last complete listing aged past the bound, who stopped or who never
-completed one, not a service token. A person who could present and does not is told in
-the coverage block to connect and present, by the source's name, its collection and where
-to connect, never by an item of it; a service token is told nothing.
+ClickHouse at LOOM_CH_HOST. Of two copies, P named by the presenter set of ada alone and
+Q by the set of ada and zoe, both presenting with a fresh complete listing: ada finds,
+lists and reads P and Q, zoe Q alone, and bob, who reads the collection and does not
+present, neither, on `knowledge.search`, `search.query`, `knowledge.list` and
+`knowledge.get`. A presenter whose last complete listing aged past the bound, who stopped
+or who never completed one reads nothing, and neither does a service token. A person who
+could present and does not, in a primary sign-in session or on a token that reads as its
+creator, is told in the coverage block to connect and present, by the source's name, its
+collection and where to connect, never by an item of it; a service token and a caller who
+does not read the collection are told nothing. A bot's own token, a delegated and an
+acting-for call are the delegation suite's (`test_delegation_tokens.py`).
+
+Inspect's presenter counts of the source equal its presenter rows, and the source list
+and inspect state one rule of who reads for one source of each path.
 
 The server here runs in this process, which turns mirrored sources on and keeps mirror
-readiness green. The copy, its presenter set and the presenter rows are written as a
+readiness green. The copies, their presenter sets and the presenter rows are written as a
 listing pass leaves them (`_observed_copy`). Skips without LOOM_CH_HOST.
 """
 
@@ -26,9 +32,12 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.auth.jwt import mint_token
 from server.core.ch import set_query_tag
 from server.knowledge.app import connections
 from server.knowledge.domain import observed
+from server.knowledge.domain import sources as domain
+from server.knowledge.store import presenters as presenter_store
 from server.settings import settings
 from tests.integration import _in_process, _observed_copy
 from tests.integration._delegation import add_grant, add_namespace
@@ -37,26 +46,42 @@ from tests.integration._resources import mirrored_sources_on, unique_org
 
 pytestmark = pytest.mark.asyncio
 
+# The paths a reader finds, lists or reads a copy by.
+PATHS = ("knowledge.search", "search.query", "knowledge.list", "knowledge.get")
+
 
 @dataclass
 class World:
-    """An org whose collection holds an observed source with one copy, named by the
-    presenter set of ada alone; ada and bob read the collection, and ada presents with a
-    fresh complete listing."""
+    """An org whose collection holds an observed source with two copies: `p`, named by
+    the presenter set of ada alone, and `q`, by the set of ada and zoe. ada, zoe and bob
+    read the collection, and ada and zoe present with a fresh complete listing; carol
+    reads another collection, `other`, alone."""
 
     client: httpx.AsyncClient
     mint: Callable[..., str]
-    copy: ObservedCopy
+    p: ObservedCopy
+    q: ObservedCopy
+    other: str
     ada: str
+    zoe: str
     bob: str
+    carol: str
     word: str
 
-    def session(self, person: str) -> str:
-        """A person's own primary sign-in session on the collection."""
+    @property
+    def org(self) -> str:
+        return self.p.org
+
+    @property
+    def ns(self) -> str:
+        return self.p.namespace
+
+    def session(self, person: str, namespace: str = "") -> str:
+        """A person's own primary sign-in session on the collection, or on `namespace`."""
         return str(
             self.mint(
-                org=self.copy.org,
-                namespaces=[self.copy.namespace],
+                org=self.org,
+                namespaces=[namespace or self.ns],
                 roles=["viewer"],
                 subject=person,
                 is_service_account=False,
@@ -65,19 +90,33 @@ class World:
             )
         )
 
-    def service(self) -> str:
-        """A service token that reads the collection."""
-        return str(self.mint(org=self.copy.org, namespaces=[self.copy.namespace], roles=["viewer"]))
+    def personal(self, person: str) -> str:
+        """A token the person created for the collection, which reads as them."""
+        return mint_token(
+            f"pat:{uuid.uuid4().hex[:8]}",
+            self.org,
+            [self.ns],
+            ["viewer"],
+            creator=person,
+            reads_as_creator=True,
+            ttl_seconds=600,
+        )
 
-    async def post(self, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    def service(self, role: str = "viewer") -> str:
+        """A service token that reads, or with `role` administers, the collection."""
+        return str(self.mint(org=self.org, namespaces=[self.ns], roles=[role]))
+
+    async def post(
+        self, token: str, op: str, body: dict[str, Any], namespace: str = ""
+    ) -> httpx.Response:
         return await self.client.post(
             f"/v1/{op}",
-            json={"org": self.copy.org, "namespace": self.copy.namespace, **body},
+            json={"org": self.org, "namespace": namespace or self.ns, **body},
             headers={"Authorization": f"Bearer {token}"},
             timeout=60.0,
         )
 
-    async def search(self, token: str) -> dict[str, Any]:
+    async def search(self, token: str, namespace: str = "") -> dict[str, Any]:
         body = {
             "query": self.word,
             "top_k": 10,
@@ -85,18 +124,43 @@ class World:
             "namespace_scope": "this",
             "coverage": "full",
         }
-        r = await self.post(token, "knowledge.search", body)
+        r = await self.post(token, "knowledge.search", body, namespace)
         assert r.status_code == 200, r.text[:400]
         return dict(r.json())
+
+    async def section(self, token: str) -> dict[str, Any]:
+        """The knowledge section of a `search.query` of the collection."""
+        body = {
+            "query": self.word,
+            "sections": ["knowledge"],
+            "namespace_scope": "this",
+            "min_similarity": 0,
+        }
+        r = await self.post(token, "search.query", body)
+        assert r.status_code == 200, r.text[:400]
+        return dict(r.json()["knowledge"])
 
     async def listed(self, token: str) -> set[str]:
         r = await self.post(token, "knowledge.list", {"limit": 100})
         assert r.status_code == 200, r.text[:400]
         return {row["source_uri"] for row in r.json()["rows"]}
 
-    async def opened(self, token: str) -> int:
-        r = await self.post(token, "knowledge.get", {"source_uri": self.copy.public_uri})
-        return r.status_code
+    async def opened(self, token: str, uri: str) -> bool:
+        r = await self.post(token, "knowledge.get", {"source_uri": uri})
+        assert r.status_code in (200, 404), r.text[:400]
+        return r.status_code == 200 and r.json().get("found") is not False
+
+    async def reads(self, token: str) -> dict[str, set[str]]:
+        """Which of the two copies each path serves `token`."""
+        copies = {self.p.public_uri, self.q.public_uri}
+        found = {hit["source_uri"] for hit in (await self.search(token))["results"]}
+        sectioned = {hit["source_uri"] for hit in (await self.section(token))["results"]}
+        return {
+            "knowledge.search": found & copies,
+            "search.query": sectioned & copies,
+            "knowledge.list": await self.listed(token) & copies,
+            "knowledge.get": {uri for uri in sorted(copies) if await self.opened(token, uri)},
+        }
 
 
 @pytest_asyncio.fixture
@@ -106,54 +170,58 @@ async def world(
     set_query_tag("test.observed_reads")
     mirrored_sources_on(monkeypatch)
     tag = uuid.uuid4().hex[:6]
-    org, ns = unique_org("observed-reads"), f"support-{tag}"
-    ada, bob, word = f"ada@{tag}.example.com", f"bob@{tag}.example.com", f"harbourboard{tag}"
+    org, ns, other = unique_org("observed-reads"), f"support-{tag}", f"sales-{tag}"
+    ada, zoe, bob, carol = (f"{n}@{tag}.example.com" for n in ("ada", "zoe", "bob", "carol"))
+    word = f"harbourboard{tag}"
     async with _in_process.served(monkeypatch) as client:
         from server.core.ch import get_client
 
         ch = get_client()
-        await add_namespace(ch, org, ns, classification="standard")
-        for person in (ada, bob):
+        for name in (ns, other):
+            await add_namespace(ch, org, name, classification="standard")
+        for person in (ada, zoe, bob):
             await add_grant(ch, org, ns, person, "viewer")
-        copy = await _observed_copy.install(org, ns, f"Minutes of the {word} meeting.", [ada])
-        await _observed_copy.present(copy, ada)
-        yield World(client, mint_test_token, copy, ada, bob, word)
+        await add_grant(ch, org, other, carol, "viewer")
+        p = await _observed_copy.install(org, ns, f"Minutes of the {word} meeting.", [ada])
+        q = await _observed_copy.add_copy(p, f"Agenda of the {word} meeting.", [ada, zoe])
+        for person in (ada, zoe):
+            await _observed_copy.present(p, person)
+        yield World(client, mint_test_token, p, q, other, ada, zoe, bob, carol, word)
 
 
 def _connect_notes(answer: dict[str, Any]) -> list[dict[str, Any]]:
     return list(answer["coverage"].get("connect_to_read") or [])
 
 
-async def test_a_presenter_the_set_names_finds_lists_and_reads_the_copy(world: World) -> None:
-    """Fails when a fresh presenter the copy's set names misses it on any path, or is told
-    to connect to a source they present to."""
-    w = world
-    ada = w.session(w.ada)
-    answer = await w.search(ada)
-    assert {hit["source_uri"] for hit in answer["results"]} == {w.copy.public_uri}, answer
-    assert _connect_notes(answer) == []
-    assert w.copy.public_uri in await w.listed(ada)
-    assert await w.opened(ada) == 200
-
-
-async def test_a_reader_the_set_does_not_name_is_told_to_connect_and_never_shown_the_item(
+async def test_each_presenter_reads_what_their_own_listing_holds_on_every_path(
     world: World,
 ) -> None:
-    """Fails when a reader of the collection the set does not name finds, lists or reads
-    the copy, when they are not told to connect and present, or when the note names an
-    item of the source, its address or its title."""
+    """Fails when a fresh presenter misses a copy their set names on any path, is served
+    one it does not name, or is told to connect to a source they present to, or when a
+    reader who does not present is served either copy or is not told to connect."""
     w = world
-    bob = w.session(w.bob)
-    answer = await w.search(bob)
+    expected = {w.ada: {w.p.public_uri, w.q.public_uri}, w.zoe: {w.q.public_uri}, w.bob: set()}
+    for person, copies in expected.items():
+        token = w.session(person)
+        assert await w.reads(token) == dict.fromkeys(PATHS, copies), person
+        told = bool(_connect_notes(await w.search(token)))
+        assert told is (person == w.bob), person
+
+
+async def test_a_reader_the_sets_do_not_name_is_told_to_connect_and_never_shown_an_item(
+    world: World,
+) -> None:
+    """Fails when the note to a reader of the collection whose name no set holds names an
+    item of the source, its address, its title or its mirror, or counts its items."""
+    w = world
+    answer = await w.search(w.session(w.bob))
     assert answer["results"] == [], answer
     assert _connect_notes(answer) == [
-        {"name": NAME, "namespace": w.copy.namespace, "link": connections.connect_url(KIND)}
+        {"name": NAME, "namespace": w.ns, "link": connections.connect_url(KIND)}
     ]
     block = json.dumps(answer["coverage"])
-    for leaked in (w.copy.public_uri, TITLE, w.word, w.copy.mirror):
+    for leaked in (w.p.public_uri, w.q.public_uri, TITLE, w.word, w.p.mirror):
         assert leaked not in block, block
-    assert w.copy.public_uri not in await w.listed(bob)
-    assert await w.opened(bob) == 404
 
 
 @pytest.mark.parametrize("change", ["stale", "stopped", "never_listed"])
@@ -161,7 +229,7 @@ async def test_a_presenter_without_a_fresh_complete_listing_reads_nothing(
     world: World, change: str
 ) -> None:
     """Fails when a presenter whose last complete listing aged past the bound, who
-    stopped, or who never completed a listing finds, lists or reads the copy, or when one
+    stopped, or who never completed a listing finds, lists or reads a copy, or when one
     still presenting is told to connect."""
     w = world
     bound = int(settings.knowledge_source_acl_stale_seconds)
@@ -173,21 +241,124 @@ async def test_a_presenter_without_a_fresh_complete_listing_reads_nothing(
             "first_listing_state": observed.FirstListingState.IN_PROGRESS,
         },
     }
-    await _observed_copy.present(w.copy, w.ada, **changes[change])
+    await _observed_copy.present(w.p, w.ada, **changes[change])
     ada = w.session(w.ada)
-    answer = await w.search(ada)
-    assert answer["results"] == [], answer
-    assert bool(_connect_notes(answer)) is (change == "stopped"), answer["coverage"]
-    assert w.copy.public_uri not in await w.listed(ada)
-    assert await w.opened(ada) == 404
+    assert await w.reads(ada) == dict.fromkeys(PATHS, set())
+    assert bool(_connect_notes(await w.search(ada))) is (change == "stopped")
 
 
-async def test_a_service_token_reads_nothing_and_is_told_nothing(world: World) -> None:
-    """Fails when a token no person holds reads an observed copy, or is told to connect an
-    account it cannot present with."""
+async def test_only_a_person_who_reads_the_collection_and_could_present_is_told_to_connect(
+    world: World,
+) -> None:
+    """Fails when bob is not told to connect in his sign-in session or on a token that
+    reads as him, or when a service token of the collection or carol, who reads another
+    collection alone, is told to connect to the source."""
     w = world
-    service = w.service()
-    answer = await w.search(service)
-    assert answer["results"] == [] and _connect_notes(answer) == [], answer
-    assert w.copy.public_uri not in await w.listed(service)
-    assert await w.opened(service) == 404
+    for who, token in (("session", w.session(w.bob)), ("personal", w.personal(w.bob))):
+        notes = _connect_notes(await w.search(token))
+        assert [n["name"] for n in notes] == [NAME], (who, notes)
+    service = await w.search(w.service())
+    assert service["results"] == [] and _connect_notes(service) == [], service
+    elsewhere = await w.search(w.session(w.carol, w.other), w.other)
+    assert _connect_notes(elsewhere) == [], elsewhere
+
+
+async def test_inspect_counts_the_source_s_presenters_by_state(world: World) -> None:
+    """Fails when inspect's `observed` counts of the source differ from its presenter
+    rows: presenting (fresh, stale, or in their first listing), waiting and stopped."""
+    w = world
+    stale = datetime.now(UTC) - timedelta(
+        seconds=2 * int(settings.knowledge_source_acl_stale_seconds)
+    )
+    rows: dict[str, dict[str, Any]] = {
+        "pam": {"last_complete_listing_at": stale},
+        "ian": {
+            "complete_pass": "",
+            "first_listing_state": observed.FirstListingState.IN_PROGRESS,
+            "last_complete_listing_at": presenter_store.NEVER,
+        },
+        "wes": {"state": observed.PresenterState.WAITING},
+        "sam": {"state": observed.PresenterState.STOPPED},
+    }
+    for name, change in rows.items():
+        await _observed_copy.present(w.p, f"{name}@example.com", **change)
+    r = await w.post(w.service("admin"), "knowledge.source.inspect", {"name": NAME})
+    assert r.status_code == 200, r.text[:400]
+    counts = r.json()["observed"]
+    # ada and zoe fresh, pam stale, ian listing for the first time; wes waits, sam stopped.
+    assert (counts["presenters"], counts["stale"], counts["waiting"], counts["in_progress"]) == (
+        4,
+        2,
+        1,
+        1,
+    ), counts
+
+
+async def test_the_list_and_inspect_state_one_rule_for_a_source_of_each_path(
+    world: World,
+) -> None:
+    """Fails when `knowledge.source.list` and `knowledge.source.inspect` disagree on who
+    reads a source, or when a path's source states another rule than its own: per item,
+    collection-wide with its acknowledgement, own account and observed."""
+    from server.knowledge.store import sources as source_store
+
+    w = world
+    acknowledged = "2026-12-01T09:30:00+00:00"
+    added = {
+        "drive": domain.KnowledgeSource(
+            w.org,
+            w.ns,
+            "drive",
+            "gdrive",
+            str(uuid.uuid4()),
+            config={"folder_ids": ["1AbCdEfGhIjKlMnOp"]},
+            access=domain.MIRRORED_ACCESS,
+        ),
+        "handbook": domain.KnowledgeSource(
+            w.org,
+            w.ns,
+            "handbook",
+            "gdrive",
+            str(uuid.uuid4()),
+            config={"folder_ids": ["1QrStUvWxYz012345"]},
+            collection_wide_ack={"by": w.ada, "at": acknowledged, "reader_count": 3},
+        ),
+        "own-pages": domain.KnowledgeSource(
+            w.org,
+            w.ns,
+            "own-pages",
+            "notion",
+            str(uuid.uuid4()),
+            access=domain.MIRRORED_ACCESS,
+            credential_mode="connected",
+            owner_subject=w.ada,
+        ),
+    }
+    for src in added.values():
+        await source_store.insert_source(src)
+    admin = w.service("admin")
+    r = await w.post(admin, "knowledge.source.list", {})
+    assert r.status_code == 200, r.text[:400]
+    listed = {s["name"]: s["access_rule"] for s in r.json()["sources"]}
+    expected = {
+        "drive": domain.POLICY_SOURCE_PERMISSION_CHECKED,
+        "handbook": domain.POLICY_COLLECTION_WIDE,
+        "own-pages": domain.POLICY_OWNER_ONLY,
+        NAME: domain.POLICY_PRESENTERS_LISTED,
+    }
+    for name, policy in expected.items():
+        seen = await w.post(admin, "knowledge.source.inspect", {"name": name})
+        assert seen.status_code == 200, (name, seen.text[:400])
+        assert seen.json()["access_rule"] == listed[name], name
+        assert listed[name]["reader_policy"] == policy, (name, listed[name])
+    words = {name: domain.WHO_READS[policy] for name, policy in expected.items()}
+    assert words == {
+        "drive": "Per item",
+        "handbook": "Collection-wide",
+        "own-pages": "Own account",
+        NAME: "Observed",
+    }
+    wide = listed["handbook"]
+    assert datetime.fromisoformat(wide["acknowledged_at"]) == datetime.fromisoformat(acknowledged)
+    assert wide["reader_count"] == 3
+    assert domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD in listed[NAME]["limits"]

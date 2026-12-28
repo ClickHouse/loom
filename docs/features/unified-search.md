@@ -750,7 +750,8 @@ once; namespace-wide copies are never rechecked.
   the source's credential; only the `gdrive` reader reads that list, so a shared
   source's copy of any other kind is not asked about. A connected source's copy is
   re-read through its owner's account: the owner may read it unless that account is
-  refused the item, and anyone else gets no answer.
+  refused the item, and anyone else gets no answer. An observed source's copy gets no
+  answer: no credential of the source reads as its presenters.
 - A hit whose item's current access list leaves the caller out is left out of the
   answer, with every other hit of its item and every copy of the item that `dedupe`
   folded into a kept hit's `alternates`, and counted nowhere: not in `coverage`,
@@ -767,7 +768,8 @@ once; namespace-wide copies are never rechecked.
   cuts: an upstream rate limit, a source credential the upstream refused (for every
   item or for this one), the deadline, an item the source reports gone or moved, a list
   the source withheld, access evidence that could not be read, a shared source's copy
-  of a kind other than `gdrive` and a connected source's copy for anyone but its owner.
+  of a kind other than `gdrive`, a connected source's copy for anyone but its owner and
+  an observed source's copy.
   So does any other hit that holds one of the first `n` places unless a recheck of the
   request admitted its item: one that takes a place the second round freed, a copy
   served in a left-out hit's stead, a passage the glossary pass adds, or one a later step

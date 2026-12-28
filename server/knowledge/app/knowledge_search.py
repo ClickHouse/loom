@@ -1449,11 +1449,13 @@ async def _search_scope(input: KnowledgeSearchInput) -> tuple[Split, AudienceCut
     return fanned.split(input.namespace), fanned.audience_cut
 
 
-def connect_notes(plan: ReadPlan) -> CoverageNotes:
+def connect_notes(plan: ReadPlan, selection: SourceSelection | None = None) -> CoverageNotes:
     """A `connect_to_read` note for each observed source in the search's scope that the
-    caller's person could present to and does not (`ReadPlan.unpresented`): its name, its
+    caller's person could present to and does not (`ReadPlan.unpresented`), and that the
+    request's source filter `selection` keeps (every one with None): its name, its
     collection and where to connect an account of its kind, never an item of it or a
     count of its items."""
+    kept = None if selection is None else selection.named()
     return CoverageNotes(
         sources=[
             (
@@ -1463,6 +1465,7 @@ def connect_notes(plan: ReadPlan) -> CoverageNotes:
                 ),
             )
             for src in plan.unpresented()
+            if kept is None or (src.namespace, src.name) in kept
         ]
     )
 
@@ -1699,7 +1702,7 @@ async def _ranked_search(
         rewrite=rewrite,
         preferred=preferred,
         fusion=fusion,
-        connect=connect_notes(plan),
+        connect=CoverageNotes() if nothing else connect_notes(plan, request.sources),
     )
     lost = False
     try:

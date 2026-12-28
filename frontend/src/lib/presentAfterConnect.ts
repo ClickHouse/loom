@@ -8,12 +8,13 @@ const KEY = "loom_present_after_connect_v1";
 // A consent left open longer than this presents nothing on return.
 const KEPT_MS = 30 * 60 * 1000;
 
-/** A present the person confirmed before connecting: the source, the notice version they
- *  were shown and their opt-in to storing the items only they can see. */
+/** A present the person confirmed before connecting: the source and its name, the notice
+ *  version they were shown and their opt-in to storing the items only they can see. */
 export interface PendingPresent {
   org: string;
   subject: string;
   sourceId: string;
+  name: string;
   noticeVersion: number;
   optIn: boolean;
 }
@@ -54,13 +55,21 @@ export function takePresent(org: string, subject: string, now = Date.now()): Pen
       kept.org !== org ||
       kept.subject !== subject ||
       typeof kept.sourceId !== "string" ||
+      typeof kept.name !== "string" ||
       typeof kept.noticeVersion !== "number" ||
       typeof kept.at !== "number" ||
       now - kept.at > KEPT_MS ||
       now < kept.at
     )
       return null;
-    return { org, subject, sourceId: kept.sourceId, noticeVersion: kept.noticeVersion, optIn: kept.optIn === true };
+    return {
+      org,
+      subject,
+      sourceId: kept.sourceId,
+      name: kept.name,
+      noticeVersion: kept.noticeVersion,
+      optIn: kept.optIn === true,
+    };
   } catch {
     return null;
   }

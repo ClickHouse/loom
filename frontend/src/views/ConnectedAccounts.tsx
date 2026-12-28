@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -43,6 +43,11 @@ export function ConnectedAccounts() {
   const setView = useStore((s) => s.setView);
   const person = authed && !expired && isOwnPerson(whoami) && whoami?.org === org;
   const available = person && canCallOwnConnections(whoami);
+  // The person's connections as their own list last read them, which Present to decides by
+  // too: one read for both sections. Null until read for this person in this org.
+  const owner = JSON.stringify([org, whoami?.subject ?? ""]);
+  const [connections, setConnections] = useState<{ owner: string; entries: ConnectionEntry[] } | null>(null);
+  const onConnections = useCallback((entries: ConnectionEntry[]) => setConnections({ owner, entries }), [owner]);
 
   return (
     <PageContainer>
@@ -59,13 +64,19 @@ export function ConnectedAccounts() {
       </p>
       {available && whoami?.subject ? (
         <>
-          <OwnConnections key={JSON.stringify([org, whoami.subject])} org={org} subject={whoami.subject} />
+          <OwnConnections
+            key={JSON.stringify([org, whoami.subject])}
+            org={org}
+            subject={whoami.subject}
+            onConnections={onConnections}
+          />
           {!!namespace && (
             <PresentToSources
               key={JSON.stringify(["present", org, namespace, whoami.subject])}
               org={org}
               namespace={namespace}
               subject={whoami.subject}
+              connections={connections?.owner === owner ? connections.entries : null}
             />
           )}
           <BotsThatReadAsYou key={JSON.stringify(["bots", org, whoami.subject])} org={org} subject={whoami.subject} />
@@ -84,7 +95,17 @@ export function ConnectedAccounts() {
   );
 }
 
-function OwnConnections({ org, subject }: { org: string; subject: string }) {
+/** The person's connections, Connect, Reconnect and Disconnect. `onConnections` gets each list
+ *  read or changed here, and none on a failed first read. */
+function OwnConnections({
+  org,
+  subject,
+  onConnections,
+}: {
+  org: string;
+  subject: string;
+  onConnections: (entries: ConnectionEntry[]) => void;
+}) {
   const mounted = useMounted();
   const actions = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -120,6 +141,12 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
   useEffect(() => {
     if (selected && connections) focusProvider(selected);
   }, [selected, connections !== null, navSeq]);
+  // A failed read hands on no connection: Present to then offers Present alone, which the
+  // server refuses with the step to connect.
+  useEffect(() => {
+    if (connections !== null) onConnections(connections);
+    else if (error) onConnections([]);
+  }, [connections, error, onConnections]);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -328,9 +355,20 @@ function connectionKind(kind: string): ConnectionKind | undefined {
  *  source's kind is not connected connects and presents in one flow: the present they
  *  confirmed is sent when the provider's consent brings them back (`presentAfterConnect`). A
  *  person who connected the kind and keeps their own copies of it is told presenting stops
- *  that. The section shows only once the list names a source: a server a release behind
+ *  that. `connections` is the person's list of connections (`OwnConnections`), null until
+ *  read. The section shows only once the list names a source: a server a release behind
  *  serves none. */
-function PresentToSources({ org, namespace, subject }: { org: string; namespace: string; subject: string }) {
+function PresentToSources({
+  org,
+  namespace,
+  subject,
+  connections,
+}: {
+  org: string;
+  namespace: string;
+  subject: string;
+  connections: ConnectionEntry[] | null;
+}) {
   const mounted = useMounted();
   const actions = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -339,13 +377,13 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
     return () => controller.abort();
   }, []);
   const [rows, setRows] = useState<PresentableSource[] | null>(null);
-  const [connections, setConnections] = useState<ConnectionEntry[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [optIns, setOptIns] = useState<Record<string, boolean>>({});
-  // Taken once, at the first answer after the consent brought the person back.
+  // Taken once, when the list and the connections first answered after the consent brought
+  // the person back.
   const returned = useRef<PendingPresent | null | undefined>(undefined);
 
   useAbortableEffect(
@@ -353,22 +391,9 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
       setError(null);
       try {
         const answer = await listPresentable(org, namespace, { signal });
-        // The person's connections say whether a present needs a connect first; a failed
-        // read offers Present alone, which the server refuses with the step to connect.
-        const entries = answer.presentable.length
-          ? await listConnections(org, { signal }).then(
-              (found) => found.connections,
-              () => [] as ConnectionEntry[],
-            )
-          : [];
         if (!live()) return;
         setRows(answer.presentable);
         setNotice(answer.notice);
-        setConnections(entries);
-        if (returned.current === undefined) {
-          returned.current = takePresent(org, subject);
-          if (returned.current) void resume(returned.current, answer.presentable, entries);
-        }
       } catch (e) {
         if (!live()) return;
         // A server a release behind lists no observed source, and registers none.
@@ -393,7 +418,11 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
    *  kind connected and the source still listed under the notice they were shown. */
   const resume = async (kept: PendingPresent, listed: PresentableSource[], entries: ConnectionEntry[]) => {
     const row = listed.find((r) => r.id === kept.sourceId);
-    if (!row || row.presenter_state === "presenting" || row.presenter_state === "waiting") return;
+    if (!row) {
+      toast(`${kept.name} is no longer listed here, so you do not present to it`, "error");
+      return;
+    }
+    if (row.presenter_state === "presenting" || row.presenter_state === "waiting") return;
     if (row.notice_version !== kept.noticeVersion) {
       toast(`The notice for ${row.name} changed: read it and present again`, "error");
       return;
@@ -414,9 +443,15 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
     }
   };
 
+  useEffect(() => {
+    if (rows === null || connections === null || returned.current !== undefined) return;
+    returned.current = takePresent(org, subject);
+    if (returned.current) void resume(returned.current, rows, connections);
+  }, [rows, connections]);
+
   const connectFirst = (row: PresentableSource): ConnectionKind | undefined => {
     const kind = connectionKind(row.kind);
-    const entry = connections.find((c) => c.kind === row.kind);
+    const entry = connections?.find((c) => c.kind === row.kind);
     return kind && entry && !entry.connected && entry.connect_available !== false ? kind : undefined;
   };
 
@@ -444,7 +479,7 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
       );
       if (!confirmed || !mounted.current) return;
       if (connect) {
-        keepPresent({ org, subject, sourceId: row.id, noticeVersion: row.notice_version, optIn });
+        keepPresent({ org, subject, sourceId: row.id, name: row.name, noticeVersion: row.notice_version, optIn });
         try {
           const started = await startConnection(connect, { signal: actions.current?.signal });
           if (mounted.current) goToConnectionConsent(started.authorization_url);
@@ -488,7 +523,7 @@ function PresentToSources({ org, namespace, subject }: { org: string; namespace:
           {rows.map((row) => {
             const joined = row.presenter_state === "presenting" || row.presenter_state === "waiting";
             const progress = presenterProgress(row);
-            const entry = connections.find((c) => c.kind === row.kind);
+            const entry = connections?.find((c) => c.kind === row.kind);
             // The person's own connected sources of the kind keep copies of their items.
             const keepsCopy = !joined && !!entry?.connected && typeof entry.covered === "number";
             const connect = joined ? undefined : connectFirst(row);

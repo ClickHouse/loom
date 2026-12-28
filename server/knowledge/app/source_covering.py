@@ -38,10 +38,11 @@ each listing page it holds before handling them (`prefetch`), in as few statemen
 parameter carries for every central copy together; an address it did not name is decided
 alone.
 
-An observed source's pass binds a cover too (`cover_for`): a collection-wide source of its
-tenant in its own collection covers its items for every presenter, since each of them
-reads that collection, so the pass stores no copy of an item that source holds and
-retires one stored before.
+An observed source's listing pass builds a cover too (`cover_for`) and hands it to
+`observed_listing.run_pass`, binding none, so a sync step that reads `current` counts no
+item twice: a collection-wide source of its tenant in its own collection covers its items
+for every presenter, since each of them reads that collection, so the pass stores no copy
+of an item that source holds and retires one stored before.
 """
 
 from __future__ import annotations
@@ -231,13 +232,13 @@ class _Central:
 
 
 class Cover:
-    """One connected turn's covering decisions: each copy address of the turn's source,
-    bound by its `mirror_uri`, covered or not, how many items the turn skipped, and the
-    stored copies of those items, which the turn retires after its listing (`left`). Its
-    tenant's central copies are read once, at its first decision (`_load`); `tenant` is
-    '' until known, and `registrations`, the tenant's central registrations
-    (`tenant_registrations`) that read found, which the turn's overlap count reuses, None
-    until it ran and when it failed."""
+    """The covering decisions of one connected turn or one observed listing pass: each
+    copy address of its source, bound by its `mirror_uri`, covered or not, how many items
+    it skipped, and the stored copies of those items, which a connected turn retires
+    after its listing (`left`). Its tenant's central copies are read once, at its first
+    decision (`_load`); `tenant` is '' until known, and `registrations`, the tenant's
+    central registrations (`tenant_registrations`) that read found, which the turn's
+    overlap count reuses, None until it ran and when it failed."""
 
     def __init__(self, src: KnowledgeSource, tenant: str) -> None:
         self.src = src
@@ -543,8 +544,7 @@ def bound(cover: Cover | None) -> Iterator[None]:
 
 
 def current() -> Cover | None:
-    """The cover bound for the running turn, None outside a connected turn or an observed
-    pass."""
+    """The cover bound for the running turn, None outside a connected turn."""
     return _CURRENT.get()
 
 

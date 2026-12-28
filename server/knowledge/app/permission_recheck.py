@@ -19,8 +19,9 @@ the items one page asks about over all its renders (`one_page`): at most `2n` in
 hit whose recheck gives no answer (an upstream rate limit, a source credential the upstream
 refused, for every item or for this one, a deadline, the page's `2n` asks spent, a shared
 source's copy of a kind whose reader reads no access list, a connected source's copy for
-anyone but its owner, an item gone or moved upstream, a list the source withheld or
-access evidence that cannot be read) is served as last synced and named in
+anyone but its owner, an observed source's copy, which no credential of the source reads
+as its presenters, an item gone or moved upstream, a list the source withheld or access
+evidence that cannot be read) is served as last synced and named in
 `coverage.recheck_unavailable`, as is a hit that holds one of the first `n` places
 without a recheck of the request that admitted its item: one that takes the place of a
 hit the second round revoked, or one a later step of the answer moved there

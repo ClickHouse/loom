@@ -222,8 +222,9 @@ class ObservedSource:
 @dataclass
 class ReadPlan:
     org: str
-    # The (mirror, source id) of each source a listing names, or that a worker assigned
-    # mirrored uploads to, to its namespace; when that listing started.
+    # The (mirror, source id) of each source a listing names, that a worker assigned
+    # mirrored uploads to, or that is observed and the reader presents to with a fresh
+    # listing (`observed`), to its namespace; when that listing started.
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     listing_starts: dict[tuple[str, str], datetime] = field(default_factory=dict)
     # The (mirror, source id) of each source assigned to a worker subject the plan admits,
@@ -695,8 +696,11 @@ class ReadPlan:
 
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request:
-        a source leaves the scope it was first read in, and never joins it. The first
-        refresh of a plan prepared for a read at once reads nothing."""
+        a source leaves the scope it was first read in, and never joins it. The
+        collections of the observed sources the plan binds are read too, so one the
+        reader does not present to stays bound for `unpresented` whether or not another
+        source of the read holds a copy. The first refresh of a plan prepared for a read
+        at once reads nothing."""
         if self._just_prepared:
             self._just_prepared = False
             return
@@ -708,6 +712,7 @@ class ReadPlan:
                     *initial.values(),
                     *self.stale_sources.values(),
                     *self.left_out_sources.values(),
+                    *(src.namespace for src in self.observed.values()),
                 }
             ),
             workers=_worker_copies(),
@@ -1283,9 +1288,10 @@ def listing_state(plan: ReadPlan | None, src: KnowledgeSource) -> str:
     return "fresh" if plan.serves(src.namespace, src.source_id) else "stale"
 
 
-async def has_active_mirrored_sources(org: str, namespaces: Sequence[str]) -> bool:
-    """Whether any of `namespaces` has an active mirrored source, in one read of public
-    registration presence, after the caller authorizes them."""
+async def has_active_per_item_sources(org: str, namespaces: Sequence[str]) -> bool:
+    """Whether any of `namespaces` has an active source whose copies are read per item, a
+    mirrored or an observed one, in one read of public registration presence, after the
+    caller authorizes them."""
     return bool(
         await store.active_sources(org, list(namespaces), workers=_worker_copies(), observed=True)
     )
@@ -1450,8 +1456,14 @@ async def _clamp(plan: ReadPlan) -> None:
         plan.left_out_sources |= {k: ns for k, ns in plan.sources.items() if ns in refused}
     plan.sources = {k: ns for k, ns in plan.sources.items() if ns not in refused}
     plan.stale_sources = {k: ns for k, ns in plan.stale_sources.items() if ns not in refused}
-    # Presenting would serve the caller nothing there either: no source note names them.
-    plan.observed = {k: o for k, o in plan.observed.items() if o.namespace not in refused}
+    # Presenting would serve the caller nothing there either, so no note names a refused
+    # collection's observed source; one bound to `left_out_sources` stays observed, so the
+    # count judges its copies by their presenter sets.
+    plan.observed = {
+        k: o
+        for k, o in plan.observed.items()
+        if o.namespace not in refused or k in plan.left_out_sources
+    }
 
 
 async def refused_collections(org: str, collections: Sequence[str]) -> dict[str, str]:

@@ -486,9 +486,9 @@ async def sets_naming(
 ) -> set[tuple[str, str]]:
     """The (mirror, set id) of each presenter set one of `mirrors` holds under one of
     `set_ids` that names one of `spellings`, a reader's own: one statement for a page of
-    copies, which tests each set for the reader and never reads a set's members back, so
-    it costs the same whatever a set's size. A set id a mirror does not hold names nobody
-    there. None of any reads nothing."""
+    copies, which tests each set for the reader and returns no member to Loom; ClickHouse
+    scans each matched set's members, so the bytes it reads grow with the sets' sizes. A
+    set id a mirror does not hold names nobody there. None of any reads nothing."""
     if not mirrors or not set_ids or not spellings:
         return set()
     with query_tag("knowledge.presenters.named"), decision_reads():
