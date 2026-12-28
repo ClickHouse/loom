@@ -5170,7 +5170,7 @@
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer, or, in a GitHub listing, with a body that is not JSON, or, in a source worker's mapped listing, with an answer too large to read; at this size a failing page is asked again at the same size."
+          "description": "The smallest page a source's listing asks for after a page failed (a server error or no answer; in a GitHub listing also a body that is not JSON; in a source worker's mapped listing also an answer too large to read); at this size a failing page is asked again at the same size."
         },
         "knowledge_query_history_enabled": {
           "default": false,
