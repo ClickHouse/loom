@@ -294,10 +294,16 @@ async def _check(item: _Step, result: Result) -> None:
     reads as no correction."""
     ns, m = item.ns, item.ns.mark
     since = item.began_ms - round(settings.knowledge_content_recount_settle_s * 1000)
-    written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
+    # The check's reads end within the pass, as a step's do: one that outgrew the read
+    # class's bound would fail the namespace at the same read in every pass.
+    deadline = time.monotonic() + pass_context.time_left()
+    with _until(deadline):
+        written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
     held: set[tuple[int, int]] = set()
     if written and item.corrections:
-        held = await store.touched(ns.client, m.org_id, m.ns_id, list(item.corrections), since)
+        keys = list(item.corrections)
+        with _until(deadline):
+            held = await store.touched(ns.client, m.org_id, m.ns_id, keys, since)
     rows = [
         TermCount(m.org_id, m.ns_id, term, level, *found)
         for (term, level), found in sorted(item.corrections.items())
@@ -342,13 +348,26 @@ class _Reads:
         while self.pending and self.pending[0].due <= time.monotonic():
             await _finish(self.pending.popleft(), result)
 
+    def out_of_time(self, ns: _Marked) -> bool:
+        """Whether what the pass has left after the settle wait no longer covers twice the
+        longest step so far; if so, the pass ends its reads in `ns`."""
+        if _room() > 2 * self.longest:
+            return False
+        self.cut = ns
+        return True
+
 
 async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     """Read the steps of the namespace's walk from where it stands while the pass has time
     for them and the checks after them; whether it read one."""
     m = ns.mark
     span = settings.knowledge_content_recount_range_postings
-    found = await store.plan(ns.client, m.org_id, m.ns_id, span)
+    if reads.out_of_time(ns):
+        return False
+    # The plan reads the namespace's whole `term_df` and corpus postings: it gets what a
+    # step's reads get.
+    with _until(time.monotonic() + _room() / 2):
+        found = await store.plan(ns.client, m.org_id, m.ns_id, span)
     read = False
     steps = (
         step
@@ -357,14 +376,14 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     )
     for step in steps:
         await reads.finish_due(result)
-        if ns.stopped:
-            break
-        if _room() <= 2 * reads.longest:
-            reads.cut = ns
+        if ns.stopped or reads.out_of_time(ns):
             break
         pass_context.check_stop()
-        began, began_ms = time.monotonic(), await store.now_ms(ns.client)
-        corrections = await _read(ns, step, began + _room() / 2)
+        began = time.monotonic()
+        deadline = began + _room() / 2
+        with _until(deadline):
+            began_ms = await store.now_ms(ns.client)
+        corrections = await _read(ns, step, deadline)
         read = True
         reads.longest = max(reads.longest, time.monotonic() - began)
         due = time.monotonic() + settings.knowledge_content_recount_settle_s

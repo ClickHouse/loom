@@ -630,13 +630,18 @@ Each pass starts after the namespace the previous pass ended on, so a namespace 
 for one pass does not keep the others waiting. A step starts only while the time left after
 the settle wait covers twice the longest step so far, and its statements end within half of
 that time; a heavy term is read within its step, so the pass's length bounds the largest
-one. A statement that fails stops that namespace's sweep for the pass, and the pass goes on
-with the next namespace. A pass that runs out of time in a first walk is followed by the
-next no later than `knowledge_content_recount_behind_interval_seconds` after it, even when a
-statement in it failed, as long as it moved a walk past a step. A walk through held steps
-does not bring the next pass sooner, and a pass reads such walks only after every first
-walk, since under steady writes a sooner read would hold their steps again. Any other pass
-with a failed statement, such as one whose every read or insert failed, is retried after
+one. A namespace's plan, the read of its `term_df` sums and corpus postings that cuts its
+ranges, is sent under the same rule and ends within the same half, and a step's check ends
+its reads within what is left of the pass. So no read that grows with a namespace stops at
+the read class's `ch_timeout_read_s`, which a namespace that outgrew it would fail at in
+every pass; outside a supervised pass, which has no deadline, they keep it. A statement that
+fails stops that namespace's sweep for the pass, and the pass goes on with the next
+namespace. A pass that runs out of time in a first walk is followed by the next no later
+than `knowledge_content_recount_behind_interval_seconds` after it, even when a statement in
+it failed, as long as it moved a walk past a step. A walk through held steps does not bring
+the next pass sooner, and a pass reads such walks only after every first walk, since under
+steady writes a sooner read would hold their steps again. Any other pass with a failed
+statement, such as one whose every read or insert failed, is retried after
 `worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
 interval. Each pass reports the corrections it held back (`held`), the steps it held
 (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
