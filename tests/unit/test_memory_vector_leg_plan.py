@@ -463,11 +463,11 @@ async def test_a_count_is_shared_only_by_the_reads_of_one_scan_slot_account(
                 await gate.wait()
             return await super().query_all(sql, params, **kw)
 
-    one = scan_slots._Account(ORG, admitted=True, permits=0)
+    one = scan_slots.Account(ORG, admitted=True, permits=0)
 
     def _account() -> Any:
         if accounts == "each its own":
-            return scan_slots._Account(ORG, admitted=True, permits=0)
+            return scan_slots.Account(ORG, admitted=True, permits=0)
         return one if accounts == "one" else None
 
     ch = _Held(kept=50, n=100)
