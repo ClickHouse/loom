@@ -1548,13 +1548,15 @@ once; one a claim took over from another sender stays settled until the retentio
 has waited that sender out. A claim handed back with none of its inserts out
 (`pg_memory.hold_back`), such as one whose search document waits for its writer's vectors,
 leaves no sender behind when none before it did (`quiet_token`): the next claim's
-completion deletes the delivery at once too. A writer that writes ClickHouse rows of its
-own under its commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`)
-is its deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over
-to the lanes when it is done. It sends none of their memory or audit rows: once every follow-up
+completion deletes the delivery at once too. A writer that writes ClickHouse rows of its own under its
+commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its
+deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
+lanes when it is done. It sends none of their memory or audit rows: once every follow-up
 returned, none of its inserts can still land, so its lease ends the insert bound ago and
-the lane sends their audit rows at once, and `quiet_token` takes the writer's token
-(`pg_memory.FIRST_TOKEN`), so the lane's completion deletes the delivery. A send ClickHouse refuses goes again in
+the lane sends their audit rows at once. The lane's claim takes a token past the writer's
+(`pg_memory.FIRST_TOKEN`), and a completion cannot tell a hand-over from a takeover by
+that token, so the delivery stays settled for the insert bound after the send even when
+nothing of the writer's is left to wait for. A send ClickHouse refuses goes again in
 halves by namespace, then claim by claim, so a row it keeps refusing holds back only its
 own commit. A commit's stub (`embedding_dim = 0`) goes only once the commit's rows have
 landed, since the embedding worker fills a stub by the head ClickHouse holds.

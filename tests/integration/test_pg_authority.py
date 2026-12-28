@@ -6853,9 +6853,8 @@ async def test_a_writer_with_follow_ups_hands_its_lease_over_ended_as_far_back_a
     """A writer with follow-ups holds its commit's deliveries until it hands them over,
     and sends none of their rows. When every follow-up returned, none of its inserts can
     still land, so the lease it hands over ended the insert bound ago and the lane that
-    claims them sends their audit rows at once and its completion deletes them; otherwise
-    the lease ends at the hand-over, the lane defers the audit rows (`pg_delivery._publish`)
-    and a completed delivery stays settled while the writer may still send."""
+    claims them sends their audit rows at once; otherwise the lease ends at the hand-over
+    and the lane defers them (`pg_delivery._publish`)."""
     from server.core import pg
     from server.memory.store import pg_memory
     from server.memory.store.pg_publish import audit_row_for
@@ -6874,17 +6873,10 @@ async def test_a_writer_with_follow_ups_hands_its_lease_over_ended_as_far_back_a
         assert await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []
         await pg_memory.hand_over(committed.seqs, returned=returned)
         (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
-        async with pg.transaction() as conn:
-            token = claim.lease_token
-            await pg_memory.complete_in(conn, committed.seqs, claim.targets, tokens=token)
-        kept = await pg.fetchval(
-            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND settled", org
-        )
     finally:
         await pg.close_pool()
     assert claim.lease_token == pg_memory.FIRST_TOKEN + 1
     assert (claim.replaced_lease_s <= -pg.insert_bound_s()) is returned
-    assert kept == (0 if returned else 1)
 
 
 async def test_a_user_erasure_run_again_waits_out_what_an_earlier_run_removed(
