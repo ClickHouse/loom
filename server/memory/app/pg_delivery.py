@@ -247,8 +247,11 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
         raise failed  # an attempt that failed, once the rest is in
     # Nothing of a withheld document was sent (its key's head moved between the reads, or
     # it serves no more): due again shortly, like a late one, not at its lease's end, since
-    # its writer waits for it. The next claim builds it or settles it unsent.
-    await pg_memory.hold_back([*docs.late, *(c for c in owed if _key(c) in docs.withheld)])
+    # its writer waits for it. The next claim builds it or settles it unsent. One `resent`
+    # is held back as one whose send was refused.
+    back = [*docs.late, *(c for c in owed if _key(c) in docs.withheld)]
+    await pg_memory.hold_back([c for c in back if not c.resent])
+    await pg_memory.hold_back([c for c in back if c.resent], started=True)
     return len(claims) - len(docs.withheld) - len(docs.late)
 
 
@@ -563,9 +566,14 @@ class _Pass:
         return min(self.cut_at, *(c.deadline for c in claims)) - time.monotonic()
 
     async def renew(self, claims: list[Claimed]) -> list[Claimed]:
-        """`pg_memory.renew`, just before a send: the claims count as `sent` from then on."""
+        """`pg_memory.renew`, just before a send: the claims count as `sent` from then on,
+        and one sent before is `resent`."""
+        again = {_key(c) for c in claims} & self.sent
         self.sent |= {_key(c) for c in claims}
-        return await pg_memory.renew(claims)
+        return [
+            replace(c, resent=True) if _key(c) in again else c
+            for c in await pg_memory.renew(claims)
+        ]
 
     def serves(self, c: Claimed) -> bool:
         """Whether the pass may write to `c` now: not when its org is not active, checked

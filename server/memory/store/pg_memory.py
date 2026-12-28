@@ -2182,6 +2182,9 @@ class Claimed:
     staged: Staged | None = None
     # Seconds since its revision's commit, at the claim.
     age_s: float = 0.0
+    # Sent before under this claim, by a send that was refused: the client may have sent
+    # that one twice, and the refusal says nothing of the first.
+    resent: bool = False
 
 
 async def claim_due(
@@ -2695,7 +2698,8 @@ async def hold_back(claims: Sequence[Claimed], *, started: bool = False) -> None
 
     One not `started` has no insert of this claim out. When no holder before it can have
     one either, the next claim replaces no sender (`quiet_token`): its completion deletes
-    the delivery, and an erasure has nobody to wait out."""
+    the delivery, so an erasure after it has nobody to wait out. An erasure before it still
+    waits, by the delivery's lease."""
     if not claims:
         return
     where = "d.held AND NOT d.settled" if started else "NOT d.settled"

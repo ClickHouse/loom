@@ -184,6 +184,35 @@ async def test_a_young_revision_with_nothing_staged_is_held_back_not_sent_as_a_s
     assert drain.verify(ch_client, org, versions) == {
         "missing": {"memory": 0, "memory_embeddings": 0}
     }
+    # The claim held back left no insert out, so nothing is kept for an erasure to wait out.
+    assert await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org) == 0
+
+
+async def test_a_claim_held_back_after_a_refused_send_is_still_waited_out(
+    stores: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch ClickHouse refuses goes again claim by claim. A claim held back after that,
+    for its late vectors, may still have an insert of the refused send out, so its
+    delivery stays settled once a later claim completes it."""
+    monkeypatch.setattr(pg_memory, "STAGE_MISS_AFTER_S", MISS_AFTER_S)
+    org = (await _stage(2))[0]["org"]
+    publish, sizes = pg_delivery._publish, []
+
+    async def refused_together(claims: list[Any], **kw: Any) -> int:
+        sizes.append(len(claims))
+        if len(claims) > 1:
+            raise RuntimeError("refused")
+        return await publish(claims, **kw)
+
+    monkeypatch.setattr(pg_delivery, "_publish", refused_together)
+    assert (await pg_delivery.lane_pass()).claimed == 2
+    assert sizes == [2, 1, 1]
+    monkeypatch.setattr(pg_delivery, "_publish", publish)
+    await asyncio.sleep(MISS_AFTER_S)
+    await pg.execute("UPDATE loom.memory_deliveries SET lease_until = now() WHERE org = $1", org)
+    assert (await pg_delivery.lane_pass()).published == 2
+    kept = "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND settled"
+    assert await pg.fetchval(kept, org) == 2
 
 
 async def _claim(org: str) -> pg_memory.Claimed:
