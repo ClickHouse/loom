@@ -3145,9 +3145,10 @@ def _by_id_marker(
 
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
-    (outside the caller's read scope, or `high` and past its retention). It is the answer
-    for an id no namespace holds, so the call's ledger row names no namespace either
-    (`request_work.drop_row_namespace`)."""
+    (outside the caller's read scope, or `high` and past its retention), and for an id
+    whose lookup found no namespace the caller reads it in. It is the answer for an id no
+    namespace holds, so the call's ledger row names no namespace either and the answer
+    carries no `mirrored` mark (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryGetByIdOutput(found=False)
 
@@ -3186,7 +3187,9 @@ async def handle_memory_get_by_id(
     else:
         namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
-        return MemoryGetByIdOutput(found=False)
+        # A lookup by the id serves no row: its answer is `_not_served`'s. A caller in
+        # process named the namespace, and its call keeps its own note and marks.
+        return _not_served() if in_namespace is None else MemoryGetByIdOutput(found=False)
     row = await memory_repo.get_by_id(
         input.memory_id,
         org=input.org,
