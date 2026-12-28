@@ -8,7 +8,7 @@ from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_scoped_pairs
+from loom import file_paired_inputs, file_scoped_pairs
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_filters import filter_key, filter_owners
@@ -219,6 +219,7 @@ def _branch(
     splits: list[file_scoped_pairs.Split] = []
     rejections: list[file_scoped_pairs.Rejection] = []
     identifiers: set[bytes] = set()
+    inputs: set[bytes] = set()
     conditions: list[set[bytes]] = []
     compounds: set[_Words] = {operation} if len(operation) >= 2 else set()
     compares = False
@@ -275,6 +276,8 @@ def _branch(
         condition = node.child_by_field_name("condition") if node.type == "if_statement" else None
         if condition:
             conditions.append(set())
+            if method and (key := file_paired_inputs.guarded(node, name)):
+                inputs.add(key)
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
     predicates = tuple(frozenset(c) for c in conditions)
@@ -288,6 +291,7 @@ def _branch(
                 tuple(splits),
                 tuple(rejections),
                 conditions=predicates,
+                inputs=frozenset(inputs),
             )
         )
     checks = tuple(c for c in predicates if len(c) >= 2)

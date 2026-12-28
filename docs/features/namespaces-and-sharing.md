@@ -1130,9 +1130,10 @@ What its members can then count on:
   carries that repository's `repo:<id>` tag, so it is not printed for a file of the same
   path in another repository; a rule with no `repo:` tag holds for the path wherever it is.
 
-Two figures say whether the team uses it, and both need `viewer`. The writers and new
-memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
-over the `memory` table:
+Two figures say whether the team uses it, and both need `viewer`. The weekly counts
+of writers and new memories use [`insights.query`](../reference/operations/insights.md#insightsquery)
+over the `memory` table. This example requires a full server with
+`LOOM_CH_ANALYSIS_ENABLED=true`.
 
 ```python
 from loom import Agent

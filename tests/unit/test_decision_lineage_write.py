@@ -1064,6 +1064,22 @@ async def test_a_proposal_holds_the_people_the_extractor_checked(planes: _Planes
     assert read_people(record, writer_agent=EXTRACTOR_AGENT) == people
 
 
+@pytest.mark.parametrize("declared", ["external", "derived", "imported", None])
+async def test_a_proposal_stores_the_class_its_statement_declares(
+    planes: _Planes, declared: str | None
+) -> None:
+    """Fails when a proposal stores another class than the one its statement declares,
+    the class a version of the same statement would be written with, which an accept
+    reads from the proposal. A statement that declares none stores ''."""
+    planes.add("decision:other", said=1, pinned=True)
+    planes.replies = [_verdict("decision:other", "changes")]
+    inp = _inp("Spill at half").model_copy(update={"source_class": declared})
+    placed = await _placed(planes.ctx(), inp, _quotes(5), None)
+    assert placed == placing.Placed("proposal", "decision:other")
+    (proposal,) = planes.inserted
+    assert proposal.source_class == (declared or "")
+
+
 async def test_an_unreadable_reply_defers_for_a_mining_of_the_same_revision(
     planes: _Planes,
 ) -> None:

@@ -84,7 +84,7 @@ async def test_each_creation_commits_one_row_and_released_leases_and_a_rollback_
         await pg_registry.write([{"org": org, "namespace": "gone"}], beside=refuse)
 
     rows = await shards.fetch(
-        "SELECT namespace, ns_id, shard, target, state, generation, writer_buckets "
+        "SELECT namespace, ns_id, shard, target, state, generation, writer_buckets, models "
         "FROM loom.content_namespaces WHERE org = $1 ORDER BY namespace",
         org,
     )
@@ -93,12 +93,13 @@ async def test_each_creation_commits_one_row_and_released_leases_and_a_rollback_
     pooled = shards.pooled[0]
     for r in rows:
         assert json.loads(r["shard"]) == [{"first": 0, "last": 0, "shard": pooled}]
-        assert (json.loads(r["target"]), r["state"], r["generation"], r["writer_buckets"]) == (
-            [],
-            "active",
-            1,
-            1,
-        )
+        assert (
+            json.loads(r["target"]),
+            r["state"],
+            r["generation"],
+            r["writer_buckets"],
+            r["models"],
+        ) == ([], "active", 1, 1, [settings.content_model()])
     org_id = (await shards.fetch("SELECT org_id FROM loom.content_orgs WHERE org = $1", org))[0][0]
     held = await shards.fetch(
         "SELECT name, holder, renewed_at + make_interval(secs => ttl_s) < now() AS past "

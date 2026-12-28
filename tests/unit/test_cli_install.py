@@ -20,12 +20,11 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
     """The claude-code installer reads ~/.claude for the
     loom plugin; these tests run in an empty home so a developer machine with
     the plugin installed sees the same answers CI does."""
-    from pathlib import Path
-
     home = tmp_path_factory.mktemp("home")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.
+    # Path.home() and expanduser() must follow the same home when a test changes it.
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("LOOM_CONFIG_FILE", raising=False)
     for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -40,7 +39,7 @@ def test_install_one_url_form_preserves_keys(tmp_path, monkeypatch: pytest.Monke
     assert cli._install_one("cursor", token="T", server_url="https://h", name="loom", dry_run=False)
     d = json.loads(cfg.read_text())
     # Cursor is a coding agent: the coding listing, as the dashboard gives it
-    assert d["mcpServers"]["loom"]["url"] == "https://h/mcp?toolset=coding"
+    assert d["mcpServers"]["loom"]["url"] == "https://h/mcp?toolset=coding&schema_profile=compact"
     assert d["mcpServers"]["loom"]["headers"]["Authorization"] == "Bearer T"
     assert d["other"] == 1 and "keep" in d["mcpServers"]  # unrelated keys preserved
 
@@ -115,7 +114,7 @@ def test_install_one_gemini_writes_http_url_and_keeps_other_settings(
         d = json.loads(cfg.read_text())
         # Gemini CLI reads streamable HTTP from httpUrl, and is a coding agent
         assert d["mcpServers"]["loom"] == {
-            "httpUrl": "https://h/mcp?toolset=coding",
+            "httpUrl": "https://h/mcp?toolset=coding&schema_profile=compact",
             "headers": {"Authorization": f"Bearer {token}", "X-Loom-Client": "gemini"},
         }
         assert d["ui"] == {"theme": "Dracula"} and d["mcpServers"]["other"] == other
@@ -149,7 +148,7 @@ def test_install_one_refuses_a_settings_file_with_comments_and_prints_the_entry(
     pasted = json.loads(err[err.index("{") :])
     assert pasted == {
         "loom": {
-            "httpUrl": "https://h/mcp?toolset=coding",
+            "httpUrl": "https://h/mcp?toolset=coding&schema_profile=compact",
             "headers": {"Authorization": "Bearer <token>", "X-Loom-Client": "gemini"},
         }
     }
@@ -189,6 +188,44 @@ def test_claude_code_capture_writes_env_preserving_settings(
     assert out.index("claude plugin marketplace update loom") < out.index("plugin install")
 
 
+def test_an_explicit_schema_profile_replaces_the_compact_default(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "mcp.json"
+    monkeypatch.setattr(cli, "resolve_install_path", lambda c: cfg)
+    assert cli._install_one(
+        "cursor",
+        token="T",
+        server_url="https://h",
+        name="loom",
+        dry_run=False,
+        schema_profile="standard",
+    )
+    assert (
+        json.loads(cfg.read_text())["mcpServers"]["loom"]["url"]
+        == "https://h/mcp?toolset=coding&schema_profile=standard"
+    )
+
+
+def test_shunt_flags_are_kept_in_loom_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert cli.write_loom_config(
+        "https://h",
+        "T",
+        label="code hook",
+        dry_run=False,
+        shunt_max_lines=400,
+        shunt_read_cap=20,
+    )
+    path = tmp_path / ".loom" / "config.json"
+    assert json.loads(path.read_text())["shunt_max_lines"] == 400
+    assert json.loads(path.read_text())["shunt_read_cap"] == 20
+    assert cli.write_loom_config("https://h", "T2", label="code hook", dry_run=False)
+    kept = json.loads(path.read_text())
+    assert kept["token"] == "T2"
+    assert kept["shunt_max_lines"] == 400 and kept["shunt_read_cap"] == 20
+
+
 def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`--toolset coding` selects the coding listing per request
     (`?toolset=` on the MCP URL) so one deployment serves both archetypes, and a
@@ -204,12 +241,13 @@ def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyP
         toolset="coding",
     )
     d = json.loads(cfg.read_text())
-    assert d["mcpServers"]["loom"]["url"] == "https://h/mcp?toolset=coding"
+    assert d["mcpServers"]["loom"]["url"] == "https://h/mcp?toolset=coding&schema_profile=compact"
     assert cli._install_one(
         "cursor", token="T", server_url="https://h", name="loom", dry_run=False, toolset="tracker"
     )
     assert (
-        json.loads(cfg.read_text())["mcpServers"]["loom"]["url"] == "https://h/mcp?toolset=tracker"
+        json.loads(cfg.read_text())["mcpServers"]["loom"]["url"]
+        == "https://h/mcp?toolset=tracker&schema_profile=compact"
     )
     # the stdio bridge form carries the same URL
     cfg2 = tmp_path / "cd" / "c.json"
@@ -223,7 +261,8 @@ def test_install_one_toolset_rides_the_url(tmp_path, monkeypatch: pytest.MonkeyP
         toolset="coding",
     )
     assert (
-        "https://h/mcp?toolset=coding" in json.loads(cfg2.read_text())["mcpServers"]["loom"]["args"]
+        "https://h/mcp?toolset=coding&schema_profile=compact"
+        in json.loads(cfg2.read_text())["mcpServers"]["loom"]["args"]
     )
 
 
@@ -249,7 +288,7 @@ def test_kiro_entry_goes_under_mcp_servers_in_its_user_file(
     assert json.loads(cfg.read_text())["mcpServers"] == {
         "git": {"command": "uvx"},
         "loom": {
-            "url": "https://h/mcp?toolset=coding",
+            "url": "https://h/mcp?toolset=coding&schema_profile=compact",
             "headers": {"Authorization": "Bearer T"},
         },
     }
@@ -315,7 +354,7 @@ def test_plugin_mcp_json_uses_the_complete_endpoint_option() -> None:
 # The header names the variable (single-quoted so the shell leaves it for
 # Claude Code to expand); the token never appears on argv or in output.
 _CC_CMD = (
-    'claude mcp add --transport http loom "https://h/mcp?toolset=coding" '
+    'claude mcp add --transport http loom "https://h/mcp?toolset=coding&schema_profile=compact" '
     "-H 'Authorization: Bearer ${LOOM_API_KEY}' -s user"
 )
 
@@ -364,7 +403,7 @@ def test_claude_code_install_prints_command_and_project_block_when_claude_missin
         "mcpServers": {
             "loom": {
                 "type": "http",
-                "url": "https://h/mcp?toolset=coding",
+                "url": "https://h/mcp?toolset=coding&schema_profile=compact",
                 "headers": {"Authorization": "Bearer ${LOOM_API_KEY}"},
             }
         }
@@ -398,7 +437,7 @@ def test_claude_code_install_runs_claude_mcp_add_when_on_path(
             "--transport",
             "http",
             "loom",
-            "https://h/mcp?toolset=coding",
+            "https://h/mcp?toolset=coding&schema_profile=compact",
             "-H",
             "Authorization: Bearer ${LOOM_API_KEY}",
             "-s",
@@ -459,14 +498,17 @@ def test_claude_code_toolset_flag_overrides_the_coding_default(
         "claude-code", token="T", server_url="https://h", name="mem", dry_run=True, toolset="core"
     )
     out = capsys.readouterr().out
-    assert 'mem "https://h/mcp?toolset=core"' in out
+    assert 'mem "https://h/mcp?toolset=core&schema_profile=compact"' in out
     assert "toolset=coding" not in out
 
 
 def test_shell_words_quotes_only_what_needs_it() -> None:
     assert cli._shell_words(["claude", "mcp", "add", "-s", "user"]) == "claude mcp add -s user"
     assert cli._shell_words(["a b", 'say "hi"']) == '"a b" "say \\"hi\\""'
-    assert cli._shell_words(["https://h/mcp?toolset=coding"]) == '"https://h/mcp?toolset=coding"'
+    assert (
+        cli._shell_words(["https://h/mcp?toolset=coding&schema_profile=compact"])
+        == '"https://h/mcp?toolset=coding&schema_profile=compact"'
+    )
 
 
 def test_claude_code_install_skips_the_user_scope_entry_when_the_plugin_mounts_it(
@@ -539,7 +581,7 @@ def test_install_reads_the_saved_token_and_the_shared_base_url(
     assert cli._cmd_install(args) == 0
     entry = json.loads(cfg.read_text())["mcpServers"]["loom"]
     assert entry == {
-        "url": "https://hosted.example/mcp?toolset=coding",
+        "url": "https://hosted.example/mcp?toolset=coding&schema_profile=compact",
         "headers": {"Authorization": "Bearer SAVED", "X-Loom-Client": "cursor"},
     }
 
@@ -576,7 +618,10 @@ def test_dry_run_previews_only_the_keys_it_sets_and_masks_the_token(
         assert secret not in out
         assert json.dumps(secret)[1:-1] not in out
     assert out.count("<token>") == 3
-    assert '"url": "https://h/mcp?toolset=coding"' in out and '"LOOM_BASE_URL": "https://h"' in out
+    assert (
+        '"url": "https://h/mcp?toolset=coding&schema_profile=compact"' in out
+        and '"LOOM_BASE_URL": "https://h"' in out
+    )
     # nothing was written
     assert json.loads(cfg.read_text()) == other
     assert json.loads(lcfg.read_text()) == {"token": "OLD-SECRET", "note": "kept"}
@@ -1606,7 +1651,7 @@ def test_zed_refuses_a_bad_number_and_still_installs_cursor(
 def _opencode_entry(token: str) -> dict[str, object]:
     return {
         "type": "remote",
-        "url": "https://h/mcp?toolset=coding",
+        "url": "https://h/mcp?toolset=coding&schema_profile=compact",
         "headers": {"Authorization": f"Bearer {token}", "X-Loom-Client": "opencode"},
     }
 
@@ -2043,3 +2088,46 @@ def test_claude_config_dir_holds_the_capture_env_and_the_plugin_record(
         json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}})
     )
     assert cli._plugin_mounts_the_server(force=False)
+
+
+@pytest.mark.parametrize(
+    ("flag", "key", "value"),
+    [
+        ("--shunt-max-lines", "shunt_max_lines", 50),
+        ("--shunt-read-cap", "shunt_read_cap", 0),
+    ],
+)
+@pytest.mark.parametrize("custom", [False, True])
+def test_threshold_only_install_preserves_the_capture_destination(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flag: str, key: str, value: int, custom: bool
+) -> None:
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "resolve_install_path", lambda client: tmp_path / "mcp.json")
+    config = tmp_path / ".loom" / "config.json"
+    if custom:
+        config = tmp_path / "profile" / "config.json"
+        monkeypatch.setenv("LOOM_CONFIG_FILE", str(config))
+    config.parent.mkdir()
+    saved = {"url": "https://first.example", "token": "first", "record_sessions": True}
+    config.write_text(json.dumps(saved))
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    args = parser.parse_args(
+        [
+            "--client",
+            "vscode",
+            "--no-hook",
+            "--server-url",
+            "https://second.example",
+            "--token",
+            "second",
+            flag,
+            str(value),
+        ]
+    )
+    assert cli._cmd_install(args) == 0
+    assert json.loads(config.read_text()) == {**saved, key: value}
+    if custom:
+        assert not (tmp_path / ".loom" / "config.json").exists()

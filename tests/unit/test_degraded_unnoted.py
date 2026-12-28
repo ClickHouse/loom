@@ -99,6 +99,30 @@ def _narrow(h: ast.ExceptHandler) -> str | None:
     return "refused" if kinds & {"ModelCallRefused", "ModelCallDeferred"} else None
 
 
+def _suppress_kind(expr: ast.expr) -> str | None:
+    """`suppress` for `contextlib.suppress(Exception | BaseException)` (or imported
+    `suppress(...)`), `suppress::timeout` for `TimeoutError`, and `suppress::refused`
+    for `ModelCallRefused` / `ModelCallDeferred`; None otherwise."""
+    if not isinstance(expr, ast.Call):
+        return None
+    f = expr.func
+    is_suppress = (isinstance(f, ast.Name) and f.id == "suppress") or (
+        isinstance(f, ast.Attribute) and f.attr == "suppress"
+    )
+    if not is_suppress:
+        return None
+    kinds = {
+        a.id if isinstance(a, ast.Name) else a.attr
+        for a in expr.args
+        if isinstance(a, ast.Name | ast.Attribute)
+    }
+    if kinds & _EXCEPTION_TYPES:
+        return "suppress"
+    if "TimeoutError" in kinds:
+        return "suppress::timeout"
+    return "suppress::refused" if kinds & {"ModelCallRefused", "ModelCallDeferred"} else None
+
+
 def _is_degradations(node: ast.expr) -> bool:
     return isinstance(node, ast.Name) and node.id.lstrip("_") == "degradations"
 
@@ -276,12 +300,48 @@ def _scanned_index_modules() -> set[str]:
     return {f"{_INDEX}{m}.py" for m in seen}
 
 
+def _unnoted_in_tree(rel: str, tree: ast.Module, helpers: set[str]) -> list[str]:
+    out: list[str] = []
+    counts: dict[str, int] = {}
+
+    def visit(node: ast.AST, qual: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                q = f"{qual}.{child.name}" if qual else child.name
+                for i, noted in enumerate(_gather_fallbacks(child, helpers), 1):
+                    if not noted:
+                        out.append(f"{rel}::{q}::gather::{i}")
+                visit(child, q)
+                continue
+            if isinstance(child, ast.ExceptHandler) and _broad(child):
+                q = qual or "<module>"
+                counts[q] = counts.get(q, 0) + 1
+                if not _notes(child, helpers):
+                    out.append(f"{rel}::{q}::{counts[q]}")
+            elif isinstance(child, ast.ExceptHandler) and child.type and (kind := _narrow(child)):
+                q = f"{qual or '<module>'}::{kind}"
+                counts[q] = counts.get(q, 0) + 1
+                if not _notes(child, helpers):
+                    out.append(f"{rel}::{q}::{counts[q]}")
+            elif isinstance(child, (ast.With, ast.AsyncWith)):
+                for item in child.items:
+                    if kind := _suppress_kind(item.context_expr):
+                        q = f"{qual or '<module>'}::{kind}"
+                        counts[q] = counts.get(q, 0) + 1
+                        out.append(f"{rel}::{q}::{counts[q]}")
+            visit(child, qual)
+
+    visit(tree, "")
+    return out
+
+
 def _unnoted() -> list[str]:
     """`path::enclosing.qualname::ordinal` of each broad handler that notes nothing, the
     ordinal counting the broad handlers of that function in source order;
     `path::enclosing.qualname::timeout::ordinal` of each timeout handler that notes
     nothing, counted the same way among that function's timeout handlers (`refused` for
-    a gateway refusal's); and
+    a gateway refusal's); `path::enclosing.qualname::suppress[::timeout|refused]::ordinal`
+    of each broad/timeout/refused `contextlib.suppress(...)` call; and
     `path::enclosing.qualname::gather::ordinal` of each exception branch over a
     `return_exceptions=True` result that notes nothing, counted the same way."""
     out: list[str] = []
@@ -289,40 +349,9 @@ def _unnoted() -> list[str]:
     for rel, tree in _trees().items():
         if rel.startswith(_INDEX) and rel not in scanned_index:
             continue
-        counts: dict[str, int] = {}
         imported = _imported_helpers(tree)
         helpers = _noting_helpers(tree, imported) | imported
-
-        def visit(
-            node: ast.AST,
-            qual: str,
-            rel: str = rel,
-            counts: dict = counts,
-            helpers: set[str] = helpers,
-        ) -> None:
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    q = f"{qual}.{child.name}" if qual else child.name
-                    for i, noted in enumerate(_gather_fallbacks(child, helpers), 1):
-                        if not noted:
-                            out.append(f"{rel}::{q}::gather::{i}")
-                    visit(child, q)
-                    continue
-                if isinstance(child, ast.ExceptHandler) and _broad(child):
-                    q = qual or "<module>"
-                    counts[q] = counts.get(q, 0) + 1
-                    if not _notes(child, helpers):
-                        out.append(f"{rel}::{q}::{counts[q]}")
-                elif (
-                    isinstance(child, ast.ExceptHandler) and child.type and (kind := _narrow(child))
-                ):
-                    q = f"{qual or '<module>'}::{kind}"
-                    counts[q] = counts.get(q, 0) + 1
-                    if not _notes(child, helpers):
-                        out.append(f"{rel}::{q}::{counts[q]}")
-                visit(child, qual)
-
-        visit(tree, "")
+        out.extend(_unnoted_in_tree(rel, tree, helpers))
     return out
 
 
@@ -435,3 +464,34 @@ def test_a_fallback_kept_out_of_provider_health_is_noted_with_partial() -> None:
     assert not bad, "notes spelled note(..., health=False) (use degradations.partial):\n" + (
         "\n".join(bad)
     )
+
+
+def test_contextlib_suppress_census_catches_unnoted_broad_and_narrow_sites() -> None:
+    """`with contextlib.suppress(Exception)` (and `suppress(...)`, `BaseException`,
+    `TimeoutError`, `ModelCallRefused`) must be caught by the census just like `except`."""
+    src = """
+import asyncio
+import contextlib
+from contextlib import suppress
+
+def f():
+    with contextlib.suppress(Exception):
+        risky()
+    with suppress(ValueError):
+        narrow_ok()
+    with suppress(BaseException):
+        very_broad()
+    with contextlib.suppress(asyncio.TimeoutError):
+        timed()
+
+async def g():
+    async with contextlib.suppress(Exception):
+        await risky_async()
+"""
+    found = _unnoted_in_tree("server/memory/app/example.py", ast.parse(src), set())
+    assert found == [
+        "server/memory/app/example.py::f::suppress::1",
+        "server/memory/app/example.py::f::suppress::2",
+        "server/memory/app/example.py::f::suppress::timeout::1",
+        "server/memory/app/example.py::g::suppress::1",
+    ]

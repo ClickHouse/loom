@@ -1113,8 +1113,11 @@ def shared_context() -> Context:
     shared beyond it: a load other requests join, a deferred write. Its statements hold
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
     the claim's, take no slot of the pool's share or of the org's scan slots, are sent as
-    any read and are counted in no search's leg; a `statement_timeout()` around the block
-    (a claim's bound) still applies."""
+    any read and are counted in no search's leg; a `statement_timeout()` around the block (a
+    claim's bound) still applies. Two callers put the scan slot account back: a deferred task
+    (`background.outside_request`), whose reads are its request's, and the recall-credit
+    closer read (`recall_credit.consumer_closed_loop`), which counts on the claim of the
+    search that starts it."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
@@ -1131,7 +1134,10 @@ def shared_work() -> Iterator[None]:
     snapshot, whose answer every request reads. Its statements run outside the
     `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, read checks, scan slot
     account and search leg, so a refusal is never kept as everyone's answer, the fill never
-    queues behind one request's share or slot, and its cost is charged to no search's leg."""
+    queues behind one request's share or slot, and its cost is charged to no search's leg. A
+    deferred task started inside the block (`background.create_deferred_task`) starts
+    outside the scan slot account too: a load every caller joins, started there, counts on
+    no request's slots."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
@@ -2487,6 +2493,21 @@ class CHClient:
         second attempt."""
         if not rows:
             return
+        # A write counts on no search's scan slots, and neither do the reads it sends for
+        # itself: its column types, carried versions, a quorum retry's replica count.
+        account_token = scan_slots.ACCOUNT.set(None)
+        try:
+            await self._insert(table, rows, settings, frozenset(required_columns))
+        finally:
+            scan_slots.ACCOUNT.reset(account_token)
+
+    async def _insert(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: dict[str, Any] | None,
+        required: frozenset[str],
+    ) -> None:
         settings = await _guard_statement("", table, settings)
         from server.core import governance_journal
 
@@ -2494,7 +2515,6 @@ class CHClient:
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")
-        required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
         # to raise code 60 against a table the service does not have yet.
