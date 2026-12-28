@@ -743,7 +743,6 @@ def upkept(monkeypatch: pytest.MonkeyPatch, restamps: list[tuple[Any, ...]]) -> 
     """The audit's answer (`drift`, or an error to raise) and the sources it was asked
     for (`asked`); each count joins `restamps`. No mirror counted yet."""
     world: dict[str, Any] = {"drift": [], "asked": []}
-    app._counted.clear()
 
     async def stamp_drift(org: str, namespace: str, source_id: str) -> list[dict[str, Any]]:
         world["asked"].append(source_id)
@@ -849,6 +848,24 @@ async def test_a_process_counts_a_mirror_once_however_many_sources_feed_it(
         ("refresh", OTHER_MIRROR, "m1"),
         ("refresh", MIRROR, "m1"),
     ]
+
+
+async def test_a_failed_count_holds_the_mirrors_next_count_off_all_the_same(
+    upkept: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count that fails still starts the mirror's `COUNT_EVERY_S`: the next turn within
+    it counts nothing."""
+    tries: list[str] = []
+
+    async def refresh(org: str, namespace: str, *, model: str) -> None:
+        tries.append(namespace)
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(store, "refresh", refresh)
+    await app.upkeep(ORG, MIRROR, "src-1")
+    await app.upkeep(ORG, MIRROR, "src-2")
+    assert upkept["asked"] == ["src-1", "src-2"]
+    assert tries == [MIRROR]
 
 
 async def test_an_upkeep_never_fails_the_turn_and_waits_for_the_kept_sets(
