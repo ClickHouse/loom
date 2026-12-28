@@ -407,7 +407,7 @@ async def nearest_peer_rows(
         # threshold watch reads: what the write did before it is in no stage.
         request_work.mark_stage("conflict", since=began)
         request_work.note_vector_leg(
-            params["ns"], "memory", "private", method, None, None, stage="conflict"
+            params["ns"], "memory", "private", method, None, None, leg_stage="conflict"
         )
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]

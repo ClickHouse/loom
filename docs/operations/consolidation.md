@@ -216,7 +216,9 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   and a later last pass compares the team's Postgres with what the copy recorded and
   refuses, naming the tables, if the team wrote since; a merge or an expiry on the team's
   ClickHouse is not a write, nor are the marks its roll-ups keep refreshing after the
-  stop. What the orgs write here after the copy is never deleted: a run that stopped after
+  stop. Finish an absorb with the build that made its Postgres copy: a later build that
+  carries a table that copy left out refuses while the team's Postgres holds rows of it.
+  What the orgs write here after the copy is never deleted: a run that stopped after
   it lands the rest beside their rows.
 
   ```bash
