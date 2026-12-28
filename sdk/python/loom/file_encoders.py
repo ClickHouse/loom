@@ -61,6 +61,14 @@ def _owner(catalog: FileCatalog, name: str) -> str:
     return row.path
 
 
+def _groups(catalog: FileCatalog) -> dict[str, list[str]]:
+    by_path: dict[str, list[str]] = {}
+    for name in catalog._owners:
+        if name.startswith("encode_") and (path := _owner(catalog, name)):
+            by_path.setdefault(path, []).append(name)
+    return {path: names for path, names in by_path.items() if 3 <= len(names) <= 64}
+
+
 def paths(
     catalog: FileCatalog, query: str, sites: tuple[Site, ...] | None = None
 ) -> tuple[str, ...] | None:
@@ -81,7 +89,10 @@ def paths(
         arg == report["subject"] or _owner(catalog, "encode_" + arg) != path for arg in (a, b)
     ):
         return ()
-    if sites is not None:
+    if sites is None:
+        if path not in _groups(catalog):
+            return ()
+    else:
         left, right = _digest(chosen), _digest(b if chosen == a else a)
         if not any(
             site.path == path
@@ -152,13 +163,9 @@ def sites(
 ) -> tuple[Site, ...]:
     if not sources:
         return ()
-    by_path: dict[str, list[str]] = {}
-    for name in catalog._owners:
-        if name.startswith("encode_") and (path := _owner(catalog, name)):
-            by_path.setdefault(path, []).append(name)
     found = []
-    for path, names in by_path.items():
-        if not 3 <= len(names) <= 64 or path not in sources or "None" not in sources[path]:
+    for path, names in _groups(catalog).items():
+        if path not in sources or "None" not in sources[path]:
             continue
         try:
             if path not in trees:
@@ -167,12 +174,14 @@ def sites(
             continue
         tree = trees[path]
         counts = _bindings(tree, namespace_only=True)
-        if counts["*"] or not _scope(tree).redirected.isdisjoint(names):
+        redirected = _scope(tree).redirected
+        if counts["*"]:
             continue
         helpers = {
             name: fn
             for name in names
-            if counts[name] == 1
+            if name not in redirected
+            and counts[name] == 1
             and (fn := _function(catalog, tree, path, name))
             and not fn.decorator_list
         }

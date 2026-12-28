@@ -98,8 +98,10 @@ def test_other_subjects_results_and_extra_questions_do_not_qualify(query: str) -
     _check(_FILES, query, (), links=())
 
 
-def test_missing_helper_and_duplicate_owners_do_not_require_a_checkout() -> None:
+def test_ineligible_encoder_groups_do_not_require_a_checkout() -> None:
+    extra = "".join(f"def encode_extra{i}(value): return value\n" for i in range(61))
     for sources in (
+        {**_FILES, _PATH: _SOURCE + extra},
         {**_FILES, _PATH: _SOURCE.replace("def encode_json", "def pack_json")},
         {**_FILES, "lib/duplicate.py": _SOURCE},
         {
@@ -153,4 +155,17 @@ def test_the_encoder_call_must_fit_the_helper_signature(signature: str) -> None:
 
 def test_an_optional_encoder_setting_is_not_a_missing_argument() -> None:
     source = _SOURCE.replace("def encode_xml(xml):", "def encode_xml(xml, /, *, pretty=False):")
+    _check({**_FILES, _PATH: source}, _ASK, (_PATH,), links=())
+
+
+def test_annotation_receivers_can_rebind_a_helper() -> None:
+    source = _SOURCE + "\n(encode_xml := encode_json).field: int\n"
+    _check({**_FILES, _PATH: source}, _ASK, (), links=())
+
+
+def test_an_unused_global_does_not_redirect_the_requested_helpers() -> None:
+    source = (
+        _SOURCE
+        + "\ndef encode_csv(v): return v\ndef configure():\n    global encode_csv\n    encode_csv = encode_json\n"
+    )
     _check({**_FILES, _PATH: source}, _ASK, (_PATH,), links=())
