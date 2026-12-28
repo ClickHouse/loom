@@ -3345,7 +3345,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events, for a coding session's capture; default false. |
 | `served_keys` | `list[str]` | *(computed)* | The memory keys the session was served, first served first, which the corrections call sees when count_user_corrections is true; default none. |
 | `max_tokens` | `int` | `4096` | Ceiling on the extraction call; default gives headroom for ~40+ facts. |
-| `extract_profile` | `Literal['balanced', 'quality', 'compact'] \| None` | `None` | Controls the detail of extracted facts. "balanced" keeps the standard prompts, "quality" retains more detail, and "compact" scales fact length to the input. |
+| `extract_profile` | `Literal['balanced', 'quality', 'compact'] \| None` | `None` | Select "quality" for more detail or "compact" for shorter facts, or omit to use memory_extract_profile (default "balanced"), except with record_schema, which rejects any explicit profile. |
 | `judge_extraction` | `bool` | `False` | Optional second-pass extractor judge (adds an LLM call); off by default. |
 | `record_schema` | `dict[str, str \| list[str]] \| None` | `None` | Typed extraction. |
 | `memory_key` | `str \| None` | `None` | required iff record_schema is set |

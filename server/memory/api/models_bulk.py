@@ -318,10 +318,9 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItem
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
-    # Controls the detail of extracted facts. "balanced" keeps the standard prompts,
-    # "quality" retains more detail, and "compact" scales fact length to the input.
-    # Omit to use memory_extract_profile (default "balanced"). Cannot be combined
-    # with record_schema.
+    # Select "quality" for more detail or "compact" for shorter facts, or omit to use
+    # memory_extract_profile (default "balanced"), except with record_schema, which
+    # rejects any explicit profile.
     extract_profile: Literal["balanced", "quality", "compact"] | None = Field(
         default=None, json_schema_extra=MCP_HIDDEN
     )
