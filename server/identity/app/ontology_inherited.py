@@ -555,7 +555,9 @@ def _refusal(
 async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, after: Term) -> str:
     """What the change does here, in one sentence. A change of memory-facts use names the
     spellings that start or stop reading as the relation, with how many stored facts each
-    holds when they can be counted (one read; a failure drops the counts)."""
+    holds when they can be counted (one read; a failure drops the counts). The org layer
+    holds no facts, so its sentence counts none: the facts are each namespace's, and the
+    org op's dry run says in its reach how many namespaces the change reaches."""
     words = {"name": input.name, "namespace": onto.scope_words(input.org, input.namespace)}
     if input.action == "show" and after.status == "pending":
         return _TEXT["show_pending"].format(**words)
@@ -578,7 +580,8 @@ async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, af
         return _TEXT[key].format(**words, chooser=chooser, used=used)
     rel = relations.inherited(after.relation or SEED_BY_NAME[input.name])
     spelled = _folded(rel)
-    counts = await _counts(input, [form for _, _, form in spelled])
+    forms = [form for _, _, form in spelled]
+    counts = None if input.namespace == ORG_LAYER else await _counts(input, forms)
     head = _TEXT["use" if after.memory_facts else "stop"].format(**words)
     if not spelled:
         return f"{head}."

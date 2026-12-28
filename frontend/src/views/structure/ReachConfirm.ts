@@ -43,46 +43,72 @@ const REACH_LABEL: Record<ReachAction, DocsTextKey> = {
   stop_using_for_memory_facts: "ui.structure.inherited.stop_using_for_memory_facts",
 };
 
+/** What an org-scope confirm says of the change before its reach: what the change does, as
+ *  the same change's namespace confirm says it, and `danger` where that confirm has it. */
+export interface ReachLead {
+  lead?: string;
+  danger?: boolean;
+}
+
+/** What a confirm reads of an org-scope dry run's answer. */
+export interface DryRun {
+  reach?: Reach | null;
+  consequence?: string;
+}
+
+/** The actions whose reach lines say where memory facts follow the change, but not which
+ *  spellings start or stop reading as the relation: their dry run's consequence names
+ *  those. `confirmReach` puts it above the reach, so the Use row action
+ *  (`memoryFactsConfirmed`), Stop using and each one's Undo (`reachConfirmed`) say it alike. */
+const CONSEQUENCE_LEADS: ReadonlySet<ReachAction> = new Set(["use_for_memory_facts", "stop_using_for_memory_facts"]);
+
 /**
  * The confirm an org-scope write of the term `name` opens once its dry run answered: the
  * action and how many namespaces it reaches ("Hide blocks for 14 namespaces?"), and the
  * reach in the server's words (who keeps a copy, who hides it, which spellings a namespace
- * term keeps), one sentence a line. `where` names the scope in a label that names it
- * ("Hide in org acme"). Answers whether to write.
+ * term keeps), one sentence a line, after `lead` when given and, for a memory-facts action,
+ * the dry run's consequence. `where` names the scope in a label that names it ("Hide in org
+ * acme"). Answers whether to write.
  */
 export function confirmReach(
   name: string,
-  reach: Reach | null | undefined,
+  { reach, consequence }: DryRun,
   action: ReachAction = "save",
   where = "",
+  { lead, danger }: ReachLead = {},
 ): Promise<boolean> {
+  // A caller's lead goes above the consequence rather than replacing it: a memory-facts
+  // confirm without its consequence would not say which spellings change.
+  const lines = [lead, CONSEQUENCE_LEADS.has(action) ? consequence : undefined, reachMessage(reach)];
   return confirmAction({
     title: docsCount(`ui.structure.reach_title.${action}`, reach?.namespaces ?? 0, { name }),
-    message: reachMessage(reach),
+    message: lines.filter(Boolean).join("\n"),
     confirmLabel: docsText(REACH_LABEL[action], { namespace: where }),
+    danger,
   });
 }
 
 /**
  * Whether a row action on the term `name`, or its Undo, goes ahead. At the org scope the
  * change reaches every namespace that inherits the term: its dry run (`preview`) says
- * where, and the person confirms that (`confirmReach`). In a namespace it reaches no other
- * one and goes ahead unasked, with no dry run. A dry run refuses as the change would, so a
- * refusal, like any other failure, throws before anything is asked, for the caller to say
- * as it says the change's own. `checking` is told when the dry run starts and ends, for the
- * opener to say "Checking reach…" meanwhile.
+ * where, and the person confirms that (`confirmReach`), after `lead`. In a namespace it
+ * reaches no other one and goes ahead unasked, with no dry run. A dry run refuses as the
+ * change would, so a refusal, like any other failure, throws before anything is asked, for
+ * the caller to say as it says the change's own. `checking` is told when the dry run
+ * starts and ends, for the opener to say "Checking reach…" meanwhile.
  */
 export async function reachConfirmed(
   scope: { org: string; namespace: string },
   name: string,
   action: ReachAction,
-  preview: () => Promise<{ reach?: Reach | null }>,
+  preview: () => Promise<DryRun>,
   checking: (on: boolean) => void = () => {},
+  { lead, danger }: ReachLead = {},
 ): Promise<boolean> {
   if (!isOrgScope(scope)) return true;
   checking(true);
-  const { reach } = await preview().finally(() => checking(false));
-  return confirmReach(name, reach, action, scopeWords(scope));
+  const answer = await preview().finally(() => checking(false));
+  return confirmReach(name, answer, action, scopeWords(scope), { lead, danger });
 }
 
 /** The confirm of an org-scope change of several terms in one apply, from the reach of its
