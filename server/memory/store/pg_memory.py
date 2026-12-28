@@ -2830,10 +2830,10 @@ async def outbox_backlog(cap: int) -> pg_pipeline.Backlog:
 
 async def parked_count() -> int:
     """Parked deliveries, every one with an endless lease: those past
-    LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, or, owing only
-    DECISION_RECORD or OLD_VECTORS, a retirement, or whose stored revision does not
-    decode), those parked at their claim with PAYLOAD_CLEARED; left out of claims and
-    watermarks; an operator reads `last_error`."""
+    LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, revisions that do
+    not decode, or, owing only DECISION_RECORD or OLD_VECTORS, a retirement), and those
+    parked at their claim with PAYLOAD_CLEARED; left out of claims and watermarks; an
+    operator reads `last_error`."""
     return int(
         await pg.fetchval(
             # Parked is an endless lease (`claim_due`, `record_failure`) on a delivery still

@@ -551,8 +551,9 @@ memory row (`targets` holds 1) and whose payload is not cleared
 ([search](../architecture/storage-authority.md#search)). A search within the cap that
 reads a revision whose stored row does not decode fails, until the row is repaired or
 erased. Once what refused them is fixed, `loom deliveries release --apply` makes the
-parked deliveries due again with their attempts at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts them). It
-leaves out those whose payload was cleared (below).
+parked deliveries due again with their attempts at 0 (`--org`, and `--namespace` with it,
+narrow it; without `--apply` it counts them). It leaves out those whose payload was cleared
+(below).
 
 A publish that ends its process (out of memory on a huge value) counts as an attempt when a
 lane takes its claim over (`last_error` `stopped mid-publish`): at the limit the revision is
