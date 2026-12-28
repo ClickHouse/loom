@@ -317,8 +317,8 @@ export function ApplyFileDialog({
       if (gone.current?.aborted) return;
       if (reach !== "confirmed") {
         setBusy(false);
-        // What Apply sends changes no term now: Loom changed them since this plan. Plan again,
-        // so the table shows them as Loom holds them.
+        // What Apply sends changes no term now: Loom has changed them since this plan. Plan
+        // again, so the table shows them as Loom holds them.
         if (reach === "unchanged") void replan(shown);
         return;
       }

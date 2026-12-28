@@ -242,8 +242,8 @@ export function StarterDialog({
       if (gone.current?.aborted) return;
       if (reach !== "confirmed") {
         setBusy(false);
-        // The ticked terms add nothing now: Loom holds them since this plan. Plan again, so the
-        // table shows them as Loom holds them; the summary takes the focus, as Add may go.
+        // The ticked terms add nothing now: Loom has held them since this plan. Plan again, so
+        // the table shows them as Loom holds them; the summary takes the focus, as Add may go.
         if (reach === "unchanged") void replan(picked, addAs, true);
         return;
       }

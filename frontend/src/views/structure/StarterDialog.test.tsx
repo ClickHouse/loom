@@ -677,6 +677,26 @@ describe("StarterDialog", () => {
       expect(expected).toEqual(planned.expect);
     });
 
+    // Fails when the confirm counts the ticked terms rather than those the plan of what Add
+    // sends still adds, as after Loom added one of them since the preview.
+    it("counts the terms the plan of the ticked terms still adds", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology)
+        .mockResolvedValueOnce(plan([row("service", "add"), row("team", "add")], { reach: REACH }))
+        .mockResolvedValueOnce(plan([row("service", "add"), row("team", "same")], { reach: REACH }));
+      const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(false);
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      await userEvent.click(screen.getByRole("button", { name: "Add 2 terms" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(vi.mocked(planOntology).mock.calls[1][1].only).toHaveLength(2);
+      expect(confirm.mock.calls[0][0]).toMatchObject({
+        title: "Add 1 term for 14 namespaces?",
+        confirmLabel: "Add 1 term",
+      });
+      expect(applyOntology).not.toHaveBeenCalled();
+    });
+
     // Fails when Add asks to add terms over a plan of the ticked terms that adds none now, or
     // leaves the table offering terms Loom holds since.
     it("plans again and asks nothing when the ticked terms add none now", async () => {

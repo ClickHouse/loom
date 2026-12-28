@@ -17,6 +17,7 @@ import {
 } from "../../api/structure";
 import * as ConfirmDialog from "../../components/ConfirmDialog";
 import { ApiError, LOST_CONNECTION } from "../../lib/errors";
+import { wait } from "../../lib/wait";
 import { axeViolations } from "../../test/axe";
 import { ApplyFileDialog } from "./ApplyFileDialog";
 import { appliedWords, planSummary } from "./ReviewTable";
@@ -376,6 +377,33 @@ describe("ApplyFileDialog", () => {
     await upload();
     expect(await screen.findByText("Too many file checks in billing right now; try again in 3 s")).toBeInTheDocument();
     expect(planOntology).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when a busy plan's second try runs after a change made during its wait: it takes
+  // the table and the controls back to the request before that change, and Apply drops it.
+  it("drops a busy plan's second try when Prune is ticked during the wait", async () => {
+    const busy = new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 3 } });
+    let resume: () => void = () => {};
+    let pruned: (p: OntologyPlan) => void = () => {};
+    vi.mocked(wait).mockReturnValueOnce(new Promise((resolve) => (resume = resolve)));
+    vi.mocked(planOntology)
+      .mockRejectedValueOnce(busy)
+      .mockReturnValueOnce(new Promise((resolve) => (pruned = resolve)))
+      .mockResolvedValue(plan([ADD]));
+    vi.mocked(applyOntology).mockResolvedValue({ ...plan([ADD]), applied: { written: 1, skipped: [] } });
+    show();
+    await upload();
+    await screen.findByText("Too many file checks in billing right now; trying again in 3 s");
+    const prune = screen.getByRole("checkbox", { name: "Also retire terms not in the file" });
+    await userEvent.click(prune);
+    await act(async () => pruned(plan([ADD])));
+    await act(async () => resume());
+    expect(planOntology).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(planOntology).mock.calls[1][1].prune).toBe(true);
+    expect(prune).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Apply 1 change" }));
+    await waitFor(() => expect(applyOntology).toHaveBeenCalled());
+    expect(vi.mocked(applyOntology).mock.calls[0][1].prune).toBe(true);
   });
 
   it("sends a lease-busy apply once more after 1 s, then says another save holds the vocabulary", async () => {
