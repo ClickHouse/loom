@@ -1360,11 +1360,16 @@ async def _new_version(
     """A write's rows: its version's segments, postings, `chunk_terms` rows and counts,
     the vectors it reuses from the live version and the queue rows of the others, under
     each of `models`, the rows it carries, its `live` head and the live version's
-    `superseded` one."""
+    `superseded` one.
+
+    Its content version is past every version of the document with a head row in `own`,
+    withdrawn, taken-back and erased ones too, so a write retried after a close withdrew its
+    version takes a version of its own (docs/architecture/content-writers.md, the batch,
+    step 4)."""
     assert e.group is not None
     built = _Built()
     org_id, ns_id = b.entry.org_id, b.entry.ns_id
-    cv = cb.version_past(0 if e.over is None else e.over.content_version)
+    cv = cb.version_past(max((h.content_version for h in own), default=0))
     key_no, source = keys.sealing[_address(b, e)]
     wrap_key, _ = content_seal.subkeys(source)
     doc = content_seal.new_document_key()

@@ -4431,7 +4431,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_push_max_pass_seconds: float = Field(default=120.0, gt=0)
     # Seconds between sync passes while there are sources. Also the hold: a turn a sync
     # request started that wrote and retired nothing keeps a change notification from
-    # starting the source's next turn for this long.
+    # starting the source's next turn for this long. A github source lists each selected
+    # board at every turn of a pass, and at a turn a hint or a sync request starts once the
+    # board's last listing is this old; board listings share the installation's GraphQL
+    # budget with its comment and pull request reads.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # A source is behind once its last sync is older than its sync interval times this
     # factor: a read's coverage, the catalogue card's state and its content clock all read

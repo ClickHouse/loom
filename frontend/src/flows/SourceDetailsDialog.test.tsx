@@ -2963,13 +2963,19 @@ describe("a source's containers", () => {
     failing_items: 0,
     failing_item_ids: [],
   });
-  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
+  const open = (
+    containers: KnowledgeSourceContainer[],
+    total: number,
+    kind = "linear",
+    more: Partial<KnowledgeSourceDetail> = {},
+  ) => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       name: "tracker",
       kind,
       config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
       sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+      ...more,
     });
     return render(
       <SourceDetailsDialog
@@ -3009,14 +3015,45 @@ describe("a source's containers", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when a GitHub source's repositories are headed and captioned as channels, or
-  // when a repository's owner/name gains a prefix.
+  // Fails when a GitHub source's repositories are headed and captioned as channels, when
+  // a source without a board is headed as having boards, or when a repository's
+  // owner/name gains a prefix.
   it("heads a GitHub source's table as its repositories", async () => {
     open([{ ...entry(0), id: "acme/api", name: "acme/api" }], 1, "github");
     const table = await screen.findByRole("table", { name: "Repositories of tracker" });
     expect(within(table).getByText("acme/api")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Repository health" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
+  });
+
+  // Fails when a GitHub source whose items select a board heads its table as
+  // repositories alone, or when a board's name gains a prefix.
+  it("heads a GitHub source's table as its repositories and boards once it has a board", async () => {
+    const board = { ...entry(1), id: "board:acme/7", name: "acme/projects/7" };
+    open([{ ...entry(0), id: "acme/api", name: "acme/api" }, board], 2, "github");
+    const table = await screen.findByRole("table", { name: "Repositories and boards of tracker" });
+    expect(within(table).getByText("acme/api")).toBeInTheDocument();
+    expect(within(table).getByText("acme/projects/7")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
+  });
+
+  // Fails when a GitHub source whose boards all fall past the 50 containers shown heads
+  // its table as repositories alone, though the count it shows holds the boards.
+  it("heads a GitHub source's table as its repositories and boards when no board is shown", async () => {
+    const repositories = Array.from({ length: 50 }, (_, i) => ({ ...entry(i), id: `acme/r${i}`, name: `acme/r${i}` }));
+    const board = {
+      board: "acme/7",
+      title: "Roadmap",
+      status: "ok" as const,
+      error: "",
+      listed_at: "2026-03-01T12:00:00+00:00",
+      fields: {},
+      counts: {},
+      withheld_by_repository: {},
+    };
+    open(repositories, 51, "github", { boards: [board] });
+    await screen.findByRole("table", { name: "Repositories and boards of tracker" });
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
   });
 
   // Fails when a table that lists every container still says some are left out, or when

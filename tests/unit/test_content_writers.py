@@ -909,6 +909,50 @@ async def test_the_holder_closes_its_own_batch_that_did_not_land_before_the_next
     assert b.unclosed is None and b.prev_landed
 
 
+async def test_a_retried_write_seals_a_content_version_past_the_attempt_it_withdrew(
+    fakes: _Fakes,
+) -> None:
+    # V1 was written under a clock ahead of this writer's, so a new version over it takes
+    # V1's content version plus one.
+    ahead = time.time_ns() + 10**15
+    fakes.heads = [_head(ahead, cb.head_version(1, 1))]
+    over = Read(ahead, cb.head_version(1, 1))
+    # The postings insert fails once the segments landed: no head is sent.
+    fakes.fail = "postings"
+    b = _bucket()
+    with pytest.raises(RuntimeError):
+        await cw.run(b, [_write(over=over)])
+    [sealed] = [v for n, v in fakes.calls if n == "segments"]
+    failed = sealed[0]["content_version"]
+    assert failed == ahead + 1
+    # The next batch closes that one with a withdrawn head, which step 1 then reads. The
+    # superseded version keeps its head; the new one has none.
+    fakes.held = {(KEY, ahead): cb.head_version(1, 1)}
+    assert await cw.run(b, [_write("doc://b")]) == [None]
+    [withdrawn] = next(v for n, v in fakes.calls if n == "heads")
+    assert (withdrawn["content_version"], withdrawn["state"]) == (failed, "withdrawn")
+    fakes.heads.append(cb.stored_head(withdrawn))
+    fakes.calls.clear()
+    # The retry seals and heads a version of its own, never the withdrawn one again.
+    assert await cw.run(b, [_write(over=over)]) == [None]
+    rows = _inserted(fakes)
+    [live] = [h for h in rows["heads"] if h["state"] == "live"]
+    assert live["content_version"] == failed + 1
+    assert {r["content_version"] for r in rows["segments"]} == {failed + 1}
+
+
+@pytest.mark.parametrize("state", ["withdrawn", cb.TAKEN_BACK])
+async def test_a_write_that_read_no_head_seals_past_every_version_with_a_head_row(
+    fakes: _Fakes, state: str
+) -> None:
+    ahead = time.time_ns() + 10**15
+    fakes.heads = [_head(ahead, cb.head_version(1, 1), state)]
+    b = _bucket()
+    assert await cw.run(b, [_write()]) == [None]
+    [live] = _inserted(fakes)["heads"]
+    assert (live["content_version"], live["state"]) == (ahead + 1, "live")
+
+
 async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:

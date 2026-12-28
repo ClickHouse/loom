@@ -45,8 +45,8 @@ import pytest
 from server.auth import namespace_labels
 from server.core import ch, instances, label_scope
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.knowledge.app import chunk_writes, shadow_clusters, shadow_copy
@@ -518,6 +518,9 @@ async def build_shadow_clusters(org: str, target: str) -> list[str]:
     embedder = get_embedder()
     outcomes: list[str] = []
 
+    async def none_in_flight() -> budget.Flights:
+        return budget.Flights()
+
     async def ready() -> bool:
         rows = await index_state.read_slots(DOCUMENT_INDEX, list(shadow_clusters.SLOTS), org=org)
         env = shadow_clusters.Pass(
@@ -526,6 +529,7 @@ async def build_shadow_clusters(org: str, target: str) -> list[str]:
             slots={(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows},
             states={},
             started=time.monotonic(),
+            flights=none_in_flight,
         )
         outcomes.append(await shadow_clusters.turn(env, org, target))
         return outcomes[-1] == vi.READY
