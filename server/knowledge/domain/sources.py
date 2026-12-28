@@ -1871,8 +1871,8 @@ def access_rule(
         return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
     if src.kind == "recording":
         # Each meeting's attendees read its copy in the mirror. The meeting store reports no
-        # group membership and none is read for the source: a group on a copy's list admits
-        # nobody.
+        # group membership: a group on a copy's list admits its members only through the
+        # org identity source, once the source declares `group_evidence: org`.
         limits = (LIMIT_GROUPS_NOT_EXPANDED,) if src.config.get("audience_groups") else ()
         return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True, limits=limits)
     if src.kind in ("linear", "slack"):

@@ -37,6 +37,9 @@ memory_change_requests = Operation(
 )
 
 # A writer of the namespace, on a person's own call: an agent's call answers 403.
+# `replays=False`: only a person's own call decides, which the handler alone checks, so a
+# keyed call sent again is decided again: it changes nothing and answers `decided: false`
+# with the state the first call left the change in.
 memory_change_request_decide = Operation(
     name="memory.change_request_decide",
     maturity="experimental",
@@ -46,6 +49,7 @@ memory_change_request_decide = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    replays=False,
 )
 
 OPERATIONS: list[Operation] = [

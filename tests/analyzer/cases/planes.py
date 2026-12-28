@@ -693,7 +693,15 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
-        ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
+        ORG,
+        NS,
+        AGENT if f else "*",
+        "t1",
+        ["m1", "m2"],
+        scope=pinned,
+        user_id="u1",
+        reach=reach,
+        ch=ch,
     )
     await R.list_saved_messages(
         ORG,
@@ -704,6 +712,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         listed=1264,
         conversation_id="t1" if f else None,
         before=(_DT, "t1", "m1") if f else None,
+        reach=reach,
         ch=ch,
     )
     for table in R.SAVED_MESSAGE_TABLES:
@@ -3068,9 +3077,14 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
     the admins a draft skill's answer names besides its contributors; `grants.list`
     reads through its handler, and the people a collection-wide source's acknowledgement
-    counts for a grant to everyone."""
+    counts for a grant to everyone. The grant gate's two reads of one subject's grant are
+    driven here too: the acknowledgement check that runs before them in `grants.create`
+    and a request's decision needs the fleet's heartbeats, which the handler cases do
+    not answer."""
     from server.identity.store import grants as grants_repo
 
+    await grants_repo.find_active_grant(ORG, NS, "alice", ch=ch)
+    await grants_repo.find_any_grant(ORG, NS, "alice", ch=ch)
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
@@ -5071,6 +5085,16 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await recent_page(replace(literal, docset=whole), ch=ch)
 
 
+async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory stack's recent layer: the rows it picks from the columns it filters and
+    orders by, read whole."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    asked = MemoryStackInput(org=ORG, namespace=NS, agent=AGENT)
+    await stack._stack_recent(ch, asked, stack._StackFill(budget=1000))
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the reads that say which origin runs still exist and who filed the origin
@@ -6056,4 +6080,5 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out

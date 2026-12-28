@@ -800,7 +800,7 @@ OTHER_CAUSES: dict[str, dict[str, Any]] = {
 }
 
 
-def test_a_block_the_audience_alone_keeps_from_complete_reads_as_its() -> None:
+def test_a_block_the_audience_alone_keeps_from_complete_reads_as_the_audiences() -> None:
     """Fails when a block that legs read partly or skipped for the audience and the counts
     withheld for it alone keep from complete does not read as the audience's, or when a
     complete block, or one no audience mark keeps from complete, does."""
@@ -810,7 +810,7 @@ def test_a_block_the_audience_alone_keeps_from_complete_reads_as_its() -> None:
 
 
 @pytest.mark.parametrize("cause", list(OTHER_CAUSES.values()), ids=list(OTHER_CAUSES))
-def test_another_cause_beside_the_audience_keeps_a_block_from_reading_as_its(
+def test_another_cause_beside_the_audience_keeps_a_block_from_reading_as_the_audiences(
     cause: dict[str, Any],
 ) -> None:
     """Fails when a block that another cause also keeps from complete reads as the
