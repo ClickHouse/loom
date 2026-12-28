@@ -540,9 +540,11 @@ count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge
 sections with hits, then a clause for anything held back. The count line counts only the sections that served a search:
 one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. Nor does a section
 read partly of which a page ([paging](#paging)) serves no hit and its reply budget cut none: the page may only restate
-the first answer's leg, having searched nothing there, and its summary names the leg. At another time it counts the
-sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the namespaces a limit left
-unread; when legs that left different names unread had some cut to a count, the count is `at least N more`. A
+the first answer's leg, having searched nothing there, and a page that searched the section itself and found nothing
+answers the leg in the same state, so it prints no zero either. Its summary names the leg, except a leg read partly for
+the request's `audience`, which no summary names: such a page prints neither a count nor the leg. At another time it
+counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the namespaces a
+limit left unread; when legs that left different names unread had some cut to a count, the count is `at least N more`. A
 `The vector search of the question ended before: <names>; name one to search it if this answer falls short.` line names,
 the same way, the namespaces that vector search ended before at a tier of a scoped token's order
 ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is
