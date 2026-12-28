@@ -126,6 +126,7 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
                     "agent": AGENT,
                     "memory_key": f"fact/{n}",
                     "value": f"{word} {n}",
+                    "labels": [],  # a bot's write declares its derivation
                     "wait_for_verdict": True,
                 },
             )
@@ -137,6 +138,7 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
                 "source_uri": uri,
                 "title": "Rollout notes",
                 "content": f"The {word} rollout drains each replica before its restart.",
+                "labels": [],
             },
         )
         assert r.status_code == 200, r.text[:300]

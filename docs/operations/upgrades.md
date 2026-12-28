@@ -3041,7 +3041,10 @@ before it starts and keeps that window:
 3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
    or in a profile it inherits, on every replica, before the first one restarts on the new
    release. Set it in a profile, not per query: `loom upgrade window` reads each replica's
-   stored profiles.
+   stored profiles. In a roll from a line before 26.12 to 26.12 or later, also set
+   `join_algorithm` to `direct,parallel_hash,hash` there, as the check prints: 26.12 renamed
+   the algorithm `ie_join`, and under the pin a new replica sends the new name, which an
+   older one refuses. Remove it once every replica runs the new release.
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
    fails for each replica whose profile lacks the pin. Parts written during the roll stay
    readable by both releases.
