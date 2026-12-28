@@ -20,6 +20,7 @@ import {
   FALLBACK_LABEL,
   budgetText,
   classLabel,
+  copyNote,
   copyText,
   defaultNote,
   methodLabel,
@@ -201,6 +202,7 @@ function ClassTable({
               <ListTime time={cls.vector_copy.started_at} />
             </>
           )}
+          {copyNote(cls.vector_copy)}
         </p>
       )}
       <Table

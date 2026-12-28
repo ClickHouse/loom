@@ -221,17 +221,15 @@ const TRANSIENT: ReadonlySet<string> = new Set([
   "warming",
 ]);
 
-// The reasons of a scope on its class default whose build no change but a set of its own
-// begins: a default no build reads, or every index switched off.
-const UNBUILT_DEFAULT: ReadonlySet<string> = new Set(["default_not_built", "disabled"]);
-
 /** Whether a scope follows a class default that no build reads, as the server's reason
- *  says: its phase may say `queued`, yet nothing begins until the method is set for it. A
- *  default whose build is coming (a graph the discovery queued, or one that waits for its
- *  back-fill or budget room) is not. The command line's `follows_unbuilt`
- *  (server/cli/knowledge_vector_search.py) is tested against the same scopes. */
+ *  says (`default_not_built`): its phase may say `queued`, yet nothing begins until the
+ *  method is set for it. A default whose build is coming (a graph the discovery queued, or
+ *  one that waits for its back-fill or budget room) is not, nor is a default while every
+ *  index is switched off (`disabled`), a reason that says only that (`noBuildComing`). The
+ *  command line's `follows_unbuilt` (server/cli/knowledge_vector_search.py) is tested
+ *  against the same scopes. */
 export const followsUnbuilt = (s: Pick<VectorScopeStatus, "source" | "reason">): boolean =>
-  s.source === "default" && UNBUILT_DEFAULT.has(s.reason ?? "");
+  s.source === "default" && s.reason === "default_not_built";
 
 /** Whether no build moves the scope on: it follows a default no build reads, or every
  *  index is switched off (the reason `disabled`), which leaves a graph or clusters set for
@@ -259,13 +257,18 @@ export function servingText(s: Pick<VectorScopeStatus, "serving" | "clusters">):
   return `Serving ${methodWord(s.serving)}${clusters}`;
 }
 
-/** A class's coded copy, with the status's own progress figure:
- *  "Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)", "Vector copy: ready". */
+/** A class's coded copy, with the status's own progress figure, as the command line prints
+ *  it up to the back-fill's start: "Vector copy: backfilling 42% (1,234,567 of 2,939,445
+ *  rows)", "Vector copy: ready". `copyNote` follows that start. */
 export function copyText(c: VectorCopyStatus): string {
   if (c.state !== "backfilling") return `Vector copy: ${c.state}`;
-  const again = c.reason === "copy_rows_missing" ? " (copy rows were missing)" : "";
-  return `Vector copy: backfilling ${c.progress}% (${fmtInt(c.copied)} of ${fmtInt(c.total)} rows)${again}`;
+  return `Vector copy: backfilling ${c.progress}% (${fmtInt(c.copied)} of ${fmtInt(c.total)} rows)`;
 }
+
+/** What ends a back-filling copy's line, after its start, when the server found copy rows
+ *  missing: " (copy rows were missing)", as the command line prints it; else nothing. */
+export const copyNote = (c: VectorCopyStatus): string =>
+  c.state === "backfilling" && c.reason === "copy_rows_missing" ? " (copy rows were missing)" : "";
 
 /** The org's use of the index budgets, an admin's line: "Organization budget use: memory
  *  42%, parts 18%", or the memory budget switched off. */

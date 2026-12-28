@@ -2500,6 +2500,40 @@ async def test_clusters_with_every_index_turned_off_leave_the_scan_serving(
     assert (scope.generation, scope.clusters) == (3, 220)
 
 
+@pytest.mark.parametrize("build", [vi.BUILDING, vi.OFF])
+async def test_with_every_index_turned_off_a_memory_scope_is_served_by_its_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch, build: str
+) -> None:
+    """Budget 0 turns every graph a memory scope asks for `off` (`build.disable`: a
+    `building` drop row, then `off`), and no memory search reads a graph or clusters
+    (`memory_vector_leg`): a scope set to `hnsw`, one whose `ivf` served, and the chunks
+    that follow them are served by their scan, reason `disabled`, as the documents scope
+    is, not queued for a build slot that never frees."""
+    world.present = frozenset({"documents", "memory"})
+    world.memory_slots.update(
+        {
+            (NS, _PRIVATE): vi.HNSW,
+            (NS, _BUILDS["private"]): build,
+            (NS, _SHARED): vi.IVF,
+            (NS, vi.BUILD): vi.READY,
+        }
+    )
+    world.clustered.add((NS, vi.BUILD))
+    assert _memory(await _status())["shared"] == ("ivf", "ivf", "ready", "override")
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    answer = await _status()
+
+    for name in ("private", "shared", "chunks"):
+        scope = _scope(answer, "memory", name)
+        assert (scope.serving, scope.reason) == ("codes_first", rules.REASON_DISABLED), name
+        assert scope.detail.startswith("Graph and cluster indexes are switched off"), name
+    # The phase stays what the rows say; the reason says no build moves it on.
+    assert _scope(answer, "memory", "private").phase == (
+        "building" if build == vi.BUILDING else "queued"
+    )
+
+
 async def test_an_ivf_scope_reports_when_its_upkeep_is_due(world: World) -> None:
     """The upkeep is due with an oversized cluster, or a cluster a delete took rows from
     that is not re-centred yet."""

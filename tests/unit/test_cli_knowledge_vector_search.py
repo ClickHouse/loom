@@ -7,16 +7,17 @@ answer ignored either reported as a success, a body that names the class and sco
 their defaults (which a server a release behind ignores), a method outside the closed
 set sent to the server, a `--json` that prints two documents or words the answer, a
 status that prints a class with no scope, drops a class default, a scope's warning or
-the org's budget line, a progress or cluster count printed where the answer holds none,
-a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors or as the class asked for, a report a server does not serve
-read as a refusal alone, a report text that drops a page's notes, a dry run that drops a
-figure or a warning's setting, a fallback-only set that sends a method (which would queue
-a failed build again), a set that names neither sent at all, a server that ignored the
-fallback sent the change or its apply read as a success, a documents scope line set to
-`hnsw` without its fallback, or one set to another method with it, and a copy line that
-prints figures or a time for a copy in a state other than `backfilling`, or a
-`backfilling` copy's line without its start time or its reason.
+the org's budget line, a progress or cluster count printed where the answer holds none
+or beside a method other than the `ivf` that serves them, a phase printed for a scope no
+build waits for, an older server's status read as a namespace with no vectors or as the
+class asked for, a report a server does not serve read as a refusal alone, a report text
+that drops a page's notes, a dry run that drops a figure or a warning's setting, a
+fallback-only set that sends a method (which would queue a failed build again), a set
+that names neither sent at all, a server that ignored the fallback sent the change or
+its apply read as a success, a documents scope line set to `hnsw` without its fallback,
+or one set to another method with it, and a copy line that prints figures or a time for
+a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
+start time or its reason.
 """
 
 from __future__ import annotations
@@ -408,6 +409,9 @@ def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     for none in (None, 0):
         line = cli.scope_line(clustered | {"clusters": none, "phase": "clustering", "progress": 0})
         assert line == "shared: configured ivf; serving ivf; clustering 0%"
+    # Clusters no search reads, as with every index switched off, are no figure of the line.
+    scanned = clustered | {"serving": "codes_first", "reason": "disabled"}
+    assert cli.scope_line(scanned) == "shared: configured ivf; serving codes_first"
     assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
     assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below the graph minimum")
 

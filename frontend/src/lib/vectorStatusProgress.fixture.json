@@ -161,7 +161,7 @@
       }
     },
     {
-      "follows": true,
+      "follows": false,
       "no_build": true,
       "scope": {
         "scope": "",
@@ -246,6 +246,21 @@
         "phase": "queued",
         "source": "override",
         "reason": "queued",
+        "progress": null,
+        "clusters": null
+      }
+    },
+    {
+      "follows": false,
+      "no_build": true,
+      "scope": {
+        "scope": "private",
+        "label": "",
+        "configured": "hnsw",
+        "serving": "codes_first",
+        "phase": "queued",
+        "source": "override",
+        "reason": "disabled",
         "progress": null,
         "clusters": null
       }

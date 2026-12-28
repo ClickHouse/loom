@@ -74,10 +74,13 @@ a move off its graph keeps that graph serving, the org's active parts in that in
 A scope no build moves on prints no phase, as the dashboard shows none: its status says
 `queued`, yet nothing begins until the method is set for it or the budget is raised, and
 its sentence, on the next line, says why it is scanned. That is a scope on a class default
-that no build reads, as its reason says (`default_not_built`), and any scope while every
-index is switched off (`disabled`), a graph or clusters set for it among them. A default
-whose build is coming, such as a graph the build's discovery queued or one that waits for
-its back-fill or for room in the memory budget, prints its phase.
+that no build reads, as its reason says (`default_not_built`), and, while every index is
+switched off (`disabled`), every scope of any class on a graph or clusters, set for it or
+its class default, which its scan then serves. A default whose build is coming, such as a
+graph the build's discovery queued or one that waits for its back-fill or for room in the
+memory budget, prints its phase. A cluster count follows `serving ivf` alone, as the
+dashboard shows it, and a copy filled again prints its start, then
+`(copy rows were missing)`.
 
 The documents whole-namespace scope answers:
 
@@ -303,10 +306,12 @@ sentence, each warning, the clusters line the command prints, and for a ready gr
 checked recall, its sizes and one line per replica. A scope no build moves on shows no
 phase, as the command prints none, and is not read again for it: its sentence says why it
 is scanned. That is a scope on a class default that no build reads (reason
-`default_not_built`), and any scope while every index is switched off (reason `disabled`),
-which leaves a graph or clusters set for it queued. A default whose build is coming shows
-its phase, as **Waiting for a build slot**. Under each class's name the coded copy reads
-as the command prints it, `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`.
+`default_not_built`), and, while every index is switched off (reason `disabled`), any
+scope of any class on a graph or clusters, set for it or its class default, which its scan
+then serves. A default whose build is coming shows its phase, as **Waiting for a build
+slot**. Under each class's name the coded copy reads as the command prints it,
+`Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`, then its start and, for a
+copy filled again, `(copy rows were missing)`.
 Above the tables are the org's share of the vector index budget and each class's default,
 read-only; a platform admin gets a link to the default on **Deployment settings**. The
 status is read again every ten seconds while a copy fills or a scope waits for a build
@@ -1007,7 +1012,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                                                                            |
 
 With the budget at `0`, no server writes an index row or reads an index, a namespace
-set to `ivf` included: the scan serves it, and its status names `disabled`. A set of
+set to `ivf` included: the scan serves it, and the status names `disabled` on every
+scope of any class whose method is a graph or clusters. A set of
 `hnsw` or `ivf` is refused (`budget_exceeded`, the sentence says indexes are switched
 off), and the index builds drop every index's storage about 90 seconds after they
 read the setting. The chosen methods stay: with the budget unset or above `0` again

@@ -205,8 +205,10 @@ export function VectorSearchChangeDialog({
   const offersFallback = pick === "hnsw" && !!scope.fallback;
   const sentFallback = offersFallback && fallback !== scope.fallback ? fallback : null;
   const again = scope.phase === "failed" && pick === current && sentFallback === null;
-  // A refused pick, which only an unbuilt default the dialog opens on can be, is not weighed.
-  const changesMethod = pick === "default" ? scope.source !== "default" : !refusal(pick) && (pick !== current || again);
+  // A refused pick, which only an unbuilt default the dialog opens on can be, is not weighed:
+  // its radio says why.
+  const refused = pick !== "default" && !!refusal(pick);
+  const changesMethod = pick === "default" ? scope.source !== "default" : !refused && (pick !== current || again);
   const method = changesMethod ? pick : null;
   const differs = method !== null || sentFallback !== null;
   const key = `${method ?? ""}/${sentFallback ?? ""}`;
@@ -300,9 +302,11 @@ export function VectorSearchChangeDialog({
         )}
         <section aria-label="Dry run" aria-busy={calculating || undefined} className="space-y-2">
           {!differs ? (
-            <p className="m-0 text-sm text-text-muted">
-              This is what the scope holds. Pick another method to see what the change takes.
-            </p>
+            !refused && (
+              <p className="m-0 text-sm text-text-muted">
+                This is what the scope holds. Pick another method to see what the change takes.
+              </p>
+            )
           ) : calculating ? (
             <p className="m-0 text-sm text-text-muted">Calculating what the change takes…</p>
           ) : dry?.error !== undefined ? (

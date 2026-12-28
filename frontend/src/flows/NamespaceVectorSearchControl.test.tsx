@@ -369,7 +369,8 @@ describe("NamespaceVectorSearchControl", () => {
     expect(document.body.textContent).not.toMatch(/acl-/);
   });
 
-  // Fails when the copy's line, a held build's sentence or a warning is left out.
+  // Fails when the copy's line, a held build's sentence or a warning is left out, or the
+  // copy's start and its note read in another order than the command line prints them.
   it("shows a class's copy line above its table, and each scope's sentence and warnings", async () => {
     const held = "Held: the build would pass vector_index_memory_budget_bytes. It starts once there is room.";
     const kept = "Kept on compressed scan by the upgrade although past the minimum size.";
@@ -391,6 +392,14 @@ describe("NamespaceVectorSearchControl", () => {
     expect(within(row("Documents", "Whole namespace")).getByText("Held")).toBeInTheDocument();
     expect(within(row("Documents", "Whole namespace")).getByText(held)).toBeInTheDocument();
     expect(within(row("Documents", "Agent a")).getByText(kept)).toBeInTheDocument();
+    cleanup();
+    // A copy filled again: its start, then why, in the command line's order.
+    const started_at = new Date(Date.now() - 12 * 60_000).toISOString();
+    const again = { state: "backfilling", copied: 5, total: 10, progress: 50, started_at, ready_at: null } as const;
+    await show(answer({ documents: [scope()] }, {}, { ...again, reason: "copy_rows_missing" }));
+    expect(screen.getByTestId("vector-search-copy").textContent).toMatch(
+      /^Vector copy: backfilling 50% \(5 of 10 rows\) since .+ \(copy rows were missing\)$/,
+    );
   });
 
   // Fails when a ready graph's model, times, parts and dead rows are dropped, or a replica
@@ -471,6 +480,8 @@ describe("NamespaceVectorSearchControl", () => {
     const radio = within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" });
     expect(radio).toBeChecked();
     expect(radio).toHaveAttribute("aria-disabled", "true");
+    // The radio says why; the scope holds no method of its own to name.
+    expect(within(dialog()).queryByText(/This is what the scope holds/)).toBeNull();
     expect(sets()).toEqual([]);
     expect(confirm()).toHaveAttribute("aria-disabled", "true");
   });
@@ -720,41 +731,26 @@ describe("NamespaceVectorSearchControl", () => {
   });
 
   // Fails when a scope on a default no build reads says it waits for a build, is read
-  // again for ever, or cannot be set to the method that builds it, for each reason the
-  // server gives for such a scope: a documents clusters default and a memory graph default
-  // no build reads, and every index switched off.
+  // again for ever, or cannot be set to the method that builds it, for each class whose
+  // default the server answers so: a documents clusters default and a memory graph default.
   it.each([
     [
       "documents",
       "ivf",
-      "default_not_built",
       "No build begins for a scope that follows the class default, IVF; compressed scan serves until IVF is set for it.",
-      null,
     ],
     [
       "memory",
       "hnsw",
-      "default_not_built",
       "No build begins for a scope that follows the class default, HNSW; compressed scan serves until HNSW is set for it.",
-      null,
-    ],
-    [
-      "documents",
-      "hnsw",
-      "disabled",
-      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.",
-      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0). Ask a platform admin to turn them back on.",
     ],
   ] as const)(
-    "reads a %s scope on an unbuilt %s default (%s) once, and sets it to that default's method",
-    async (cls, method, reason, waits, refusal) => {
+    "reads a %s scope on an unbuilt %s default once, and sets it to that default's method",
+    async (cls, method, waits) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
-      // Every index switched off refuses a graph and clusters on the scope, as the set does.
-      const refused = refusal ? { hnsw: refusal, ivf: refusal } : {};
       const id = cls === "memory" ? "shared" : "";
-      await show(
-        answer({ [cls]: [scope({ scope: id, configured: method, phase: "queued", reason, detail: waits, refused })] }),
-      );
+      const reason = "default_not_built";
+      await show(answer({ [cls]: [scope({ scope: id, configured: method, phase: "queued", reason, detail: waits })] }));
       const cell = cls === "memory" ? row("Memory", "Shared memories") : row("Documents", "Whole namespace");
       expect(within(cell).getByText(waits)).toBeInTheDocument();
       expect(within(cell).queryByText("Waiting for a build slot")).toBeNull();
@@ -764,13 +760,6 @@ describe("NamespaceVectorSearchControl", () => {
       const label = method === "ivf" ? "Clusters (IVF)" : "Graph index (HNSW)";
       expect(within(dialog()).getByRole("radio", { name: label })).toBeChecked();
       expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
-      if (refusal) {
-        // Both refused in the server's sentence: nothing to weigh.
-        expect(within(dialog()).getAllByText(refusal)).toHaveLength(2);
-        expect(sets()).toEqual([]);
-        expect(confirm()).toHaveAttribute("aria-disabled", "true");
-        return;
-      }
       const target = cls === "memory" ? { vector_class: "memory", scope: "shared" } : {};
       expect(sets()).toEqual([{ org: "dev", namespace: "docs", method, ...target, dry_run: true }]);
       expect(confirm()).toHaveTextContent("Confirm");
@@ -779,29 +768,40 @@ describe("NamespaceVectorSearchControl", () => {
     },
   );
 
-  // Fails when a graph set for a scope while every index is switched off says it waits for
-  // a build slot, or is read again for ever, though no build begins until the budget is
-  // raised; or when its dialog takes the graph it holds for a change.
-  it("reads a graph override at budget 0 once, with no phase", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const off =
-      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.";
-    await show(
-      answer({
-        documents: [
-          scope({ configured: "hnsw", phase: "queued", source: "override", reason: "disabled", detail: off }),
-        ],
-      }),
-    );
-    expect(within(row("Documents", "Whole namespace")).getByText(off)).toBeInTheDocument();
-    expect(within(row("Documents", "Whole namespace")).queryByText("Waiting for a build slot")).toBeNull();
-    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
-    expect(sent("knowledge.vector_search_status")).toHaveLength(1);
-    await change(WHOLE);
-    expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
-    expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
-    expect(sets()).toEqual([]);
-  });
+  // Fails when a graph a scope holds while every index is switched off, set for it or its
+  // class default, says it waits for a build slot, or is read again for ever, though no
+  // build begins until the budget is raised; or when its dialog takes the graph it holds
+  // for a change, or for one the server refuses.
+  it.each(["override", "default"] as const)(
+    "reads a graph scope (%s) at budget 0 once, with no phase",
+    async (source) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const off =
+        "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.";
+      const refusal =
+        "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0). Ask a platform admin to turn them back on.";
+      // Budget 0 refuses a graph and clusters on the scope, as the set does.
+      const refused = { hnsw: refusal, ivf: refusal };
+      await show(
+        answer({
+          documents: [scope({ configured: "hnsw", phase: "queued", source, reason: "disabled", detail: off, refused })],
+        }),
+      );
+      expect(within(row("Documents", "Whole namespace")).getByText(off)).toBeInTheDocument();
+      expect(within(row("Documents", "Whole namespace")).queryByText("Waiting for a build slot")).toBeNull();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+      expect(sent("knowledge.vector_search_status")).toHaveLength(1);
+      await change(WHOLE);
+      const radio = within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" });
+      expect(radio).toBeChecked();
+      expect(radio).not.toHaveAttribute("aria-disabled");
+      // The clusters alone are refused: the graph is the method the scope holds.
+      expect(within(dialog()).getAllByText(refusal)).toHaveLength(1);
+      expect(within(dialog()).getByText(/This is what the scope holds/)).toBeInTheDocument();
+      expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
+      expect(sets()).toEqual([]);
+    },
+  );
 
   // Fails when a scope on a default whose build is coming is taken for one no build reads:
   // its phase hidden, its status read once, and a set of the method it holds weighed and
@@ -923,16 +923,17 @@ describe("NamespaceVectorSearchControl", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const off =
       "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.";
-    const graph = { configured: "hnsw", source: "override" } as const;
+    // A memory scope's graph build reports no progress; the drop row turns it `off`.
+    const graph = { scope: "private", configured: "hnsw", source: "override" } as const;
     await show([
-      answer({ memory: [scope({ ...graph, phase: "building", progress: 42 })] }),
+      answer({ memory: [scope({ ...graph, phase: "building", reason: "building" })] }),
       answer({ memory: [scope({ ...graph, phase: "queued", reason: "disabled", detail: off })] }),
     ]);
-    expect(within(row("Memory", "Whole namespace")).getByText("Building 42%")).toBeInTheDocument();
+    expect(within(row("Memory", "Private memories")).getByText("Building")).toBeInTheDocument();
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
     await settle();
-    expect(within(row("Memory", "Whole namespace")).getByText(off)).toBeInTheDocument();
-    expect(live().textContent).toBe(`Memory, Whole namespace: ${off.slice(0, -1)}`);
+    expect(within(row("Memory", "Private memories")).getByText(off)).toBeInTheDocument();
+    expect(live().textContent).toBe(`Memory, Private memories: ${off.slice(0, -1)}`);
     expect(screen.queryByText(/Waiting for a build slot/)).toBeNull();
     // No build comes: the status is not read again.
     const reads = sent("knowledge.vector_search_status").length;

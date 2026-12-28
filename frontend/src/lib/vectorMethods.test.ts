@@ -14,6 +14,7 @@ import {
   bindingText,
   budgetText,
   classLabel,
+  copyNote,
   copyText,
   durationText,
   fallbackCostLine,
@@ -250,9 +251,11 @@ describe("a scope's phase, progress and serving line", () => {
       return [cls.vector_copy ? copyText(cls.vector_copy) : "", progressText(scope), servingText(scope)];
     });
     expect(lines).toEqual(progress.lines);
-    expect(copyText({ ...statuses[0].classes[0].vector_copy!, reason: "copy_rows_missing" })).toBe(
-      "Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) (copy rows were missing)",
-    );
+    // The note follows the back-fill's start, which the control draws between the two.
+    const again = { ...statuses[0].classes[0].vector_copy!, reason: "copy_rows_missing" };
+    expect(copyText(again)).toBe(progress.lines[0][0]);
+    expect(copyNote(again)).toBe(" (copy rows were missing)");
+    expect(copyNote(statuses[0].classes[0].vector_copy!)).toBe("");
   });
 });
 
