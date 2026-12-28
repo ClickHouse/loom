@@ -2328,8 +2328,8 @@ both actions.
   run verdict, a passing failover row on the other authority, and in its `admission`
   block a passed restore drill by that build other than the one the second read. The
   second's `needs` and printed line name each authority not proved, then each of these
-  the report lacks, or that it proved the second's own authority. The drill is the other
-  deployment's own because what it restores and times depends on the authority: on a
+  the report lacks, or that it proved the second's own authority. It must be another
+  drill because what a drill restores and times depends on the authority: on a
   ClickHouse authority deployment it restores the memory authority's own store, and on a
   Postgres one it restores ClickHouse alone and reconciles it against a copy of the
   Postgres, which it does not restore.

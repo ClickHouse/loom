@@ -26091,6 +26091,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
       gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
 
+1045. **A disclosure, a skill review, a decision on a change request and a dry run of a
+      skill decision keep no stored answer** (no migration; wire change: `replays` of
+      `skill.review` and `memory.change_request_decide` in `GET /v1/operations` and
+      `ops.capabilities`). N declares `skill.review` and `memory.change_request_decide`
+      `replays=False`, as rule 1013 does for its two ops, and `skill.decide`
+      `dry_run_replays=False`; for `memory.set` and `memory.update_by_id` it declares
+      which calls keep an answer (`Operation.keeps_answer`), and a call that names
+      `disclosure`, a preview or a confirm, keeps none. For each of these calls N
+      neither stores the answer of a keyed call nor reads one, an answer N-1 stored for
+      the key included, so a repeat of the key runs the handler, which alone decides the
+      call: a review, a decision on a change request and a disclosure are a person's own
+      call, a disclosure also by the person's rights over each item and the target, and
+      a dry run of `skill.decide` is judged by the namespace's publish rule. A repeated
+      review writes nothing and answers the approval or the publication the first call
+      left. A repeated decision on a change request answers `decided: false` with the
+      state the first call left, an accept that revised the memory included: N answers a
+      change that does not wait before it compares the version the call names, where
+      N-1's handler answers such a repeat 409 `MEMORY_MOVED`. A repeated disclosure is
+      checked again on the row as it is then, and a confirm repeated after it landed
+      writes what the same call sent with no key writes. The other calls of
+      `memory.set`, `memory.update_by_id` and `skill.decide` keep their stored answer on
+      both builds. N-1 stores the answer of each of these calls for 24 hours and serves
+      it, with `X-Idempotent-Replay: true`, to a repeat the role gate admits, by the
+      same caller, who holds each role the first call's handler was admitted at on a
+      namespace, and, for `memory.update_by_id`, the op's role on the namespace the
+      answer records. A call is answered by the build of the replica it reaches: while
+      both serve, a repeat that reaches an N-1 replica can be served the answer N-1
+      stored for the key, and one that reaches N runs. N takes no in-progress claim for
+      these calls, so a duplicate that reaches N while the first call runs is answered
+      by the handler, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with
+      another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Each of these ops
+      is idempotent, so by default an SDK resends a call after a timeout, under the
+      call's key: where the first attempt reached N-1, N-1 answers the resend 503
+      `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. A first
+      call on N leaves no claim and no answer, so a repeat of it that reaches N-1 runs
+      the handler there, and N-1 stores that call's answer for 24 hours. An answer N-1
+      stored expires unread once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_idempotency_transport.py`,
+      `tests/unit/test_idempotency_no_replay_ops.py` and
+      `tests/unit/test_change_requests.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
