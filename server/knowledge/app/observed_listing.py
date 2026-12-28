@@ -117,18 +117,18 @@ KIND_STATE: Final = "observed_listing"
 STANDINGS_FROM: Final = "standings_from"
 
 
-# A source's in-process listing record stays published for this many passes after the
-# one that recorded it in this process, each counted at its longest (`_record_window_s`);
-# one whose turns stopped here (paused, held, or now run by the deployment lease's holder)
-# drops out after them, a removed one at once.
+# While this process runs a source's turns, the source's in-process listing record stays
+# published through passes that do not turn it, a held source's among them, for this many
+# times a pass and the interval after it (`_record_window_s`). A source this process no
+# longer turns drops out at the next publication: a removed or paused one, or a mirrored
+# one on a process without the deployment lease.
 _RECORD_PASSES: Final = 3  # not a setting: counted in sync passes, whose length an operator sets
 
 
 def _record_window_s() -> int:
-    """Seconds a source's listing record stays published: `_RECORD_PASSES` times the age a
-    record reaches by the next pass's publication, which runs before that pass's turns
-    record: the rest of its own pass, at most knowledge_source_sync_max_pass_seconds, and
-    the sync interval the worker waits after it."""
+    """Seconds a source's listing record stays published while this process runs its
+    turns: `_RECORD_PASSES` times the sum of knowledge_source_sync_interval_seconds and
+    knowledge_source_sync_max_pass_seconds."""
     gap = (
         settings.knowledge_source_sync_interval_seconds
         + settings.knowledge_source_sync_max_pass_seconds
@@ -909,23 +909,24 @@ def _record(p: _Pass) -> None:
     )
 
 
-def publish(active: Sequence[KnowledgeSource]) -> None:
+def publish(running: Sequence[KnowledgeSource]) -> None:
     """Publish the observed sources' gauges from what their turns in this process
-    recorded, for those still among `active`: presenters by state and the largest share
-    of stale presenters, by kind; and add the listing requests recorded since the last
-    publication, those of a source that drops out included. A source whose record is
-    older than `_record_window_s` drops out."""
-    live = {s.source_id for s in active if is_observed(s)}
+    recorded, for those among `running`, the sources whose turns this process runs:
+    presenters by state and the largest share of stale presenters, by kind; and add the
+    listing requests recorded since the last publication, those of a source that drops
+    out included. A source outside `running`, or whose record is older than
+    `_record_window_s`, drops out."""
+    live = {s.source_id for s in running if is_observed(s)}
     oldest = time.time() - _record_window_s()
     states: dict[tuple[str, str], int] = Counter()
     stale: dict[str, float] = {}
     for source_id, r in list(_recorded.items()):
         if r.requests:
             metrics.record_observed_listing_requests(r.kind, r.requests)
-            _recorded[source_id] = dataclasses.replace(r, requests=0)
         if source_id not in live or r.at < oldest:
             del _recorded[source_id]
             continue
+        _recorded[source_id] = dataclasses.replace(r, requests=0)
         for state, n in r.states.items():
             states[(r.kind, state)] += n
         stale[r.kind] = max(stale.get(r.kind, 0.0), r.stale_ratio)

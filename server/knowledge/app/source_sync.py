@@ -1058,6 +1058,7 @@ async def run_sync(
     }
     if not org and not only:
         _publish_freshness(active, details)
+        _publish_observed(usable)
     now = utc_now()  # the clock the holds are stamped with
     held_back = {
         _cursor_of(s)
@@ -1147,23 +1148,21 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 
 
 def _publish_freshness(active: list[KnowledgeSource], details: dict[str, dict[str, Any]]) -> None:
-    """Publish the sources' freshness for the gauges, and the observed sources' presenter
-    gauges from what their turns in this process last recorded; a failure stops
-    nothing."""
+    """Publish the sources' freshness for the gauges; a failure stops nothing."""
     try:
         source_freshness.publish(active, details, datetime.now(UTC))
     except Exception as e:  # noqa: BLE001 — freshness telemetry must not stop the sync pass
         log.debug("knowledge_source_sync: freshness not published: %s", e)
-    _publish_observed(active)
 
 
-def _publish_observed(active: list[KnowledgeSource]) -> None:
+def _publish_observed(usable: list[KnowledgeSource]) -> None:
     """Publish the observed sources' presenter gauges from what their turns in this
-    process recorded; a failure stops nothing."""
+    process recorded, for those among `usable`, the sources whose turns this process
+    runs, a held one included; a failure stops nothing."""
     from server.knowledge.app import observed_listing  # it imports this module
 
     try:
-        observed_listing.publish(active)
+        observed_listing.publish(usable)
     except Exception as e:  # noqa: BLE001 — presenter telemetry must not stop the sync pass
         log.debug("knowledge_source_sync: observed presenters not published: %s", e)
 
