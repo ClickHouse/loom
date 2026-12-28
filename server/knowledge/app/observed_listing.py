@@ -116,9 +116,10 @@ KIND_STATE: Final = "observed_listing"
 STANDINGS_FROM: Final = "standings_from"
 
 
-# A source's in-process listing record is published while a pass recorded it within
-# this many sync intervals; a removed source drops out after it.
-_RECORD_INTERVALS: Final = 3
+# A source's in-process listing record is published while a pass in this process recorded
+# it within this many sync intervals; one whose turns stopped here (paused, held, or now run
+# by the deployment lease's holder) drops out after it, a removed one at once.
+_RECORD_INTERVALS: Final = 3  # not a setting: counted in sync intervals, which an operator sets
 
 
 def _due(row: store.PresenterRow, cadence_s: int, now: datetime) -> bool:

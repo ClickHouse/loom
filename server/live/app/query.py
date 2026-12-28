@@ -1705,11 +1705,11 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
     A leg's hits are its call's rows, or the items a composite call's parts answered
-    (`_hits`), and its state and reason are its call's (`_leg_state`). Each part of a
-    composite call skipped for the request's audience counts one under
-    `withheld["audience"]`, so `asker_note` tells the asker whatever the call's leg reads.
-    Under an audience that narrows the read, the summary leaves out every leg whose reason
-    is `audience` and that count; either keeps the answer incomplete."""
+    (`_hits`), and its state and reason come from `_leg_state`. Each part of a composite
+    call skipped for the request's audience counts one under `withheld["audience"]`, so
+    `asker_note` tells the asker whatever the call's leg reads. Under an audience that
+    narrows the read, the summary names neither a leg whose reason is `audience` nor the
+    `audience` count; each keeps the answer incomplete."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:

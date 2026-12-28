@@ -934,6 +934,53 @@ async def read_fill_wait(
     return int((row or {}).get("wait_ms") or 0) / 1000
 
 
+class FillWait(NamedTuple):
+    """A state slot whose rows record when each fill began, the limit a fill that began
+    is waited out for, and the statements of what is left of it in some namespaces of an
+    org and in every one (`slot_fill_wait_seconds`)."""
+
+    spec: IndexSpec
+    slot: str
+    limit_s: int
+    of_namespaces: str
+    of_org: str
+
+
+def slot_fill_wait(spec: IndexSpec, slot: str, limit_s: int = FILL_TIME_LIMIT_SECONDS) -> FillWait:
+    """The wait for the fills the spec's `slot` rows record, and no other row's."""
+    statement = fill_wait_sql(spec.state_table, slots=(slot,), limit_s=limit_s)
+    return FillWait(
+        spec,
+        slot,
+        limit_s,
+        statement.replace("<of>", " AND namespace IN {ns:Array(String)}"),
+        statement.replace("<of>", ""),
+    )
+
+
+async def slot_fill_wait_seconds(
+    wait: FillWait, org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
+) -> float:
+    """How long until no fill of `wait`'s slot in these namespaces, or in any namespace
+    of the org for None, can still write: what is left of its limit since the newest
+    fill start their rows hold, by the clock of the store that holds them (ClickHouse's
+    read with sequential consistency). 0.0 with no such row or none that began inside
+    the limit."""
+    if namespaces is not None and not namespaces:
+        return 0.0
+    if in_postgres(wait.spec):
+        return await pg_state.fill_wait_seconds(
+            org, namespaces, slots=(wait.slot,), limit_s=wait.limit_s
+        )
+    params: dict[str, Any] = {"org": org}
+    statement = wait.of_org
+    if namespaces is not None:
+        statement, params["ns"] = wait.of_namespaces, list(namespaces)
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(statement, params=params)
+    return int((row or {}).get("wait_ms") or 0) / 1000
+
+
 async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
     """What the state table holds for every build unit of the deployment. Postgres
     gives no state for a namespace that holds only postings rows, where ClickHouse gives
@@ -1383,9 +1430,11 @@ async def write_report_slots(
 
 
 def _refuse_shadow(namespace: str) -> None:
-    """A derived shadow is never indexed or clustered, and its copy rows are its own: with
-    no state, no index or cluster holds one of its rows, so none mixes into its target's.
-    Its target holds what is kept of it (`methods.state_address`)."""
+    """A derived shadow keeps no state under its own name, and its copy rows are its own:
+    no index or cluster of its target's holds one of its rows, so none mixes into its
+    target's. Its target holds what is kept of it under the scope `derived`
+    (`methods.state_address`), its clusters' rows among them, which are trained within
+    its label sets (`server/knowledge/app/shadow_clusters.py`)."""
     if naming.is_shadow(namespace):
         raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
 

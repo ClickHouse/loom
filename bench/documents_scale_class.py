@@ -218,9 +218,9 @@ flags, the tokens file, the server URL, the shape file, the earlier reports, an
 admission run's shape and restore drill but for its build, the ops the extra legs need),
 and exits 0 when each holds, else 3. With `--admission` it also prints a "cannot admit"
 line for a leg of the class it would not run, no restart hook, a missing
-`--other-authority-report` or one the run would refuse (its build compared with the
-drill's); these leave the exit status alone, since the first of a class's two runs has
-no other report.
+`--other-authority-report`, one the run would refuse (its build compared with the
+drill's) or one that proves the memory authority the shape file names; these leave the
+exit status alone, since the first of a class's two runs has no other report.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -5207,7 +5207,8 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
 
 # The memory authorities a class is admitted on: the failover leg proves the one its
 # deployment runs, so a class needs a passing failover row of each.
-AUTHORITIES: Final = ("clickhouse", "postgres")
+Authority = Literal["clickhouse", "postgres"]
+AUTHORITIES: Final[tuple[Authority, ...]] = get_args(Authority)
 
 
 class Authorities(NamedTuple):
@@ -5222,8 +5223,8 @@ class Authorities(NamedTuple):
     def needs(self) -> list[str]:
         """Each authority of `AUTHORITIES` not proved, then the note on the other
         authority's report while one is."""
-        unproved = [a for a in AUTHORITIES if a not in self.proved]
-        return [*unproved, self.note] if unproved and self.note else unproved
+        unproved: list[str] = [a for a in AUTHORITIES if a not in self.proved]
+        return [*unproved, self.note] if self.note else unproved
 
 
 def failover_authority(legs: Mapping[str, Mapping[str, Any]]) -> str:
@@ -5247,10 +5248,10 @@ def other_refusals(
     corpus that is evidence (`admits`), the reference shape (`REFERENCE_SHAPE`) and the
     build, every leg of the class run and passed (`class_legs_pass`), every target met, a
     passing run verdict and a passing failover row, and a passed restore drill by that
-    build of its own deployment, not the one this run read: on a ClickHouse authority
-    deployment the drill restores and times the memory authority's own store, and on a
-    Postgres one it reconciles the restored ClickHouse against a copy of the Postgres it
-    does not restore, so one deployment's drill does not time the other's recovery.
+    build other than the one this run read: on a ClickHouse authority deployment the
+    drill restores and times the memory authority's own store, and on a Postgres one it
+    reconciles the restored ClickHouse against a copy of the Postgres it does not restore,
+    so this run's drill does not time the other deployment's recovery.
     `version` None leaves the builds unchecked: a dry run reads no server."""
     block = other.get("admission") or {}
     theirs = block.get("restore_drill") or {}
@@ -5567,8 +5568,8 @@ def admission(
 ) -> dict[str, Any]:
     """The report's admission block: per published target its measured value and whether
     it meets it, the verdict of each leg that runs at the class, the memory authorities a
-    passing failover row proved and those still needed, each naming why the other
-    authority's report did not prove it (`authorities`, `proved_authorities`), the run's
+    passing failover row proved and those still needed, then why the other authority's
+    report proved none of them (`authorities`, `proved_authorities`), the run's
     `verdict` and the restore drill. Admissible only when every one of those
     legs passed, the extra legs included, every target was measured and met, a failover
     row passed on each of `AUTHORITIES`, the run passed, which a setting a sweep left
@@ -5742,7 +5743,7 @@ def dry_run(args: argparse.Namespace) -> int:
     `--admission` dry run also prints a "cannot admit" line for each thing that keeps the
     run from admitting its class whatever it measures (`cannot_admit`), which leaves the
     exit status alone: the first of a class's two runs is such a run."""
-    from bench.documents_scale_governance import offline_checks
+    from bench.documents_scale_governance import offline_checks, shape_authority
 
     refusals: list[str] = []
     cls = args.capacity_class
@@ -5790,6 +5791,7 @@ def dry_run(args: argparse.Namespace) -> int:
                 f"{drill.loom_version}, which the server must serve"
             )
     other_refused: list[str] = []
+    same = ""
     try:
         other = read_report(args.other_authority_report)
     except SetupRefused as e:
@@ -5799,7 +5801,9 @@ def dry_run(args: argparse.Namespace) -> int:
             other_refused = other_refusals(other, cls, version, ours)
             found = ", ".join(other_refused)
             if not other_refused:
-                found = f"with a passing {failover_authority(other['legs'])} failover row"
+                theirs = failover_authority(other["legs"])
+                found = f"with a passing {theirs} failover row"
+                same = theirs if theirs == shape_authority(args.shape_file) else ""
                 if version is None:
                     served = (other.get("server") or {}).get("version")
                     found += f" against build {served}, which the server must serve"
@@ -5811,7 +5815,8 @@ def dry_run(args: argparse.Namespace) -> int:
             refusals.append(f"{check.leg}: {check.refusal}")
     if args.admission:
         hook = bool(args.restart_command and replicas)
-        for why in cannot_admit(legs, cls, hook, args.other_authority_report, other_refused):
+        other_path = args.other_authority_report
+        for why in cannot_admit(legs, cls, hook, other_path, other_refused, same):
             print(f"cannot admit: {why}")
     for why in refusals:
         print(f"not ready: {why}", file=sys.stderr)
@@ -5825,11 +5830,14 @@ def cannot_admit(
     hook: bool,
     other: Path | None,
     refused: Sequence[str],
+    same: str,
 ) -> list[str]:
     """What keeps an admission run of `legs` from admitting class `cls` whatever it
     measures: a leg of the class it does not run (`--leg all` runs each), no restart hook
-    (`hook` False), which withholds the cold leg's rows, no other authority's report, or
-    one the run refuses (`refused`, `other_refusals`)."""
+    (`hook` False), which withholds the cold leg's rows, no other authority's report, one
+    the run refuses (`refused`, `other_refusals`), or one whose failover row proves the
+    memory authority the shape file names for this run's own deployment (`same`, '' when
+    they differ)."""
     out = []
     if missing := [leg for leg in class_legs(cls) if leg not in legs]:
         out.append(f"without --leg {EVERY_LEG}, {', '.join(missing)} do not run")
@@ -5842,6 +5850,11 @@ def cannot_admit(
         )
     elif refused:
         out.append(f"--other-authority-report {other} is a run {', '.join(refused)}")
+    elif same:
+        out.append(
+            f"--other-authority-report {other} proves {same}, the memory authority the "
+            "shape file names"
+        )
     return out
 
 

@@ -45,6 +45,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import Settings, settings
 from server.settings._live import is_live
 from tests.unit import clickhouse_local
+from tests.unit.test_bench_documents_scale_governance import _shape
 
 ROOT = Path(__file__).resolve().parents[2]
 LISTED = next(iter(cf.corpora().values()))
@@ -416,8 +417,8 @@ def test_an_admission_run_on_one_authority_or_short_of_the_extra_legs_exits_3(
             "with 1 of 2 targets not met or not measured",
         ),
         ({"admission": _other_admission(run_verdict="fail")}, "with run verdict fail"),
-        # The other deployment's recovery is timed by a drill of its own: one that did
-        # not pass, the drill this run read, or one of another build does not time it.
+        # A drill that did not pass, the drill this run read, or one of another build
+        # does not time the other deployment's recovery.
         ({"admission": _other_admission(restore_drill=None)}, "with no passed restore drill"),
         (
             {"admission": _other_admission(restore_drill=dsc.drill_block(DRILL))},
@@ -645,6 +646,41 @@ def test_an_admission_dry_run_names_an_other_authority_report_the_run_would_refu
         f"cannot admit: --other-authority-report {other} is a run with the restore drill this "
         "run read"
     ) in capsys.readouterr().out
+
+
+def test_an_admission_dry_run_ready_to_admit_prints_no_cannot_admit_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tokens = tmp_path / "tokens.json"
+    tokens.write_text(json.dumps(dict.fromkeys(dsl.TOKEN_KEYS, "tok")))
+    (tmp_path / DRILL_FILE).write_text(DRILL.model_dump_json())
+    shape, plan, other = tmp_path / "shape.json", tmp_path / "plan.json", tmp_path / OTHER_FILE
+    shape.write_text(json.dumps(_shape("two_replica")))
+    plan.write_text(json.dumps({"rates": {"audit": 4.0, "receipts": 9.0}}))
+    other.write_text(json.dumps(_other_report()))
+    dry: tuple[str, ...] = ("--dry-run", "--admission", "--dim", str(LISTED.dims))
+    dry += ("--tokens", str(tokens), "--corpus-dir", str(tmp_path))
+    dry += ("--drill-report", str(tmp_path / DRILL_FILE))
+    dry += ("--leg", dsc.EVERY_LEG, "--shape-file", str(shape), "--plan-rates", str(plan))
+    dry += ("--restart-command", "restart {replica}", "--replicas", "ch-z1,ch-z2")
+    dry += ("--other-authority-report", str(other))
+    # Every leg, the restart hook, and a report proving Postgres beside a shape file of
+    # a ClickHouse authority deployment: nothing keeps the run from admitting its class.
+    assert dsc.main(_argv(*dry, corpus=LISTED.name)) == 0
+    assert "cannot admit:" not in capsys.readouterr().out
+    # A report proving the authority the shape file names proves none this run lacks.
+    other.write_text(
+        json.dumps(_other_report(legs={"failover": {"leg": _failover_row("clickhouse")}}))
+    )
+    assert dsc.main(_argv(*dry, corpus=LISTED.name)) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"other authority report: {other} is a run with a passing clickhouse failover row\n" in out
+    )
+    assert [line for line in out.splitlines() if line.startswith("cannot admit:")] == [
+        f"cannot admit: --other-authority-report {other} proves clickhouse, the memory "
+        "authority the shape file names"
+    ]
 
 
 def test_a_dry_run_names_an_off_class_leg_and_a_half_given_hook_as_not_ready(

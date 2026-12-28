@@ -2,17 +2,17 @@
 mix at the class's size and keeps one row with its verdict, which the class-admission
 report reads.
 
-- `failover` (`--shape-file`): on every replica shape, one Loom server, one source worker,
-  one ClickHouse replica and then one zone are stopped in turn while probes and writes
-  run; reads come back within the knowledge targets within `RECOVERY_S`, nothing
-  acknowledged is lost, sync resumes from its watermark and every bot read keeps its
-  records. On the asynchronous shapes a token revocation and a confirmed grant to `public`
-  race a zone loss `TRIALS` times and must read consistently after it. With the second
-  replica stopped (on three zones, its zone), required read receipts commit (shared and
-  three-zone shapes) or refuse the read (two replicas), and on two replicas the
-  restrictive changes commit and reach the governance journal within `JOURNAL_LAND_S`.
-  A deployment with no journal store writes no record: the trials judge the grant
-  without one, and the landing alone is withheld.
+- `failover` (`--shape-file`): on the replica shape the file describes, of any kind, one
+  Loom server, one source worker, one ClickHouse replica and then one zone are stopped in
+  turn while probes and writes run; reads come back within the knowledge targets within
+  `RECOVERY_S`, nothing acknowledged is lost, sync resumes from its watermark and every
+  bot read keeps its records. On the asynchronous shapes a token revocation and a
+  confirmed grant to `public` race a zone loss `TRIALS` times and must read consistently
+  after it. With the second replica stopped (on three zones, its zone), required read
+  receipts commit (shared and three-zone shapes) or refuse the read (two replicas), and
+  on two replicas the restrictive changes commit and reach the governance journal within
+  `JOURNAL_LAND_S`. A deployment with no journal store writes no record: the trials judge
+  the grant without one, and the landing alone is withheld.
 - `labelled`: derived-shadow rows at 10% and then 50% of each target, copied from the
   target's own rows with label sets the bench writes, once an earlier run's copies are
   deleted; the knowledge reads keep their targets, a read inside a run costs at most
@@ -81,6 +81,7 @@ from bench import documents_scale_load as dsl
 from bench import erasure_compliance
 from bench._gate import Verdict
 from bench.agent_arms import McpSession
+from bench.documents_scale_class import Authority
 from bench.scale_load import (
     _free_gb,
     _pct,
@@ -209,7 +210,6 @@ VECTOR_REPORT: Final = {"knowledge.vector_search_report": ()}
 LegName = Literal["failover", "labelled", "governance"]
 ShapeKind = Literal["shared", "three_zone", "two_replica"]
 ASYNC_SHAPES: Final[frozenset[ShapeKind]] = frozenset({"three_zone", "two_replica"})
-Authority = Literal["clickhouse", "postgres"]
 Argv = tuple[str, ...]
 ACTIONS: Final = ("stop", "start")
 Row = dict[str, Any]
@@ -511,6 +511,15 @@ def read_shape(path: Path | None) -> Shape:
     except (OSError, ValueError) as e:
         raise ShapeRefused(f"{path}: {e}") from e
     return parse_shape(data)
+
+
+def shape_authority(path: Path | None) -> str:
+    """The memory authority the shape file names; '' when there is none or it does not
+    read, which `offline_checks` names."""
+    try:
+        return read_shape(path).authority
+    except ShapeRefused:
+        return ""
 
 
 def shape_summary(shape: Shape) -> str:
