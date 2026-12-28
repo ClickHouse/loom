@@ -25575,8 +25575,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       assistant sends each call with a reply budget of the bound less 512 characters, and
       the answer to a caller counted in every kind is over it on N-1, whose reply fit cuts
       the answer in its `kinds`: one reply carries the first of them and a continuation,
-      where N's carries every kind's total. An answer that lists rows is the same on both
-      builds, and so is the op over HTTP and on every other toolset. The reader is a
+      where N's carries every kind's total. Where every kind without those four fields is
+      still over the reply budget, N's reply fit pages `kinds` in that shape. A `cut.next`
+      names a position in `kinds` and the digest of that list (`reply_set`), so a
+      continuation of a page one build cut is served by the other from that position in
+      its own shape, with `set_changed: true`. An answer that lists rows is the same on
+      both builds, and so is the op over HTTP and on every other toolset. The reader is a
       model, which reads an absent count as it reads a null one, and a kind without its
       text as it reads one beside listed rows; N's listing of the tool says that an answer
       with no rows carries that text where it fits, and a client that N-1 listed keeps

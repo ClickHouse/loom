@@ -63,7 +63,7 @@ class WorklistKind(BaseModel):
     # leaves this field, the three after it and each null field out of every kind it lists
     # no row of; an answer that lists no rows leaves each null field out of every kind, and
     # this field and the three after it out of each kind it carries as its counts to fit
-    # the tool result bound.
+    # the tool result bound or the reply budget of its call.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
