@@ -273,7 +273,8 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
             seen_all = first + second
         finally:
             await holder.close()
-        # A batch also reads which orgs another cell holds, by `tenancy_not_held`.
+        # Each statement also reads which orgs another cell holds: by `tenancy_not_held` or by
+        # a scan of the small table, as the planner chooses.
         assert all(e.indexes - {"tenancy_not_held"} == {"idempotency_expiry"} for e in seen_all)
         assert first[1].args[2:] == (False, held.token)
         first_age, *first_batches = first
