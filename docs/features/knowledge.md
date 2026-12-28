@@ -1792,11 +1792,12 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   reads after the switch only the items whose list, sent by the worker's next full turn,
   names them. A token's namespace claim reads a plain namespace without a grant and is
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
-  you cannot see grants someone not listed. `decisions.move` counts the decisions mined
-  from the copies that a person confirmed or pinned, or whose outcome was recorded: the
-  switch keeps them. `loom knowledge source assign --dry-run` prints both as
-  `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them
-  before the save.
+  you cannot see grants someone not listed. `decisions` counts the decisions mined from
+  the copies that only they support: `move` those a person confirmed, pinned or edited,
+  or whose outcome was recorded, which the switch keeps, and `retire` the unreviewed
+  ones. `loom knowledge source assign --dry-run` prints who loses reach and the `move`
+  count as `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows
+  them before the save.
 - **To `namespace` (widening)** lets every reader of the namespace read the copies, so
   it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
   source holds, of those the `access_stale` ones, the people who then read them through
@@ -1805,8 +1806,12 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   sent with that hash confirms it. Without it, the call answers
   `PRECONDITION_FAILED` (409, `reason: preview_required`). If a grant on the namespace
   or the source changed since the preview, the call answers `PRECONDITION_FAILED` (409,
-  `reason: preview_changed`): preview again. The counts are not part of the hash, so
-  ingestion between the preview and the confirm does not refuse it.
+  `reason: preview_changed`): preview again. The preview's `decisions` says what happens
+  to the decisions mined from the mirror's copies: once the switch is stored, the
+  `move` ones a person confirmed, pinned or edited move into the namespace with their
+  ids, keys and history, and the `retire` ones nobody reviewed are removed and mined
+  again from the namespace's copies. The counts are not part of the hash, so ingestion
+  or mining between the preview and the confirm does not refuse it.
 
 ```bash
 loom knowledge source assign --namespace docs --name notes --worker-subject sa:docs-sync \
@@ -1818,6 +1823,7 @@ loom knowledge source assign --namespace docs --name notes --worker-subject sa:d
 This widens who reads the copies: every reader of docs reads them once you confirm.
 Copies now: 12.
 Readers then: 3 people, through grants on the namespace and the collections above it.
+2 decisions people confirmed move into docs with their ids; 5 unreviewed decisions are removed and mined again from the copies in docs.
 Read by: every reader of the namespace.
 To confirm: loom knowledge source assign --namespace docs --name notes ... --preview-sha256 <hash>
 ```

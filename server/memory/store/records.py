@@ -1604,3 +1604,65 @@ async def key_records(
         KeyRecord(str(r["rid"]), int(r["version"]), str(r["record_json"]), bool(r["field_holds"]))
         for r in rows
     ]
+
+
+# not a setting: the records one writer holds at one key; a key past it is a defect
+_KEY_RECORDS_MAX = 10_000
+# Every record id one writer holds at a key, any status, read sequentially: the records a
+# copy of the key into another namespace writes (`records.copy_records`).
+_WRITER_RECORD_IDS = f"""
+SELECT DISTINCT toString(record_id) AS rid
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND memory_key = {{key:String}}
+  AND identity_agent = {{agent:String}}
+  AND user_id = {{user:String}}
+  AND session_id = {{session:String}}
+ORDER BY rid
+LIMIT {{lim:UInt32}}
+{_SEQUENTIAL}"""
+
+
+async def writer_record_ids(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    writer: tuple[str, str, str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The ids of every record of `schema` that `writer` (agent, user_id, session_id) holds
+    at the key, any status, read sequentially."""
+    agent, user_id, session_id = writer
+    rows = await (ch or _default_client()).query_all(
+        _WRITER_RECORD_IDS,
+        {
+            "org": org,
+            "ns": namespace,
+            "schema": schema,
+            "key": memory_key,
+            "agent": agent,
+            "user": user_id,
+            "session": session_id,
+            "lim": _KEY_RECORDS_MAX,
+        },
+    )
+    return [str(r["rid"]) for r in rows]
+
+
+async def insert_copies(
+    records: Sequence[Mapping[str, Any]],
+    fields: Sequence[Mapping[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Record rows copied whole into another namespace, then their field rows, in the order
+    a record write inserts them: a field row never names a record no table holds yet."""
+    client = ch or _default_client()
+    if records:
+        await client.insert("loom.memory_records", [dict(r) for r in records])
+    if fields:
+        await client.insert("loom.memory_record_fields", [dict(f) for f in fields])

@@ -4210,6 +4210,7 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             held,
             f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
             "on the namespace and the collections above it.",
+            *_decision_lines(out.get("decisions"), namespace),
         ]
     if switch == "narrow":
         lines = [
@@ -4228,6 +4229,27 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
         return lines
     return []
+
+
+def _decision_lines(decisions: Mapping[str, Any] | None, namespace: str) -> list[str]:
+    """What a widening does with the decisions mined from the copies, as of the preview:
+    those people confirmed move with their ids, the unreviewed ones are mined again. None
+    for an answer with no decisions to move or retire."""
+    move = int((decisions or {}).get("move") or 0)
+    retire = int((decisions or {}).get("retire") or 0)
+    if not move and not retire:
+        return []
+    moving = (
+        f"1 decision a person confirmed moves into {namespace} with its id"
+        if move == 1
+        else f"{move} decisions people confirmed move into {namespace} with their ids"
+    )
+    removed = (
+        "1 unreviewed decision is removed"
+        if retire == 1
+        else f"{retire} unreviewed decisions are removed"
+    )
+    return [f"{moving}; {removed} and mined again from the copies in {namespace}."]
 
 
 def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:

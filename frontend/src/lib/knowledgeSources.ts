@@ -7611,6 +7611,8 @@ export const ASSIGN_WORDS = {
     `Loses reach: ${subjects.length ? subjects.join(", ") : "no grant subject you can see"}${more ? " and others you cannot see" : ""}. Each then reads only the items whose list names them.`,
   decisionsKept: (n: number) =>
     `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
+  decisionsMove: (move: number, retire: number, noun: PlaceNoun) =>
+    `${move === 1 ? `1 decision a person confirmed moves into the ${noun} with its id` : `${move.toLocaleString("en-US")} decisions people confirmed move into the ${noun} with their ids`}; ${retire === 1 ? "1 unreviewed decision is removed" : `${retire.toLocaleString("en-US")} unreviewed decisions are removed`} and mined again from the ${noun}'s copies.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
 

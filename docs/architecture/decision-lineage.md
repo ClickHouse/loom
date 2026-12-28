@@ -1692,6 +1692,57 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   disambiguated key and the reads all wait for every live server to run migration 519
   (rule 1059); before then a per-item document waits as `waiting/rollout`.
 
+## Path changes
+
+A worker source's switch from per item to collection-wide (`knowledge.source.worker_assign`
+with `access: namespace` on a mirrored source) moves its copies from the namespace's
+mirror into the namespace, and the decisions mined from them follow
+(`decision_moves.widen`, run once the switch is stored).
+
+- **Which decisions.** A decision of the mirror counts when every live or kept own edge of
+  it comes from the source's documents there: one another source also supports stays
+  where it is. Each is judged by the frozen rule (`decision_frozen_reason`): one a person
+  confirmed, pinned or edited, one whose outcome is recorded, and one whose author was not
+  read move; the others retire.
+- **Retire.** Under the decision's review lease, read again there, its live own edges are
+  dropped and its row withdrawn at the version read (`memory.delete_version` with
+  `withdraw_version`, so no refusal is recorded), then its pending proposals are
+  superseded. The full turn the switch asks for sends every document to the namespace,
+  whose mining states the decision again under the namespace's key.
+- **Move.** Target first, under the decision's review lease: every extractor record of
+  the key with its record id, status, validity and field rows, the record's `scope` and
+  `origin_item` emptied (`records.copy_records`; under the Postgres authority the key's
+  record lock is taken in both namespaces, the head copied as the target's head and the
+  copies sent through a held `record.publish` job, and a key a job still owes ClickHouse
+  a row of waits); every memory version with its memory id, key and version through
+  `inserts.insert_memory_versions`, one at a time; the search documents and a long
+  value's chunks through the paths that write their index copies; the review records,
+  lexical statistics, reinforcement row, pending re-derivations, reference rows,
+  proposals, and last the edges, with `scope` emptied and `doc_namespace` kept. Then the
+  lineage link set is sent under the decision's owner in the namespace, with the scope
+  links it held, and the decision purge removes every row of the key from the mirror with
+  cause `moved`, which also erases the links the mirror's owner held. The purge is called
+  again for up to 30 seconds while its mutations run; a key not confirmed by then is
+  named `decisions_left` in the answer's `degraded`.
+- **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
+  decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
+  written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
+  rows the target's own writes make, and the graph rows of the mirror's entities, which
+  the decision's next write builds again; the moved rows keep their entity names);
+  `tests/unit/test_decision_move_tables.py` fails for a table the purge gains until it is
+  classed.
+- **Repeats.** The edges are copied last, in one statement: a target that holds them holds
+  every other copy, so a repeat skips the copies and runs the link set and the purge. A
+  record or memory version the target holds is not copied again, and a review record is
+  copied only where the target holds none of its id.
+- **Preview.** `knowledge.source.worker_assign_preview` answers
+  `decisions: {move, retire}` on either switch (`decision_moves.dry_run`), counted from
+  the live edges from the source's documents where they live now, outside
+  `preview_sha256`: mining changes the counts while a preview is open. A narrowing moves
+  nothing yet; its counts say what a person stands behind.
+- **Rollout.** Nothing moves before every live server runs migration 513 (rule 1042):
+  before then no decision is mined into a mirror.
+
 ## Retiring one source of a decision
 
 When the support check finds that a document no longer states one of the extractor's

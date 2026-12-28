@@ -902,6 +902,87 @@ async def restamp_heads(
     return HeadRestamp(frozenset(left), leases)
 
 
+# The rows a namespace's ready and running `record.publish` jobs still owe ClickHouse of one
+# writer's key ($1 org, $2 namespace, $3 kind, $4 key, $5 user, $6 agent, $7 session).
+_OWED_OF_KEY = (
+    "SELECT count(*) FROM loom.jobs j, "
+    "jsonb_each(j.payload #> ARRAY['memories', $2::text, $5::text]) AS e, "
+    "jsonb_array_elements(e.value->'records') AS r "
+    "WHERE j.org = $1 AND j.namespace = $2 AND j.kind = $3 "
+    "AND j.state IN ('ready', 'running') AND r.value->>'memory_key' = $4 "
+    "AND r.value->>'identity_agent' = $6 AND r.value->>'session_id' = $7"
+)
+
+
+async def copy_heads(
+    org: str,
+    schema: str,
+    memory_key: str,
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    writer: tuple[str, str, str],
+    rows: Sequence[Mapping[str, Any]],
+    fields: Mapping[str, Sequence[Mapping[str, Any]]],
+    read_versions: Mapping[str, int],
+) -> jobs.Job | None:
+    """The Postgres step of a key's records copied into another namespace
+    (`records.copy_records`), in one transaction under the key's record lock in both
+    namespaces: the source's head, when the copy holds its record, becomes the target's
+    head (`rows` are the copies, `fields` their field rows by record id), and a held
+    `record.publish` job of the target carries every copy to ClickHouse. None, with
+    nothing written, while the source's head stands at another version than
+    `read_versions` names, or a job still owes ClickHouse a row of the source's key: the
+    rows read are not the key's whole state, and the caller reads again. A target that
+    already holds its head keeps it."""
+    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key):
+        return None
+    mine, by = _of_writer(schema, writer)
+    agent, user_id, session_id = writer
+    by_id = {str(r["record_id"]): r for r in rows}
+    with governance_journal.not_journalled("record.write"):
+        async with pg.transaction() as conn:
+            await pg.bound_lock_waits(conn)
+            await conn.execute(
+                pg.LOCK_RECORD_KEYS,
+                org,
+                [from_namespace, to_namespace],
+                [schema, schema],
+                [memory_key, memory_key],
+            )
+            owed = await conn.fetchval(
+                _OWED_OF_KEY, org, from_namespace, KIND, memory_key, user_id, agent, session_id
+            )
+            head = await conn.fetchrow(
+                f"SELECT {_SELECT_HEAD} FROM loom.records r WHERE {_KEY_HEADS}{mine}",
+                org,
+                from_namespace,
+                schema,
+                memory_key,
+                *by,
+            )
+            if owed or (
+                head is not None and read_versions.get(head["record_id"]) != int(head["version"])
+            ):
+                return None
+            there = await conn.fetchval(
+                f"SELECT count(*) FROM loom.records r WHERE {_KEY_HEADS}{mine}",
+                org,
+                to_namespace,
+                schema,
+                memory_key,
+                *by,
+            )
+            copied = by_id.get(head["record_id"]) if head is not None else None
+            if not there and copied is not None:
+                await _put_head(conn, copied, fields.get(head["record_id"], ()), copied)
+            bare, labels = labels_beside(rows)
+            payload = encode_payload(
+                bare, [f for rid in sorted(by_id) for f in fields.get(rid, ())], labels=labels
+            )
+            return await _held(conn, org, to_namespace, payload)
+
+
 # ---------------------------------------------------------------- the record write
 
 

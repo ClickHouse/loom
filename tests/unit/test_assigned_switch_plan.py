@@ -1,7 +1,8 @@
 """knowledge.source.worker_assign switching a held source between `namespace` and
 `mirrored`: which way the plan goes, what a call that leaves `access` out keeps, the
 fleet gate, the retirement each side queues and when, the `preview_sha256` a widening is
-confirmed with, and who a preview says reads the copies and loses reach."""
+confirmed with, who a preview says reads the copies and loses reach, the decisions it
+says move or retire, and the moves a stored widening runs."""
 
 from __future__ import annotations
 
@@ -17,7 +18,10 @@ from server.auth import sharing
 from server.core import request_work
 from server.core.errors import LoomServerError
 from server.identity.app import collection_readers, direct_roles
-from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
+from server.knowledge.api.models_sources import (
+    DecisionSwitchPreview,
+    KnowledgeSourceWorkerAssignPreviewInput,
+)
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import mirrors, source_controls
 from server.knowledge.app import sources as source_ops
@@ -30,7 +34,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
-from server.memory.app import decision_lineage
+from server.memory.app import decision_moves
 from server.operations.base import Role
 from tests.unit.test_assigned_source import HOME, HOST, _as, _assign, _body, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
@@ -42,10 +46,11 @@ MIRROR = "acl-0123456789abcdef01234567"
 class _World:
     """The namespace's live grants, those of the collections above it (`above`, nearest
     first) and the caller's role on each, the people they admit (`readers`), the decisions
-    people stand behind among those mined from the source's copies (`frozen`), its mirror
-    ('' for none), each full turn asked for, each source whose pending retention change was
-    cancelled, the stale copies `count_stale_lists` answers per source, and how many times
-    the lineage's grants were read."""
+    mined from the source's copies that people stand behind (`frozen`) and that nobody
+    reviewed (`unreviewed`), the places their dry run read (`counted`), each widening's
+    moves (`widened`), its mirror ('' for none), each full turn asked for, each source whose
+    pending retention change was cancelled, the stale copies `count_stale_lists` answers per
+    source, and how many times the lineage's grants were read."""
 
     grants: list[tuple[str, str]] = field(
         default_factory=lambda: [("alice", "reader"), (HOST, "admin")]
@@ -54,6 +59,9 @@ class _World:
     roles: dict[str, Any] = field(default_factory=dict)
     readers: int = 2
     frozen: int = 0
+    unreviewed: int = 0
+    counted: list[str] = field(default_factory=list)
+    widened: list[tuple[str, str, str]] = field(default_factory=list)
     grant_reads: int = 0
     mirror: str = ""
     full: list[KnowledgeSource] = field(default_factory=list)
@@ -88,10 +96,15 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
         assert grants_read is not None  # the preview's one read of the lineage's grants
         return {ns: await readers(org, ns) for ns in namespaces}
 
-    async def source_decisions(
-        org: str, namespace: str, source_name: str
-    ) -> decision_lineage.SourceTally:
-        return decision_lineage.SourceTally(unfrozen=1, frozen=state.frozen)
+    async def dry_run(org: str, namespace: str, source_name: str) -> decision_moves.MoveCounts:
+        state.counted.append(namespace)
+        return decision_moves.MoveCounts(move=state.frozen, retire=state.unreviewed)
+
+    async def widen(
+        org: str, *, mirror: str, collection: str, source_name: str
+    ) -> decision_moves.Widened:
+        state.widened.append((mirror, collection, source_name))
+        return decision_moves.Widened()
 
     async def full(src: KnowledgeSource) -> None:
         state.full.append(src)
@@ -114,7 +127,8 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(collection_readers, "grants_on", grants_on)
     monkeypatch.setattr(collection_readers, "readers_in", readers_in)
     monkeypatch.setattr(sharing, "roles", roles)
-    monkeypatch.setattr(decision_lineage, "source_decisions", source_decisions)
+    monkeypatch.setattr(decision_moves, "dry_run", dry_run)
+    monkeypatch.setattr(decision_moves, "widen", widen)
     monkeypatch.setattr(source_ops, "request_full_turn", full)
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_controls, "cancel_pending_retention", cancel_pending_retention)
@@ -168,12 +182,14 @@ def test_a_narrowing_switches_at_once_and_retires_the_namespace_copies(
     assert (entry.home, entry.reason) == (HOME, ACCESS_CHANGED)
     assert [src.source_id for src in world.full] == [held.source_id]
     assert world.retention_cancelled == [held]
+    assert world.widened == []
 
 
 def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _World) -> None:
     """Fails when a mirrored source is widened without the preview's hash or with one a
-    later grant changed, when the refusals write anything, or when a confirm with the
-    current hash does not switch it and queue the retirement of its mirror copies."""
+    later grant changed, when the refusals write anything, when a confirm with the
+    current hash does not switch it and queue the retirement of its mirror copies, or
+    when the decisions mined from those copies are not moved after it, and only then."""
     held = _mirrored(registry, world)
     written = len(registry.written)
     refusal = _refused(access="namespace")
@@ -189,6 +205,7 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     refusal = _refused(access="namespace", preview_sha256=preview.preview_sha256)
     assert (refusal["code"], refusal["reason"]) == ("PRECONDITION_FAILED", "preview_changed")
     assert len(registry.written) == written and registry.queue == {}
+    assert world.widened == []
     again = _preview(access="namespace")
     assert again.preview_sha256 != preview.preview_sha256
     out = _assign(access="namespace", preview_sha256=again.preview_sha256)
@@ -197,6 +214,7 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (MIRROR, ACCESS_CHANGED)
     assert world.retention_cancelled == []
+    assert world.widened == [(MIRROR, HOME, "notes")]
 
 
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(
@@ -249,14 +267,17 @@ def test_a_hash_that_is_not_64_lower_case_hex_digits_is_refused_as_invalid(sent:
 
 
 def test_the_hash_holds_while_only_the_counts_move(registry: _Registry, world: _World) -> None:
-    """Fails when a copy stored or listed stale between the preview and the confirm
-    changes the hash, which would refuse a confirm for no change in who reads."""
+    """Fails when a copy stored or listed stale, or a decision mined or confirmed, between
+    the preview and the confirm changes the hash, which would refuse a confirm for no
+    change in who reads."""
     _mirrored(registry, world)
     first = _preview(access="namespace")
     registry.put(registry.rows["notes"].source_id, "page-3")
     world.stale = 3
+    world.frozen, world.unreviewed = 1, 4
     second = _preview(access="namespace")
     assert (second.copies, second.access_stale) == (3, 3)
+    assert second.decisions == DecisionSwitchPreview(move=1, retire=4)
     assert second.preview_sha256 == first.preview_sha256
 
 
@@ -361,17 +382,17 @@ def test_the_audit_names_the_switch_and_never_the_hash(registry: _Registry, worl
 def test_a_narrowing_preview_names_who_loses_reach(registry: _Registry, world: _World) -> None:
     """Fails when a narrowing's preview leaves out a grant subject of the namespace or of
     a collection above it the caller sees, names one twice, counts readers other than the
-    people the lineage's grants admit, leaves out the decisions people stand behind, or
-    puts any of them in a hash."""
+    people the lineage's grants admit, counts other than the decisions mined from the
+    namespace's copies that move or retire, or puts any of them in a hash."""
     _assign()
     registry.put(registry.rows["notes"].source_id, "page-1")
     world.above = {"col-parent": [("group:eng", "viewer"), ("alice", "viewer")]}
     world.roles = {"col-parent": Role.VIEWER}
-    world.readers, world.frozen = 7, 3
+    world.readers, world.frozen, world.unreviewed = 7, 3, 2
     preview = _preview(access="mirrored")
     assert preview.losing_reach == sorted({"alice", "group:eng", HOST})
     assert (preview.losing_reach_truncated, preview.readers) == (False, 7)
-    assert preview.decisions is not None and preview.decisions.move == 3
+    assert (preview.decisions, world.counted) == (DecisionSwitchPreview(move=3, retire=2), [HOME])
     assert preview.preview_sha256 == ""
     assert world.grant_reads == 1  # the lineage's grants, read once for both answers
 
@@ -403,10 +424,15 @@ def test_a_parent_the_caller_cannot_see_is_not_listed(registry: _Registry, world
 
 
 def test_a_widening_names_nobody_losing_reach(registry: _Registry, world: _World) -> None:
-    """Fails when a widening's preview lists a subject losing reach, answers decisions, or
-    counts its readers other than through the lineage's grants."""
+    """Fails when a widening's preview lists a subject losing reach, counts its readers
+    other than through the lineage's grants, or counts decisions other than those mined
+    from the mirror's copies."""
     _mirrored(registry, world)
-    world.readers = 5
+    world.readers, world.frozen, world.unreviewed = 5, 1, 6
     preview = _preview(access="namespace")
     assert (preview.losing_reach, preview.losing_reach_truncated) == ([], False)
-    assert (preview.decisions, preview.readers) == (None, 5)
+    assert preview.readers == 5
+    assert (preview.decisions, world.counted) == (
+        DecisionSwitchPreview(move=1, retire=6),
+        [MIRROR],
+    )

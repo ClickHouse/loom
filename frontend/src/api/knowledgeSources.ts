@@ -956,6 +956,11 @@ export interface MailboxVerdict {
  *  copies, whether a copy is stored, whether later matches are included and how many
  *  items it names. A mirrored plan also answers the deployment's limits on its bound,
  *  0 otherwise and from a server that does not send them. */
+export interface DecisionSwitchPreview {
+  move: number;
+  retire: number;
+}
+
 export interface AssignmentPreview {
   name: string;
   source_id: string;
@@ -982,8 +987,11 @@ export interface AssignmentPreview {
   losing_reach?: string[];
   /** More lose reach than `losing_reach` lists. */
   losing_reach_truncated?: boolean;
-  /** The decisions mined from the copies that people stand behind, which the switch keeps. */
-  decisions?: { move: number } | null;
+  /** With a switch: the decisions mined from the copies that people confirmed, pinned or
+   *  edited (`move`), which a widening moves and a narrowing keeps, and the unreviewed ones
+   *  (`retire`), which a widening mines again; outside the hash. Absent or null from an
+   *  older server. */
+  decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the
    *  assignment would answer it. Absent from a server a release behind, which names the
    *  mail fields in `ignored_args`. */

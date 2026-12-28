@@ -3892,6 +3892,28 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
 
 
+async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a mined decision moved between the two stores of its collection
+    (`server.memory.store.decision_moves`): the read of the decisions a source's documents
+    hold edges to, the reads of what the move copies through a writer's own path, every
+    keyed copy and the edges' copy, and the read of the record ids the extractor holds at
+    the key (`records.writer_record_ids`)."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
+    from server.memory.domain.lineage import EXTRACTOR_WRITER
+    from server.memory.store import decision_moves as store
+    from server.memory.store import records
+
+    await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
+    await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.holds_edges(ORG, NS, "k1", ch=ch)
+    await store.embedding_rows(ORG, NS, "k1", ch=ch)
+    await store.chunk_rows(ORG, NS, "k1", ch=ch)
+    await store.proposal_rows(ORG, NS, "k1", ch=ch)
+    await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
+
+
 async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     """`memory.record.query` at a past record time and about a world time
     (`past_time_records.query_at`): the records statement, with a filter and a predicate
@@ -5573,6 +5595,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
+    out.append(Case("decision_moves", "server.memory.store.decision_moves", _decision_moves, {}))
     out.append(
         Case(
             "record_query.at",
