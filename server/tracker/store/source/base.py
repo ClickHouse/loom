@@ -373,7 +373,7 @@ class SourceBase:
         store this process's snapshot names. Nothing here reads the store itself. The look-up
         of a namespace the snapshot lacks (`_look_up`) and the read of the binding's row are
         each made once for the instance, under the lock that readers gathered on one source
-        wait on. One that is cancelled keeps nothing, and the next bind makes it again.
+        wait on. Either, when cancelled, keeps nothing, and the next bind makes it again.
         Raises `TrackerUnavailable` when the namespace is not configured after the look-up or
         the binding's row is gone, retired or cannot be read: that refusal is kept for every
         reader of the request, and the next request looks up and reads again. The kill switch

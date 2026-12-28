@@ -224,13 +224,9 @@ async def test_requests_that_miss_together_share_one_read(registry, monkeypatch)
     assert len(registry.point_reads) == 2
 
 
-async def test_requests_that_see_one_switch_together_share_one_refresh(
-    registry, monkeypatch
-) -> None:
-    """A burst of requests on a replica whose snapshot predates a switch reads the row again
-    once and the registry once, not once per request; a request after a write of the row
-    reconciles on its own rather than join one from before."""
-    registry.row = _switched()
+def _held_refresh(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """The registry refresh held until the second event is set; the first is set once a
+    refresh waits on it."""
     recorded = registry_sources.refresh_db_sources
     reached, held = asyncio.Event(), asyncio.Event()
 
@@ -240,6 +236,17 @@ async def test_requests_that_see_one_switch_together_share_one_refresh(
         return await recorded(force=force, ch=ch)
 
     monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+    return reached, held
+
+
+async def test_requests_that_see_one_switch_together_share_one_refresh(
+    registry, monkeypatch
+) -> None:
+    """A burst of requests on a replica whose snapshot predates a switch reads the row again
+    once and the registry once, not once per request; a request after a write of the row
+    reconciles on its own rather than join one from before."""
+    registry.row = _switched()
+    reached, held = _held_refresh(monkeypatch)
 
     def reconcile() -> asyncio.Task[Any]:
         return asyncio.create_task(
@@ -357,15 +364,7 @@ async def test_readers_gathered_on_one_source_wait_for_its_one_look_up(
     source keeps."""
     registry_sources.reset_for_tests([])
     registry.row = None
-    recorded = registry_sources.refresh_db_sources
-    reached, held = asyncio.Event(), asyncio.Event()
-
-    async def refresh_held(*, force: bool = False, ch: Any | None = None) -> Any:
-        reached.set()
-        await held.wait()
-        return await recorded(force=force, ch=ch)
-
-    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+    reached, held = _held_refresh(monkeypatch)
     s = _source()
     readers = [asyncio.create_task(s.token_stats(tl.ORG, tl.NAMESPACE)) for _ in range(3)]
     await asyncio.wait_for(reached.wait(), 1)
@@ -385,15 +384,7 @@ async def test_a_look_up_cancelled_under_way_keeps_nothing_for_its_source(
     binds."""
     registry_sources.reset_for_tests([])
     registry.row = _switched()
-    recorded = registry_sources.refresh_db_sources
-    reached, held = asyncio.Event(), asyncio.Event()
-
-    async def refresh_held(*, force: bool = False, ch: Any | None = None) -> Any:
-        reached.set()
-        await held.wait()
-        return await recorded(force=force, ch=ch)
-
-    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+    reached, held = _held_refresh(monkeypatch)
     s = _source()
     cancelled = asyncio.create_task(s.reads_loom())
     await asyncio.wait_for(reached.wait(), 1)
