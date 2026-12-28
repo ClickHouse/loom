@@ -364,6 +364,19 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " killed midway leaves rows its next run deletes"
         ),
     ),
+    # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
+    Mechanism(
+        name="content writer lease",
+        protects=(
+            "one process inserts into a (namespace, writer bucket) at a time, and a take waits"
+            " out the inserts of a holder it did not hear from"
+        ),
+        code=("server/knowledge/app/content_writer.py",),
+        tests=(),
+        cases={},
+        leases=("content-writer",),
+        owner="content-writers",
+    ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(
         Mechanism(
@@ -378,11 +391,13 @@ MECHANISMS: tuple[Mechanism, ...] = (
         for owner, protects, tables in (
             (
                 "content-writers",
-                "a document's head, segments, vectors, originals and per-document rows land once",
+                "a document's head, segments, vectors, chunk terms, originals and per-document"
+                " rows land once",
                 (
                     "heads",
                     "segments",
                     "vectors",
+                    "chunk_terms",
                     "document_blobs",
                     "writer_epochs",
                     "sync_entries",
@@ -406,11 +421,6 @@ MECHANISMS: tuple[Mechanism, ...] = (
                     "address_alias_owners",
                     "link_audit_labels",
                 ),
-            ),
-            (
-                "postings-per-namespace",
-                "a namespace's postings and term counts",
-                ("postings", "term_df"),
             ),
             (
                 "resident-vector-search",

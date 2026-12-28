@@ -72,6 +72,7 @@ READS: dict[str, frozenset[str]] = {
             "admitted_at",
             "admitted_heads",
             "committed_lists",
+            "committed_lists_with_parts",
             "copies_owed",
             "copies_owed_at",
             "copies_under",
@@ -101,6 +102,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_uris_by_link",
             "live_versions",
+            "mining_heads",
             "ordinary_live_source_uris",
             "own_document_counts",
             "owner_rows_at",
@@ -118,6 +120,7 @@ READS: dict[str, frozenset[str]] = {
             "set_members",
             "shared_document_count",
             "shared_document_exists",
+            "shared_items",
             "tags_of",
             "uris_at_address_sha256",
             "written_outside",
@@ -131,6 +134,7 @@ READS: dict[str, frozenset[str]] = {
             "erasure_evidence_age",
             "head_hashes",
             "head_lists",
+            "head_lists_with_metadata",
             "head_page",
             "head_revisions",
             "heads",
@@ -219,6 +223,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "drop_committed",
             "excluded_sql",
             "follow_newest",  # a head moved onto ClickHouse's row: a write
+            "head_metadata",  # a head row's metadata decoded, no statement
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
             "holds_hidden_sql",  # a term over the hidden-text columns, no statement
@@ -440,6 +445,13 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # the decision mining worker's pass, which serves no caller: its discovery pages the
+    # addresses written since its cursor, and it reads its sources' document heads to keep
+    # each document's mining row at its head's revision and to choose what it mines; the
+    # text it mines is read through the bound (`document_reads.ordinary_read`)
+    "knowledge.app.decision_mining._discover": "writer",
+    "knowledge.app.decision_mining._heads": "writer",
+    "knowledge.app.decision_mining._pend": "writer",
     # a facet count's check that the committed head of one copy of each admitted access
     # list still carries that list, read in the list's mirror
     "knowledge.app.facet_reads._committed": "mirror",
@@ -581,6 +593,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move.handle_knowledge_move": "writer",
     # a declassify's move of a document whose label emptied, read by its head
     "knowledge.app.move.relabel": "writer",
+    # the items a source and another registration of its tenant both hold, after a turn
+    "knowledge.app.overlap._counted": "count",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
@@ -640,6 +654,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
     "knowledge.app.speaker_documents.unpublished_heads": "erasure",
+    # A publish's pin refusal reads the labels of addresses its pins just resolved through
+    # `document_reads.document_heads`, which applied the bound, and answers only whether
+    # one is a rolling source's copy.
+    "knowledge.app.suite_pins._refuse_rolling": "count",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
     # namespace's speaker suppression and attribution opt-out list to the maps: a
     # recording or Drive source's copies are never withheld.
@@ -713,6 +731,10 @@ TABLE_MODULES: dict[str, str] = {
     # The statement that counts each namespace's live chunk rows of a model: the copy
     # back-fill's list of namespaces and `loom doctor`'s vector copy line.
     "server/core/vectors/index/domain.py": "count",
+    # The parts of a fill of the coded copy from the chunk rows, which the upgrade's
+    # back-fill and a derived shadow's fill run: the walk's next range and its count, and
+    # the rows a statement copies, a withheld copy's too.
+    "server/core/vectors/index/copy_fill.py": "retirement and sync, count",
     "server/core/vectors/placeholders.py": "text",
     # The label reach step's prose names the table whose rows of a taken version go last;
     # it holds no statement, and reads and deletes documents through `steps_labels` and the
@@ -757,6 +779,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/ingest_run.py": "listed",
     "server/knowledge/app/legal_holds.py": "text",
     "server/knowledge/app/lexical_leg.py": "text",
+    # Names `loom.documents.access_keys` in a docstring; its statements are the access
+    # sets store's below.
+    "server/knowledge/app/mirror_access_sets.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
@@ -783,6 +808,9 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # A mirror's access-set audit reads its live documents' access keys to find the copy
+    # rows of one source whose set is not their document's; it serves no row.
+    "server/knowledge/store/access_sets.py": "mirror, retirement and sync",
     # `import_copies` pages the live copies one import job wrote, under the source's key
     # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",
@@ -882,9 +910,15 @@ TABLE_MODULES: dict[str, str] = {
     # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
     # and a namespace's count of chunk rows. A write's stored vectors of the inputs it
     # embeds (a vector, never a document's text), and the copy rows of the chunks a
-    # search's scope selects or a page read at their keys.
-    "server/knowledge/store/vector_copy.py": "writer, count, through: knowledge.app.search._where",
+    # search's scope selects or a page read at their keys. A derived shadow's fill copies
+    # the vectors of its chunk rows, a withheld copy's too, and the fill and the re-stamp
+    # read the keys of its chunk rows to delete the copy rows of chunks gone meanwhile.
+    "server/knowledge/store/vector_copy.py": "writer, retirement and sync, count, "
+    "through: knowledge.app.search._where",
     "server/knowledge/store/vector_index.py": "writer",
+    # The vector method watch counts each scope's chunk rows of the serving model, every
+    # org's at once, and names no document.
+    "server/knowledge/store/vector_method_watch.py": "count",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/chunk_vector_clear.py": "text",

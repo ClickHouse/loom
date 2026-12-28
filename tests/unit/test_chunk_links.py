@@ -1,5 +1,5 @@
 """Chunk provenance rows in loom.memory_chunk_sources: the cross product
-`write_memory_chunks` writes. Every reader and writer goes through
+`write_memory_chunks` writes. Every writer and the export's read go through
 `server.memory.app.chunk_links`, and erasure tombstones the table. CH-free."""
 
 from __future__ import annotations
@@ -104,6 +104,45 @@ def test_retry_builds_what_the_write_path_would_have() -> None:
     """The projection-failure retry and the extraction writer share the
     builder, so for the same chunks, keys and refs they produce the same rows."""
     assert _prov() == _prov(chunks=list(CHUNKS), parent_keys=list(KEYS), evidence_refs=list(REFS))
+
+
+def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeypatch) -> None:
+    """The retry of a failed chunk write reads the request's turns from their evidence
+    rows and hands the chunk writer each turn's evidence id, so the links it writes name
+    the turns each chunk copies, as the first write's do: memory.ask's probation reads a
+    chunk with no live parent through them. A turn with no text is no message and gives no
+    id. Fails when the retry hands over no ids, and its links name no turn."""
+    from types import SimpleNamespace
+
+    from server.memory.app import chunk_projection, projection_failures
+
+    ch = _CH(
+        [
+            {"role": "user", "content": "first", "user_id": "u1", "evidence_id": "e1"},
+            {"role": "user", "content": "  ", "user_id": "u1", "evidence_id": "e2"},
+            {"role": "assistant", "content": "second", "user_id": "u1", "evidence_id": "e3"},
+        ]
+    )
+    written: dict[str, Any] = {}
+
+    async def write(_input: Any, msgs: list[dict[str, str]], **kw: Any) -> None:
+        written.update(kw, msgs=msgs)
+
+    monkeypatch.setattr(chunk_projection, "write_memory_chunks", write)
+    failure = SimpleNamespace(
+        org="o",
+        namespace="n",
+        agent="ag",
+        projection="memory_chunks",
+        memory_keys=["k1"],
+        source_resource_id="memory.set_from_messages:s1:-",
+    )
+    asyncio.run(projection_failures._retry_memory_chunks(failure, ch=ch))
+    assert [m["content"] for m in written["msgs"]] == ["first", "second"]
+    assert written["evidence_ids"] == ["e1", "e3"]
+    refs = chunk_projection.message_line_evidence_refs(written["msgs"], written["evidence_ids"])
+    assert refs == [(1, 1, "e1"), (2, 2, "e3")]
+    assert "toString(evidence_id) AS evidence_id" in ch.calls[0][0]
 
 
 class _ErasureCH:

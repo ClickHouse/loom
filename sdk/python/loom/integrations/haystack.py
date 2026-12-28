@@ -203,7 +203,9 @@ class LoomDocumentStore:
                 original_filename="document.json",
                 blob_content_type="application/json",
             )
-            per_item.warn_kept(self, answer, self.namespace)
+            # The get by URI, which sends no setting, reads a document back as `True` does:
+            # every one the check admits, its kept ones among them.
+            per_item.warn_kept(self, answer, self.namespace, setting=True)
             count += 1
         return count
 

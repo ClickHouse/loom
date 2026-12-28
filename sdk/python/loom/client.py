@@ -2691,6 +2691,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.parse_links", body, **options),
         )
 
+    async def source_presenter_set(
+        self, body: _ops.KnowledgeSourcePresenterSetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourcePresenterSetOutput:
+        """`knowledge.source.presenter_set`."""
+        return cast(
+            "_ops.KnowledgeSourcePresenterSetOutput",
+            await self._agent.call("knowledge.source.presenter_set", body, **options),
+        )
+
     async def source_push_configure(
         self, body: _ops.KnowledgeSourcePushConfigureBody | None = None, /, **options: Any
     ) -> _ops.PushStatusOutput:
@@ -3058,6 +3067,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeUpsertOutput",
             await self._agent.call("knowledge.upsert", body, **options),
+        )
+
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
         )
 
     async def vector_search_set(
@@ -3490,6 +3508,15 @@ class MemoryOps:
             "_ops.MemoryDeleteOutput", await self._agent.call("memory.delete", body, **options)
         )
 
+    async def delete_unreadable(
+        self, body: _ops.MemoryDeleteUnreadableBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDeleteUnreadableOutput:
+        """`memory.delete_unreadable`."""
+        return cast(
+            "_ops.MemoryDeleteUnreadableOutput",
+            await self._agent.call("memory.delete_unreadable", body, **options),
+        )
+
     async def delete_version(
         self, body: _ops.MemoryDeleteVersionBody | None = None, /, **options: Any
     ) -> _ops.MemoryDeleteVersionOutput:
@@ -3787,6 +3814,24 @@ class MemoryOps:
         return cast(
             "_ops.MemoryProvenanceOutput",
             await self._agent.call("memory.provenance", body, **options),
+        )
+
+    async def publish_decline(
+        self, body: _ops.MemoryPublishDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishDeclineOutput:
+        """`memory.publish_decline`."""
+        return cast(
+            "_ops.MemoryPublishDeclineOutput",
+            await self._agent.call("memory.publish_decline", body, **options),
+        )
+
+    async def publish_request(
+        self, body: _ops.MemoryPublishRequestBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishRequestOutput:
+        """`memory.publish_request`."""
+        return cast(
+            "_ops.MemoryPublishRequestOutput",
+            await self._agent.call("memory.publish_request", body, **options),
         )
 
     async def recall(
@@ -5883,11 +5928,20 @@ class WorkingMemoryOps:
 
     async def append(
         self, body: _ops.WorkingMemoryAppendBody | None = None, /, **options: Any
-    ) -> _ops.WorkingMemoryMutationOutput:
+    ) -> _ops.WorkingMemoryAppendOutput:
         """`working_memory.append`."""
         return cast(
-            "_ops.WorkingMemoryMutationOutput",
+            "_ops.WorkingMemoryAppendOutput",
             await self._agent.call("working_memory.append", body, **options),
+        )
+
+    async def compact(
+        self, body: _ops.WorkingMemoryCompactBody | None = None, /, **options: Any
+    ) -> _ops.WorkingMemoryCompactOutput:
+        """`working_memory.compact`."""
+        return cast(
+            "_ops.WorkingMemoryCompactOutput",
+            await self._agent.call("working_memory.compact", body, **options),
         )
 
     async def delete(

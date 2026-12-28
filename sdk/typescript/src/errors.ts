@@ -6,7 +6,8 @@ import { DEFAULT_RETRY_AFTER_S } from "./retry-after.js";
  *
  * Every failed call raises a `LoomError` carrying the HTTP status, the server's
  * `detail.code`, its message, the request id echoed by the server and the raw
- * `detail` object. Subclasses mirror the Python SDK's hierarchy so a caller can
+ * `detail` object, less a `consent_link` (`DelegationRequired.consentLink`).
+ * Subclasses mirror the Python SDK's hierarchy so a caller can
  * `catch (e) { if (e instanceof NotFound) … }` in either language.
  */
 
@@ -63,7 +64,10 @@ export class LoomError extends Error {
     this.status = opts.status ?? 0;
     this.code = opts.code ?? "";
     this.requestId = opts.requestId ?? "";
-    this.detail = opts.detail ?? {};
+    // A consent link goes to the person the call acts for alone, and a log of the error
+    // prints `detail`: only `DelegationRequired.consentLink` holds it.
+    const { consent_link: _consentLink, ...detail } = opts.detail ?? {};
+    this.detail = detail;
     this.op = opts.op ?? "";
   }
 
@@ -156,10 +160,9 @@ export class ValidationError extends LoomError {}
 export class SecretRefused extends ValidationError {}
 /**
  * 422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would store
- * it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
- * `label_too_wide`, `per_item_label_over_limit`): nothing was stored. `namespaces` names the
- * namespaces the write read, as the body lists them; empty when it names none. A
- * `per_item_label_over_limit` body names its `cause` and `next_step` in `detail`.
+ * it under: nothing was stored. `namespaces` names the namespaces the write read, as the
+ * body lists them; empty for a refusal that names none, such as a per-item or disclosure
+ * refusal.
  */
 export class LabelRefused extends ValidationError {
   get namespaces(): readonly string[] {
@@ -172,14 +175,33 @@ export class AuthError extends LoomError {}
 /**
  * The person has not approved the bot, or their consent ended: thrown by
  * `Delegation.tokenFor`, and for any answer whose `reason` is `delegation_required`. Show
- * them `consentLink`, to them alone; "" when the server signed none. The message never holds
- * the link, and no client renews a token or resends the call for it.
+ * them `consentLink`, to them alone; "" when the server signed none. Neither the message,
+ * `detail`, `JSON.stringify` nor `util.inspect` of the error, short of
+ * `customInspect: false`, holds the link, and no client renews a token or resends the
+ * call for it.
  */
 export class DelegationRequired extends AuthError {
-  readonly consentLink: string;
+  readonly #consentLink: string;
   constructor(message: string, consentLink: string, opts: LoomErrorOptions = {}) {
-    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required", consent_link: consentLink } });
-    this.consentLink = consentLink;
+    super(message, { ...opts, detail: { ...opts.detail, reason: "delegation_required" } });
+    this.#consentLink = consentLink;
+  }
+
+  get consentLink(): string {
+    return this.#consentLink;
+  }
+
+  /**
+   * What `console.log` and `util.inspect` show, short of `customInspect: false`: the
+   * error, with no getter read. `depth` is what remains below this value, where
+   * `options.depth` is the caller's whole depth.
+   */
+  [Symbol.for("nodejs.util.inspect.custom")](
+    depth: number,
+    options: object,
+    inspect: (value: unknown, options: object) => string,
+  ): string {
+    return inspect(this, { ...options, depth, getters: false, customInspect: false });
   }
 }
 /** 404: the memory, document or namespace is not there. */
@@ -191,7 +213,10 @@ export class IdempotentConflict extends PreconditionFailed {}
 /**
  * 409 with code WRONG_CELL: the org the call acts in lives in another cell of this
  * deployment, and nothing was written. `cell` names that cell when the server knows it
- * ('' otherwise), `org` the org; `GET /cells/lookup?org=` on the router gives its host.
+ * ('' otherwise), `org` the org, `host` the host to call where the server knows it, and
+ * `reason` why the org is not here: `moved` (it moved to that cell), `incoming` (it is
+ * moving here and is still served there), '' otherwise. `GET /cells/lookup?org=` on the
+ * router gives a cell's host.
  */
 export class WrongCell extends PreconditionFailed {
   get org(): string {
@@ -199,6 +224,12 @@ export class WrongCell extends PreconditionFailed {
   }
   get cell(): string {
     return String(this.detail.cell ?? "");
+  }
+  get host(): string {
+    return String(this.detail.host ?? "");
+  }
+  get reason(): string {
+    return String(this.detail.reason ?? "");
   }
 }
 /**
@@ -321,6 +352,25 @@ export class IdempotentInProgress extends BackendUnavailable {
   }
 }
 /**
+ * 503 with code ORG_MOVING: the org the call acts in is moving between cells and the cell
+ * refuses the call for now. The refused write was not made, though what the call wrote
+ * before it may have landed. Retry after `retryAfterS`, the server's `detail.retry_after_s`:
+ * once the move ends the call is served, or answers `WrongCell` naming the org's new cell.
+ * `state` names the move's step.
+ */
+export class OrgMoving extends BackendUnavailable {
+  get retryAfterS(): number {
+    const hint = Number(this.detail.retry_after_s);
+    return Number.isFinite(hint) && hint >= 0 ? hint : DEFAULT_RETRY_AFTER_S;
+  }
+  get org(): string {
+    return String(this.detail.org ?? "");
+  }
+  get state(): string {
+    return String(this.detail.state ?? "");
+  }
+}
+/**
  * `code` of a `BackendUnavailable` whose request got no complete response. Its message
  * names the base URL, which holds no `user:password@`, query or fragment:
  * `<op>: cannot reach <baseUrl>: …` (the connection failed),
@@ -374,6 +424,7 @@ export function errorFromResponse(
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);
   if (status === 423) return new Locked(message, opts);
   if (status === 503 && code === "IDEMPOTENT_IN_PROGRESS") return new IdempotentInProgress(message, retryAfterS, opts);
+  if (status === 503 && code === "ORG_MOVING") return new OrgMoving(message, opts);
   if (status >= 500) return new BackendUnavailable(message, opts);
   return new LoomError(message, opts);
 }

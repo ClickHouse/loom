@@ -250,6 +250,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.locate",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
+            "knowledge.vector_search_report",
         ),
         _READS,
     ),
@@ -285,8 +286,8 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "an access list's group entry reads, and no document"
     ),
     "knowledge.suites.decision_label": (
-        "claims, labels, adjudicates or gives back the items of a measurement sample, which "
-        "it names by reference, and writes no document"
+        "claims, reads, labels, adjudicates or gives back the items of a measurement sample, "
+        "which it names by reference, and writes no document"
     ),
     "knowledge.suites.decision_sample": (
         "draws, reads or closes a measurement sample of the namespace's mined decisions and "

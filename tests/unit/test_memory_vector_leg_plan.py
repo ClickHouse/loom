@@ -20,7 +20,8 @@ another order than the scan's, or sent with a statement that does not name them;
 short page of a graph that had more to give served as it is, or noted in `degraded`
 when only the terms every search carries filtered it; the search's other legs held back
 until the plan's reads end; a report that names none of it, or that a supplemental leg
-over the namespace rewrites.
+over the namespace rewrites; a search at a past record time named otherwise than its
+scan, reading a graph, or not saying that a graph would have served the scope.
 """
 
 from __future__ import annotations
@@ -68,11 +69,14 @@ def _q(**over: Any) -> SearchQuery:
 
 
 class _Verified:
+    """Each scope's build unit, vouched for or refused with `why`."""
+
     def __init__(self, why: str = "", rescored: int = 100) -> None:
         self.why, self.rescored = why, rescored
-        self.states = {NS: self}
+        self.states = {(NS, scope): self for scope in ("private", "shared")}
 
-    def refusal(self, namespace: str, *, model: str, width: int) -> str:
+    def refusal(self, namespace: str, scope: str = "", *, model: str, width: int) -> str:
+        assert (namespace, scope) in self.states
         return self.why
 
     def rescored_rows(self) -> int:
@@ -120,6 +124,10 @@ class _CH:
         return [c for c in self.calls if (ROWS in c[0] or KEPT in c[0]) and of in c[0]]
 
 
+# Each scope's own build, ready: the build a scope's graph serves by.
+_BUILT = {("team", f"build/memory/{scope}"): vi.READY for scope in ("private", "shared")}
+
+
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch):
     """A namespace whose method row says `hnsw`, its build `ready` and vouched for, and a
@@ -129,7 +137,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
     leg.reset_caches()
     patch_parts.set_reading(0)
     held: dict[str, Any] = {
-        "values": {("team", "method"): "hnsw", ("team", "build"): vi.READY},
+        "values": {("team", "method"): "hnsw", **_BUILT},
         "verified": _Verified(),
         "rows": [
             {"agent": a, "user_id": u, "session_id": s, "memory_key": k, "n": 2}
@@ -167,7 +175,7 @@ async def _plan(q: SearchQuery, ch: _CH | None = None) -> leg.MemoryLegPlan:
 
 def _asked(q: SearchQuery) -> int:
     """The candidates the read of a graph asks for, with no filter."""
-    count = vi.candidate_count(fact_limit(q), settings.vector_hnsw_rescore_multiplier)
+    count = vi.candidate_count(fact_limit(q.top_k), settings.vector_hnsw_rescore_multiplier)
     return min(2 * count, settings.vector_index_candidate_ceiling)
 
 
@@ -328,6 +336,23 @@ async def test_a_failed_read_is_scanned_and_the_scope_skipped_a_while(
     assert (await _plan(_q(scope="private", agent="*"))).leg.method == "hnsw"
 
 
+async def test_a_scan_counts_every_filter_and_a_serving_graph_only_its_own(
+    world: dict[str, Any],
+) -> None:
+    """A filtered read the plan takes from a serving graph inside its failure window is
+    one the graph would serve: no would-skip. On a scope a scan serves, a scan runs no
+    share count: a filter, or label removals the caller does not hold, name one."""
+    world["fail"] = TimeoutError("past the limit")
+    await _plan(_q())
+    plan = await _plan(_q(user_id="u1"))
+    assert (plan.leg.skipped, plan.leg.would_skip) == (vi.SKIP_FAILED, None)
+    world["values"] = {("team", "method"): "codes_first"}
+    plan = await _plan(_q(user_id="u1"))
+    assert (plan.leg.skipped, plan.leg.would_skip) == (None, vi.SKIP_FILTERED)
+    assert (await _plan(_q(label=REMOVALS))).leg.would_skip == vi.SKIP_PERMISSION
+    assert (await _plan(_q())).leg.would_skip is None
+
+
 async def test_filters_that_keep_a_small_share_are_scanned(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -483,6 +508,8 @@ async def test_filters_that_keep_enough_ask_for_more_candidates(
     assert (plan.leg.method, plan.leg.fallback) == ("hnsw", vi.SKIP_FILTERED)
     ceiling = settings.vector_index_candidate_ceiling
     assert world["reads"][0]["count"] == min(_asked(_q()) * 2, ceiling)
+    # The graph serves the filtered read: nothing would keep it from a graph.
+    assert plan.leg.would_skip is None
 
 
 @pytest.mark.parametrize(
@@ -579,7 +606,11 @@ async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
 
 def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
     return leg.MemoryLegPlan(
-        LegPlan(NS, "hnsw", count=480, fallback=fallback), "codes_first", tuple(KEYS), full
+        LegPlan(NS, "hnsw", count=480, fallback=fallback),
+        "codes_first",
+        tuple(KEYS),
+        full,
+        scope="shared",
     )
 
 
@@ -619,6 +650,8 @@ async def test_a_short_page_of_a_graph_with_more_to_give_is_scanned(
         leg.record(got.plan)
     assert report.ranked == {NS: method}
     assert report.skipped == ({NS: skipped} if skipped else {})
+    # A page the filters left short is a read the graph does not serve.
+    assert got.plan.leg.would_skip == skipped
     assert [v.model_dump(exclude_none=True) for v in report.vector_legs()] == [
         {"namespace": NS, "method": method, **({"skipped": skipped} if skipped else {})}
     ]
@@ -635,7 +668,9 @@ async def test_a_scanned_scope_reads_the_scan_and_builds_no_keyed_statement() ->
     async def keyed_sql() -> str:
         raise AssertionError("a scanned scope builds no keyed statement")
 
-    plan = leg.MemoryLegPlan(LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first")
+    plan = leg.MemoryLegPlan(
+        LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first", scope="shared"
+    )
     got = await leg.fact_rows(plan, read, "scan", keyed_sql, limit=3)
     assert sent == [("scan", {})]
     assert got.plan is plan
@@ -719,3 +754,54 @@ async def test_searches_with_the_same_filters_and_other_queries_count_once(
             await vector_search(q, ch=ch)  # type: ignore[arg-type]
         assert report.ranked == {NS: "hnsw"}
     assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1
+
+
+@pytest.mark.parametrize(
+    ("values", "skipped"),
+    [
+        (
+            {("team", "method"): "hnsw", ("team", "build/memory/shared"): vi.READY},
+            vi.SKIP_VERSION_RESOLVED,
+        ),
+        (
+            {
+                ("team", "method/memory/shared"): "hnsw",
+                ("team", "build/memory/shared"): vi.BUILDING,
+            },
+            vi.SKIP_BUILDING,
+        ),
+        # The other scope's graph is none of this scope's.
+        (
+            {
+                ("team", "method"): "hnsw",
+                ("team", "method/memory/shared"): "exact",
+                ("team", "build/memory/private"): vi.READY,
+            },
+            None,
+        ),
+        ({}, None),
+    ],
+    ids=["ready", "building", "other-scope", "default"],
+)
+async def test_a_search_at_a_past_time_names_its_scan_and_the_graph_it_does_not_read(
+    world: dict[str, Any], values: dict, skipped: str | None
+) -> None:
+    """A search at a past record time ranks by its own statement over the versions held
+    then: the report names its scan, `version_resolved` for a scope whose graph would
+    have served it, and no degradation; no graph is read."""
+    world["values"] = values
+    with vector_index_read.reporting() as report, degradations.scoped() as notes:
+        plan = await leg.past_leg(ORG, NS, "shared", ch=_CH())  # type: ignore[arg-type]
+        leg.record(plan)
+    assert (plan.leg.method, plan.scan, plan.leg.skipped) == ("codes_first", "codes_first", skipped)
+    assert report.ranked == {NS: "codes_first"}
+    assert report.skipped == ({NS: skipped} if skipped else {})
+    assert world["reads"] == [] and notes == []
+
+
+async def test_a_search_at_a_past_time_over_a_patch_part_names_the_exact_scan(
+    world: dict[str, Any],
+) -> None:
+    patch_parts.set_reading(1)
+    plan = await leg.past_leg(ORG, NS, "private", ch=_CH())  # type: ignore[arg-type]
+    assert (plan.leg.method, plan.leg.skipped) == ("exact", vi.SKIP_VERSION_RESOLVED)

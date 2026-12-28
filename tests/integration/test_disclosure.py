@@ -134,6 +134,31 @@ async def test_a_kept_row_is_published_as_a_copy_and_stays_kept(
         assert await d.writes.served(who, "kept-note", user_id="x"), who
 
 
+@pytest.mark.parametrize(
+    ("more", "stored"),
+    [
+        (
+            {"source_class": "external", "source_trace": "https://wiki.example.com/plan"},
+            ("external", ""),
+        ),
+        ({"source_trace": "conversation:s1"}, ("extracted", "conversation:")),
+    ],
+)
+async def test_a_published_copy_keeps_its_class_and_names_no_source(
+    disclosing: Disclosing,  # noqa: F811
+    more: dict[str, str],
+    stored: tuple[str, str],
+) -> None:
+    d, w = disclosing, disclosing.w
+    await d.writes.read(w.item_p)
+    kept = await d.writes.ok("sourced-note", TEXT, **more)
+    assert kept["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, kept
+    await d.disclose(str(kept["memory_id"]))
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "sourced-note", "user_id": "x"}
+    got = await w.ok("l", "memory.get", body)
+    assert (got["source_class"], got["source_trace"] or "") == stored, got
+
+
 async def test_a_new_write_is_previewed_then_stored_without_its_items(
     disclosing: Disclosing,  # noqa: F811
 ) -> None:
@@ -351,6 +376,12 @@ async def test_a_source_that_allows_no_disclosure_refuses_it(
         {"namespace": ENG, "name": "mirrored", "disclosure": "off"},
     )
     assert r.status_code == 200 and not r.json().get("ignored_args"), r.text
+    # A read of the source answers the option its controls store.
+    seen = await d.call("admin", "knowledge.source.inspect", {"namespace": ENG, "name": "mirrored"})
+    assert seen.status_code == 200 and seen.json()["disclosure"] == "off", seen.text
+    listed = await d.call("admin", "knowledge.source.list", {"namespace": ENG})
+    assert listed.status_code == 200, listed.text
+    assert {s["name"]: s["disclosure"] for s in listed.json()["sources"]}["mirrored"] == "off"
     _refused(await d.preview(memory_id), 403, reason="disclosure_not_allowed")
     assert not await d.writes.served("r", "off-note")
 

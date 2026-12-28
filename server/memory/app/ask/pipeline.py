@@ -93,11 +93,11 @@ def _world_knowledge_allowed(world_knowledge: str | None, settings: Any) -> bool
     return str(_wk_mode or "forbid").lower() == "allow"
 
 
-def _shows_held_passages(search_input: Any, held_out: bool) -> bool:
-    """Whether the ask shows source passages (`bodies: "source"`) while probation holds
-    rows out of its pool (`held_out`). Probation holds a passage by its evidence row, which
-    no stored window names, so such an ask neither serves nor stores a precedent."""
-    return held_out and getattr(search_input, "bodies", "") == "source"
+def _shows_source_passages(search_input: Any) -> bool:
+    """Whether the ask shows source passages (`bodies: "source"`). A passage is the text of
+    an evidence row, which no stored window names, so such an ask neither serves nor stores
+    a precedent, with the probation hold on or off."""
+    return bool(getattr(search_input, "bodies", "") == "source")
 
 
 def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
@@ -567,10 +567,10 @@ async def ask(
             search_input, question or search_input.query, enabled=knowledge
         )
     with prepared_knowledge.scope():
-        # Run notes are no part of a precedent's key or evidence, and neither is the row
-        # probation holds a source passage by.
-        shows_held = _shows_held_passages(search_input, held_out)
-        if prepared_knowledge.plan.marked or scratchpad or shows_held:
+        # Run notes are no part of a precedent's key or evidence, and neither is the
+        # evidence row a source passage is the text of.
+        shows_passages = _shows_source_passages(search_input)
+        if prepared_knowledge.plan.marked or scratchpad or shows_passages:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)

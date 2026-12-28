@@ -482,10 +482,13 @@ and `knowledge_page_retries` settings). A page that answers `timeout`,
 up to 16, at half the size before and never below the floor, and the level's later pages
 of the turn are asked at the size that answered. A page still failing after the retries,
 or whose next try would start at or past the step's deadline, ends the listing with its
-last error. Any other code ends it at once, a refusal of the turn's share
-(`rate_limited`) included, and so does a retry the pace would start only past the step's
-deadline: it is not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call
-after a page's first waits for the turn's share, and the page counts once against
+last error. Any other code ends it at once, the upstream's rate limit (`rate_limited`)
+included, and so does a retry the pace would start only past the step's deadline: it is
+not sent, as any call the pace cuts (`sync_types.StepSpent`). Each call after a page's
+first waits for the turn's share, which never refuses one: at the turn's deadline it
+ends the turn with its listing `partial`, and a turn that moved nothing on ends
+`timeout` when the share's rate alone left the page too little time
+([transports and deadlines](#transports-and-deadlines)). The page counts once against
 `max_pages_per_turn`. A claim without the two fields asks no failing page again.
 
 A position holds at any size: an offset or a cursor is sent as it was, with the smaller
@@ -686,7 +689,8 @@ answers, a page's and `removed`'s, only when the claim's `proven` names
 `removal_evidence`, and retires a copy a complete listing leaves unnamed only when it
 names `complete_enumeration` ([the engine's turn](#the-engines-turn)). Until then a
 tombstoned item is skipped and a tombstoned fetch costs its document, and neither
-retires anything.
+retires anything. A turn that qualifies the spec itself acts on a word only when its own
+report proves it too, so a word that qualification fails retires nothing in that turn.
 
 Until `complete_enumeration` is proven its absence check runs as for a reader that sets
 `absence_retires` false: the last commit of a listing read whole says `absence_checked`
@@ -807,13 +811,19 @@ and the follow-ups of a fetch. A removal check is no step of the turn.
   mapping left out is left out on each of its connections. A host's run ends once every
   profile is left out. After any other cut the profile stays in the claims, and its
   next turn waits for the pace and reads on.
-- **Ending `timeout`.** A turn that moved nothing on ends `timeout` when the pace alone
-  would have cut it: one interval for each of its own calls since the listing's first
-  (`sync_types.Paced`) starts the call it cut at or past the turn's length, so no turn
-  reads further at that pace. The source backs off with that error rather than listing
-  the same page at every interval. What else held its calls back (a qualification, the
-  share, a slow answer, the calls of another turn of the profile) does not count, as a
-  turn it does not hold reads on.
+- **Ending `timeout`.** A turn that moved nothing on ends `timeout` in two cases, and
+  the source backs off with that error rather than listing the same page at every
+  interval. The share ran out while the reader waited to send a call inside a step, as
+  between the parts of a page read smaller ([page size](#page-size)), and the share's
+  rate alone would have cut it: one interval of that rate for each step since the
+  listing's first (`budget.Pacer.spaced_s`) starts the call it cut at or past the turn's
+  length, so the next turn stops at the same call. Or the pace alone would have cut it:
+  one interval for each of its own calls since the listing's first (`sync_types.Paced`)
+  starts the call it cut at or past the turn's length, so no turn reads further at that
+  pace. Each case counts its own intervals alone: what else held its calls back (a
+  qualification, a pause or a share of 0 the server answered, the other case's waits,
+  a slow answer, the calls of another turn of the profile) does not count, as a turn it
+  does not hold reads on.
 - **The session's own requests.** Beside a host the tool listing shares the slot of the
   turn's first call, unless that call is a listing page that sends its page size: the
   listing then runs before the page's slot, under a call's timeout. A service's protocol
@@ -1347,11 +1357,11 @@ A turn, in order:
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                                                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` or `not_found` and `removed` answered so, or its fetch answered the document under another id that the source now holds                                                                                                                   |
-| `denied`    | Its fetch, not a follow-up call of it, failed with `denied`                                                                                                                                                                                                                                                   |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, the claim's `proven` names `complete_enumeration` for a reader that says `removal_needs_proof`, and a `ConfirmsAbsence` reader's `still_held` did not name it either |
+| Observation | Evidence                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` or `not_found` and `removed` answered so, or its fetch answered the document under another id that the source now holds                                                                                                                                                                                        |
+| `denied`    | Its fetch, not a follow-up call of it, failed with `denied`                                                                                                                                                                                                                                                                                                                        |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, `complete_enumeration` is proven for a reader that says `removal_needs_proof` (the claim's `proven` names it and the qualification the turn ran, if any, proves it), and a `ConfirmsAbsence` reader's `still_held` did not name it either |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -1387,14 +1397,15 @@ observation is refused on), and on a turn that reported a copy `absent`.
 
 A reader whose upstream marks each document it deletes, a `column` table, sets
 `absence_retires` false, and the turn reads a version 2 mapping's reader the same way
-until the claim names `complete_enumeration` proven (`removal_needs_proof`): the engine
-sends no `absent` observation for it, and a copy its listing no longer names stays. Its
-check still reads every copy after a listing read whole, and the last commit carries
-`absence_checked` only when the listing named each one, so a changed field profile's
-mark stays while the copy of a dropped row is left. That commit also carries
-`absence_retires: false`, which clears a retirement the share guard held for the source,
-as one held while the profile was `snapshot`: no listing of the reader reports those
-copies absent again. Every other reader sets it true.
+until the claim names `complete_enumeration` proven (`removal_needs_proof`), and in a
+turn whose own qualification does not prove the word: the engine sends no `absent`
+observation for it, and a copy its listing no longer names stays. Its check still reads
+every copy after a listing read whole, and the last commit carries `absence_checked` only
+when the listing named each one, so a changed field profile's mark stays while the copy of a
+dropped row is left. That commit also carries `absence_retires: false`, which clears a
+retirement the share guard held for the source, as one held while the profile was
+`snapshot`: no listing of the reader reports those copies absent again. Every other
+reader sets it true.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -1414,8 +1425,9 @@ A reader that sets `absence_retires` false, a `column` table's, reports no `abse
 either, whatever its listing named. A reader that says `removal_needs_proof`, a version 2
 mapping's, reports `gone` only when the claim's `proven` names `removal_evidence`, and
 `absent` only when it names `complete_enumeration`: the words the conformance harness
-proved for the spec. A server that names no `proven` proves nothing, and the turn
-retires nothing on such a reader's word.
+proved for the spec, less any word that a qualification the turn ran did not prove. A
+server that names no `proven` proves nothing, and the turn retires nothing on such a
+reader's word.
 
 What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
 entry answered the same way, or answered `failed` with that refusal's code. The word of a
@@ -1619,6 +1631,48 @@ puts `Channel` in each of those states over the recording, and the reader raises
 channel's code unchanged. The package never imports the module.
 
 `source_worker/tests/test_reader_contract.py` holds the rules every reader keeps.
+
+### Recording per person
+
+`person_listing` ([in a qualification](source-contract.md#in-a-qualification)) is judged
+on each person's own walk, so the recorder records one person and epoch at a time under
+that person's connection, raw, into a directory outside the repository: a revocation is
+made by hand between the epochs, and one upstream id keeps one neutral value only when
+the whole tree is neutralized at once.
+
+```bash
+python source_worker/qualification/record_mapped.py \
+  --caller package.module:factory --mapping mapping.json --scope <id> \
+  --person a --epoch e0 --ground-truth ground_truth.json --raw-out /tmp/person-listing
+python source_worker/qualification/record_mapped.py \
+  --neutralize /tmp/person-listing --mapping mapping.json --scope <id> \
+  --out source_worker/tests/fixtures/<set>/fixtures --name "<a workspace or person name>"
+```
+
+`--person` checks the ground truth before its first call: it reads, breaks none of
+`judge`'s rules, names the person among `opens`, and only its revoked person records
+`e1`; `--raw-out` inside the repository, an epoch already recorded, or one of the
+single-credential flags (`--empty-scope`, `--document`, `--missing`, `--truncated`,
+`--denied`) exits 2. It then writes `persons/<name>/<epoch>/`: the mapped tools'
+definitions and one `{name, arguments, result}` file a call, in call order, of every page
+of a full listing, read call after call while the last page says more is left as the
+harness walks it, then in `e0` the ground truth's invariant item for an invariant person,
+and in `e1` the revoked item. An open the upstream refuses is recorded as the refusal it
+is; any other failure stops the run with nothing written, so a transient answer never
+drops an item or reads as a refusal. The ground truth is copied to
+`ground_truth.json` beside the tree.
+
+`--neutralize` replays each person epoch's listing through the mapping and gives one
+neutral value to the scope, each listed id, each cursor, each id of the ground truth and
+each `--name`, across every person and epoch. Each person keeps the name `--person` gave
+its directory, in the tree and in the ground truth, and a tree whose persons are not the
+ground truth's exits 2. It writes the tree under `<out>/persons/` and the neutral ground
+truth into `<out>/manifest.json` as `expect.person_listing`, keeping the rest of that
+manifest, and writes nothing while a file still holds an upstream id or name, or a call
+names a document or cursor the map did not reach. It exits 2 for an `<out>/manifest.json` whose `transport` is not `mcp`,
+since the loader reads the tree in the manifest's transport, and for a tree that would
+take `<out>` past the files or bytes the loader reads, counted with what `<out>`
+already holds. Run `make format` on the written files before committing them.
 
 ## Related
 

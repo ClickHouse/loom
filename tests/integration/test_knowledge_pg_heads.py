@@ -186,6 +186,7 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app import writes
     from server.knowledge.domain import access_list
+    from server.knowledge.domain.source_fields import PARTS_INLINE_KEY
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import documents, pg_documents
     from server.memory.domain.provenance import pipeline_actor
@@ -213,6 +214,25 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
     )
     await documents.insert_one(row, admission=admitting(row), over=doc.version)
     assert await pg_documents.head_lists(org, mirror, [uri, "docs/none.md"]) == {uri: listed}
+    # The same list, read with the parts the head's text holds: none for this copy, and
+    # the comments a copy names in its metadata, from a commit ClickHouse has not
+    # published.
+    commented = "docs/commented.md"
+    await _seed_head(
+        pg_conn,
+        org,
+        mirror,
+        commented,
+        1,
+        deleted=False,
+        actor=SYNC_WORKER_ACTOR,
+        metadata={PARTS_INLINE_KEY: "comments"},
+        access_json=listed,
+    )
+    assert await documents.committed_lists_with_parts(org, mirror, [uri, commented]) == {
+        uri: documents.CommittedList(listed, ""),
+        commented: documents.CommittedList(listed, "comments"),
+    }
     # The rewrite kept the row's chunks: the head serves the chunks it served before.
     head = await _head(pg_conn, org, mirror, uri)
     assert head["revision"] == doc.revision
@@ -232,11 +252,15 @@ async def _seed_head(
     deleted: bool,
     actor: str,
     metadata: dict[str, str] | None = None,
+    access_json: str = "",
 ) -> None:
-    """A head row; `metadata`, when given, as the row's metadata column holds it."""
+    """A head row; `metadata`, when given, as the row's metadata column holds it, and its
+    permission list `access_json`."""
     row = {"source_uri": uri, "actor": actor, "content": "text"}
     if metadata:
         row["metadata"] = json.dumps(metadata)
+    if access_json:
+        row["access_json"] = access_json
     await pg_conn.execute(
         "INSERT INTO loom.knowledge_heads "
         "(org, namespace, source_uri, version, revision, deleted, user_id, row) "

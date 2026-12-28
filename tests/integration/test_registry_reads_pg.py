@@ -385,6 +385,9 @@ async def test_the_namespace_list_pages_filters_and_hides_what_its_caller_cannot
     async def none_readable(auth: Any, org: str) -> list[str]:
         return []
 
+    async def none_labelled(auth: Any, org: str) -> list[str]:
+        return []
+
     hidden: list[str] = []
 
     async def refused(org: str) -> list[str]:
@@ -394,6 +397,7 @@ async def test_the_namespace_list_pages_filters_and_hides_what_its_caller_cannot
     monkeypatch.setattr("server.auth.context.current_auth", lambda: caller)
     monkeypatch.setattr("server.auth.sharing.readable", none_readable)
     monkeypatch.setattr("server.auth.context.restricted_namespaces_hidden_from", refused)
+    monkeypatch.setattr("server.auth.namespace_labels.hidden_names", none_labelled)
     first = await namespace.handle_namespace_list(NamespaceListInput(org=ORG, limit=2))
     assert [r.namespace for r in first.rows] == ["alice", "bob"]
     rest = await namespace.handle_namespace_list(

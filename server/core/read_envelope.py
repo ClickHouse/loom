@@ -37,6 +37,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -222,6 +223,10 @@ _TRIMMED_WORDS: Final = {
     "no_created_at": "without a creation date",
     "archived": "archived",
 }
+# The counts of what a read withheld for its audience, which the summary of a read cut to
+# that audience never states (`summary_sentence`): the candidates of the namespaces it cut,
+# and the rows it withheld for their label.
+_AUDIENCE_COUNTS: Final[frozenset[WithheldReason]] = frozenset({"audience", "label"})
 _ONE_WORDS: Final = {
     "unverified_copy": "unverified copy",
     "stale_copy": "stale copy",
@@ -250,7 +255,7 @@ class NextCall(BaseModel):
 
 
 class Applied(BaseModel):
-    """A request option the read served differently from how it was asked."""
+    """A request option served otherwise than asked, or whose default a write took."""
 
     # The input field, or the read parameter derived from the request, that was limited.
     field: str
@@ -260,7 +265,8 @@ class Applied(BaseModel):
     served: Any
     # The setting that bounded it, when one did, by its settings field name.
     setting: str | None = None
-    # Why it was served differently, as a code (`no_query`).
+    # Why it was served differently, as a code (`no_query`); `default` for a default a
+    # write took, whose `requested` equals `served` when the request sent its value.
     reason: str | None = None
     # The `include_per_item` entry's count of what the read left out that the caller may
     # read: 0 when none, None when the count failed; None on every other entry.
@@ -461,6 +467,10 @@ class SourceCoverage(_NullsLeftOut):
     last_synced_at: datetime | None = None
     # Seconds the source may lag before it reads `behind`.
     lag_bound_s: int | None = Field(default=None, ge=0)
+    # Documents of the source queued for its spent or paused daily mining budget: mined
+    # from a later UTC day once it is spent, or after a budget of 0 is raised, none
+    # dropped. Left out when none wait, and until the server first counts them.
+    mining_queued: int | None = Field(default=None, ge=1)
 
 
 # The keys a past-time block has always dumped, in their order; `as_of`,
@@ -517,7 +527,8 @@ class Coverage(BaseModel):
     sources: list[SourceCoverage] = Field(default_factory=list)
     # How many sources the summary view left out because they are current.
     sources_current: int | None = None
-    # How many more sources that are not current the summary view left out.
+    # How many more sources that are not current the summary view left out, or a page
+    # counts for the answer it continues.
     sources_more: int | None = None
     withheld: dict[WithheldReason, int] = Field(default_factory=dict)
     trimmed: dict[TrimmedReason, int] = Field(default_factory=dict)
@@ -532,7 +543,8 @@ class Coverage(BaseModel):
     rechecked: int | None = None
     # The refs of served hits whose access could not be rechecked live; no view cuts it.
     recheck_unavailable: list[str] = Field(default_factory=list)
-    # How many entries of `connect_to_read` and `source_withheld` the summary view left out.
+    # How many entries of `connect_to_read` and `source_withheld` the summary view left
+    # out, or a page counts for the answer it continues.
     source_notes_more: int | None = None
     # The block in words.
     summary: str
@@ -592,6 +604,17 @@ class AudienceEcho(BaseModel):
     # was sent, so an answer for the caller alone, or a model nested in another answer,
     # carries no such key.
     audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PerItemEcho(BaseModel):
+    """The reply field of a read that counts the per-item content it leaves out beside its
+    own answer (`per_item_scope.counted`): a code read's lessons, a check's samples, a
+    tracker's records."""
+
+    # The `include_per_item` entry when the request counts what it leaves out: `left_out`
+    # counts the documents of the rows carrying per-item entries that its label scopes
+    # leave out and the caller's per-item check admits, 0 when none. Left out otherwise.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class Envelope(BaseModel):
@@ -728,7 +751,8 @@ def finish_coverage(
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
     long source names can keep a block above the bound. `narrowed`: the read was cut to
     an audience, and the summary names no leg read partly or skipped for it and gives no
-    count of what it withheld for it (`withheld["audience"]` keeps the count)."""
+    count of what it withheld for it (`withheld["audience"]` and `withheld["label"]` keep
+    the counts)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -1029,12 +1053,12 @@ def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> s
     names only readable things; a live source searched is named only through the
     `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
     `narrowed`: the read was cut to an audience, and neither a leg read partly or skipped
-    for it nor the count it withheld for it is named, so the sentence says nothing of
-    what the audience may not read."""
+    for it nor the counts it withheld for it (`_AUDIENCE_COUNTS`) are named, so the
+    sentence says nothing of what the audience may not read."""
     withheld = {
         r: cov.withheld.get(r, 0)
         for r in get_args(WithheldReason)
-        if not (narrowed and r == "audience")
+        if not (narrowed and r in _AUDIENCE_COUNTS)
     }
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]

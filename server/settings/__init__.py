@@ -135,6 +135,10 @@ ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
 # (`server.knowledge.app.link_filters`).
 LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
 
+# The bound on the attributes a link carries, which a `linked_to` naming more names
+# (`server.knowledge.app.link_filters`).
+RELATION_ATTRIBUTES_MAX_SETTING = "knowledge_relation_attributes_max"
+
 # The settings that name a destination a checked sender calls: while
 # `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
 # in them (`server.core.hosts.configured_hosts`). A URL in any other setting (a browser
@@ -144,6 +148,8 @@ ENDPOINT_SETTINGS = frozenset(
     {
         # model, embedding and rerank providers, and the gateway's token endpoint
         "anthropic_base_url",
+        "content_embedding_base_url",
+        "content_embedding_previous_base_url",
         "embedding_base_url",
         "inference_token_url",
         "local_llm_base_url",
@@ -184,6 +190,10 @@ VECTOR_ORG_PARTS_SETTING = "vector_index_parts_per_org_max"
 # The chunks from which a namespace's documents graph pays off, which a dry run's
 # `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
 VECTOR_MIN_CHUNKS_SETTING = "knowledge_vector_index_min_chunks"
+
+# The share of a scope's searches a graph does not serve past which it reads as not
+# helping, which a dry run's `rarely_served` warning names.
+VECTOR_NOT_HELPING_SETTING = "vector_method_not_helping_share"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -385,6 +395,10 @@ class Settings(
         analyst user, `LOOM_CH_READER_USER`). chDB runs every statement as its one user:
         it ignores a login and refuses `EXECUTE AS`."""
         return self.storage != "chdb"
+
+    def analysis_runs(self) -> bool:
+        """SQL requires operator opt-in and a separate ClickHouse user per statement."""
+        return self.ch_analysis_enabled and self.ch_users_per_statement()
 
     def provider_of(self, model: str) -> str:
         """The provider a job's `model` runs on (`server.core.llm_provider.provider_of`)."""
@@ -625,6 +639,7 @@ __all__ = [
     "OUTBOUND_HOSTS_IMPLICIT_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "PERMISSION_LAG_CAP_SETTING",
+    "RELATION_ATTRIBUTES_MAX_SETTING",
     "RERANK_JOINED_LIVE",
     "RerankEndpoint",
     "Settings",
@@ -632,6 +647,7 @@ __all__ = [
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
     "VECTOR_MIN_CHUNKS_SETTING",
+    "VECTOR_NOT_HELPING_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
     "VECTOR_ORG_PARTS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",

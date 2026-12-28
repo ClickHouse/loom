@@ -1886,6 +1886,11 @@ export interface VectorScopeStatus {
   /** The sentence each method is refused with now; an admin's only. */
   refused?: Partial<Record<VectorSearchMethod, string>>;
   warnings?: VectorScopeWarning[];
+  /** What the threshold watch last found of the scope, for an admin of the namespace. Null
+   *  for a viewer, and while the watch has nothing to report of the scope: it has not
+   *  evaluated it lately, or found it clear, its graph helping and its searches not mostly
+   *  filtered. */
+  threshold?: VectorScopeThreshold | null;
 }
 
 /** One vector class of the namespace: its default, the vector its search embeds, its
@@ -1963,6 +1968,115 @@ export interface VectorSearchSetAnswer extends VectorSearchStatus {
   ignored_args?: string[];
 }
 
+/** `report` past the report share of the method's threshold, `over` past the check share. */
+export type VectorThresholdState = "clear" | "report" | "over";
+/** What a report's `share` is a share of. */
+export type VectorBinding =
+  | "vector_rows"
+  | "ivf_clusters"
+  | "conflict_scan"
+  | "graph_memory"
+  | "graph_parts"
+  | "graph_rebuild"
+  | "filtered_share"
+  | "below_minimum";
+export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
+/** The phase of a scope's configured method while it serves nothing yet and a set of it
+ *  would queue no build: a graph or clusters queued, building or held, or a move to a scan
+ *  or to clusters whose recall check has not passed (`moving`). A set changes nothing then,
+ *  so no method is recommended. A failed build or move is none: a set starts it again. */
+export type VectorPendingBuild = "queued" | "building" | "held" | "moving";
+/** Why a graph that would help a scope is withheld, as `knowledge.vector_search_set`
+ *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
+ *  replica below the floor or unread, every index table a new placement could take at its
+ *  part budget or unread, or the memory budget. */
+export type VectorGraphRefusal =
+  | "indexes_off"
+  | "fleet_upgrading"
+  | "clickhouse_release"
+  | "part_budget"
+  | "memory_budget";
+
+/** What the threshold watch last found of a scope. */
+export interface VectorScopeThreshold {
+  threshold_state: VectorThresholdState;
+  evaluated_method: VectorSearchMethod;
+  /** The phase of the scope's configured method while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  share: number;
+  binding?: VectorBinding | null;
+  recommended: VectorSearchMethod[];
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share?: number | null;
+  scan_cpu_share: number;
+  rate_source: "ledger" | "default";
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** One scope `knowledge.vector_search_report` lists. */
+export interface VectorSearchReportEntry {
+  org: string;
+  /** The namespace whose control sets the scope: a mirror's owner, a shadow's target. */
+  namespace: string;
+  /** `repository@branch` for a code branch's namespace; "" elsewhere. */
+  label: string;
+  vector_class: VectorClass;
+  /** "" for the whole namespace, `private`, `shared` or `chunks`, `mirror` or `derived`. */
+  scope: string;
+  scope_kind: "namespace" | "memory" | "derived" | "mirror";
+  configured: VectorSearchMethod;
+  serving: VectorSearchMethod;
+  /** The phase of the scope's configured method while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  threshold_state: VectorThresholdState;
+  not_helping: boolean;
+  share: number;
+  binding: VectorBinding;
+  scan_cpu_share: number;
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share: number | null;
+  rate_source: "ledger" | "default";
+  /** Every served method that would bring the scope under the report share, cheapest
+   *  first; empty for a mirror and for a scope none brings under it. */
+  recommended: VectorSearchMethod[];
+  /** What a change to the first recommended method takes, a graph or `ivf` clusters;
+   *  null for a scan and with none. */
+  cost: { storage_bytes: number; memory_bytes: number; build_seconds: number } | null;
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** What `knowledge.vector_search_report` answers: a page of scopes, ranked by their share
+ *  of the scan CPU. */
+export interface VectorSearchReport {
+  entries: VectorSearchReportEntry[];
+  next_cursor: string | null;
+  /** When the threshold watch last completed a pass; null before its first, or unread. */
+  last_pass_at: string | null;
+  /** The share past which a scope is listed. */
+  report_share: number;
+  degraded?: string[];
+}
+
+/** The vector scopes past their method's report share, or whose graph is not helping
+ *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
+ *  read. */
+export async function vectorSearchReport(
+  body: { org: string | null; page_size: number; cursor?: string | null },
+  opts: RequestOpts = {},
+): Promise<VectorSearchReport> {
+  return post<VectorSearchReport>("/v1/knowledge.vector_search_report", body, opts.signal);
+}
+
 /** A namespace's coded copy of its document vectors, which its searches read. */
 export interface VectorCopyStatus {
   /** `ready`: every chunk write stores its vector in the copy first. `waiting`, `queued`
@@ -1999,12 +2113,21 @@ export async function vectorSearchStatus(
   return { ...out, classes: out.classes ?? [] };
 }
 
+/** The body fields `vectorSearchSet` sends besides the method, the fallback and `dry_run`,
+ *  which every server takes: the class and the scope, each only away from the documents
+ *  whole namespace, so a plain documents call reads the same to every server. */
+export function vectorSetTarget(
+  vectorClass: VectorClass,
+  scope: string,
+): { vector_class?: VectorClass; scope?: string } {
+  return { ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }), ...(scope ? { scope } : {}) };
+}
+
 /** Set the method of one class and scope (`knowledge.vector_search_set`), what a documents
  *  scope reads while its graph cannot serve (`fallback`), or both: a null method leaves
  *  it as it is. The documents whole namespace unless `vectorClass` or `scope` say
- *  otherwise, which the body names only away from those defaults. A dry run changes
- *  nothing and states what the change would cost; the answer is the status after the
- *  call. */
+ *  otherwise (`vectorSetTarget`). A dry run changes nothing and states what the change
+ *  would cost; the answer is the status after the call. */
 export async function vectorSearchSet(
   id: Pick<Identity, "org" | "namespace">,
   method: VectorSearchRequest | null,
@@ -2013,17 +2136,27 @@ export async function vectorSearchSet(
     vectorClass = "documents",
     scope = "",
     fallback = null,
-  }: { dryRun?: boolean; vectorClass?: VectorClass; scope?: string; fallback?: VectorGraphFallback | null } = {},
+    signal,
+  }: {
+    dryRun?: boolean;
+    vectorClass?: VectorClass;
+    scope?: string;
+    fallback?: VectorGraphFallback | null;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<VectorSearchSetAnswer> {
-  const out = await post<VectorSearchSetAnswer>("/v1/knowledge.vector_search_set", {
-    org: id.org,
-    namespace: id.namespace,
-    ...(method === null ? {} : { method }),
-    ...(fallback === null ? {} : { fallback }),
-    ...(vectorClass === "documents" ? {} : { vector_class: vectorClass }),
-    ...(scope ? { scope } : {}),
-    dry_run: dryRun,
-  });
+  const out = await post<VectorSearchSetAnswer>(
+    "/v1/knowledge.vector_search_set",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      ...(method === null ? {} : { method }),
+      ...(fallback === null ? {} : { fallback }),
+      ...vectorSetTarget(vectorClass, scope),
+      dry_run: dryRun,
+    },
+    signal,
+  );
   return { ...out, classes: out.classes ?? [] };
 }
 

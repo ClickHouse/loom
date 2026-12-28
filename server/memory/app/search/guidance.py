@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine, Sequence
+from collections.abc import Awaitable, Coroutine, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -265,11 +265,7 @@ def _shared_evidence(
                 "label_set_id": 0,
                 "reach_removed": (),
             }
-            if (
-                (parked or hits[i]._row_chunk is None)
-                and is_content_hash(digest)
-                and digest == _served_digest(hits[i], parked)
-            ):
+            if is_content_hash(digest) and digest == _served_digest(hits[i], parked):
                 # Recorded here so a parked page can tell a replaced body from the one served.
                 hits[i]._guidance_content_sha256 = digest
                 hits[i]._guidance_head_version = int(row.get("version") or 0)
@@ -587,12 +583,14 @@ async def label_withheld(
     ):
         return set()
     held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    # The sets read on the caller's own rows alone count: the head names its writer.
+    readable = held.readable_sets
     keys = {
         i: (input.org, *doc_key(hit, input.namespace))
         for i, hit in enumerate(hits)
         if _head_tested(hit)
         and (
-            bool(held.shadows.get(stored[i])) or stored[i] in held.capped
+            bool(readable.get(stored[i])) or stored[i] in held.capped
             if is_shadow(stored[i])
             else held.leaves_out(stored[i])
         )
@@ -616,11 +614,14 @@ async def _label_denied(
     """The indexes of parked `hits` the reading caller's label condition leaves out
     (`label_scope.admits`). A parked page is served to whoever sends its handle, so the
     scope that ranked its rows is not the one that reads them. A hit of `keys` (a fact or
-    anchor row, `_head_tested`) is tested on its row's current head in `rows` (None when
-    the read failed); any other hit on the label columns its leg read (`_row_label`: a
-    chunk, a record, an observation). A hit stored in a derived shadow that neither can
-    test is left out: one whose head is gone or was not read, and one whose leg read no
-    label columns. A hit of a target that neither tests passes."""
+    anchor row, `_head_tested`, as a set chunk folded into its row's hit is) is tested on
+    its row's current head in `rows` (None when the read failed), which names its writer,
+    so the reading caller's own rows of a set read on those rows alone pass as on its
+    first page; any other hit on the label columns its leg read (`_row_label`: a chunk of
+    a target's row, a record, an observation), which name no writer, as no leg that ranks
+    such a hit lets a row in by its writer. A hit stored in a derived shadow that neither
+    can test is left out: one whose head is gone or was not read, and one whose leg read
+    no label columns. A hit of a target that neither tests passes."""
     stored = [hit_row(hit, input.namespace)[0] for hit in hits]
     tested = [i for i, hit in enumerate(hits) if i in keys or hit._row_label is not None]
     if not tested and not any(is_shadow(ns) for ns in stored):
@@ -629,9 +630,11 @@ async def _label_denied(
     denied = set()
     for i, hit in enumerate(hits):
         columns: dict[str, Any] | None = None
+        table = ""
         if i in keys:
             row = None if rows is None else rows.get(keys[i])
             columns = None if row is None else dict(row, namespace=stored[i])
+            table = "loom.memory"
         elif (label := hit._row_label) is not None:
             columns = {
                 "namespace": stored[i],
@@ -642,7 +645,7 @@ async def _label_denied(
         if columns is None:
             if is_shadow(stored[i]):
                 denied.add(i)
-        elif not label_scope.admits(columns, held):
+        elif not label_scope.admits(columns, held, table=table):
             denied.add(i)
     return denied
 
@@ -730,6 +733,7 @@ async def attach_search_guidance(
     same_parked_scope: bool = False,
     reviewed_only: bool = False,
     replacing_name: bool = False,
+    upstream: Awaitable[None] | None = None,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
@@ -737,6 +741,9 @@ async def attach_search_guidance(
     The caller has already checked namespace membership and governed definitions.
     `reviewed_only` is set for a parked page of a search that kept reviewed rows only:
     its dispute marks carry no unreviewed claim's body (`read_marks`).
+    `upstream` is the rows' upstream read (`output.flag_upstream`), run beside these reads
+    and awaited before the rows' loop, the first step that reads what it sets. A
+    `snapshot_only` call returns without awaiting it.
     """
     denied = {
         i
@@ -823,6 +830,8 @@ async def attach_search_guidance(
         input, hits, keys, usable, marking, code_rows=code_rows, timeout_s=timeout_s
     )
     trust, _ = await asyncio.gather(trusting, protecting)
+    if upstream is not None:
+        await upstream
     kept = []
     for i, hit in enumerate(hits):
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):

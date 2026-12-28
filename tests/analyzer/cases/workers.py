@@ -108,6 +108,8 @@ async def _recall(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent="bot" if c["filters"] else None,
         user_id="alice" if c["user_id"] else None,
         thread_id="s1" if c["user_id"] else None,
+        # The class memory.ask's dated-turn recall leaves out under its hold.
+        exclude_class="external" if c["filters"] else None,
     )
     relevance = c["order"] == "relevance"
     scoring = L.Scoring(tokens=["deploy", "window"], idfs=[1.2, 0.7], avgdl=12.0)
@@ -490,6 +492,8 @@ async def _conflict_resolver(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = [(ORG, NS, "bot", "alice", "s1", "fact")] if c["held"] else []
     await queue.owed_rows(limit=10, held=held, ch=ch)
     await queue.unjudged_conflicted_rows(limit=10, held=held, ch=ch)
+    value = ("00000000-0000-0000-0000-000000000001", "a" * 64)
+    await queue.asserted_versions(ORG, NS, [value], ch=ch)
 
 
 async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -725,6 +729,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
+    await R.deferred_of(ORG, NS, [h], source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
@@ -809,9 +814,9 @@ def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     carries is."""
     if "status = 'superseded'" in sql and "FINAL" not in sql:
         return [{"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}]
-    if "LIMIT 1 BY subject, relation, object, memory_key" in sql:
+    if "ORDER BY subject, relation, object, memory_key" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob", "memory_key": "k1"}]
-    if "LIMIT 1 BY entity_a, entity_b, memory_key" in sql:
+    if "ORDER BY entity_a, entity_b, memory_key" in sql:
         return [{"entity_a": "alice", "entity_b": "bob", "memory_key": "k1"}]
     if "SELECT DISTINCT subject, relation, object" in sql:
         return [{"subject": "alice", "relation": "know", "object": "bob"}]
@@ -855,8 +860,8 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
         await store.unlinked_page(ch, tables, **scope, after=(), limit=10, since=None)
         await store.unlinked_page(ch, tables, **scope, after=(*key, ""), limit=10, since=since)
         await store.unlinked_page(ch, tables, **scope, after=(*key, row), limit=10, since=None)
-        await store.link_page(ch, tables, **scope, after="", limit=10)
-        await store.link_page(ch, tables, **scope, after=row, limit=10)
+        await store.link_page(ch, tables, **scope, after="", limit=10, links=200)
+        await store.link_page(ch, tables, **scope, after=row, limit=10, links=200)
         await store.rows_linking_another_value(ch, tables, **scope, rows=[row])
         await store.written_rows_linking_another_value(
             ch, tables, **scope, keys=[("bot", "u1", "s1", "k1")], since=since
@@ -888,6 +893,23 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, "a", "-", "-", "k1")
     await retire_vectors_for_keys([(key, 7)], ch=ch, bare=c["bare"])
     await reemit_embedding_rows_for_keys([(key, {"expires_at": None})], ch=ch)
+
+
+async def _vector_method_watch(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vector method threshold watch's reads: the scope sizes of every vector base
+    table, the rows and parts of every graph table, the ledger's vector legs and conflict
+    check p95, and the threshold and not-helping slots of every org, of one org and of one
+    namespace."""
+    from server.core.vectors.index.classes import VECTOR_CLASSES
+    from server.knowledge.store import vector_method_watch as store
+
+    await store.scope_rows(model="m", ch=ch)
+    await store.graph_rows(ch=ch)
+    await store.ledger_legs(window_s=3600, ch=ch)
+    await store.conflict_p95(window_s=3600, ch=ch)
+    await store.report_slots(ch=ch)
+    await store.report_slots(ORG, ch=ch)
+    await store.namespace_slots(ORG, NS, VECTOR_CLASSES, ch=ch)
 
 
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1026,6 +1048,25 @@ async def _assessed_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.assessed_fields(ORG, NS, "experiment", {"a1", "a2"}, scope=scope, ch=ch)
 
 
+async def _active_records_of_key(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The key's newest active record under a target and its derived shadow, which a
+    ClickHouse record write folds onto: any writer's, and one writer's."""
+    from server.memory.store import records
+
+    await records.active_records_of_key(ORG, NS, "vendor", "k1", ch=ch)
+    await records.active_records_of_key(ORG, NS, "vendor", "k1", identity=("a", "u1", "-"), ch=ch)
+
+
+async def _scoped_record_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest active record of each key a finding names: a links read's, which leaves
+    out one past its end, and a record write's, whatever its end."""
+    from server.memory.store import records
+
+    refs = [(NS, "finding", "k1"), (NS, "finding", "k2")]
+    await records.scoped_record_rows(ORG, refs, ch=ch)
+    await records.scoped_record_rows(ORG, refs, for_write=True, ch=ch)
+
+
 async def _resting_pages(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The documents resting on some decisions: the reverse table's prefix."""
     from server.knowledge.store import document_links
@@ -1082,8 +1123,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
-    # The absent share's base: the source's documents, an email thread once.
-    await sources.count_assigned_documents(ORG, NS, item.source_id, ch=ch)
+    # The absent share's base: the source's documents, an email thread once, in total
+    # and in each of its largest partitions; and the partition of each observed copy.
+    await sources.count_assigned_documents_by_partition(
+        ORG, NS, item.source_id, besides="", limit=257, ch=ch
+    )
+    await sources.assigned_partitions(ORG, NS, item.source_id, [f"{item.source_id}/a"], ch=ch)
     # The source list's count of withheld copies: several sources' copies in one
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
@@ -1269,8 +1314,43 @@ async def _transfer_ledger(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await steps_ledgers._end_ledger_transfers(["t"], ch)
 
 
+async def _label_item_upkeep(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The label item upkeep's reads: the orgs, a page of item-carrying label sets after a
+    key, the stored states of a page, a page of the stored gone sets after a key, a shadow's
+    gone sets, and the heads that carry them."""
+    from server.memory.store import label_item_upkeep as store
+
+    shadow = f"{NS}~derived"
+    await store.orgs(refused=[ORG])
+    await store.carried_sets(ORG, (shadow, 7), store.PAGE)
+    await store.states(ORG, [(shadow, 7), (shadow, 9)])
+    await store.stored_gone(ORG, (shadow, 7), store.STORED_MAX)
+    await store.gone_in(ORG, shadow)
+    await store.rows_carrying(ORG, shadow, [7, 9])
+
+
+def _share_rows(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+    """An aggregate with no GROUP BY answers one row."""
+    return [{"row_count": 0, "deleted_rows": 0}]
+
+
+async def _derived_share(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The deleted-row share's read of each derived table: its rows and tombstone rows."""
+    from server.knowledge.store import derived_share
+
+    for table in derived_share.DERIVED_TABLES:
+        await derived_share.table_share(table, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "workers.derived_share",
+            "server.knowledge.store.derived_share",
+            _derived_share,
+            {},
+            rows=_share_rows,
+        ),
         Case(
             "memory.summary_pages",
             "server.memory.store.summary_pages",
@@ -1329,6 +1409,18 @@ def cases() -> list[Case]:
             _assessed_fields,
             {"scope": ("own_user", "own_session")},
             rows=_ASSESSED_ROWS,
+        ),
+        Case(
+            "records.active_records_of_key",
+            "server.memory.store.records",
+            _active_records_of_key,
+            {},
+        ),
+        Case(
+            "records.scoped_record_rows",
+            "server.memory.store.records",
+            _scoped_record_rows,
+            {},
         ),
         Case(
             "knowledge.resting_pages",
@@ -1392,6 +1484,12 @@ def cases() -> list[Case]:
             _vector_retirement,
             {"bare": (False, True)},
         ),
+        Case(
+            "workers.vector_method_watch",
+            "server.knowledge.store.vector_method_watch",
+            _vector_method_watch,
+            {},
+        ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case(
@@ -1425,6 +1523,12 @@ def cases() -> list[Case]:
         Case("boot.moved_away", "server.core.moved_away", _moved_away, {}),
         Case("deployment_status", "server.core.absorbs_here", _deployment_status, {}),
         Case("transfer_ledger", "server.identity.store.instance_transfers", _transfer_ledger, {}),
+        Case(
+            "workers.label_item_upkeep",
+            "server.memory.store.label_item_upkeep",
+            _label_item_upkeep,
+            {},
+        ),
         Case("workers.period_keys", "server.memory.app.period_digest", _period_keys, {}),
         Case(
             "workers.observe_extract",

@@ -20,7 +20,8 @@ loads. It reads no settings file, calls no Loom op and prints no upstream text b
 a field profile lets leave: a reason is a code. A spec with a field profile shows, after
 its offline report, the first record of its recording as it would leave the worker:
 the put's title, link, tags and text, control characters escaped, and what the profile
-dropped and redacted. A spec that declares a link pattern shows the pattern's check on
+dropped and redacted. A proven `person_listing` line ends its outcome with whether
+enumeration is complete. A spec that declares a link pattern shows the pattern's check on
 its fixtures after the words, as a `link_pattern` line, and with `--json` as a top-level
 `link_pattern_check`: its rule and the fixture file it broke on, never a link or an id.
 Exit 0 when every claimed word is proven and a declared link pattern passed, a mapping
@@ -83,6 +84,8 @@ _DESCRIPTION = (
 )
 # What a read mapping that loads with no `conformance` block prints after its digest.
 _LOADS = "the mapping loads, and holds no conformance block to qualify"
+# A proven `person_listing`'s flag, after its outcome.
+_ENUMERATION = {True: "enumeration complete", False: "enumeration incomplete"}
 
 
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -157,7 +160,10 @@ def _printed(result: CapabilityResult, as_json: bool) -> None:
     print(f"spec {result.spec_digest}  stage {result.stage}")
     for word in result.results:
         if word.outcome != "not_claimed":
-            print(_line(word.word, word.outcome, word.reason, word.fixture))
+            line = _line(word.word, word.outcome, word.reason, "")
+            if word.enumeration_complete is not None:
+                line += f" · {_ENUMERATION[word.enumeration_complete]}"
+            print(f"{line}  ({word.fixture})" if word.fixture else line)
     if check is not None:
         print(_line("link_pattern", check["outcome"], check["reason"], check["fixture"]))
 

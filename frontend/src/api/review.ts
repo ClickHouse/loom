@@ -1,7 +1,7 @@
 // The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
 // decisions.
 import { LONG_CALL_MS, post } from "../api";
-import type { Identity, MemoryStage, RequestOpts, ReviewCounts } from "../api";
+import type { ConflictRow, Identity, MemoryStage, RequestOpts, ReviewCounts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -568,12 +568,17 @@ export interface RevisionSuggestion {
   rationale: string;
 }
 
+export type RevisionMemory = Pick<ConflictRow, "memory_id" | "memory_key" | "value" | "pinned">;
+
+export interface RevisionAdvice {
+  found: boolean;
+  suggestions: RevisionSuggestion[];
+  memories?: RevisionMemory[];
+  note?: string;
+}
+
 /** Ask about the same peer or set of peers the decision would affect. */
-export async function proposeRevision(
-  id: Scope,
-  memoryId: string,
-  peerId?: string,
-): Promise<{ found: boolean; suggestions: RevisionSuggestion[] }> {
+export async function proposeRevision(id: Scope, memoryId: string, peerId?: string): Promise<RevisionAdvice> {
   return post("/v1/conflicts.propose_revision", {
     org: id.org,
     namespace: id.namespace,

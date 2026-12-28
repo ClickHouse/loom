@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core.per_item_scope import Rows
 from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import CodeLink
@@ -542,7 +543,7 @@ async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_faile
     async def passages(hits, input):
         return {
             payload.memory_name(hit, "n"): payload._Passage(
-                "e", "A separate receipt", (0, 0), "external"
+                "e", "A separate receipt", (0, 0), "external", False
             )
         }
 
@@ -920,6 +921,87 @@ async def test_a_parked_hit_with_no_head_is_tested_on_its_own_label_columns(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("rows", "scope", "writer", "served"),
+    [
+        (Rows.OWN, {"per_item": {"n~derived": frozenset({7})}}, "sa:x", True),
+        (Rows.OWN, {"per_item": {"n~derived": frozenset({7})}}, "sa:w", False),
+        (Rows.ADMITTED, {"own_only": {"n~derived": frozenset({7})}}, "sa:x", True),
+        (Rows.ADMITTED, {"own_only": {"n~derived": frozenset({7})}}, "sa:w", False),
+    ],
+    ids=["own", "own-other", "limit", "limit-other"],
+)
+async def test_a_parked_row_read_on_the_readers_own_rows_is_served_to_its_writer(
+    monkeypatch, rows, scope, writer, served
+):
+    """A later page tests a parked fact on its head, which names its writer: a row of a set
+    the reading caller reads on its own rows alone (one that carries items under `own`, or
+    one a collection limit refuses) is served when the caller wrote it, as its first page
+    served it, and another writer's is not. A chunk of such a row reaches a page folded
+    into its row's hit, so it is tested on the same head and served with the row."""
+    from server.core import label_scope, per_item_scope
+    from server.core.per_item_scope import Items, PerItemScope
+
+    shadows = {"n~derived": (7,)} if "per_item" in scope else {}
+
+    async def held(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(sorted(targets)), org="o", shadows=shadows, own_actor="sa:x", **scope
+        )
+
+    async def heads(keys):
+        return {_SHADOW_KEY: _head(label_set_id=7, actor=writer)} if _SHADOW_KEY in keys else {}
+
+    monkeypatch.setattr(label_scope, "scope", held)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    page = search_pages.unparked(search_pages.parked_row(_shadow_hit()))
+    assert page is not None
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, rows, own_actor="sa:x")):
+        withheld = await guidance.label_withheld(_INPUT, [page, _folded_chunk_hit()])
+        kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert withheld == (set() if served else {0, 1})
+    assert kept == ([page] if served else [])
+
+
+def _folded_chunk_hit() -> _MemorySearchHit:
+    """A set chunk of the row `_shadow_hit` serves, made into its row's hit by the pool's
+    fold (`pool.fold_set_chunks`), as a page parks and reads it back."""
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.domain.search_types import SearchHit
+
+    agent, user, session, key = _KEY[2:]
+    chunk = SearchHit(
+        memory_key=f"chunk:memory.set:{key}:0",
+        memory_type="semantic",
+        content_excerpt="a deployed excerpt",
+        distance=0.1,
+        rank_score=0.9,
+        source="chunk",
+        parent_memory_key=key,
+        identity=(agent, user, f"memory.set:{key}"),
+        row_namespace="n~derived",
+        label=(7, (), ()),
+        chunk_sha256="b" * 64,
+    )
+    row = SetChunkRow((agent, user, session), 42, (), "asserted", False, "a" * 64, "semantic")
+    (folded,) = fold_set_chunks([chunk], {ChunkId(agent, user, key, 0, "b" * 64): row})
+    assert (folded.source, folded.memory_key, folded.identity) == ("fact", key, row.identity)
+    wire = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt="a deployed excerpt",
+        distance=0.1,
+        similarity=0.9,
+        version=42,
+        namespace="n",
+    )
+    hit = search_pages.unparked(search_pages.parked_row(_stamp_row_fields(folded, wire)))
+    assert hit is not None
+    return hit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("served", "review"), [("a" * 64, "human"), ("", "unknown"), ("b" * 64, None)]
 )
 async def test_a_tier_hit_inherits_review_only_when_the_served_body_is_the_reviewed_one(
@@ -941,6 +1023,68 @@ async def test_a_tier_hit_inherits_review_only_when_the_served_body_is_the_revie
         assert kept == []
     else:
         assert hit.use_guidance is not None and hit.use_guidance.review == review
+
+
+@pytest.mark.parametrize("guidance_ready", [True, False])
+@pytest.mark.parametrize("changed", [True, False])
+async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
+    monkeypatch, guidance_ready: bool, changed: bool
+):
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.domain.search_types import SearchHit
+
+    key = _KEY[-1]
+    identity = ("_shared", "-", "-")
+    digest = "a" * 64
+    fact = SearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        source="fact",
+        identity=identity,
+        content_excerpt="The full note",
+        distance=0.4,
+        rank_score=0.6,
+        version=8,
+        content_sha256=digest,
+    )
+    chunk = SearchHit(
+        memory_key=f"chunk:memory.set:{key}:0",
+        memory_type="episodic",
+        source="chunk",
+        identity=("a", "u", f"memory.set:{key}"),
+        parent_memory_key=key,
+        content_excerpt="The matching passage",
+        chunk_sha256="c" * 64,
+        distance=0.1,
+        rank_score=0.9,
+    )
+    rows = {
+        ChunkId("a", "u", key, 0, "c" * 64): SetChunkRow(
+            identity, 8, (), "asserted", False, digest, "semantic"
+        )
+    }
+    (lifted,) = fold_set_chunks([fact, chunk], rows, shared=True)
+    hit = _stamp_row_fields(lifted, _hit(version=8))
+    hit.content_excerpt = lifted.content_excerpt
+    assert hit.content_excerpt == chunk.content_excerpt
+    assert hit._row_chunk and not hit._chunk_typed
+    head = {"version": 8, "content_sha256": digest, "memory_type": "semantic"}
+
+    async def shared_heads(org, keys):
+        if not guidance_ready and head["version"] == 8:
+            raise TimeoutError
+        return {("n", key): head}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", shared_heads)
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    page = search_pages.unparked(search_pages.parked_row(hit))
+    assert page is not None
+    head.update(version=9, content_sha256="b" * 64 if changed else digest)
+    kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert kept == ([] if changed else [page])
+    assert page._guidance_content_sha256 == digest
+    assert not page.verified
 
 
 @pytest.mark.parametrize("parked", [False, True])
@@ -1506,3 +1650,34 @@ async def test_a_meeting_decision_hit_is_guided_as_a_lead(monkeypatch: pytest.Mo
     assert hit.origin == "meeting" and hit.use_guidance is not None
     assert hit.use_guidance.next_step == "validate_lead"
     assert "discussion_unconfirmed" in hit.use_guidance.reasons
+
+
+@pytest.mark.asyncio
+async def test_the_guidance_awaits_the_upstream_read_after_its_heads_protection_and_code_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        read.append("heads")
+        return {_KEY: _head()}
+
+    async def protected(org: str, pairs: Any, *, timeout_s: float) -> None:
+        read.append("protected")
+
+    async def code_states(org: str, rows: Any, *, verified_at: Any = None) -> list[str]:
+        read.append("code")
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "mark_protected", protected)
+    monkeypatch.setattr(guidance, "guidance_code_states", code_states)
+    hit = _hit()
+
+    async def flag() -> None:
+        # Runs only when the guidance awaits it: after its heads, protection and code reads.
+        assert sorted(read) == ["code", "heads", "protected"]
+        hit._upstream_flag = "changed"
+
+    assert await guidance.attach_search_guidance(_INPUT, [hit], upstream=flag()) == [hit]
+    assert hit.use_guidance is not None and hit.use_guidance.freshness.upstream == "changed"

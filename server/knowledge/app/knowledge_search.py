@@ -1481,8 +1481,18 @@ def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
     (loom_search, memory.ask, source passages)."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
+    follow_link_plans(request.input, plan)
     with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
         yield
+
+
+def follow_link_plans(input: KnowledgeSearchInput, plan: ReadPlan) -> None:
+    """Continue under `plan` the plans `input`'s link filters read mirrored copies
+    under (`ReadPlan.follow`), before the first read of a search that takes their terms.
+    Nothing for an input with no compiled terms, or whose terms carry no plan."""
+    links: LinkFilterTerms | None = input._links
+    if links is not None and links.plans:
+        plan.follow(links.plans)
 
 
 async def embed_query(embedder: Embedder, query: str) -> list[float]:
@@ -2375,9 +2385,10 @@ def _namespaces_search(
     tally its ranked statements count the chunks of the namespaces of `audience_cut` that
     rank ahead of the last row served, those of a search of several passes against the
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
-    not read mark the tally (`AudienceCut.uncounted`). `docset`: the request's document-set
-    filter, its facet conditions among them (`SearchRequest.docset`); None takes its
-    literal filter alone (`docset_of`)."""
+    not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
+    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    `docset`: the request's document-set filter, its facet conditions among them
+    (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
     from server.knowledge.app.search_legs import collect
     from server.knowledge.app.source_ranking import ordinary_families
@@ -2410,6 +2421,7 @@ def _namespaces_search(
             source_homes=source_homes,
             kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
+            counts_labels=coverage_tally.counting() and reach.narrowed(),
         )
         return await collect(
             base,

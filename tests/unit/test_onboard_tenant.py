@@ -88,7 +88,8 @@ def test_next_steps_are_pasteable_and_never_print_the_token() -> None:
     )
     assert "set -a && . /srv/out/.env && set +a" in text
     assert (
-        "claude mcp add --transport http loom http://loom.example:7777/mcp?toolset=coding" in text
+        'claude mcp add --transport http loom "http://loom.example:7777/mcp?toolset=coding&schema_profile=compact"'
+        in text
     )
     assert '-H "Authorization: Bearer $LOOM_API_KEY" -s user' in text
     assert "from loom import Agent" in text

@@ -1,6 +1,6 @@
 # Skills
 
-A skill is a folder of instructions an agent loads when a task calls for it. A Loom server holds the skills built into its image, and a memory namespace holds the skills its writers save as drafts and an administrator publishes; `skill.list` and `skill.get` catalog both. This page explains what a skill is in Loom, which skills a server holds, how to list and read them on each surface, how to check a skill folder of your own, how to save it as a draft, and how an administrator reviews and publishes it.
+A skill is a folder of instructions an agent loads for a task. Loom lists built-in skills alongside the skills your team publishes in a namespace. Use `skill.list` to find one and `skill.get` to read it. To share a skill, save a draft and [choose who reviews and publishes it](#review-a-draft).
 
 ## What a skill is
 
@@ -85,15 +85,15 @@ A skill has a state, and each of its revisions has one:
 | `superseded`  | It was published, and another revision is served | Superseded         |
 | `withdrawn`   | It was published, and nothing is served          | Withdrawn          |
 
-The operations, the SDKs and the command line use the names on the left. **Send back** records a `reject` decision. Both **Save draft** and **Send for review** store a draft. The [dashboard](dashboard.md#skills) offers **Publish** directly to administrators who can publish their own revision. In a shared namespace they can also leave the draft for review. A writer needs an administrator to publish.
+The dashboard shows the labels on the right. **Send back** records a `reject` decision. Both **Save draft** and **Send for review** create a draft that other writers can read. **Approve** records one review and leaves the draft open. A contributor can publish after an administrator approves that revision. An administrator can [publish directly or ask for review](#review-a-draft), subject to the namespace's independent review rule.
 
-What a caller reads follows its role on the namespace that holds the skill:
+Your role in the namespace determines which revisions you can read and which actions you can take.
 
-| Role on the namespace | Built-in skills | A published revision | Drafts and other unserved revisions             | `skill.save` | `skill.decide`               | `skill.delete` |
-| --------------------- | --------------- | -------------------- | ----------------------------------------------- | ------------ | ---------------------------- | -------------- |
-| `viewer`              | Lists and reads | Lists and reads      | No row, no count, and `found=false` from a read | Refused      | Refused                      | Refused        |
-| `writer`              | Lists and reads | Lists and reads      | Lists and reads                                 | Saves        | Refused                      | Refused        |
-| `admin`               | Lists and reads | Lists and reads      | Lists and reads                                 | Saves        | Publishes, rejects, archives | Deletes        |
+| Role in the namespace | What you can read                                               | What you can do                                                                                                                                                          |
+| --------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `viewer`              | Built-in skills and published revisions                         | List and read. Drafts stay out of the count. A draft lookup returns `found=false`.                                                                                       |
+| `writer`              | Everything a viewer can read, plus drafts and earlier revisions | Save drafts with `skill.save`. Use `skill.review` to approve a draft you did not help write or publish a draft you helped write after admin approval.                    |
+| `admin`               | The same revisions as a writer                                  | Save and review drafts. Your approval lets a contributor publish that revision. Use `skill.decide` to publish directly, reject or archive. Use `skill.delete` to delete. |
 
 A reader below `writer` is served what was published and nothing else. Its list row of a published skill is the served revision's, with no open draft, and its read answers the served revision. It reads a superseded revision by its number, as unserved text. A skill that serves nothing does not exist for it.
 
@@ -129,7 +129,7 @@ A session does not ask for a skill it has not heard of. Every [context pack](uni
 - **Which namespaces.** The pack's own, then the others the caller took up: named in its token, or opened once in the dashboard's namespace picker, which calls `namespace.mark_seen`. A namespace the caller was granted and never opened lists nothing. `skill.list` names those in `namespaces_not_listed`, `loom skill list` prints them, and the Skills page names them above its list.
 - **What fits.** The section holds 200 tokens, on top of the pack's `token_budget`. It takes one skill of each namespace in turn, each namespace's skills by name, and its last line counts the skills it left out. `skill.list` lists every one.
 - **Keeping a skill out.** A skill whose frontmatter sets `disable-model-invocation: true` is not listed and is reached by name only: `listed` is false on its row, and its `listing_line` is empty.
-- **What the session does.** Loom's MCP instructions tell a session to load a listed skill whose description fits its task with `skill.get`. The text is the revision an administrator of the named namespace published, and it does not override the user.
+- **What the session does.** Loom's MCP instructions tell a session to load a listed skill whose description fits its task with `skill.get`. For a namespace skill, the session reads the published revision. Its instructions cannot override the user.
 
 A session with a token narrowed to one user or one session is listed nothing. [Skill packages](../architecture/skills.md#the-session-listing) gives the order, the cost and what holds across a rolling upgrade.
 
@@ -151,7 +151,7 @@ The four reads require `viewer`. A save or review requires `writer`. A fork requ
 
 A command that `loom skill` prints for you to run next (the save, publish, reject, archive, fork, delete and pull commands of a plan, a diff, a refusal or a status line) carries the `--org`, `--server` and `--profile` the run was given, so it acts on the same server and org.
 
-The dashboard's [Skills page](dashboard.md#skills) lists the built-in skills and the skills of your namespaces: to a writer with their drafts, to any other reader the published ones. It opens each skill on its own page, checks a folder picked in the browser, saves a draft from its editor or from a picked folder, and deletes a revision or a whole skill for an administrator. A writer's page of a skill is its review: what changed against the published revision, what a check finds, and the skill's history. On it an administrator publishes a draft, sends it back with a note, or archives the skill. A skill's **Fetches** tab shows [which revisions were fetched](#see-which-revisions-were-fetched), and the list and the page label a skill that is stale. The [Review queue](dashboard.md#the-review-queue) lists the drafts that wait in the namespace picked in the header on its **Skills** tab, for an administrator, and counts them in its badge; a row there, and a row of the Skills page whose draft waits, opens the draft on what it changes.
+Use the dashboard's [Skills page](dashboard.md#skills) to check a folder, edit a draft or read a published skill. Writers can also find open drafts on the **Skills** tab of the [Review queue](dashboard.md#the-review-queue). Open one to compare its files with the published revision, read the checks and [review the changes](#review-a-draft). The **Fetches** tab shows [which revisions were fetched](#see-which-revisions-were-fetched). An administrator can send a draft back with a note, archive a skill or delete a revision or the whole skill.
 
 ## List the skills
 
@@ -372,7 +372,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and prints the answer's `next`: the draft is not served until it is published, and who may publish it. From a server that answers no `next` it prints why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or that an administrator of the namespace publishes it.
+Without `--apply` the command checks the folder and shows which revision it would write, what it would replace and the save command. With `--apply` it sends the folder to `skill.save`, prints the findings and explains who can publish the draft. If the server supplies no `next` message, the command explains [why publication may be unavailable](#when-a-draft-may-have-nobody-to-publish-it) or who can read a draft.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -398,14 +398,14 @@ The answer is a report, with HTTP 200:
 
 A save that wrote also answers who may publish the draft, as far as the server can see. Each is a hint: the [publish rules](#review-a-draft) alone decide a publish.
 
-| Field          | Meaning                                                                                                                                                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `self_publish` | True when you may publish the draft yourself, signed in as yourself: you administer the namespace as a person and its `review_policy` is `off`, or you are the one user of a single-user server                                    |
-| `publishers`   | Up to three subjects of the namespace's admin grants, other than you, who may publish it                                                                                                                                           |
-| `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                                                     |
-| `next`         | The same in words, for an agent to relay: "The draft is not served until it is published. tom@example.com or carol@example.com can publish it from the dashboard, the CLI or an SDK; an agent's tool connection does not publish." |
+| Field          | Meaning                                                                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self_publish` | True when you may publish the draft yourself, signed in as yourself: you administer the namespace as a person and its `review_policy` is `off`, or you are the one user of a single-user server |
+| `publishers`   | Up to three subjects of the namespace's admin grants, other than you, who may publish it                                                                                                        |
+| `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                  |
+| `next`         | A message for the caller or an agent to relay. It explains who can publish directly, when a contributor can publish after approval or what prevents publication.                                |
 
-A save that wrote nothing leaves them empty. The dashboard's toast after a save says the same: "Saved revision 2 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it." When you may publish it yourself, the toast says so, and its **Open draft** opens the draft on **Changes**, where **Publish** is.
+A save that wrote nothing leaves them empty. After saving a draft in the dashboard, choose **Open draft** in the confirmation. Choose **See review status** to go to **Decision** on the saved revision. Writers can see who has approved it. If you can publish it, the page offers **Publish**.
 
 The bounds: a namespace holds at most 200 skills, and a skill at most 500 saved revisions. A deleted skill or revision counts under neither bound from the moment its delete answers. A service account's token does not save over a draft a person saved, and a namespace holds at most 20 open drafts saved by service accounts. [Skill packages](../architecture/skills.md#a-save) gives each refusal's code and the order of a save.
 
@@ -528,7 +528,7 @@ nothing was saved. To save this draft:
 
 The printed command carries every flag given, each value quoted for a shell. `--json` prints one object: `text`, `evidence`, `check` and `replaces`. With `--apply` the command saves the text as the draft's `SKILL.md` with `--expected-revision`, 0 when the flag is absent, the evidence (the memories, then the `--evidence` entries) and `source_class: "derived"`: the text is built from stored rows, not written by the caller. It then prints what a folder's save prints and exits the same way.
 
-The draft is a draft like any other. The package rules apply to the built text and the namespace's bounds to the save, and an administrator signed in as a person publishes it, as for any [draft](#review-a-draft). A text the package rules refuse is still printed, so the line a refusal names can be read.
+Loom checks the generated files against the package rules and the namespace limits. If a check fails, you can still inspect the text at the line it names. A successful save follows the same [review and publication rules](#review-a-draft) as any other draft.
 
 **The same from an SDK, or over MCP.** Two calls build the same draft. `skill.check` with `from_memories` and an empty `files` answers the text and its evidence, and `skill.save` stores them:
 
@@ -562,7 +562,15 @@ The call needs `viewer` on the namespace it names and on each namespace a memory
 
 A server one release behind does not read `from_memories`: it checks the empty `files` and names the field in `ignored_args`. The command then prints "this server does not render drafts yet", exits 2 and saves nothing.
 
-**From the dashboard.** Three controls, each labelled **Start a skill draft**, open the skill editor on a draft built this way: in the drawer of a procedural memory, from that memory; on the **Startup budget** card of the Review queue's Curator tab, from the namespace's pinned memories, last written first; and on that tab's **Pins to remove** card, from the facts the card lists, once each. The draft is a new skill of the namespace on screen, built from that namespace's memories. The server writes the text with an empty `name` and `description`, so the check blocks the save until you write both. The editor lists each memory as the draft's evidence, with its key, and you can take an entry out before the save. No memory is changed: the only write is the editor's save, and the draft waits for an administrator to [publish it](#review-a-draft).
+Choose **Start a skill draft** where you find the material you want to reuse.
+
+| Starting point                | What the editor includes                                     |
+| ----------------------------- | ------------------------------------------------------------ |
+| A procedural memory's details | That memory                                                  |
+| **Startup budget** in Curator | The namespace's pinned memories, most recently written first |
+| **Pins to remove** in Curator | Each memory listed on the card once                          |
+
+Check the namespace and the list of evidence in the editor. Remove any entries that do not belong in the skill. Add a `name` and `description` to pass the checks. Saving creates a draft in the current namespace and leaves the source memories intact. [Review the draft](#review-a-draft) before sharing it.
 
 A start leaves out, by the first rule that applies, a memory filed under a user (a skill's text is erased with its namespace and by `skill.delete` only, so erasing that user would not reach a copy), a memory labelled `high` (its value is not read), a memory under a key the start already uses (the server names a memory by its key, so a key that more than one agent holds is used once), and every memory past the 50 a draft may cite. The pinned memories are listed as one page of 200, whichever agent, user or session holds them, and the ones past it count as past the 50; of two pinned rows of a key, the start keeps the one written last, which is the row the server copies; each one the start keeps is then read under its writer, for the id of the row the draft is to copy. The editor says how many memories were left out and why, "3 memories were left out: 2 are filed under a user, 1 is past the 50 a draft may cite.", and that the draft's text is a copy the namespace owns: erasing a memory it was built from blocks the draft until it is saved again, and does not change the text.
 
@@ -584,7 +592,9 @@ The text of a revision that is not published is never in `content`. `skill.get` 
 
 ## Review a draft
 
-On **Skills**, open the draft and check its files and **Changes**. The **Decision** section lists who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
+Service accounts can save drafts. Only people signed in with their own accounts can approve or publish them. An agent can prepare a draft and point a person to the revision for review.
+
+On **Skills**, open the draft and check its files. When there are two revisions to compare, **Changes** shows the differences. Choose **See review status** to go to **Decision** and check who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
 
 | Who acts                         | What they can do                                                                                                                            |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -597,6 +607,28 @@ A private namespace with one person offers **Save draft** and **Publish** to its
 
 A writer can read the draft with `skill.get`, its `name` and `revision`, and `include_reviews=true`. Add `history=true` to see the skill’s full history. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
 
+With a personal sign-in, `loom call` sends the same HTTP requests. First read the files, the approval list and the revision you want to review.
+
+```bash
+loom call skill.get name=deploy-notes revision:=2 include_reviews:=true include_files:=true --namespace team
+```
+
+Check the draft in `unserved_content` and the accompanying files in `unserved_files`. Set `reviewed_sha` to the `content_sha256` of the files you checked. The next two examples are for different people. Each sends its decision immediately.
+
+A reviewer with `can_approve` can approve the revision. A writer's vote records feedback. An administrator's vote also lets a contributor publish.
+
+```bash
+loom call skill.review name=deploy-notes revision:=2 approved_sha256="$reviewed_sha" action=approve --namespace team
+```
+
+A contributor can check the revision again. When `can_publish_approved` is true, publish those files with the hash of that same revision.
+
+```bash
+loom call skill.review name=deploy-notes revision:=2 approved_sha256="$reviewed_sha" action=publish --namespace team
+```
+
+The separate `loom skill publish`, `reject` and `archive` commands below use `skill.decide` and require an administrator. Without `--apply` they preview the decision.
+
 ```bash
 loom skill diff team/deploy-notes
 loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
@@ -605,7 +637,7 @@ loom skill reject team/deploy-notes --revision 2 --note "Names the wrong tag." -
 loom skill archive team/deploy-notes --apply
 ```
 
-`loom skill diff` compares the open draft with the published revision, file by file, on your machine. `--from N` and `--to M` name two revisions, and a folder in place of `--from` compares a revision with files on disk. Its last lines are the revision and the `content_sha256` it showed, and the command that publishes them.
+`loom skill diff` compares the open draft with the published revision, file by file, on your machine. `--from N` and `--to M` name two revisions, and a folder in place of `--from` compares a revision with files on disk. The diff includes the revision and `content_sha256` of the files you read. For the open draft, the text shows how to approve or publish those files. A reviewer can record an approval and leave the draft private to writers. An administrator who can publish directly can skip that step. A contributor waiting for approval can run the diff again after an administrator approves. Check the revision and hash before running a printed command.
 
 `loom skill publish` takes both `--revision` and `--sha256` and fills neither from a read: the hash is the one of the text you read. The server publishes only when the revision still holds those files, so a draft that changed after your review is not published by your approval of the earlier one. Without `--apply` the three commands change nothing: each sends the decision with `dry_run`, which the server judges as it would the decision and writes nothing for, and prints the revision, its hash and author, the state now and after, and the command that acts. When the server would refuse the decision, the plan prints its refusal and the command exits 1. When you contributed to the revision and may publish it yourself, the plan says the publish is recorded as yours.
 
@@ -716,7 +748,8 @@ loom call skill.fork namespace=apps from_namespace=platform name=deploy-notes
 - **A labelled original.** With sign-in on, an original in a namespace with a [default label](../architecture/labels.md#default-label) is refused with HTTP 422 `VALIDATION_FAILED`, reason `source_labelled`, to a caller who reads it: the fork is a plain draft of `namespace` and carries no label, so it would serve the original to readers of `namespace` who do not hold the label.
 - **The answer** is the one of a [save](#save-a-draft), with `forked_from`: the original's `namespace`, `name`, `revision` and `content_sha256`. `refusals` mean what they mean for a save, and a save's bounds apply. `conflict` is true when the target's skill moved past `expected_revision` and the fork would write a revision, also over equal text that records no original.
 - **The `original_namespace` finding.** A text that writes the original's namespace out by name tells a session of the target to use the other team's namespace. The answer reports each such line, up to five, as the finding `original_namespace`, with the file and the line. It refuses nothing, and its message says that a line where the word is not the original's namespace needs no change. A text that uses [`{{loom.skill_namespace}}`](#name-the-namespace-in-a-skill) needs no change: the token is copied as stored and names the target when read there.
-- **Review in the target.** The fork is a draft of `namespace`. Its writers read it, and no session is served it until an administrator of `namespace` publishes it, as for any [draft](#review-a-draft): one who is not the forker where `namespace` requires independent review. A fork made over an open draft carries that draft's contributors too.
+- **Review in the target.** The copy starts as a draft in the destination namespace. Its writers can read and review it. Check any project names, channels and tools before publishing. The destination's [review rules](#review-a-draft) apply, so an approval in the source namespace does not carry over. A fork made over an open draft carries that draft's contributors too.
+- **Move a skill.** Copy it first. Publish it in the destination and check there that a reader can load the intended files. To stop serving it in the original namespace, an admin of that namespace can choose **Archive…** from the skill’s actions. This archives the whole skill and keeps its revision history. Leave the original published if both teams still need it.
 - **Who sees the original.** `skill.get` answers `forked: true` for a fork and for a revision saved over one. It answers `forked_from` only to a caller who may read the original's namespace: any other reader of the fork is told that it is one, and nothing of where it came from. The audit row of a fork names the fork and never the original, and its ledger row keeps the original's namespace, which `erasure.export` names only to a caller who may read it.
 - **Forking again.** The same call, with the latest revision you saw as `expected_revision`, writes the next draft from the revision the original serves then. A fork of the text the target's latest revision was already forked from writes nothing and answers that revision, so a retry is safe. A target that holds the same text saved by hand gains a revision that records the original.
 - **What follows a fork.** A save of your own text over a fork keeps `forked: true`. A save that declares its text `imported` from elsewhere ends it from that revision on. Archiving, deleting or erasing the original changes nothing in the fork.

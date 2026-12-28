@@ -436,9 +436,12 @@ class _World:
         return r
 
     def record(self, key: str, fields: dict[str, Any], **row: Any) -> None:
-        """A row and the key's active record, written by that row's identity."""
+        """A row and the key's active record, written by that row's identity and stored
+        with the row's class, `derived` for a row that names none: a decision write stores
+        the two alike."""
         r = self.add(key, **row)
-        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None)  # type: ignore[arg-type]
+        stored = getattr(r, "source_class", "derived")
+        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored)  # type: ignore[arg-type]
         self.records[key] = (writer, fields)
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
@@ -1274,7 +1277,9 @@ class _LinkRun:
     was said, or an error the read raises; None: every edge's key, said at `SAID`); the
     link scopes (None: unread); each comparison asked, as (key, outcome compared, said
     time), answered from `answers` in turn (a deferral's reason, or a match), then with
-    no match; and each scope link and set sent."""
+    no match, with the decisions of `unseen` as those it could not be shown; and each
+    scope link, set and ask sent, with the keys asked to compare again (`also`) each read
+    of the unlinked decisions was given."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
         from server.memory.app import decision_lineage_links as lineage_links
@@ -1285,12 +1290,16 @@ class _LinkRun:
         self.compared: list[tuple[str, str, datetime | None]] = []
         self.links: list[tuple[str, str, ScopeLink]] = []
         self.sets: list[str] = []
+        self.unseen: list[Any] = []
+        self.also: list[set[str]] = []
+        self.asked: list[dict[str, Any]] = []
         run = self
 
         async def ready() -> bool:
             return True
 
-        async def unlinked(org: str, ns: str, edges: Any) -> dict[str, datetime]:
+        async def unlinked(org: str, ns: str, edges: Any, *, also: Any = ()) -> Any:
+            run.also.append(set(also))
             if isinstance(run.unlinked, Exception):
                 raise run.unlinked
             return dict.fromkeys(edges, SAID) if run.unlinked is None else run.unlinked
@@ -1302,7 +1311,11 @@ class _LinkRun:
             ctx: Any, key: str, inp: Any, quotes: Any, scopes: Any, reads: Any, **kw: Any
         ):
             run.compared.append((key, inp.outcome, kw.get("said_at")))
-            return run.answers.pop(0) if run.answers else None
+            answer = run.answers.pop(0) if run.answers else None
+            return placing.ScopeCompared(answer, tuple(run.unseen))
+
+        async def ask_compare(org: str, ns: str, asks: Any) -> None:
+            run.asked.append(dict(asks))
 
         async def link_scope(org: str, ns: str, key: str, link: ScopeLink) -> bool:
             run.links.append((ns, key, link))
@@ -1320,6 +1333,7 @@ class _LinkRun:
         mp.setattr(placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True)))
         mp.setattr(placing, "link_scopes", link_scopes)
         mp.setattr(placing, "scope_match", scope_match)
+        mp.setattr(placing, "ask_compare", ask_compare)
 
 
 SAID = datetime(2026, 3, 2, 9, tzinfo=UTC)
@@ -1354,6 +1368,54 @@ async def test_a_decision_with_no_link_from_its_document_is_compared_with_link_s
     assert report.records[0].action == "unchanged"
     assert links.compared == ([] if linked else [(_key(c), c["outcome"], SAID)])
     assert links.sets == ([] if linked else [_key(c)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [False, True], ids=["first comparison", "asked again"])
+async def test_a_decision_another_scope_asked_for_is_compared_again_and_asks_nothing(
+    monkeypatch, asked: bool
+) -> None:
+    """Fails when a candidate whose comparison could not be shown a link scope's closest
+    decisions asks nothing of their mining once written, so a decision there mined first
+    stays unlinked; when the keys another scope asked to compare again do not reach the
+    read of the decisions to compare, so a decision linked from its document is never
+    compared again; or when such a comparison asks the other scope in turn, which would
+    mine each side again and again."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    links = _LinkRun(monkeypatch)
+    unseen = SimpleNamespace(namespace="payments", memory_key=OTHER_DECISION)
+    links.unseen = [unseen]
+
+    report = await _run(compare_again=[_key(c)] if asked else [])
+
+    assert report.records[0].action == "unchanged" and report.refused == []
+    assert links.also == [{_key(c)} if asked else set()]
+    assert links.compared == [(_key(c), c["outcome"], SAID)]
+    assert links.asked == ([] if asked else [{_key(c): (unseen,)}])
+    assert links.sets == [_key(c)] and report.asked_left == []
+
+
+@pytest.mark.asyncio
+async def test_an_asked_decision_the_run_does_not_compare_stays_asked(monkeypatch) -> None:
+    """Fails when a decision another scope asked to compare again is reported answered
+    though the run never compared it, as the model did not state it again and the retire
+    step kept it: the worker would clear its key, and the restatement the other scope
+    wrote would never be linked to it. A decision the run compared, or one gone from the
+    document, is not left asked."""
+    kept, gone = _candidate(), _candidate(scenario="how the merge reads its runs")
+    world = _World(monkeypatch, [_candidate(scenario="spilling the final DISTINCT")])
+    for c in (kept, gone):
+        world.record(_key(c), _same_fields(c), files=[HEADER])
+    world.gone_keys = {_key(gone)}
+    links = _LinkRun(monkeypatch)
+
+    report = await _run(compare_again=[_key(kept), _key(gone), "decision:elsewhere"])
+
+    assert _key(kept) not in {k for k, _o, _s in links.compared}
+    assert report.retired == [_key(gone)] and report.refused == []
+    assert report.asked_left == [_key(kept)]
 
 
 @pytest.mark.asyncio
@@ -1565,7 +1627,7 @@ def _links_kept(monkeypatch, scope_match: Callable[..., Awaitable[Any]]) -> list
     async def ready() -> bool:
         return True
 
-    async def unlinked(org: str, ns: str, edges: Any) -> dict[str, datetime]:
+    async def unlinked(org: str, ns: str, edges: Any, **kw: Any) -> dict[str, datetime]:
         return dict.fromkeys(edges, SAID)
 
     async def link_scopes(org: str, scope: Any) -> list[str]:
@@ -1587,8 +1649,12 @@ def _links_kept(monkeypatch, scope_match: Callable[..., Awaitable[Any]]) -> list
     monkeypatch.setattr(
         placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True))
     )
+
+    async def compared(*args: Any, **kw: Any) -> placing.ScopeCompared:
+        return placing.ScopeCompared(await scope_match(*args, **kw))
+
     monkeypatch.setattr(placing, "link_scopes", link_scopes)
-    monkeypatch.setattr(placing, "scope_match", scope_match)
+    monkeypatch.setattr(placing, "scope_match", compared)
     return sent
 
 
@@ -1759,6 +1825,25 @@ async def test_a_moved_section_or_a_dropped_constraint_revises_the_row(monkeypat
     world.record(_key(c), _same_fields(c), **row)
     report = await _run()
     assert report.records[0].action == "revised" and len(world.recorded) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_row_recorded_again_stores_the_class_of_its_document(monkeypatch) -> None:
+    """Fails when a run that records its own row again, here for a moved section, stores
+    the words its document still states with the class the row and its record held: they
+    are that document's words, and a first run over it would store them with its class."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(
+        _key(c),
+        _same_fields(c),
+        files=[HEADER],
+        source_resource_id="knowledge:ns/doc.md#Old heading",
+        source_class="external",
+    )
+    report = await _run()
+    (inp,) = world.recorded
+    assert (report.records[0].action, inp.source_class) == ("revised", "derived")
 
 
 @pytest.mark.asyncio
@@ -5612,7 +5697,8 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
     world = _World(monkeypatch, [c])
     # The record's writer has no row (deleted between the reads); another identity's row
     # holds the key.
-    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", json.dumps(_same_fields(c)), None)  # type: ignore[arg-type]
+    fields = json.dumps(_same_fields(c))
+    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived")  # type: ignore[arg-type]
     world.records[_key(c)] = (writer, _same_fields(c))
     world.add(_key(c), agent="claude")
     report = await _run()
@@ -8654,10 +8740,13 @@ def _placed_change(
     kind: str,
     record_id: str = "",
     retry: str = "",
+    *,
+    rederiving: bool = False,
 ) -> list[tuple[str, str]]:
     """`place_change` answering `kind` (deferred for a mining of the same revision when
-    `retry` says why); one that lands rewrites this document's edge to name `record_id`,
-    stance `changes`. The (key, outcome) of each call."""
+    `retry` says why, or while the decision is stated again when `rederiving`); one that
+    lands rewrites this document's edge to name `record_id`, stance `changes`. The (key,
+    outcome) of each call."""
     calls: list[tuple[str, str]] = []
 
     async def place_change(ctx, target, inp, quotes, people, **kw):
@@ -8670,7 +8759,7 @@ def _placed_change(
                 else e
                 for e in world.edges
             ]
-        return placing.Placed(kind, target.memory_key, retry)  # type: ignore[arg-type]
+        return placing.Placed(kind, target.memory_key, retry, rederiving=rederiving)  # type: ignore[arg-type]
 
     monkeypatch.setattr(placing, "place_change", place_change)
     return calls
@@ -8836,6 +8925,7 @@ async def test_a_source_still_stating_a_proposal_no_longer_pending_places_nothin
             proposal_id="p1",
             base_record_id="v1",
             record_json=json.dumps(_same_fields(c)),
+            source_class="derived",
             said_at=datetime(2026, 1, 5, 2, tzinfo=UTC),
             doc_namespace=edge.doc_namespace,
             source_uri=edge.source_uri,
@@ -8889,6 +8979,7 @@ def _pending_proposal(edge: lineage.LineageEdge, proposal_id: str) -> Any:
         proposal_id=proposal_id,
         base_record_id="v1",
         record_json="{}",
+        source_class="derived",
         said_at=at,
         doc_namespace=edge.doc_namespace,
         source_uri=edge.source_uri,
@@ -8984,6 +9075,41 @@ async def test_a_placement_deferred_for_the_same_revision_counts_as_a_try(
         True,
         False,
     )
+    assert world.deletes == [] and cli.exit_code(report) == 2
+
+
+@pytest.mark.parametrize("path", ["candidate", "source"])
+@pytest.mark.asyncio
+async def test_a_placement_onto_a_decision_being_stated_again_is_the_runs_wait(
+    monkeypatch, path: str
+) -> None:
+    """Fails when a candidate left because the decision it would be placed onto is being
+    stated again after a privacy removal is reported as a refusal: the mining worker would
+    count a failed try and give the document up after a few passes, while the
+    re-derivation may last until its removal's deadline. It waits, and a later mining
+    places it."""
+    from server.knowledge.app.decision_mining import counts_as_try
+
+    if path == "source":
+        world, key, _retired = _restated_author(
+            monkeypatch, [("v1", "superseded", 1), ("v2", "active", 2)]
+        )
+        _placed_change(monkeypatch, world, "deferred", rederiving=True)
+    else:
+        world = _World(monkeypatch, [_candidate()])
+        world.lineage_ready = True
+        key = "decision:x"
+
+        async def deferred(ctx, inp, quotes, people, hits, reads, **kw):
+            return placing.Placed("deferred", key, rederiving=True)
+
+        monkeypatch.setattr(placing, "place_candidate", deferred)
+    report = await _run()
+    (rec,) = report.records
+    assert (rec.action, rec.memory_key, rec.rederiving) == ("deferred", key, True)
+    assert "stating it again after a privacy removal" in rec.note
+    assert (report.rederive_wait, report.dropped, report.refused) == (True, [], [])
+    assert not counts_as_try(report)
     assert world.deletes == [] and cli.exit_code(report) == 2
 
 

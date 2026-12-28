@@ -1,5 +1,6 @@
 // When the error wording cannot be used (its chunk failed to load after a deploy, or the
 // network dropped), the toast still says what failed, from the caller's context alone.
+import userEvent from "@testing-library/user-event";
 import { act, cleanup, render, screen } from "../test/rtl";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
@@ -18,6 +19,17 @@ it("falls back to the context when the wording cannot load", async () => {
   render(<ToastViewport />);
   toastError("Couldn't delete Research notes", new Error("boom"));
   expect(await screen.findByText("Couldn't delete Research notes.")).toBeInTheDocument();
+});
+
+// Fails if the fallback drops a caller's action, such as the Retry of an Undo whose own toast
+// left as it ran.
+it("keeps a caller's action when the wording cannot load", async () => {
+  render(<ToastViewport />);
+  const run = vi.fn();
+  toastError("Couldn't change blocks", new Error("boom"), { action: { label: "Retry", run } });
+  expect(await screen.findByText("Couldn't change blocks.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(run).toHaveBeenCalledTimes(1);
 });
 
 it("keeps a write's lost-connection warning when the wording cannot load", async () => {

@@ -30,7 +30,7 @@ from loom.file_selection import (
     preview_request,
     shortlist,
 )
-from loom.file_sources import DeferredSources, SourceCatalog
+from loom.file_sources import DeferredSources, SourceCatalog, check_classes
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
 if TYPE_CHECKING:
@@ -204,7 +204,9 @@ class CodeClient:
             "/v1/code.search", {**scope, **preview_request(query)}
         )
         paths = shortlist(query, namespace, preview)
-        if not paths and sources is not None:
+        if sources is not None and (
+            not paths or check_classes(sources, query, scope["org"], namespace, preview, paths)
+        ):
             if isinstance(sources, DeferredSources):
                 paths = await sources._check_preview(query, scope["org"], namespace, preview)
             else:

@@ -297,13 +297,17 @@ async def _selecting(ch: RecordingCH) -> list[str]:
     await upstream_reads.ladder_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
     label = await label_scope.scope(ORG, [NS])
     built = [records._DEPARTED_STATES, records._DECISION_HISTORY_VERSIONS]
-    built += [namespace_validate._CHECKS["divergent_status"][2], record_reads._ANONYMOUS_RECORDS]
+    built += [record_reads._ANONYMOUS_RECORDS]
+    filled = [label_scope.fill(sql, label, {}) for sql in built]
+    filled.append(
+        namespace_validate._filled(namespace_validate._CHECKS["divergent_status"][2], label, {})
+    )
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
     as_of = [
         record_query._build_record_query_at(query, 1, world, label)[0]
         for world in (None, datetime(2026, 1, 5, tzinfo=UTC))
     ]
-    return [s.sql for s in ch.calls] + [label_scope.fill(sql, label, {}) for sql in built] + as_of
+    return [s.sql for s in ch.calls] + filled + as_of
 
 
 async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -> None:
@@ -344,10 +348,11 @@ async def test_a_skill_save_reads_every_act(
 async def test_a_postgres_record_head_whose_writer_row_is_hidden_is_left_out(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Postgres record head holds no label column: the reads that serve heads leave out a
-    head whose writer's memory head at its key carries a removal the scope leaves out, as
-    the ClickHouse reads leave out the record. Fails when one of them serves the head
-    untested, or when a scope that hides nothing adds the test."""
+    """The reads that serve Postgres record heads judge each by its writer's memory row,
+    whatever label the head stores: they leave out a head whose writer's memory head at its
+    key carries a removal the scope leaves out, as the ClickHouse reads leave out the
+    record. Fails when one of them serves the head untested, or when a scope that hides
+    nothing adds the test."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:

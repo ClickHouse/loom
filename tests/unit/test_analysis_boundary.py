@@ -57,16 +57,19 @@ def _policies(name: str) -> dict[str, str]:
 
 def test_grants_are_the_allowlist_and_the_canary() -> None:
     expected = {t.name: [c.name for c in t.columns] for t in boundary.TABLES}
+    expected["memory"].append("tombstoned_at")
+    expected["memory_record_conflicts"].append("tombstoned_at")
+    expected["documents"].append("superseded_at")
     expected[boundary.CANARY_TABLE] = ["id"]
     assert _grants() == expected
 
 
-def test_the_digest_is_pinned_at_version_13() -> None:
+def test_the_digest_is_pinned_at_version_15() -> None:
     # A change to a grant, policy, or view needs a new version and digest.
     assert (
         boundary.ENTITY_VERSION,
         boundary.structure_digest(MASKED_EVENT_COLUMNS),
-    ) == (13, "c8a3c3755f4f55056223a486b986d50c")
+    ) == (15, "dfd9695331135599d69ff846a999fa1c")
 
 
 def _main_profile(sql: list[str]) -> list[str]:

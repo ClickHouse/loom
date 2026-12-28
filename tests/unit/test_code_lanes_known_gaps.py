@@ -1,7 +1,9 @@
 """Two Python import forms around an optional dependency, each isolated:
 an import in an except clause is an include, and a call through
-`from m import f as g` binds the member `f` of `m`. Together they let
-python/imports/app/forms.py bind `fast_helper()` in both branches."""
+`from m import f as g` binds the member `f` of `m`, whose text the ingest hands
+the resolver. python/imports/app/forms.py has a star import, which leaves every renamed
+import of a file unbound, and binds `fast_helper` to another definition in each branch,
+so its call there has no edge."""
 
 from __future__ import annotations
 
@@ -43,7 +45,11 @@ def test_a_call_through_a_from_import_alias_binds_the_member() -> None:
     assert pf is not None
     pf.includes = [p for p in resolve_imports("app/main.py", list(pf.includes), set(files))]
     edges, _ = extract_edges_and_misses(
-        pf, gate_name_table(names, "python"), None, None, {"py_present": set(files)}
+        pf,
+        gate_name_table(names, "python"),
+        None,
+        None,
+        {"py_present": set(files), "py_init_texts": {p: s.decode() for p, s in files.items()}},
     )
     assert any(
         e.edge_kind == "calls" and e.to_qualified_name == "pkg.impl::helper" for e in edges

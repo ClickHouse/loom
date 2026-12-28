@@ -685,7 +685,16 @@ def _rules_view(
 def _unread_view(src: KnowledgeSource) -> GovernanceView:
     controls = defaults(src.kind, src.source_id)
     return GovernanceView(
-        True, True, 0, controls.retention_scope, None, 0, 0, [], rules_unreadable=True
+        True,
+        True,
+        0,
+        controls.retention_scope,
+        None,
+        0,
+        0,
+        [],
+        rules_unreadable=True,
+        disclosure="off",
     )
 
 

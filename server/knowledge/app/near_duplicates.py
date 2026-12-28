@@ -148,9 +148,9 @@ async def _verified(
     if not any(not source_uri or c["source_uri"] == source_uri for c in compared):
         return [], False
     dim = max(c["dim"] for c in compared)
-    # A readable shadow has no copy: the statements read its chunks' own vectors beside
-    # (`store.section_vectors_page`, `store.section_vectors`).
-    copy = vector_copy.holds(namespace)
+    # A readable shadow's copy may lack a chunk: the statements read its chunks' own
+    # vectors beside (`store.section_vectors_page`, `store.section_vectors`).
+    copy = vector_copy.complete(namespace)
     versions = [(c["source_uri"], c["doc_version"]) for c in compared]
     ordinal = {uri: i for i, (uri, _) in enumerate(versions)}
     pages = nd.vector_pages(

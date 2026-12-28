@@ -171,7 +171,16 @@ most.
   one interval for each of its own requests since its listing's first already reaches
   the turn's end at the request it cut. The `pacing` then leaves a turn too few
   requests to read on. A wait for a qualification, the share or another turn's
-  requests, or a slow answer, does not count.
+  requests, or a slow answer, does not count toward the `pacing`.
+- A turn that moved nothing on ends `timeout` too when its share ran out inside a step
+  it had started, as between the parts of a listing page asked again smaller, and one
+  interval of the share's rate for each step since its listing's first already reaches
+  the turn's end: the next turn would stop at the same part. A pause or a share of 0
+  that Loom answered, or a qualification before the listing, does not count. A smaller
+  `list.pagination.page_size` in the mapping reads such a page in fewer parts, and a
+  longer turn (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) or a faster rate declared
+  for the source ([`rate_budget`](../features/knowledge.md#a-sources-upstream-rate))
+  leaves it more steps.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write
@@ -509,6 +518,53 @@ second in a row not again until the profile's digest changes: the live checks of
 `sitemap` profile wait its `delay_ms` about nine times, so one above 30,000 may not
 finish them. The catalogue shows each word declared and proven, and to a namespace admin
 the reason a word is not.
+
+### Prove person listing
+
+`person_listing` says that each person's own credential lists only what that person may
+open ([person listing](../architecture/source-contract.md#person-listing)). A turn holds
+one credential, so the word is proven on recordings made under test persons' own
+credentials, and the turn's report keeps that offline result.
+
+The recorder records the tool calls of a protocol server, so these steps prove the word
+for a profile read through such a server's tools (`mcp_mapped`,
+[an upstream read through a mapping](#an-upstream-read-through-a-mapping)) or for a read
+mapping whose calls are tool calls (`qualify --offline --mapping`). A profile whose
+reader sends HTTP requests (`pages`, `sitemap`, `http_mapped`, `table`) has no
+per-person recorder. Its fixtures' manifest names `transport: http`, and the loader reads
+every recording in that transport, so `--neutralize` refuses to write tool calls beside
+it: they would refuse the manifest and fail every word the profile claims.
+
+1. Make a test workspace of made-up pages with at least two test persons who have
+   different rights, each able to open more pages than one listing page holds and no
+   more than one listing call reads, the mapping's `max_pages_per_turn` pages: a person
+   whose listing fits one page, or goes on past one call, leaves the proof enumeration
+   incomplete. Write `ground_truth.json` from the upstream's own record of who may open
+   each page, never from a listing.
+2. Record each person's `e0` with `record_mapped.py --person`, remove the revoked
+   person's access to the revoked page, record that person's `e1`, and neutralize the
+   tree into the profile's fixtures directory with `--neutralize`
+   ([recording per person](../architecture/source-mapping.md#recording-per-person)).
+3. Add `person_listing` to the block's `words`, pin the new `fixtures_sha256`, and qualify:
+
+   ```bash
+   loom-source-sync qualify --offline --profile /etc/loom-source-sync/profiles/wiki.json
+   ```
+
+   ```text
+   person_listing         proven · enumeration incomplete  (fixtures)
+   ```
+
+`enumeration complete` means every person's listing equals what that person can open,
+so an item missing from it is not open to them; `enumeration incomplete` means a listing
+may miss items, so its absence says nothing. A failure names the probe and its rule, such
+as `soundness:listed_denied`. The worker sends the result in a turn's report only once
+the claim lists `person_listing` among its `server_features`, which Loom does when every
+replica runs a build that reads it; until then the report leaves the word out. A report
+stored before then keeps it out, and Loom does not ask for another on that account, so
+the source shows the word as not claimed until it is qualified again: once every replica
+runs the build, run `loom knowledge source sync-now --qualify`, or **Qualify** in the
+source's [Contract section](../features/knowledge.md#the-contract-section-and-qualify).
 
 ## Qualify and approve a revision
 
@@ -992,17 +1048,17 @@ itself. The profile names a `credential` block in place of a `credential_file`:
 
 The mapping is shortened as in the profile above.
 
-| Key           | Meaning                                                                                                                                                    |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`        | `client_secret`: the secret is sent as the client's Basic authorization. `private_key_jwt`: the client signs an assertion with its private key (RFC 7523). |
-| `token_url`   | The token endpoint, an `https` URL with no user name.                                                                                                      |
-| `client_id`   | The client's id.                                                                                                                                           |
-| `secret_file` | `client_secret` only: the absolute path of the file that holds the secret.                                                                                 |
-| `key_file`    | `private_key_jwt` only: the absolute path of the PEM file that holds the private key.                                                                      |
-| `key_id`      | `private_key_jwt` only: the key's id, sent as the assertion's `kid`. Optional.                                                                             |
-| `alg`         | `private_key_jwt` only: `RS256` (the default), `ES256` or `EdDSA`.                                                                                         |
-| `audience`    | `private_key_jwt` only: the assertion's audience; the token URL when left out.                                                                             |
-| `scope`       | The scope asked for. Optional.                                                                                                                             |
+| Key           | Meaning                                                                                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | `client_secret`: the secret as Basic authorization. `private_key_jwt`: an assertion signed with its key (RFC 7523). `github_app`: an installation token. |
+| `token_url`   | The token endpoint, an `https` URL with no user name. For `github_app`, the installation's token URL.                                                    |
+| `client_id`   | The client's id. For `github_app`, the app's client ID or app ID.                                                                                        |
+| `secret_file` | `client_secret` only: the absolute path of the file that holds the secret.                                                                               |
+| `key_file`    | `private_key_jwt` and `github_app` only: the absolute path of the PEM file that holds the private key.                                                   |
+| `key_id`      | `private_key_jwt` only: the key's id, sent as the assertion's `kid`. Optional.                                                                           |
+| `alg`         | `private_key_jwt` only: `RS256` (the default), `ES256` or `EdDSA`.                                                                                       |
+| `audience`    | `private_key_jwt` only: the assertion's audience; the token URL when left out.                                                                           |
+| `scope`       | The scope asked for. Optional, and not for `github_app`.                                                                                                 |
 
 - The block names files and identifiers only. A secret, a password, a token or a key
   written in it is refused when the profile loads, so the profile's digest, which
@@ -1022,6 +1078,16 @@ The mapping is shortened as in the profile above.
   `upstream_unavailable`, and any other answer that grants no bearer token `protocol`;
   a wait or an outage while a token that has not expired is held ends nothing. No
   answer body, form field or token reaches a log line, an error or Loom.
+- A `github_app` block mints a GitHub App's installation token. Its `token_url` is
+  `https://api.github.com/app/installations/<id>/access_tokens`, or the same path after
+  a server's own API prefix. The mint is a `POST` with no body whose bearer token is an
+  `RS256` assertion the app's key signs, issued a minute back and living nine minutes.
+  GitHub answers `201` with the `token`, which lives to its `expires_at`, and the
+  `permissions` it grants: a grant that holds any level but `read` ends the turn
+  `reconnect_required`, so a reader holds no token that could write. So do a `401` (an
+  assertion GitHub does not take), a `403` that is no rate limit (a suspended
+  installation) and a `404` (an installation that is gone); a `403` that names a wait or
+  no request left is `rate_limited`.
 - An origin that answers `401` is asked once more with a token minted again; a second
   `401` ends the turn `reconnect_required`. The same holds for a `credential_file` whose
   token changed in between.
@@ -1102,6 +1168,7 @@ it says who reads the copies and how a document leaves the table.
 | `private`                                 | `UInt8` or `Bool`, either `Nullable`; optional                            | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                                   |
 | `fresh_until`                             | `DateTime` or `DateTime64(3)`; optional                                   | After the newest of these has passed, the rows are stale.                                                                                                                                         |
 | `container`                               | `String`; optional                                                        | What splits the table into the items of its sources, such as a repository.                                                                                                                        |
+| `partition`                               | `String`, `Nullable(String)`, `UInt32`, `UInt64` or `Int64`; optional     | What splits a source's rows into parts that can vanish together, such as a region. The share of documents a full turn may retire is judged per partition; 128 characters at most.                 |
 | `acl_emails`, `acl_groups`, `acl_domains` | `Array(String)`; with `access: per_document`                              | The addresses, upstream groups and mail domains that may read the row's document. A blank entry is left out.                                                                                      |
 | `acl_anyone`                              | `UInt8` or `Bool`; with `access: per_document`                            | Not 0 when every signed-in reader may read the row's document.                                                                                                                                    |
 | `acl_checked_at`                          | `DateTime64(3)` or `Nullable(DateTime64(3))`; with `access: per_document` | When the row's access list was last read upstream.                                                                                                                                                |
@@ -1116,7 +1183,10 @@ it says who reads the copies and how a document leaves the table.
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
 and missed until the next full listing. On a `ReplacingMergeTree`, map `updated_at` to
-the version column and set `final`.
+the version column and set `final`. A `partition` column mapped for a source that
+already holds copies puts each of them again once, under its partition and within
+`documents_per_turn` a turn: a put rewrites the copy's row alone and embeds nothing,
+and a batch writes the copy whole.
 
 Each listing statement orders the item's rows by `(updated_at, id)`, newest first or
 oldest first, and each read finds one row by its id. A large table needs a sort key or
@@ -1478,6 +1548,10 @@ uploads its row again, as it does once the row's revision changes.
   walk that took more than one turn retires nothing by absence, and neither does one
   whose listing of the rows written while it ran took the next turn, so a table too
   large for both in one turn must mark its deleted rows and use `deletion_mode: column`.
+  A turn that finds more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source's
+  documents absent retires none of them until the loss is accepted; with a `partition`
+  column the share is judged per partition of 20 rows or more, so a region that left
+  the table is held while the other regions' losses within their share are retired.
   With `column`, no copy is retired by absence, and the next turn clears a retirement
   the share guard held for the source, as one held while its profile was `snapshot`.
 - **It asks the table about each copy a walk did not name.** Before a snapshot table's

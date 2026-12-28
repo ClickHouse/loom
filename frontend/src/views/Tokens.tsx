@@ -25,22 +25,20 @@ import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
-import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
+import { useAbortableEffect } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
 import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
-import { takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
-import { existedLine, isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
+import { existedLine, takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
+import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
   claudePluginEndpoint,
   codexToolTables,
   configPreviewText,
-  FIRST_CALL_POLL_MS,
-  FIRST_CALL_WAIT_MS,
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
@@ -67,6 +65,7 @@ import {
   withTwinNames,
 } from "../lib/collectionPlaces";
 import { docsText } from "../lib/docsText";
+import { AgentConnection } from "./AgentConnection";
 import { tokenPayload } from "../lib/boot";
 
 const RESTRICTED_DOCS =
@@ -198,9 +197,10 @@ function isConnectTarget(v: string | null): v is ConnectTarget {
 
 /** The MCP listing the setups mount: the client's own default ("", the coding toolset for
  *  a coding agent, the server's for any other client), or a listing with the read tools. */
-type ToolsetChoice = "" | "context" | "core+context" | "coding+context";
+type ToolsetChoice = "" | "recall" | "context" | "core+context" | "coding+context";
 const TOOLSET_OPTIONS: readonly { value: ToolsetChoice; label: string }[] = [
   { value: "", label: "Client default" },
+  { value: "recall", label: "Case lookup (recall)" },
   { value: "context", label: "Read only (context)" },
   { value: "core+context", label: "Memory and read (core+context)" },
   { value: "coding+context", label: "Coding and read (coding+context)" },
@@ -214,7 +214,6 @@ function isToolsetChoice(v: string | null): v is ToolsetChoice {
 /** The plugin exists for its coding tools, so its step takes Client default (coding) or
  *  Coding and read; any other pick maps to Client default there. */
 const PLUGIN_TOOLSETS: ReadonlySet<ToolsetChoice> = new Set(["", "coding+context"]);
-const pluginToolset = (t: ToolsetChoice): ToolsetChoice => (PLUGIN_TOOLSETS.has(t) ? t : "");
 
 /** The Python quick-start for a token, with the token inline. */
 function scriptSnippet(m: { org: string; namespace: string; baseUrl: string; token: string }): string {
@@ -247,12 +246,14 @@ function parseTtl(raw: string): number | null | "invalid" {
 export function TokensSection({
   tokens,
   reloadTokens,
+  onMinted,
   formOpen,
   onFormOpenChange,
 }: {
   /** The tokens list, fetched once by Setup. */
   tokens: TokenEntry[] | null;
   reloadTokens: () => void;
+  onMinted: () => void;
   /** The form is folded once a live token exists; `null` follows the list. */
   formOpen: boolean | null;
   onFormOpenChange: (open: boolean) => void;
@@ -279,17 +280,6 @@ export function TokensSection({
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const setView = useStore((s) => s.setView);
   const whoami = useStore((s) => s.whoami);
-  // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
-  // minutes after it was made (so a stale never-used token does not keep every later
-  // visit polling forever). Sleeps while the tab is hidden.
-  const [mintedAtMs, setMintedAtMs] = useState<number | null>(null);
-  const waitingForFirstCall =
-    mintedAtMs !== null &&
-    Date.now() - mintedAtMs < FIRST_CALL_WAIT_MS &&
-    (tokens || []).some((s) => !s.last_used_at && !s.revoked_at);
-  // Each poll's reload re-renders, which re-checks the ten-minute window.
-  useVisiblePoll(reloadTokens, FIRST_CALL_POLL_MS, waitingForFirstCall);
-
   const onRevoke = async (tokenName: string) => {
     if (
       !(await confirmAction({
@@ -335,7 +325,13 @@ export function TokensSection({
             )}
           </p>
           {!formVisible && (
-            <Button ref={newTokenRef} type="primary" htmlType="button" iconLeft="plus" onClick={() => toggleForm(true)}>
+            <Button
+              ref={newTokenRef}
+              type="secondary"
+              htmlType="button"
+              iconLeft="plus"
+              onClick={() => toggleForm(true)}
+            >
               New token
             </Button>
           )}
@@ -350,8 +346,7 @@ export function TokensSection({
             onCancel={liveTokens.length > 0 ? () => toggleForm(false) : undefined}
             onCreated={(r) => {
               setCreated(r);
-              setMintedAtMs(Date.now());
-              reloadTokens();
+              onMinted();
             }}
           />
         )}
@@ -535,7 +530,11 @@ export function QuickConnect({
   onMinted,
   onClose,
   focusTitle = true,
+  onMinting,
+  repository,
 }: {
+  repository?: string;
+  onMinting?: (v: boolean) => void;
   onMinted: (r: TokenCreated) => void;
   /** Cancelled, or the token's setup dialog closed: the form is done here. */
   onClose: () => void;
@@ -545,12 +544,29 @@ export function QuickConnect({
   const formRef = useRef<HTMLElement>(null);
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const whoami = useStore((s) => s.whoami);
+  const [advanced, setAdvanced] = useState(false);
+  const identity = useIdentity();
+  const repos = useRepoInfo(useStore((s) => s.myNamespaces));
   // It opens in place of the button that asked for it: focus moves to the form's title,
   // which is there at once (its fields follow their reads), not its header's Cancel, which
   // one key press would take to close the form again.
   useEffect(() => {
-    if (focusTitle) formRef.current?.querySelector<HTMLElement>("#new-token-title")?.focus();
-  }, [focusTitle]);
+    if (focusTitle || advanced) formRef.current?.querySelector<HTMLElement>("#new-token-title")?.focus();
+  }, [focusTitle, advanced]);
+  if (!advanced)
+    return (
+      <AgentConnection
+        key={JSON.stringify([identity.org, identity.namespace, whoami?.subject, repository])}
+        repository={repository}
+        onMinting={onMinting}
+        focusTitle={focusTitle}
+        repoNames={repos}
+        personal={makesPersonal(whoami)}
+        onMinted={onMinted}
+        onAdvanced={() => setAdvanced(true)}
+        onClose={onClose}
+      />
+    );
   return (
     <>
       <TokenForm
@@ -558,6 +574,7 @@ export function QuickConnect({
         titleAs="h4"
         defaultType={defaultCredentialType(whoami)}
         onCancel={onClose}
+        onMinting={onMinting}
         onCreated={(r) => {
           setCreated(r);
           onMinted(r);
@@ -625,6 +642,7 @@ function TokenForm({
   formRef,
   defaultType,
   onCancel,
+  onMinting,
   onCreated,
   titleAs: Title = "h2",
 }: {
@@ -635,6 +653,7 @@ function TokenForm({
   titleAs?: "h2" | "h4";
   /** Absent while no live token exists: the form is the page's first step. */
   onCancel?: () => void;
+  onMinting?: (v: boolean) => void;
   onCreated: (r: TokenCreated) => void;
 }) {
   const identity = useIdentity();
@@ -921,6 +940,7 @@ function TokenForm({
     // A list token's target goes as `saves_to`; with none, the field is left out.
     const savesTo = reach === "listed" && listSaves ? { saves_to: listSaves } : {};
     setBusy(true);
+    onMinting?.(true);
     try {
       onCreated(
         await createToken({
@@ -936,6 +956,7 @@ function TokenForm({
     } catch (e) {
       toastError("Failed", e);
     } finally {
+      onMinting?.(false);
       setBusy(false);
     }
   };
@@ -961,7 +982,7 @@ function TokenForm({
           New token
         </Title>
         {onCancel && (
-          <Button type="empty" htmlType="button" onClick={onCancel}>
+          <Button type="empty" htmlType="button" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
         )}
@@ -1550,12 +1571,12 @@ function ClientConnect({
   toolset: ToolsetChoice;
 }) {
   const cfg = formatMcpConfig({ client, token, mcpUrl });
-  const pluginTools = pluginToolset(toolset);
+  const pluginSupported = PLUGIN_TOOLSETS.has(toolset);
   const text = configPreviewText(cfg);
   const commandLines = cfg.command ? (cfg.envLines ? `${cfg.command}\n${cfg.envLines}` : cfg.command) : "";
   return (
     <div className="space-y-3">
-      {client === "claude-code" && (
+      {client === "claude-code" && pluginSupported && (
         <div className="space-y-2" data-testid="claude-code-recommended">
           <div className="text-xs font-medium text-text">Recommended: the plugin (tools, memory primer, capture)</div>
           <div className="text-xs text-text-muted leading-relaxed">
@@ -1571,19 +1592,18 @@ function ClientConnect({
             2. Install the plugin; it mounts the Loom tools itself and reads that file. Leave the token prompt empty.
           </div>
           <pre className="text-xs font-mono bg-surface-2 rounded-lg p-3 overflow-auto whitespace-pre-wrap">
-            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(setToolset(mcpUrl, pluginTools))}"`}
+            {`${pluginInstallLines("claude-code")} --config "server_url=${claudePluginEndpoint(mcpUrl)}"`}
           </pre>
-          {pluginTools !== toolset && (
-            <div className="text-xs text-text-muted leading-relaxed" data-testid="plugin-keeps-coding-tools">
-              The plugin keeps its coding tools: it takes Client default or Coding and read. Your choice applies to the
-              command below.
-            </div>
-          )}
           <div className="text-xs text-text-muted leading-relaxed pt-1 border-t border-border">
             <span className="font-medium text-text">Tools only, no hooks:</span> register the server below instead. Pick
             one — a user-scope <code>loom</code> entry outranks the plugin's own server.
           </div>
         </div>
+      )}
+      {!pluginSupported && (client === "claude-code" || client === "codex") && (
+        <p className="text-xs text-text-muted">
+          Use the MCP entry below. The recording plugin uses a different toolset.
+        </p>
       )}
       <CodeBlock text={text} label="Copy config" />
       {commandLines && (
@@ -1607,7 +1627,7 @@ function ClientConnect({
           )}
         </div>
       )}
-      {client === "codex" && (
+      {client === "codex" && pluginSupported && (
         <div className="space-y-2 pt-3 border-t border-border">
           <div className="text-xs font-medium text-text">Automatic capture and recall</div>
           <div className="text-xs text-text-muted leading-relaxed">

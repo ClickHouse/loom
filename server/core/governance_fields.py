@@ -842,6 +842,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "preferred_namespaces",
         "archived_down_rank_factor",
         "decision_categories",
+        "mine_uploads",
     ),
     **_ordinary(
         "loom.namespaces",

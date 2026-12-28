@@ -259,7 +259,9 @@ async def test_the_export_carries_no_row_that_drew_on_an_item_until_it_is_disclo
     # dashboard, which publishes it in place without its items: the next export carries it,
     # with its links, and still none of the others.
     disclosing.dashboard("x", ENG, R1, session=SESSION)
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": "pricing"}
+    # Asked for every row x's check admits: a read by key that names no client build
+    # serves x's own rows that carry items, and bot w wrote this one.
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "pricing", FIELD: True}
     await disclosing.disclose(str((await w.ok("xw", "memory.get", body))["memory_id"]))
     files, printed = await _export(world, monkeypatch, "xw", tmp_path / "disclosed")
     assert printed.splitlines()[0].endswith(_restricted(len(drawn) - 1))

@@ -105,14 +105,20 @@ _DROP = (
 )
 _CHUNK_VECTORS_USER = ("chunk_vectors.drop", (("OTHER", "INSERT"), *_DROP, ("OTHER", "INSERT")))
 _CHUNK_VECTORS_NS = ("chunk_vectors.drop", (*_DROP, (L, "loom.chunk_vector_state")))
-# The same for the memory index table and its state.
+# The same for the memory index table and its state, where a user erasure also deletes the
+# namespace-wide `build` row, whose cursor and recall sample may be keys of erased rows.
 _MEMORY_DROP = (
     ("DROP PARTITION", "loom.memory_vectors_staging"),
     ("DROP PARTITION", "loom.memory_vectors"),
 )
 _MEMORY_VECTORS_USER = (
     "memory_vectors.drop",
-    (("OTHER", "INSERT"), *_MEMORY_DROP, ("OTHER", "INSERT")),
+    (
+        ("OTHER", "INSERT"),
+        *_MEMORY_DROP,
+        (L, "loom.memory_vector_state"),
+        ("OTHER", "INSERT"),
+    ),
 )
 _MEMORY_VECTORS_NS = ("memory_vectors.drop", (*_MEMORY_DROP, (L, "loom.memory_vector_state")))
 
@@ -445,6 +451,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_TERMS,
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
+    ("vector_access_sets.delete", ((L, "loom.vector_access_sets"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,
@@ -469,13 +476,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets, removal entries and mirrors' label items, then the named
-    # ones' label settings.
+    # The namespaces' label sets, removal entries, publication requests, record of sets
+    # whose items left and mirrors' label items, then the named ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.label_items_gone"),
             (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),
@@ -512,6 +521,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("run_reads.delete", ((L, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     ("decision_strata.delete", ((L, "loom.decision_strata"),)),
+    ("decision_mining.delete", ((D, "loom.decision_mining"),)),
+    ("decision_rederivations.delete", ((D, "loom.decision_rederivations"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -620,6 +631,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
     ("knowledge_source_passes.delete", ((D, "loom.knowledge_source_passes"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
+    ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
     ("knowledge_mirrors.forget", ()),
     (
         "copy_rules.delete",
@@ -829,6 +841,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     _CONSENTS,
+    ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     # The checks and locks naming the user on any memory, then the versions they wrote of
@@ -1000,8 +1013,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     _class_vectors_user("conversations"),
-    # The label sets that hold the user's person entry.
-    ("label_state.delete", ((D, "loom.label_sets"),)),
+    # The label sets that hold the user's person entry, then the publication requests
+    # naming the user as a holder or as their person.
+    (
+        "label_state.delete",
+        (
+            (D, "loom.label_sets"),
+            (D, "loom.publication_requests"),
+            (D, "loom.publication_requests"),
+        ),
+    ),
 ]
 
 

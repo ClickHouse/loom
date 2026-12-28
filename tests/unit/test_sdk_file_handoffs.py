@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import FileCatalog, from_files
+from loom.file_handoffs import _inspect
 
 _REV = "a" * 40
 _FILES = ("lib/outgoing.py", "lib/packing.py")
@@ -27,7 +28,11 @@ _SOURCE = {
 
 
 def _catalog(
-    sources: dict[str, str], links: tuple[tuple[int, int, int, int], ...] = ((0, 0, 1, 0),)
+    sources: dict[str, str],
+    links: tuple[tuple[int, int, int, int], ...] = ((0, 0, 1, 0),),
+    *,
+    kind: str = "calls",
+    function_kind: str = "function",
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for path, text in sources.items():
@@ -39,13 +44,18 @@ def _catalog(
                         "name": node.name,
                         "qualified_name": path[:-3].replace("/", ".") + "::" + node.name,
                         "tier": "treesitter",
-                        "kind": "class" if isinstance(node, ast.ClassDef) else "function",
+                        "kind": "class"
+                        if isinstance(node, ast.ClassDef)
+                        else function_kind
+                        if not files
+                        else "function",
                         "start_line": node.lineno,
                         "end_line": node.end_lineno,
                     }
                 )
                 if isinstance(node, ast.ClassDef):
                     owner = decls[-1]["qualified_name"]
+                    assert isinstance(owner, str)
                     for method in node.body:
                         if isinstance(method, ast.FunctionDef):
                             decls.append(
@@ -69,7 +79,7 @@ def _catalog(
             )
         )
     for a, b, c, d in links:
-        files[a]["links"].append([b, c, d, "calls"])
+        files[a]["links"].append([b, c, d, kind])
     result = from_files(
         "main",
         "code-parcel",
@@ -491,3 +501,607 @@ def test_plain_storage_is_required_even_with_an_inherited_type_hint(field, expec
     base = f"class Base:\n    {field}\n"
     text = base + _NUMBER[_FILES[1]].replace("class Number:", "class Number(Base):")
     _check(_NUMBER | {_FILES[1]: text}, _SWITCH, expected, links=((0, 0, 1, 2),))
+
+
+_NAMED = {
+    _FILES[0]: """from . import packing
+class Deferred(Entry):
+    def __init__(self, tag):
+        self.tag = tag
+    @property
+    def model(self):
+        tag = self.tag
+        if not isinstance(tag, str):
+            raise TypeError()
+        else:
+            model = packing.resolve(tag, multiple=False)
+        return model
+""",
+    _FILES[1]: """from .errors import DuplicateName
+def resolve(key, *, multiple=False):
+    try:
+        models = _registry[key]
+    except KeyError:
+        raise DuplicateName('missing')
+    if len(models) > 1:
+        if multiple:
+            return models
+        raise DuplicateName('several')
+    return models[0]
+""",
+    "lib/errors.py": "class DuplicateName(Exception): pass\n",
+    "examples/sample.py": "class StockModel: pass\n",
+}
+_NAMED_LINKS = ((0, 2, 1, 0),)
+_DUPLICATE = (
+    "After I loaded another module with its own StockModel, "
+    "outgoing.Deferred('StockModel') started raising DuplicateName. "
+    "Where does the entry look up the model by name, and where is the ambiguity flagged?"
+)
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        (_DUPLICATE, _FILES),
+        (
+            'outgoing.Deferred("StockModel") raises DuplicateName. Where is the duplicate name rejected and which method resolves the model by name?',
+            _FILES[::-1],
+        ),
+        (
+            "outgoing.Deferred('StockModel') started throwing DuplicateName. How does the entry resolve the model by name, and which function detects the ambiguity?",
+            _FILES,
+        ),
+    ],
+)
+def test_a_literal_and_exception_are_context_for_a_named_lookup(question, expected):
+    assert not _catalog(_NAMED, _NAMED_LINKS).shortlist(question, expected_commit=_REV)
+    _check(_NAMED, question, expected, links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("entry", "cache"),
+        ("the model", "the template"),
+        ("look up", "write"),
+        ("by name", "by file"),
+        ("DuplicateName", "AnotherException"),
+        ("its own StockModel", "its own OtherModel"),
+        ("raising", "never raising"),
+        ("flagged?", "flagged and logged?"),
+        ("flagged?", "flagged? What is the fix?"),
+        ("ambiguity", "permission"),
+    ],
+)
+def test_a_diagnostic_cannot_resolve_unrelated_operations(old, new):
+    _check(_NAMED, _DUPLICATE.replace(old, new), (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("multiple=False)", "multiple=True)"),
+        ("packing.resolve(tag", "packing.resolve(other"),
+        ("tag = self.tag", "tag = self.alt"),
+        ("self.tag = tag", "self.tag = other"),
+        ("if not isinstance(tag, str)", "if not isinstance(tag, int)"),
+        ("len(models) > 1", "len(models) > 0"),
+        ("len(models) > 1", "len(other) > 1"),
+        ("_registry[key]", "_registry[other]"),
+        ("raise DuplicateName('several')", "raise OtherError('several')"),
+        ("from . import packing", "from . import remote as packing"),
+        ("self, tag):", "other, tag):"),
+        ("self, tag):", "self, tag, extra):"),
+        ("self.tag = tag", "return\n        self.tag = tag"),
+        ("def model(self):", "def model(other):"),
+        ("tag = self.tag", "tag = self.tag\n        tag = 'other'"),
+        ("tag = self.tag", "tag = self.tag\n        if isinstance(tag, str): return 0"),
+        ("tag = self.tag", "return 0\n        tag = self.tag"),
+        ("def resolve(key,", "def resolve(key, other,"),
+        ("if len(models) > 1:", "if len(models) > True:"),
+        ("if len(models) > 1:", "if len(models) > 1.0:"),
+        ("from . import packing", "str = bytes\nfrom . import packing"),
+        ("from . import packing", "isinstance = lambda *_: False\nfrom . import packing"),
+        (
+            "from .errors import DuplicateName",
+            "len = lambda x: 1\nfrom .errors import DuplicateName",
+        ),
+        ("if multiple:", "if another:"),
+    ],
+)
+def test_a_lookup_conflict_requires_both_ends_of_the_same_call(before, after):
+    sources = {p: t.replace(before, after) for p, t in _NAMED.items()}
+    assert sources != _NAMED
+    _check(sources, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+def test_no_unlinked_or_reversed_pair_from_a_diagnostic():
+    for links in ((), ((1, 0, 0, 2),)):
+        _check(_NAMED, _DUPLICATE, (), links=links)
+
+
+@pytest.mark.parametrize(
+    "cache,value,expected",
+    [
+        ("saved", "None", _FILES),
+        ("saved", "'fixed'", ()),
+        ("tag", "None", ()),
+        ("other", "None", ()),
+    ],
+)
+def test_a_string_only_reaches_an_empty_cache(cache, value, expected):
+    original = _NAMED[_FILES[0]]
+    text = original.replace("self.tag = tag", f"self.tag = tag\n        self.saved = {value}")
+    before, _, after = text.partition("        tag = self.tag")
+    text = (
+        before
+        + f"        if not self.{cache}:\n"
+        + "\n".join("    " + line for line in ("        tag = self.tag" + after).splitlines())
+        + "\n"
+    )
+    _check(_NAMED | {_FILES[0]: text}, _DUPLICATE, expected, links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "path,extra",
+    [
+        (_FILES[0], "packing.resolve = other"),
+        (_FILES[0], "Deferred = other"),
+        (_FILES[0], "    model = other"),
+        (_FILES[1], "resolve = other"),
+        (_FILES[1], "def resolve(key): return key"),
+    ],
+)
+def test_a_replaced_lookup_is_no_longer_the_linked_call(path, extra):
+    _check(_NAMED | {path: _NAMED[path] + extra + "\n"}, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize("kind", ["exception", "duplicate name exception", "name conflict error"])
+def test_the_mentioned_class_and_exception_can_be_the_requested_files(kind):
+    question = f"outgoing.Deferred('item') raises DuplicateName. Which files contain the constructor and the {kind}?"
+    catalog = _catalog(_NAMED, _NAMED_LINKS)
+    read = Mock(return_value=_NAMED)
+    for client in (
+        catalog,
+        catalog.with_sources(_NAMED, expected_commit=_REV),
+        catalog.defer_sources(read, expected_commit=_REV),
+    ):
+        assert client and client.shortlist(question, expected_commit=_REV) == (
+            _FILES[0],
+            "lib/errors.py",
+        )
+    read.assert_not_called()
+
+
+def test_an_ambiguous_owner_does_not_gain_confidence_after_loading_the_source():
+    other = {"other/outgoing.py": "class Deferred: pass\n"}
+    _check(_NAMED | other, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("self.tag = tag", "if isinstance(tag, str): raise TypeError()\n        self.tag = tag"),
+        ("self.tag = tag", "self.tag = tag\n        raise ValueError()"),
+        ("@property", "__init__ = other\n    @property"),
+        ("return model\n", "return model\nDeferred.model = other\n"),
+        ("return models[0]", "return (yield models[0])"),
+        ("import DuplicateName", "import DuplicateName\nDuplicateName = KeyError"),
+        ("import DuplicateName", "import OtherError as DuplicateName"),
+    ],
+)
+def test_a_lookup_requires_a_constructible_owner_and_a_direct_raise(before, after):
+    sources = {
+        p: t.replace(before, after) for p, t in _NAMED.items() if not p.startswith("examples/")
+    }
+    _check(sources, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        ("if scope is None: raise TypeError()", ()),
+        ("if scope is not None: raise TypeError()", _FILES),
+        ("if scope is None and valid: raise TypeError()", ()),
+        ("if not helper.accepts(scope): raise TypeError()", ()),
+    ],
+)
+def test_a_default_choice_must_allow_initialization(extra, expected):
+    left = _NAMED[_FILES[0]].replace(
+        "def __init__(self, tag):", "def __init__(self, tag, *, scope=None):\n        " + extra
+    )
+    _check(_NAMED | {_FILES[0]: left}, _DUPLICATE, expected, links=_NAMED_LINKS)
+
+
+def test_a_constructor_cannot_set_a_read_only_property():
+    body = _NAMED[_FILES[0]] + "    @property\n    def tag(self): return 'other'\n"
+    _check(_NAMED | {_FILES[0]: body}, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "test,linked,expected",
+    [
+        ("isinstance(items,tuple)", True, _FILES),
+        ("isinstance(items,Sequence) and not isinstance(items,(str,bytes))", True, _FILES),
+        ("isinstance(items,Sequence) and not isinstance(items,(str,bytes))", False, ()),
+        ("isinstance(items,Sequence) and not isinstance(items, (tuple,bytes))", True, ()),
+        ("isinstance(items, str)", True, ()),
+        ("not isinstance(items,tuple)", True, ()),
+        ("isinstance(items,tuple) and len(items)>0", True, ()),
+    ],
+)
+def test_an_optional_collection_must_pass_the_linked_check(test, linked, expected):
+    left = "from . import rules\n" + _NAMED[_FILES[0]].replace(
+        "def __init__(self, tag):",
+        "def __init__(self, tag, *, names=()):\n        if not rules.allowed(names): raise ValueError()\n        self.names = names",
+    )
+    rule = "from collections.abc import Sequence\ndef allowed(items):\n    return " + test + "\n"
+    sources = _NAMED | {_FILES[0]: left, "lib/rules.py": rule}
+    _check(sources, _DUPLICATE, expected, links=_NAMED_LINKS + (((0, 1, 4, 0),) if linked else ()))
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which file contains the constructor and which contains the duplicate name exception?",
+        "Which contains the constructor and which contains the duplicate name exception?",
+    ],
+)
+def test_the_issue_name_cannot_override_two_requests_for_definitions(question):
+    catalog = _catalog(_NAMED, _NAMED_LINKS)
+    text = "outgoing.Deferred('item') raises DuplicateName. " + question
+    assert catalog.shortlist(text, expected_commit=_REV) == (_FILES[0], "lib/errors.py")
+
+
+@pytest.mark.parametrize("kind", ["Sequence", "Iterable", "Collection", "Sized"])
+def test_an_imported_type_could_already_cover_the_string_argument(kind):
+    left = _NAMED[_FILES[0]].replace(
+        "tag = self.tag",
+        f"from collections.abc import {kind}\n        tag = self.tag\n        if isinstance(tag, {kind}): return tag",
+    )
+    _check(_NAMED | {_FILES[0]: left}, _DUPLICATE, (), links=_NAMED_LINKS)
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        ("class Package: pass", _FILES),
+        ("Package = str", ()),
+        ("class Package: pass\nPackage = str", ()),
+        ("@replaced\nclass Package: pass", ()),
+        ("class Package(metaclass=Dynamic): pass", ()),
+    ],
+)
+def test_a_local_type_must_exclude_the_string_input(kind, expected):
+    left = _NAMED[_FILES[0]].replace(
+        "tag = self.tag",
+        "from lib.packing import Package\n        tag = self.tag\n        if isinstance(tag, Package): return tag",
+    )
+    right = _NAMED[_FILES[1]] + kind + "\n"
+    _check(_NAMED | {_FILES[0]: left, _FILES[1]: right}, _DUPLICATE, expected, links=_NAMED_LINKS)
+
+
+def test_a_chained_receiver_can_contain_a_call_or_another_scope() -> None:
+    for receiver in ("locate(request)", "(lambda: locate(request))()"):
+        fn = ast.parse(f"def send(request): return {receiver}.outbox.deliver(4)").body[0]
+        assert isinstance(fn, ast.FunctionDef)
+        terms, calls = _inspect(fn, lambda text: iter(text.encode().split()))
+        if receiver.startswith("locate"):
+            assert terms == {b"locate", b"request", b"outbox", b"deliver", b"call"}
+            assert calls == {"locate", "deliver"}
+        else:
+            assert not terms and not calls
+
+
+_SETTING = (
+    "I set ORDER_TRACE=1. Where is the environment setting read, "
+    "and how does the caller use the result when the audit flag is omitted?"
+)
+_DEFAULT_VALUE = (
+    "The client receives text/html without a style, yet the receipt uses ITEM-24. "
+    "Which helper chooses the default, and which code assigns it to the new receipt?"
+)
+_CONFIG = {
+    _FILES[0]: """from .packing import read_trace
+
+def deliver(audit):
+    trace = read_trace()
+    if audit is None:
+        audit = trace
+    send_mail(audit)
+""",
+    _FILES[1]: """import os
+
+def read_trace():
+    value = os.environ.get("ORDER_TRACE")
+    return bool(value and value.lower() not in {"0", "no"})
+""",
+}
+_FORMAT = {
+    _FILES[0]: """from .packing import choose_style
+
+def make_receipt():
+    receipt = Receipt()
+    receipt.style = choose_style(receipt.headers)
+    return receipt
+""",
+    _FILES[1]: """def choose_style(headers):
+    media, attrs = parse(headers)
+    if "style" in attrs:
+        return attrs["style"]
+    if "text" in media:
+        return "ITEM-24"
+    return "LABEL-1"
+""",
+}
+
+
+@pytest.mark.parametrize(
+    ("sources", "query"),
+    [
+        (_CONFIG, _SETTING),
+        (
+            _CONFIG,
+            _SETTING.replace("caller", "mail").replace(
+                "the audit flag is omitted", "I omit the audit option"
+            ),
+        ),
+        (_FORMAT, _DEFAULT_VALUE),
+        (
+            _FORMAT,
+            _DEFAULT_VALUE.replace(
+                "Which helper chooses the default", "Where is that default chosen"
+            ),
+        ),
+    ],
+)
+def test_link_a_default_to_its_assignment(sources: dict[str, str], query: str) -> None:
+    _check(sources, query, _FILES[::-1])
+    _check(sources, query, (), links=())
+
+
+@pytest.mark.parametrize(
+    ("sources", "query", "file", "old", "new"),
+    [
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt.headers", "receipt.payload"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice"),
+        (
+            _FORMAT,
+            _DEFAULT_VALUE,
+            0,
+            "return receipt",
+            "if ok: return invoice\n    else: raise ValueError\n    return receipt",
+        ),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "trace = read_trace()",
+            "if audit is None: return\n    trace = read_trace()",
+        ),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "send_mail(audit)",
+            "if not audit: return\n    else: raise ValueError\n    send_mail(audit)",
+        ),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "trace = read_trace()",
+            "try:\n        return\n    finally:\n        pass\n    trace = read_trace()",
+        ),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "return invoice\n    return receipt"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "raise ValueError()\n    return receipt"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "return receipt", "receipt.style = None\n    return receipt"),
+        (_FORMAT, _DEFAULT_VALUE, 1, "parse(headers)", "parse(other)"),
+        (_FORMAT, _DEFAULT_VALUE, 1, "media, attrs", "attrs, media"),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"text" in media', '"text" in other'),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'attrs["style"]', 'attrs["style"].replace("a", "b")'),
+        (_FORMAT, _DEFAULT_VALUE, 1, "media, attrs", "return None\n    media, attrs"),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"text" in media', r'"\ud800" in media'),
+        (_CONFIG, _SETTING, 0, "send_mail(audit)", "send_mail(trace)"),
+        (_CONFIG, _SETTING, 0, "send_mail(audit)", "return trace\n    send_mail(audit)"),
+        (_CONFIG, _SETTING, 1, "value.lower()", "override.lower()"),
+        (_CONFIG, _SETTING, 1, "value.lower()", "value.lower() or override"),
+        (_CONFIG, _SETTING, 1, 'value and value.lower() not in {"0", "no"}', "value and flag"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt.headers", "invoice.headers"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt.style", "receipt.size"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "receipt = Receipt()", "receipt = previous()"),
+        (_FORMAT, _DEFAULT_VALUE, 0, ".packing import", ".other import"),
+        (_FORMAT, _DEFAULT_VALUE, 0, "def make_receipt():", "def make_receipt(choose_style):"),
+        (
+            _FORMAT,
+            _DEFAULT_VALUE,
+            0,
+            "def make_receipt():",
+            "choose_style = another\ndef make_receipt():",
+        ),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'attrs["style"]', 'attrs["label"]'),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"style" in attrs', '"title" in attrs'),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"text" in media', '"image" in media'),
+        (_FORMAT, _DEFAULT_VALUE, 1, '"ITEM-24"', '"LABEL-3"  # ITEM-24'),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'return "ITEM-24"', 'log("ITEM-24")'),
+        (_FORMAT, _DEFAULT_VALUE, 1, 'return "ITEM-24"', 'return "ITEM-25"'),
+        (_CONFIG, _SETTING, 0, "audit = trace", "audit = enabled"),
+        (_CONFIG, _SETTING, 0, "audit is None", "audit is not None"),
+        (_CONFIG, _SETTING, 0, "trace = read_trace()", "trace = other()\n    print(read_trace())"),
+        (_CONFIG, _SETTING, 0, "trace = read_trace()", "trace = read_trace()\n    trace = False"),
+        (_CONFIG, _SETTING, 0, "def deliver(audit):", "def deliver(audit, read_trace):"),
+        (
+            _CONFIG,
+            _SETTING,
+            0,
+            "from .packing import read_trace",
+            "from .packing import read_trace as fetch",
+        ),
+        (_CONFIG, _SETTING, 1, "import os", "import mock as os"),
+        (_CONFIG, _SETTING, 1, "import os", "import os\nos = mock"),
+        (_CONFIG, _SETTING, 1, "import os", "import os\nbool = mock"),
+        (_CONFIG, _SETTING, 1, "ORDER_TRACE", "ORDER_DUMP"),
+        (_CONFIG, _SETTING, 1, "value and", "setting and"),
+        (_CONFIG, _SETTING, 1, "return bool", "return override"),
+    ],
+)
+def test_a_literal_alone_cannot_verify_a_call(
+    sources: dict[str, str], query: str, file: int, old: str, new: str
+) -> None:
+    path = _FILES[file]
+    assert old in sources[path]
+    _check({**sources, path: sources[path].replace(old, new)}, query, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _SETTING.replace("I set", "I never set"),
+        _SETTING.replace("I set", "I failed to set"),
+        _SETTING.replace("I set", "After I set the setting, I failed to set"),
+        _SETTING.replace("I set", "I tried to set"),
+        _SETTING.replace("I set", "I cannot set"),
+        _SETTING.replace("I set", "I didn't set"),
+        _SETTING.replace("I set", "After I set").replace("=1.", "=1, show the handler."),
+        _SETTING.replace("I set", "After I set").replace(
+            "=1.", "=1, opening a file in another directory fails."
+        ),
+        _SETTING.replace("audit", "debug"),
+        _SETTING.replace("ORDER_TRACE", "order_trace"),
+        _SETTING.replace("ORDER_TRACE", "APP-ORDER_TRACE"),
+        _SETTING.replace("=1", "=1-disabled"),
+        _SETTING.replace("ORDER_TRACE", "INVOICE_TRACE"),
+        _SETTING.replace("caller", "sender"),
+        _SETTING.replace("read,", "read in another file,"),
+        _SETTING.replace("flag is omitted", "flag is present"),
+        _SETTING.replace("I set", "Find the logs and I set"),
+        _SETTING.replace("I set", "I set a flag in another package and I set"),
+        _SETTING.replace("?", " and where are the tests?"),
+        _SETTING.replace("=1", "=1 and PRINT_DEBUG=1"),
+        _SETTING.replace("I set", "I did not set"),
+    ],
+)
+def test_a_setting_question_must_name_the_checked_option(query: str) -> None:
+    _check(_CONFIG, query, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _DEFAULT_VALUE.replace("the receipt uses", "the receipt never uses"),
+        _DEFAULT_VALUE.replace("the receipt uses", "the receipt doesn't use"),
+        _DEFAULT_VALUE.replace("the receipt uses", "the receipt excludes"),
+        _DEFAULT_VALUE.replace("ITEM-24", "ITEM-25"),
+        _DEFAULT_VALUE.replace("text/html", "x-text/html"),
+        _DEFAULT_VALUE.replace("style", "style-header"),
+        _DEFAULT_VALUE.replace("uses", "cannot use"),
+        _DEFAULT_VALUE.replace(
+            "the receipt uses ITEM-24",
+            "the e-receipt uses ITEM-24 and the receipt remains blank",
+        ),
+        _DEFAULT_VALUE.replace("uses", "fails to use"),
+        _DEFAULT_VALUE.replace("uses", "ignores"),
+        _DEFAULT_VALUE.replace("style", "section"),
+        _DEFAULT_VALUE.replace("text/html", "image/gif"),
+        _DEFAULT_VALUE.replace("new receipt", "new invoice"),
+        _DEFAULT_VALUE.replace("assigns", "rejects"),
+        _DEFAULT_VALUE.replace("uses ITEM-24", "uses ITEM-24 or TYPE-2"),
+        _DEFAULT_VALUE.replace("?", " and where is the decoder?"),
+        _DEFAULT_VALUE.replace("The client", "The client in another package"),
+    ],
+)
+def test_an_explicit_default_needs_a_matching_report_and_subject(query: str) -> None:
+    _check(_FORMAT, query, ())
+
+
+def test_two_consumers_cannot_resolve_a_setting_question() -> None:
+    sources = {**_CONFIG, "lib/other.py": _CONFIG[_FILES[0]].replace("deliver", "archive")}
+    _check(sources, _SETTING, (), links=((0, 0, 1, 0), (2, 0, 1, 0)))
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "return value",
+        "return bool(value)",
+        'return bool(value and value.lower() in ("yes", "true"))',
+    ],
+)
+def test_a_setting_can_supply_a_default_before_the_caller_passes_the_option(read: str) -> None:
+    query = (
+        _SETTING.replace("I set", "After I set")
+        .replace("=1.", "=1, saving a file sends mail.")
+        .replace("caller", "mail")
+    )
+    sources = {
+        _FILES[0]: _CONFIG[_FILES[0]].replace("send_mail(audit)", "send_mail(active=audit)"),
+        _FILES[1]: _CONFIG[_FILES[1]].split("return bool")[0] + read + "\n",
+    }
+    _check(sources, query, _FILES[::-1])
+    sources[_FILES[0]] = sources[_FILES[0]].replace(
+        "send_mail(active=audit)", "send_mail(False)\n    save(audit)"
+    )
+    _check(sources, query, ())
+
+
+def test_the_parsed_value_can_come_from_a_guarded_header() -> None:
+    read = (
+        _FORMAT[_FILES[1]]
+        .replace(
+            "    media, attrs = parse(headers)",
+            '    raw = headers.get("format")\n    if not raw:\n        return None\n    media, attrs = parse(raw)',
+        )
+        .replace('attrs["style"]', 'attrs["style"].strip()')
+    )
+    _check({**_FORMAT, _FILES[1]: read}, _DEFAULT_VALUE, _FILES[::-1])
+    for wrong in (
+        read.replace("headers.get", "others.get"),
+        read.replace("if not raw:", "if raw:"),
+        read.replace("parse(raw)", "parse(another)"),
+    ):
+        _check({**_FORMAT, _FILES[1]: wrong}, _DEFAULT_VALUE, ())
+
+
+@pytest.mark.parametrize("query", [_SETTING, _DEFAULT_VALUE])
+def test_an_inheritance_link_cannot_supply_a_default(query: str) -> None:
+    catalog = _catalog(
+        {_FILES[0]: "class Credit(Entry): pass\n", _FILES[1]: "class Entry: pass\n"},
+        kind="inherits",
+    )
+    assert len(catalog._links) == 1
+    assert not catalog.source_paths_for(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "try:\n        if audit is None: raise ValueError\n    except ValueError:\n        return",
+        "try:\n        if audit is None: return\n    finally:\n        pass",
+        "try:\n        pass\n    finally:\n        if audit is None: return",
+        "try:\n        pass\n    except ValueError: pass\n    else:\n        if audit is None: return",
+    ],
+)
+def test_the_missing_option_must_reach_the_call(before: str) -> None:
+    caller = _CONFIG[_FILES[0]].replace(
+        "trace = read_trace()", before + "\n    trace = read_trace()"
+    )
+    _check({**_CONFIG, _FILES[0]: caller}, _SETTING, ())
+
+
+def test_an_unrelated_failure_after_setting_a_value_can_still_locate_the_call() -> None:
+    _check(
+        _CONFIG,
+        _SETTING.replace("I set", "After I set").replace("=1.", "=1, sending a message fails."),
+        _FILES[::-1],
+    )
+
+
+def test_fixture_links_do_not_supply_a_default_to_either_reader() -> None:
+    src = {
+        **_CONFIG,
+        _FILES[0]: _CONFIG[_FILES[0]].replace("def deliver", "@pytest.fixture\ndef deliver"),
+    }
+    catalog = _catalog(src, function_kind="fixture")
+    assert catalog._links and not catalog.source_paths_for(_SETTING, expected_commit=_REV)
+    _check(src, _SETTING, (), function_kind="fixture")

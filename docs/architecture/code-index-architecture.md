@@ -471,6 +471,25 @@ flowchart LR
 
 Lanes help because a lane waits on ClickHouse round trips, not CPU.
 
+**A commit the walk reaches late.** The [heal](#reconciliation), the re-chunk and the
+backfill write at head while the walk can be behind it, so a walked commit keeps the live
+row of each file a descendant of that commit wrote, by ancestry in the mirror
+(`newer_content.newer_paths`). Such a file counts as done and gets the commit's risk
+refresh. A dependent of the commit that a newer commit wrote is queued for the drain, which
+re-resolves it at the head; a dependents step at the branch head asks nothing. The commit's
+context pack lists the live symbols of a kept file whose row holds the walked commit's blob,
+and counts the kept files a later commit changed again, whose symbols it does not list. A
+re-walk after `code.reindex` moves the watermark back keeps every file a later commit wrote,
+so the packs it writes over complete ones lack the symbols of the files a later commit
+changed again (`loom code repack` rebuilds them from the index). A review brief and a merged
+pull request's change diagram read the rows of the changed source files at one commit. A
+file whose rows hold another blob than the file at that commit is drifted, and what was
+built over it is not kept, so a read after the rows catch up builds it again. A tombstone
+keeps the commit that wrote the file, so a walked commit that changed a file a later commit
+deleted writes it live again, until the walk reaches the delete or the reconcile retires it.
+The pass counts the files and dependents it kept as `kept_newer_files`, `kept_newer_deletes`
+and `kept_newer_dependents`.
+
 **Admission.** A file is refused before parsing when it matches the denylist
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,
 `LOOM_CODE_INGEST_IGNORE_FILE`), is binary, or exceeds `LOOM_CODE_INGEST_MAX_FILE_BYTES`.
@@ -1861,20 +1880,22 @@ its declarations. A worker of an earlier build that is still running can index a
 again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
-`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
-stale paths through `ingest_file`; only new content is embedded. The queued dependents are
-not its to drain: each pass's drain leg takes them before the walk. By hand:
-`loom code reconcile --heal`, which re-resolves the dependents of what it healed the same
-way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
-outnumber one pass's heal.
+`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+missing and stale paths through `ingest_file`; only new content is embedded. The queued
+dependents are not its to drain: each pass's drain leg takes them before the walk. By hand,
+`loom code reconcile --heal` heals the stale paths alone and re-resolves the dependents of
+what it healed the same way. The `loom.code.entries_with_stale_files` gauge counts the
+entries whose last check left more stale paths than one check ingests.
 
-The same check then lists the paths at head inside the entry's scope that have no
-`code_files` row, such as a widened prefix list or a file the commit walk never reached, and
-ingests them with what the stale paths left of the heal batch. A file read there that ingest
-refuses (a binary, a file of no language) is recorded in `code_ingest_refusals`, one row a
-path naming the blob it refused. The next check leaves the path out while the head holds it
-at that blob, and retires the row once the head no longer holds the path, the path has a
-file row or the scope excludes it. A path whose blob changed is tried again.
+The missing paths are the paths at head inside the entry's scope that have no `code_files`
+row, such as a widened prefix list or a file the commit walk never reached. They take the
+check's budget first: a path with no row answers nothing, a stale one answers older content,
+and a commit walk that trails the branch writes such a path at the older commit's content. A
+file read there that ingest refuses (a binary, a file of no language) is recorded in
+`code_ingest_refusals`, one row a path naming the blob it refused. The next check leaves the
+path out while the head holds it at that blob, and retires the row once the head no longer
+holds the path, the path has a file row or the scope excludes it. A path whose blob changed
+is tried again.
 
 ## Watermarks and coverage
 
@@ -1908,6 +1929,11 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 | `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                                                                                               |
 | `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
 | `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
+
+A commit's ingest rewrites the risk rows of its changed files and of the files whose caller
+counts or callee lists its edge changes moved (`unit_risk.refresh_for_commit`). Every other
+row is rewritten by the weekly pass within `code_unit_risk_max_age_s`; the unit-risk module
+docstring names what moves a row between those passes.
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the

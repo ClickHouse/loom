@@ -618,6 +618,7 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
     from server.insights.api.models_analysis import InsightsQueryInput
     from server.insights.app import analysis
 
+    monkeypatch.setattr(analysis.settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(analysis.settings, "storage", "chdb")
     with pytest.raises(AnalysisUnavailableError, match="full server"):
         asyncio.run(

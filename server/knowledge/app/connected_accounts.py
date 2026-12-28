@@ -30,6 +30,7 @@ from server.core import governance_journal, leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import require_sealable, seal, unseal
+from server.knowledge.app import mirror_readiness
 from server.knowledge.domain.connected_accounts import (
     CREDENTIAL_PURPOSE,
     EMAIL_PURPOSE,
@@ -65,7 +66,7 @@ def unavailable() -> ValidationError:
 SIGN_IN_SESSION_REQUIRED = "sign_in_session_required"
 
 
-def _session_refusal(message: str) -> AuthInsufficientError:
+def session_refusal(message: str) -> AuthInsufficientError:
     """A refusal for how the caller signed in. With sign-in off nobody holds a session, and
     the refusal names the setting instead of a sign-in."""
     if not settings.auth_actually_required():
@@ -80,7 +81,7 @@ def _session_refusal(message: str) -> AuthInsufficientError:
 def no_own_session() -> AuthInsufficientError:
     """The refusal of a caller with no sign-in session of its own: a connection holds a
     credential to another service, so it is made and used only from a session Loom can end."""
-    return _session_refusal(
+    return session_refusal(
         "connected accounts need your own sign-in session, from single sign-on in the"
         " dashboard or from `loom login`: a password sign-in to the dashboard is a one-year"
         " token with no sign-in session to revoke, and a minted or service token or a token"
@@ -93,6 +94,24 @@ class OwnerUnavailable(ValidationError):
 
     def __init__(self) -> None:
         super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+class NotServing(mirror_readiness.NotServing, ValidationError):
+    """The mirrored sources switch is on and mirror readiness is not green: this replica
+    serves no per-item path until it is. A wait, never a loss of standing, wherever the
+    standing is read, a write's commit guard included (`mirror_readiness.NotServing`). A
+    caller is answered as for `unavailable`."""
+
+    def __init__(self) -> None:
+        super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+async def _require_serving() -> None:
+    """Pass while this replica serves per-item paths (`mirror_readiness.serving`): with the
+    switch off a source is unavailable, as its operator set it, and with the switch on and
+    readiness not green it waits (`NotServing`)."""
+    if not await mirror_readiness.serving():
+        raise NotServing() if mirror_readiness.asked() else unavailable()
 
 
 def _next_connection(previous: str = "", *, inactive: bool = False) -> str:
@@ -176,7 +195,13 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
     identity = await resolve_reader(org, subject)
     if identity is None or identity.subject != subject:
         raise OwnerUnavailable()
-    spellings = await aliases.account_spellings(org, subject, fresh=True)
+    try:
+        # The cutoffs below are read under these spellings, so a read that may have left
+        # one out decides nothing.
+        with aliases.whole_ties():
+            spellings = await aliases.account_spellings(org, subject, fresh=True)
+    except aliases.TieCut:
+        raise unavailable() from None
     # The owner's accounts under any spelling; its grants under those that hold an
     # account's. An owner with no spelling but `public` holds no grant, and no token
     # carries its name: it is not in standing, whatever namespaces it owns.
@@ -192,7 +217,7 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
     if auth is None or not is_primary_session(auth):
-        raise _session_refusal(
+        raise session_refusal(
             "connecting an account needs your own single sign-on session in the dashboard: a"
             " password sign-in is a one-year token with no sign-in session to revoke, a minted"
             " or service token or a token acting for another account holds none, and an MCP"
@@ -850,7 +875,6 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
         or not source.owner_subject
         or not source.active
         or not source_matches(
@@ -862,6 +886,7 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         )
     ):
         raise unavailable()
+    await _require_serving()
     await _require_source_fence(account)
     since = int(account.connected_at.timestamp()) if account.connected_at else 0
     await _standing(source.org, source.owner_subject, since)
@@ -920,7 +945,6 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not source.active
-        or not settings.knowledge_mirrored_sources_enabled
         or not source_matches(
             account,
             org=org,
@@ -928,8 +952,11 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
             kind=source.kind,
             connection_id=source.connection_id,
         )
-        or not await _fence_current(account)
-        or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
+    ):
+        raise unavailable()
+    await _require_serving()
+    if not await _fence_current(account) or not await authz.row_in_scope(
+        org, source.namespace, Role.WRITER
     ):
         raise unavailable()
     if not await owner_writes(org, source.namespace, subject):

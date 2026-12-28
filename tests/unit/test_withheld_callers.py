@@ -3,8 +3,8 @@
 A defect these fail on: a caller of `hides_address` without its document's tags, which
 serves a withheld native source's document; a caller that holds addresses alone and
 judges them itself rather than through `copy_freshness.kept`; and a module that builds its
-own answer from the fields, which misses a native withhold (`namespaces`, `sql`, `kept`
-and `past_bound_only` are the questions a caller asks).
+own answer from the fields, which misses a native withhold (`namespaces`, `sql`, `kept`,
+`head_terms`, `refuses` and `past_bound_only` are the questions a caller asks).
 """
 
 from __future__ import annotations
@@ -52,7 +52,9 @@ def _functions_of(tree: ast.Module) -> dict[int, str]:
     return found
 
 
-def test_hides_address_is_called_with_tags_by_kept_and_the_hit_page_alone() -> None:
+def test_hides_address_is_called_with_tags_by_the_listed_callers_alone() -> None:
+    """Each caller but `kept` holds the document's stored row, and passes its tags: the hit
+    page's, and the central copy's that `source_covering` judges for a connected source."""
     callers: set[tuple[str, str]] = set()
     for path, tree in _modules("hides_address"):
         functions = _functions_of(tree)
@@ -64,7 +66,11 @@ def test_hides_address_is_called_with_tags_by_kept_and_the_hit_page_alone() -> N
             ):
                 assert any(k.arg == "tags" for k in node.keywords), f"{path}:{node.lineno}"
                 callers.add((path, functions.get(id(node), "")))
-    assert callers == {(HOME, "kept"), ("server/knowledge/app/hit_documents.py", "fill")}
+    assert callers == {
+        (HOME, "kept"),
+        ("server/knowledge/app/hit_documents.py", "fill"),
+        ("server/knowledge/app/source_covering.py", "_admits"),
+    }
 
 
 def test_withheld_answers_no_question_without_the_tags() -> None:

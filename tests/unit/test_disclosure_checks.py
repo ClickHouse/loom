@@ -47,7 +47,7 @@ IDS = sorted(disclosure.item_id(i) for i in (P, Q))
 class World:
     ready: bool = True
     session: bool = True
-    rights: bool = True
+    rights: bool | None = True
     writes: bool = True
     people: frozenset[str] | None = field(
         default_factory=lambda: frozenset({"a@acme.example", "b@acme.example"})
@@ -65,7 +65,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def ready() -> bool:
         return w.ready
 
-    async def may(org: str, items: Any, *, decision: bool = False) -> bool:
+    async def may(org: str, items: Any, *, decision: bool = False) -> bool | None:
         w.decisions.append(decision)
         return w.rights
 
@@ -196,6 +196,36 @@ def test_the_hash_is_of_the_sets() -> None:
     assert disclosure.preview_hash(_subject(op="memory.set"), frozenset({"a", "b"})) != a
 
 
+# Fails when a writer check of the target that cannot be verified refuses a preview or a
+# confirm as the caller's: it refuses as writer not held, and the request is the server's.
+# A target the caller does not write marks nothing.
+@pytest.mark.parametrize(("reach", "marked"), [(None, True), (False, False)])
+def test_an_unverified_writer_check_refuses_as_the_servers(
+    monkeypatch: pytest.MonkeyPatch, reach: bool | None, marked: bool
+) -> None:
+    async def ready() -> bool:
+        return True
+
+    async def may(org: str, items: Any, *, decision: bool = False) -> bool:
+        return True
+
+    async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
+        assert (namespace, role) == ("eng", Role.WRITER)
+        return reach
+
+    monkeypatch.setattr(disclosure.labels, "per_item_ready", ready)
+    monkeypatch.setattr(disclosure, "person_session", lambda: True)
+    monkeypatch.setattr(disclosure, "may_disclose", may)
+    monkeypatch.setattr(disclosure.authz, "row_reach", row_reach)
+    for dry_run in (True, False):
+        bag = request_work.RequestWork()
+        with request_work.bind(bag), pytest.raises(AuthInsufficientError) as refused:
+            _decide(_subject(), items=IDS, dry_run=dry_run, preview_sha256="0" * 64)
+        assert refused.value.extra["reason"] == "disclosure_not_allowed"
+        assert refused.value.message == disclosure.DISCLOSURE_WRITER_TEXT.format(target="eng")
+        assert bag.answered_unverified is marked
+
+
 # Fails when the checks run out of their order, or a refusal stores nothing but says the
 # wrong thing: each case passes every check before the one it fails.
 @pytest.mark.parametrize(
@@ -236,6 +266,52 @@ def test_the_checks_refuse_in_order(
             _decide(subject, target=target, items=IDS, dry_run=dry_run, preview_sha256="0" * 64)
         assert detail.items() <= refused.value.extra.items()
         assert "kb-docs" not in str(refused.value)
+
+
+# Fails when a right that could not be read answers the rights 403 as the caller's: the
+# preview and the confirm refuse it as a right not held, and the request is the server's.
+# A right refused for sure marks nothing.
+@pytest.mark.parametrize(("rights", "marked"), [(None, True), (False, False)])
+def test_an_unread_right_refuses_as_the_servers(
+    world: World, rights: bool | None, marked: bool
+) -> None:
+    world.rights = rights
+    for dry_run in (True, False):
+        bag = request_work.RequestWork()
+        with request_work.bind(bag), pytest.raises(AuthInsufficientError) as refused:
+            _decide(_subject(), items=IDS, dry_run=dry_run, preview_sha256="0" * 64)
+        assert refused.value.extra["reason"] == "disclosure_not_allowed"
+        assert bag.answered_unverified is marked
+
+
+# Fails when a fact of the rights check that cannot be read answers as a right refused for
+# sure, the sources' controls read last among them: the check could not decide.
+@pytest.mark.parametrize("down", ["", "collections", "declassify", "sources"])
+def test_a_rights_fact_that_cannot_be_read_answers_unread(
+    monkeypatch: pytest.MonkeyPatch, down: str
+) -> None:
+    async def fail(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("store unreachable")
+
+    async def owners(org: str, mirrors: Any, *, decision: bool = True) -> dict[str, str]:
+        return {m: "kb" for m in mirrors}
+
+    async def declassifies(org: str, collection: str) -> bool:
+        return True
+
+    async def admitted(org: str, items: Any) -> frozenset[ItemRef]:
+        return frozenset(items)
+
+    async def sources(org: str, items: Any, *, decision: bool = False) -> dict[ItemRef, Any]:
+        return {i: disclosure.item_check.ItemSource("Plan", "wiki", True) for i in items}
+
+    check = disclosure.item_check
+    monkeypatch.setattr(check, "collections_of", fail if down == "collections" else owners)
+    monkeypatch.setattr(disclosure, "_declassifies", fail if down == "declassify" else declassifies)
+    monkeypatch.setattr(disclosure.namespace_labels, "items_admitted", admitted)
+    monkeypatch.setattr(check, "sources_of", fail if down == "sources" else sources)
+    held = asyncio.run(disclosure.may_disclose("acme", [P, Q], decision=True))
+    assert held is (None if down else True)
 
 
 # Fails when a disclosure stores its items or a kept entry.

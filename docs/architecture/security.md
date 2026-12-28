@@ -1614,8 +1614,21 @@ session reach (`server/knowledge/app/session_reach.py`):
   caller reads every session.
 - Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
   with no writer.
+- A read for an [audience](sharing.md#reading-for-an-audience) that narrows it has no writer
+  list and no own namespace: inside the session reach it reads turns only in a namespace whose
+  Record conversations switch is on, where every reader of the namespace reads every session,
+  and there only the turns of no one user (`user_id` `-`), which its read scope holds. Whose
+  sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
+  `conversation.search_saved_messages` and the reads `memory.ask` makes inside the session reach
+  (its dated turns, the turns that state a counted value, a waiting batch's turns) serve such a
+  read no turn, the caller's own included. That is the rule and no failed read: the read is not
+  refused, and no answer's `degraded` names the turns left out.
+- A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
+  per-item reads, which the label condition every such read takes admits to their readers
+  alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 - A turn older than its namespace's retention window (the namespace's days, else the org's,
-  else the deployment's) is left out of search before the sweep removes it.
+  else the deployment's) is left out of search before the sweep removes it. A shadow turn
+  takes no such window there: the sweep holds it to its org's default.
 - A thread is listed, counted and opened only from its turns in reach. Its thread row records
   no writer, and the titler writes its title from the opening turns, so where the caller reads
   only their own sessions `conversation.get` answers a thread with none of their turns as
@@ -1631,18 +1644,19 @@ session reach (`server/knowledge/app/session_reach.py`):
   fails links nothing instead of refusing the read.
 - `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
   turns of an ordering question's window and of the not-recorded second reading are
-  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
-  batch still waiting for extraction, are read inside the caller's session reach and the
-  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
-  first are also those of the user the ask names, and a waiting batch's writer is the owner
-  stored when it was queued, else its enqueuer, as the replay stamps its turns, under either
-  storage authority; a batch queued before the retention window's start is not read. The deep
-  pass opens the source turns of the memories in the ask's pool, the evidence of memories the
-  caller reads. A namespace directory that cannot be read gives the ask none of the turns its
-  reach decides, and the answer's `degraded` names the drop, instead of refusing the ask. An ask
-  that read a raw turn on any of these paths stores no answer for reuse: a stored answer is
-  keyed by the question and the request's shape, not by whose turns its caller reads, so it
-  would be served to a caller who reads fewer.
+  `memory.recall`'s, so they lie in the caller's session reach and the request's read scope. The
+  turns that state a value a count question names, and the turns of a batch still waiting for
+  extraction, are read inside the same reach and scope (`memory.app.ask_literal_evidence`,
+  `memory.app.pending_evidence`). The first are also those of the user the ask names, when it
+  names one, and a waiting batch's writer is the owner stored when it was queued, else its
+  enqueuer, as the replay stamps its turns, under either storage authority; a batch queued
+  before the retention window's start is not read. The deep pass opens the source turns of the
+  memories in the ask's pool, the evidence of memories the caller reads. A namespace directory
+  that cannot be read gives the ask none of the turns its reach decides, and the answer's
+  `degraded` names the drop, instead of refusing the ask. An ask that read a raw turn on any of
+  these paths stores no answer for reuse: a stored answer is keyed by the question and the
+  request's shape, not by whose turns its caller reads, so it would be served to a caller who
+  reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
@@ -1703,6 +1717,17 @@ approval is checked the same way (`server/auth/source_registration.py`). A restr
 namespace is refused before any grant is read, since no token names it, and a read that
 fails refuses without naming a cause
 ([the owner's standing](copy-rules.md#the-owners-standing)).
+
+That standing, and a person's standing behind their connected accounts
+(`connected_accounts._standing`), read the revocation list under each spelling of the
+account, so both take the spellings from a read that says when it may be short
+(`aliases.whole_ties`). The directory read takes at most eight accounts that name a
+subject, in no order. Sign-up and sign-in tie a subject to an account or two, and nothing
+in the store holds the count under eight, so a read that returns eight is taken as cut.
+The rule's standing then answers `unverified`, and the connected account is refused with
+`CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
+loss that stops the account. No retry changes either answer: each stands until fewer than
+eight accounts name the subject.
 
 ### Restricted namespaces
 
@@ -1885,6 +1910,15 @@ exist:
   ([default label](labels.md#setting-it)). A row that leaves a name out carries the
   change's `preview_sha256`, a hash over the names, as its length alone. A check that
   fails withholds the name and marks the request.
+- The same row's counts name the admins who lose the namespace (`admins_losing`), as the
+  change's dry run named them to the org admin who made it. A group's grant, or a grant
+  on a collection above, can make a person one of them, and `grants.list` names the
+  group, or nothing, to a member. `audit.list` and `erasure.export` name them only to a
+  caller who administers the row's namespace, with one admin check for each namespace of
+  a read whose rows name one (`restricted_access.administered_namespaces`). Any other
+  caller gets the list empty beside `admins_losing_total`, which counts them, and a
+  snapshot's audit tail names them to no caller. A check that fails withholds the names
+  and marks the request.
 - The audit rows of a document move and of a declassification name other namespaces by
   the same rule, with each distinct name checked once per read. A move is audited
   twice (`knowledge.move`): by the op's own row where the documents were, which names
@@ -1898,6 +1932,41 @@ exist:
   row that leaves a name out carries the confirm's `preview_sha256`, a hash over the
   entries dropped, as its length alone ([declassify](labels.md#declassify)). A check
   that fails withholds the name and marks the request.
+- The audit rows of a restore and of a procedure fork name their source by the same
+  rule, with each distinct name checked once per read. A restore leaves under its target
+  a `namespace.restore` row that names where the snapshot was taken (`source_org`,
+  `source_namespace`), as the payload its caller sent says it, and a `procedure.fork`
+  row names the namespace of the original (`from_namespace`). `audit.list`,
+  `erasure.export` and a snapshot's audit tail answer that namespace only to a caller
+  who reads it. The check is made in the row's org: a namespace of another org is blank,
+  with the field that names the org, for every caller. A fork's ledger row keeps
+  `from_namespace` too, which `erasure.export` answers by the same rule, with the
+  `_sha256` beside it blank. The op's own row of a restore is filed under the target and
+  holds neither the payload's `org` nor its `source_namespace`, and a namespace the
+  restore creates is described as `Restored from a snapshot`. A forked procedure's
+  stored value, which every memory read of its namespace serves, keeps the original's
+  revision and digest and not its org, namespace or key; the fork's answer carries those
+  for its caller, who read the original.
+- The namespaces an account or a token holds, and those a bot's consent covers, are
+  named by what the caller's read of the org shows. The rows of a sign-in, an account
+  link, a password link and a token mint (`auth.sso_signin`, `auth.sso_linked`,
+  `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+  `token.minted`) are filed under `-`, or under the one namespace a minted token names,
+  and list those namespaces in `namespaces`; a minted token's `ns_roles` is keyed by
+  them. The rows of a consent (`auth.delegation_granted`, `auth.delegation_revoked`,
+  `auth.delegation_admin_consent_set`) are filed under `-` and list in `ns_roles` each
+  namespace the consent covers with its role. `audit.list`, `erasure.export` and a
+  snapshot's audit tail answer only the namespaces the caller's org-wide read shows
+  (`context.resolve_org_scope`, the scope of an `audit.list` that names no namespace)
+  and the namespace the row is filed under, which its reader reads, in stored order, and
+  count the others in `namespaces_hidden` and `ns_roles_hidden`. For an org admin or a
+  platform admin those are every namespace but the restricted namespaces, repositories
+  and collections it does not read and the namespaces whose default label the request
+  does not hold; `admin.users` leaves the memberships of the same restricted and
+  labelled namespaces out. The scope is resolved once per read, for the names a row lists
+  besides the namespace it is filed under, and not for rows that list no other; no name
+  takes a viewer check. A scope that cannot be read withholds every name but the row's
+  own namespace and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
   the id as a substring, answers each by the rules above, and serves a row only when a
@@ -2020,8 +2089,10 @@ A person's own sign-in reaches each restricted namespace of its org they hold a 
 grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
 `cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
 the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
-`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
-and as writable there; its own role and the live direct grant then decide as for any token.
+`ns_write`, impersonation, creator or parents. The page where a person authorizes a bot
+reads as the same sign-in, though it mints no token ([delegation](delegation.md)). The gate
+counts a sign-in as naming the namespace, and as writable there; its own role and the live
+direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
@@ -2626,8 +2697,12 @@ the home namespace included, judged as a write, once the labeler passed the view
 there and before any item there is read; no draft is filed there when a rule denies it or
 the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
-caller there as an admin. A call to such an op whose handler admits the caller on no
-single namespace is judged by no namespace's rules
+caller there as an admin, and the handler of `memory.publish_request` asks for the namespace
+that holds the caller's kept row once it has found the row, before it stores a request. The
+handler of `knowledge.source.presenter_set` asks for the collection of the observed source a
+present names, once the caller's session and their own grants read it, before it records the
+present; a stop admits the caller on no namespace and asks for none. A call to such an op
+whose handler admits the caller on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
 once it has admitted the caller there as a viewer and before it reads any item
@@ -4223,11 +4298,14 @@ namespace it looks up `unknown`, never a wider audience; a namespace an earlier 
 of the request labelled keeps that label. `degraded` names
 `audience_label: labels_unknown`.
 
-One lookup labels the memory hits an answer serves, one a `search.query` answer's
-conversation and profile hits together, one its tracker issues, and one its catalogue
-cards; each asks whether the public and everyone read only the namespaces it labels. A
-search run inside another read (a fallback pass, a `memory.ask` pool, a write path's
-duplicate check) serves no hit and makes no lookup. Besides the document hits:
+A `memory.search` looks up the namespace it addresses and that namespace's derived shadow as
+its search starts, so those labels can be older by the search's length, and once it has
+answered looks up together every other namespace a hit is labelled by. One lookup labels the
+memory hits any other answer serves, one a `search.query` answer's conversation and profile
+hits together, one its tracker issues, and one its catalogue cards. Each lookup asks whether
+the public and everyone read only the namespaces it labels. A search run inside another read
+(a fallback pass, a `memory.ask` pool, a write path's duplicate check) serves no hit and
+makes no lookup. Besides the document hits:
 
 - a memory hit is labelled by the namespace that stores its row. A memory search does not
   keep which of a target and its shadow stored a row, so a hit reads its shadow's label
@@ -4319,6 +4397,10 @@ request's org, and its `internal` reads `members` with an audience or without on
 `personal`, `item_access` and `unknown` are never refined, and a client posts them to no
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
+
+Under an audience that narrows, a read inside the [session reach](#session-reach) takes
+session turns only from a namespace where every reader of the namespace reads every
+session, so it serves no turn that only the session's writers may read.
 
 ## What per-item protection covers
 
@@ -5115,21 +5197,24 @@ and the free-text fold's `consolidated_profile` name the memories they read in t
 memory is scrubbed with its key's derived rows, the live one included. The trace names the
 memory and not its version, so a profile built from another version of it is scrubbed too.
 The named version and every profile version reached are scrubbed in one statement per
-version table, so the redaction issues two mutations however many profile versions name the
-memory, and a third when a shared copy promoted from the key holds the text. The cached
-answers and ask precedents whose window held a scrubbed profile key or a shared copy's key
-are deleted with those of the memory's own key. A window records bare keys, and every user's
-profile has the same key, so this reach is org-wide: one redaction clears every cached
-answer and precedent in the org that rendered any user's profile, in every namespace, and
-each profile key reached adds one deletion per table. A profile version whose trace names no
-memory ids (`profile.fold:<label>` alone, as a build that does not record its sources writes
-it, including an older build during a rolling upgrade) is not reached and keeps the text
-until the user is erased. A lock on a profile key reached refuses the redaction before
-anything is scrubbed, as a lock on the memory's own key does. A scrubbed live profile is
-left out of `profile.render`, `profile.structured` and profile search, and so of every pack
-and primer, until the worker rebuilds it from the user's current facts; the fold rebuilds
-`consolidated_profile` only on its own schedule, and never for a user below its minimum
-memory count or in a namespace that has turned the fold off.
+version table, so the redaction issues two mutations however many profile versions name
+the memory, and a third when a shared copy promoted from the key holds the text. The
+cached answers and ask precedents whose window held a scrubbed profile key or a shared
+copy's key are deleted with those of the memory's own key. A window records bare keys, and
+every user's profile has the same key, so this reach is org-wide: one redaction clears
+every cached answer and precedent in the org that rendered any user's profile, in every
+namespace, and each profile key reached adds one deletion per table. A profile version
+whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
+record its sources writes it, including an older build during a rolling upgrade) is not
+reached and keeps the text until the user is erased. Nor is a copy of a profile published
+to another target than the profile's own, or stored in the target's shadow because its
+label also names a namespace: each such copy is redacted by itself
+([disclosure](labels.md#disclosure)). A lock on a profile key reached refuses the
+redaction before anything is scrubbed, as a lock on the memory's own key does. A scrubbed
+live profile is left out of `profile.render`, `profile.structured` and profile search, and
+so of every pack and primer, until the worker rebuilds it from the user's current facts;
+the fold rebuilds `consolidated_profile` only on its own schedule, and never for a user
+below its minimum memory count or in a namespace that has turned the fold off.
 
 A structured profile is served only from a row written as `worker:structured-profile`, an
 actor kind no token maps to, so a caller cannot forge one

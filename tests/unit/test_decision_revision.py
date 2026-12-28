@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
@@ -42,7 +43,13 @@ def _at(hours: float) -> datetime:
     return T0 + timedelta(hours=hours)
 
 
-def _held(rid: str, said: float, status: str = "superseded", to: float | None = None) -> KindRecord:
+def _held(
+    rid: str,
+    said: float,
+    status: str = "superseded",
+    to: float | None = None,
+    source_class: str = "derived",
+) -> KindRecord:
     return KindRecord(
         KEY,
         ME,
@@ -53,6 +60,7 @@ def _held(rid: str, said: float, status: str = "superseded", to: float | None = 
         _at(said),
         None if to is None else _at(to),
         100 + int(said),
+        source_class,
     )
 
 
@@ -91,7 +99,7 @@ class _Reads:
             return None
 
         async def unmoved(
-            org: str, ns: str, key: str, current: Any, record: Any, before: Any
+            org: str, ns: str, key: str, current: Any, record: Any, before: Any, label: Any
         ) -> bool:
             self.moves.append(current.record_id)
             return False
@@ -207,7 +215,7 @@ async def test_a_history_version_keeps_the_ordinal_and_is_stitched_by_said_time(
 ) -> None:
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     row = _decision_row()
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
     inp = DecisionRecordInput(
         org="o",
         namespace="ns",
@@ -241,20 +249,24 @@ async def test_a_history_version_over_a_moved_version_before_it_writes_nothing(
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.moved = True
     row = _decision_row()
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
     with pytest.raises(PreconditionFailedError):
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert len(reads.restamps) == 1 and reads.closed == []
 
 
-def _decision_row(reach_removed: tuple[str, ...] = ()) -> SimpleNamespace:
+def _decision_row(
+    reach_removed: tuple[str, ...] = (), source_class: str = "derived"
+) -> SimpleNamespace:
     return SimpleNamespace(
         org="o",
         namespace="ns",
         memory_key=KEY,
         memory_id=MID,
         tags=[],
+        entities=[],
         reach_removed=list(reach_removed),
+        source_class=source_class,
     )
 
 
@@ -265,7 +277,7 @@ async def test_a_history_version_carries_the_removals_of_the_decisions_row(
     decision's row carries: its record holds the decision's category and scenario, which a
     record read would then serve to a reader the removals leave out."""
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
     row = _decision_row(reach_removed=("h#1:hr",))
     await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert reads.closed_removals == [("h#1:hr",)]
@@ -321,8 +333,9 @@ async def test_a_current_version_supersedes_at_its_said_time_with_its_people(
         memory_id=MID,
         tags=["repo:r1"],
         entities=["hash join", "v1", "acme"],
+        source_class="derived",
     )
-    writer = WriterRecord(*ME, reads_record("v1"), _at(1))
+    writer = WriterRecord(*ME, reads_record("v1"), _at(1), "derived")
     rid = await decision.write_version(
         row, writer, _inp(), _people(), said_at=_at(2), history=False, names=["spill"]
     )
@@ -335,6 +348,129 @@ async def test_a_current_version_supersedes_at_its_said_time_with_its_people(
     people = read_people(kw["payload"], writer_agent=EXTRACTOR_AGENT)
     assert people == _people()
     assert people_tags(people) == ["decision:owner:pk-ben", "decision:maker:pk-ana"]
+
+
+async def _version_class(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    history: bool,
+    declared: str | None,
+    row: str,
+    record: str,
+) -> tuple[str | None, str]:
+    """The class a version is stored with, and the scenario it keeps, when its source
+    declares the class `declared` over a decision whose row stores the class `row` and
+    whose live record stores the class `record`: a current version's row and record
+    write, or a history version's closed record."""
+    from server.memory.app import write as write_mod
+
+    reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
+    seen: list[dict[str, Any]] = []
+
+    async def write_decision(**kw: Any) -> Any:
+        seen.append(kw)
+        return decision.WrittenDecision("rid-v2", {})
+
+    monkeypatch.setattr(decision, "_write_decision", write_decision)
+    monkeypatch.setattr(write_mod, "served_sha256", lambda row: "sha-read")
+    writer = SimpleNamespace(
+        agent=ME[0],
+        user_id=ME[1],
+        session_id=ME[2],
+        record_json=reads_record("v3"),
+        created_at=_at(3),
+        source_class=record,
+    )
+    inp = _inp().model_copy(update={"scenario": "Join memory", "source_class": declared})
+    await decision.write_version(
+        _decision_row(source_class=row), writer, inp, _people(), said_at=_at(2), history=history
+    )
+    if history:
+        (closed,) = reads.closed
+        return closed.source_class, closed.fields["scenario"].value
+    (kw,) = seen
+    return kw["source_class"], kw["payload"]["scenario"]
+
+
+_BOTH = pytest.mark.parametrize("history", [False, True], ids=["current", "history"])
+
+
+@_BOTH
+@pytest.mark.parametrize(
+    ("declared", "row", "record", "stored"),
+    [
+        ("derived", "derived", "external", "external"),
+        ("derived", "asserted", "imported", "imported"),
+        (None, "derived", "external", "external"),
+        ("external", "derived", "imported", "imported"),
+        ("imported", "derived", "external", "imported"),
+        ("derived", "", "derived", "imported"),
+    ],
+    ids=[
+        "external record",
+        "imported record under a row written in loom",
+        "external record, no class declared",
+        "imported record, external source",
+        "external record, imported source",
+        "unclassed row",
+    ],
+)
+async def test_a_version_of_a_copied_decision_keeps_its_copied_class(
+    monkeypatch: pytest.MonkeyPatch,
+    history: bool,
+    declared: str | None,
+    row: str,
+    record: str,
+    stored: str,
+) -> None:
+    """Fails when a version a source states of a decision read as copied is stored with
+    its source's class alone: the version keeps the decision's category and scenario,
+    which its copied record wrote, so a version stored as a model's inference would serve
+    that text as written in Loom. Fails too when a source that declares `imported` over
+    an `external` decision stores less than `imported`."""
+    kept, scenario = await _version_class(
+        monkeypatch, history=history, declared=declared, row=row, record=record
+    )
+    # The scenario is the target record's, not the one the source states.
+    assert (kept, scenario) == (stored, "Hash join memory")
+
+
+@_BOTH
+@pytest.mark.parametrize(
+    ("declared", "row", "record", "stored"),
+    [
+        ("derived", "derived", "derived", "derived"),
+        ("derived", "derived", "", "derived"),
+        (None, "asserted", "asserted", None),
+        (None, "derived", "derived", "derived"),
+        ("imported", "derived", "derived", "imported"),
+        ("external", "derived", "derived", "external"),
+    ],
+    ids=[
+        "an inference",
+        "unclassed record",
+        "no class declared",
+        "no class declared over an inference",
+        "imported source",
+        "external source",
+    ],
+)
+async def test_a_version_of_a_decision_written_in_loom_stores_the_strictest_class(
+    monkeypatch: pytest.MonkeyPatch,
+    history: bool,
+    declared: str | None,
+    row: str,
+    record: str,
+    stored: str | None,
+) -> None:
+    """Fails when a version of a decision read as written in Loom is stored with another
+    class than the strictest of the one its source declares, its row's and its record's:
+    a source that declares none over a model's inference stores `derived`. A record that
+    stores no class is read by its row alone."""
+    kept, _scenario = await _version_class(
+        monkeypatch, history=history, declared=declared, row=row, record=record
+    )
+    assert kept == stored
 
 
 def _row_writes(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[dict[str, Any]]:
@@ -360,12 +496,12 @@ def _row_writes(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[dict[str, Any
     return writes
 
 
-def _row(value: str, entities: list[str]) -> SimpleNamespace:
+def _row(value: str, entities: list[str], source_class: str = "derived") -> SimpleNamespace:
     return SimpleNamespace(
         value=value,
         tags=["decision"],
         files=[],
-        source_class="derived",
+        source_class=source_class,
         source_resource_id="knowledge:docs/a.md#",
         pinned=False,
         memory_id=MID,
@@ -407,6 +543,50 @@ async def test_a_moved_row_keeps_the_names_its_new_text_keeps(
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
 
+@pytest.mark.parametrize(
+    ("row", "record", "written"),
+    [
+        ("derived", "external", "external"),
+        ("derived", "imported", "imported"),
+        ("external", "imported", "imported"),
+        ("external", "derived", "external"),
+        ("derived", "derived", "derived"),
+        ("derived", "", "derived"),
+        ("asserted", "derived", "derived"),
+        ("asserted", "asserted", None),
+        ("asserted", "", None),
+    ],
+    ids=[
+        "external version",
+        "imported version",
+        "imported version under an external row",
+        "external row",
+        "an inference",
+        "unclassed version",
+        "inferred version under a row written in loom",
+        "written in loom",
+        "unclassed version under a row written in loom",
+    ],
+)
+async def test_a_moved_row_stores_the_copied_class_of_the_version_it_states(
+    monkeypatch: pytest.MonkeyPatch, row: str, record: str, written: str | None
+) -> None:
+    """Fails when a settle that makes another version current writes the row with the
+    row's class alone: the row takes the text of a version a copy wrote, and a read of
+    the row would serve that text as a model's inference, or the text of a version a
+    model inferred as a statement. A row and a version both written in Loom declare no
+    class, and a version that stores none is read by the row alone."""
+    from server.memory.domain.decision_statement import memory_value
+
+    held = [_held("v1", 1, to=2, source_class=record), _held("v2", 2, "active")]
+    _Reads(monkeypatch, held, ordinal=2)
+    v2 = memory_value(json.loads(reads_record("v2")))
+    writes = _row_writes(monkeypatch, _row(v2, ["acme"], source_class=row))
+    assert await decision_current.retire_versions("o", "ns", KEY, ["v2"]) == "v1"
+    (w,) = writes
+    assert (w["payload"]["outcome"], w["source_class"]) == ("v1", written)
+
+
 async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -424,6 +604,99 @@ async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
 
 
+async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a settle that makes current a version a removal stripped renders a
+    statement over its empty texts ("Decided."), or keeps the row's text or the people
+    tags the stripped fields gave it."""
+    stripped = KindRecord(
+        KEY,
+        ME,
+        "v1",
+        json.dumps({"outcome": "", "category": "design:joins", "scenario": ""}),
+        _at(1),
+        "active",
+        _at(1),
+        None,
+        101,
+    )
+    _Reads(monkeypatch, [stripped], ordinal=2)
+    row = _row("Hash join memory. v1", ["acme"])
+    row.tags = ["decision", "repo:r1", "decision:owner:pk-ben"]
+    row.version = 5
+    writes = _row_writes(monkeypatch, row)
+    inserted: list[tuple[list[dict[str, Any]], list[Any]]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
+        inserted.append((rows, read))
+        return len(rows)
+
+    def revision(existing: Any, new: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        return dict(new)
+
+    monkeypatch.setattr(decision_current, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(decision_current, "build_revision_row", revision)
+    monkeypatch.setattr(decision_current, "_retire_emptied", AsyncMock())
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert writes == []
+    ((empty,), read) = inserted[0]
+    assert read == [row]
+    assert (empty["value"], empty["entities"], empty["tags"]) == ('""', [], ["decision", "repo:r1"])
+    # A row stating nothing already is left as it is.
+    row.value = ""
+    inserted.clear()
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert inserted == []
+
+
+async def test_an_emptied_rows_vectors_are_retired_again_after_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a settle whose current version is stripped leaves the row's vectors live,
+    retires them with their text, reads them without the write's consistency, loses its
+    audit row when the retirement fails, or does not make a failed one again."""
+    from server.core.ch import sequential_reads_active
+
+    record = json.dumps({"outcome": "", "category": "design:joins", "scenario": ""})
+    stripped = KindRecord(KEY, ME, "v1", record, _at(1), "active", _at(1), None, 101)
+    held = [stripped, _held("v2", 2, "active")]
+    reads = _Reads(monkeypatch, held, ordinal=2)
+    row = _row("Hash join memory. v2", ["acme"])
+    row.version = 5
+    _row_writes(monkeypatch, row)
+    audited: list[dict[str, Any]] = []
+    retired: list[tuple[Any, bool, bool, int]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
+        row.value, row.version = "", 9
+        return len(rows)
+
+    async def audit(org: str, namespace: str, subject: dict[str, Any]) -> None:
+        audited.append(subject)
+
+    async def retire(items: list[tuple[Any, int]], *, bare: bool = False) -> int:
+        retired.append((items, bare, sequential_reads_active(), len(audited)))
+        if len(retired) == 1:
+            raise RuntimeError("the store is down")
+        return 1
+
+    monkeypatch.setattr(decision_current, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(decision_current, "build_revision_row", lambda _row, new: dict(new))
+    monkeypatch.setattr(decision_current, "identity_key", lambda _row: KEY)
+    monkeypatch.setattr(decision_current, "audit_version", audit)
+    monkeypatch.setattr(decision_current, "retire_vectors_for_keys", retire)
+    with pytest.raises(RuntimeError):
+        await decision_current.retire_versions("o", "ns", KEY, ["v2"])
+    assert len(audited) == 1  # written before the retirement that failed
+    # The next settle finds the records settled and the row empty: it changes nothing else.
+    held[:] = [stripped]
+    reads.restamps.clear()
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert reads.restamps == [] and len(audited) == 1
+    assert retired == [([(KEY, 9)], True, True, 1)] * 2
+
+
 async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -432,7 +705,7 @@ async def test_a_history_version_the_blacklist_refuses_writes_nothing(
     reads = _Reads(monkeypatch, [_held("v1", 1, to=3), _held("v3", 3, "active")], ordinal=2)
     reads.blacklisted = {"half the limit"}
     row = _decision_row()
-    writer = WriterRecord(*ME, reads_record("v3"), _at(3))
+    writer = WriterRecord(*ME, reads_record("v3"), _at(3), "derived")
     with pytest.raises(HTTPException) as refused:
         await decision.write_version(row, writer, _inp(), _people(), said_at=_at(2), history=True)
     assert refused.value.status_code == 422

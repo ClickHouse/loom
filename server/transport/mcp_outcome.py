@@ -424,20 +424,19 @@ def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]
     """What an MCP reply to `call` adds to an answer from the request before it sends it,
     for a handler that fits its own answer (`ReplyBudget.sent_adds`), as `gates.handled`
     and `_success_response` add it: the `include_per_item` entry of a read the request
-    counted by then (`gates._with_per_item_entry`), the audience echoed (`gates.echoed`),
-    the keys the op does not read (`ignored_block`), the request's `degraded` notes taken
-    by then, each continuation as the connection's listing names it (`render_nexts`) and
-    the notes on the request (`_with_request_notes`). Not the mentor's hint, which follows
-    from the answer: the room such a handler leaves holds it. The unknown keys are worked
-    out once, on the first answer measured."""
+    counted by then, for an op whose answer carries it (`gates._with_per_item_entry`), the
+    audience echoed (`gates.echoed`), the keys the op does not read (`ignored_block`), the
+    request's `degraded` notes taken by then, each continuation as the connection's
+    listing names it (`render_nexts`) and the notes on the request (`_with_request_notes`).
+    Not the mentor's hint, which follows from the answer: the room such a handler leaves
+    holds it. The unknown keys are worked out once, on the first answer measured."""
     from server.transport import gates
 
     unknown = cache(lambda: ignored_block(call.op, call.arguments))
     places = continuation_places(call.op.name)
-    applies = "applied" in call.op.output_model.model_fields
 
     def added(answer: dict[str, Any]) -> dict[str, Any]:
-        out = gates._with_per_item_entry(answer) if applies else answer
+        out = gates._with_per_item_entry(answer)
         out = degradations.on_response(attach(gates.echoed(call.op, out), unknown()))
         noted = _with_request_notes(render_nexts(out, places, call.listing), call)
         return cast("dict[str, Any]", noted)  # each step keeps a dict a dict
@@ -533,17 +532,17 @@ async def _success_response(
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     lean_dict = _with_request_notes(lean_dict, call)
-    lean_dict = fit_for_assistant(op.name, lean_dict)
-    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
-    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
-    shortened = request_work.reply_carried(op.name)
-
     # The text is the structured content as sent.
     sent = _SentText(
         lambda _, structured: tool_text(op.output_model, structured),
         lambda payload: shaped(payload, op.name, input_obj),
         fenced=call.fenced_structured,
     )
+    lean_dict = fit_for_assistant(op.name, lean_dict, sent.measure)
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
+
     # Activation has no continuation. A prefix of the rendered pack would
     # leave out pins just before their read receipts commit.
     whole_pack = op.name == "context.pack" and served_reads.embedding_pack()

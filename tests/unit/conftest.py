@@ -108,6 +108,19 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture
+def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capture's write finds no stored version of its keys under the target or its
+    derived shadow (`labels.key_pairs`), so each fact goes to the batch path the test
+    fakes."""
+    from server.memory.app import labels
+
+    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(labels, "key_pairs", none)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
@@ -298,6 +311,24 @@ def _vectors_kept_in_chunks() -> Iterator[None]:
     chunk_writes.vectors_dropped = kept  # type: ignore[assignment]
     yield
     chunk_writes.vectors_dropped = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _shadow_chunks_not_copied() -> Iterator[None]:
+    """A chunk write of a derived shadow asks whether every replica of every deployment
+    runs the build that copies a shadow's chunks (`chunk_writes.shadow_copied`), reading
+    the heartbeats: a unit test has none, so here the answer is no, with no read. A test
+    of a shadow's copy rows replaces `chunk_writes.shadow_copied`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    real = chunk_writes.shadow_copied
+    chunk_writes.shadow_copied = closed  # type: ignore[assignment]
+    yield
+    chunk_writes.shadow_copied = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1038,7 +1069,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
-    waiting_before = document_removals.deferred_uris
+    waiting_before = document_removals.deferred_uris, document_removals.waiting_on_hold
     erasure_before = (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1074,6 +1105,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
+        document_removals.waiting_on_hold = _empty_set  # type: ignore[assignment]
         steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         steps_held.covered_heads = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
@@ -1081,7 +1113,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     for name, read in before.items():
         setattr(legal_holds, name, read)
-    document_removals.deferred_uris = waiting_before
+    document_removals.deferred_uris, document_removals.waiting_on_hold = waiting_before
     (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1959,7 +1991,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     one row it needs, here an empty registry that is not required, as a cell has before
     anything writes `loom.orgs`; with no router, the deployment's own directory suspends
     no org. The registry's own tests set its state themselves."""
-    from server.core import cell, org_registry
+    from server.core import cell, org_move, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
@@ -1968,6 +2000,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     org_registry._reset_for_tests()
+    org_move._reset_for_tests()
     # The directory copy's first read is due on any clock: a manual clock a test installs
     # as `time.monotonic` reads lower than the process clock did here.
     org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)
@@ -2339,6 +2372,20 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     namespace_labels._unread_at.clear()
     namespace_labels._sets_unread_at.clear()
     label_scope._loader, namespace_labels._bot_of = loader, bot_of
+
+
+@pytest.fixture(autouse=True)
+def _mirror_readiness_green() -> Iterator[None]:
+    """Mirror readiness reads the census, the fleet and the label migrations, which unit
+    fakes do not hold: each test starts with readiness kept green, so the mirrored sources
+    switch alone decides what it serves. `test_mirror_readiness` starts from none kept.
+    (Set by hand, not through `monkeypatch`, as the fixtures above.)"""
+    from server.knowledge.app import mirror_readiness
+
+    kept = mirror_readiness._kept
+    mirror_readiness._kept = (math.inf, True)
+    yield
+    mirror_readiness._kept = kept
 
 
 @pytest.fixture(autouse=True)

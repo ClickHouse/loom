@@ -6,13 +6,16 @@ text on, `source` `<namespace>/<live source>` with one `sql` statement or one `p
 query. A statement passes the guard (its text, read once here off the event loop, then
 the target's plan of it in the leg) before it runs; a query is read once here off the
 event loop and given the live source's matchers. An address in a namespace the caller
-cannot read, or the request's audience does not read, answers exactly as one that names
-nothing (`not_found`), and the close matches a `not_found` call lists come only from
-namespaces the caller and that audience read (`LiveReach.admits`). A refused call says
-why in `reason` and how to fix it in `rewrite`, in fixed words that never hold upstream
-text; a refused statement's lists the operations to use instead and an excerpt of the
-tables' schema. The address `<namespace>/composite/<name>` in a namespace the caller
-reads goes to the router registered for it, beside the legs.
+cannot read answers exactly as one that names nothing (`not_found`). One in a namespace
+the caller reads and the request's audience does not answers `skipped: audience`
+(`LiveReach.cut_for_audience`), naming no source and reading no registration: the caller
+reads that namespace, so the skip tells it nothing new, and its coverage leg tells the
+asker that the audience withheld live evidence. The close matches a `not_found` call lists
+come only from namespaces the caller and that audience read (`LiveReach.admits`). A
+refused call says why in `reason` and how to fix it in `rewrite`, in fixed words that
+never hold upstream text; a refused statement's lists the operations to use instead and
+an excerpt of the tables' schema. The address `<namespace>/composite/<name>` in a
+namespace the caller reads goes to the router registered for it, beside the legs.
 
 The calls share the reply budget fairly (`_plan`): a call within its share answers
 whole, and a larger one answers the whole rows that fit, with the rest stored as a
@@ -302,6 +305,15 @@ def not_found(call_id: str, op: str) -> LiveCallResult:
     )
 
 
+async def _unadmitted(call_id: str, op: str, namespace: str, reach: LiveReach) -> LiveCallResult:
+    """The answer of a call in a namespace `reach` does not admit: `skipped: audience` where
+    the request's audience alone cut it (`LiveReach.cut_for_audience`), naming no source
+    and listing no close match, else as an address that names nothing (`not_found`)."""
+    if await reach.cut_for_audience(namespace):
+        return LiveCallResult(id=call_id, op=op, status="skipped", reason="audience")
+    return not_found(call_id, op)
+
+
 def parse_address(op: str) -> tuple[str, str, str] | None:
     """(namespace, live source, operation) of `<namespace>/<live source>/<operation>`;
     None when a part is empty or not a valid name of its kind."""
@@ -406,7 +418,7 @@ async def resolve(
     if admitted is None:
         return _reach_unverified(call_id, call.op)
     if not admitted:
-        return not_found(call_id, call.op)
+        return await _unadmitted(call_id, call.op, namespace, reach)
     if name in RESERVED_NAMES:
         router = _ROUTERS.get(name)
         if router is None:
@@ -536,8 +548,9 @@ async def _adhoc_source(
     adhoc: Mapping[str, Any],
 ) -> _AdhocSource | LiveCallResult:
     """The live source of an ad hoc call that sends `text_field`, or its answer with
-    nothing sent: a source the caller cannot read answered as a missing operation, one
-    whose engine takes other text (`param_invalid`), one held for its environment tier
+    nothing sent: a source the caller cannot read answered as a missing operation, one in a
+    namespace the request's audience cut `skipped: audience` (`_unadmitted`), one whose
+    engine takes other text (`param_invalid`), one held for its environment tier
     (`tier_mismatch`) and one that is not ready, the last three carrying `adhoc`."""
     address = call.address
     parsed = parse_source(address)
@@ -547,7 +560,9 @@ async def _adhoc_source(
     admitted = await reach.admits(namespace, Role.VIEWER)
     if admitted is None:
         return _reach_unverified(call_id, address)
-    row = await registrations.row(org, namespace, name) if admitted else None
+    if not admitted:
+        return await _unadmitted(call_id, address, namespace, reach)
+    row = await registrations.row(org, namespace, name)
     if row is None or row.deleted:
         return not_found(call_id, address)
     reg = row.registration()

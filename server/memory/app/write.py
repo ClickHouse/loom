@@ -53,6 +53,7 @@ from server.memory.app import (
     private_notes,
     scan_ceiling,
     set_after_answer,
+    set_chunks,
     write_notes,
 )
 from server.memory.app import provenance as app_provenance
@@ -82,6 +83,7 @@ from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
+from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
 from server.memory.domain.expire_reasons import carried_reason, is_sweep_tombstone
 from server.memory.domain.files import files_for_set
@@ -385,6 +387,11 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
     if out.noop:
         raise disclosure.already_stated(input.namespace, out.merged_into_key)
     await disclosure.record(subject, out._row)
+    if revising is not None and revising.kept:
+        from server.memory.app import publish_requests
+
+        # The write published its person's kept row: the requests to publish it here close.
+        await publish_requests.close_on_disclosure(input.org, out.memory_id, input.namespace)
     return out
 
 
@@ -1048,13 +1055,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
-    # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
-    source_trace = getattr(input, "_trace", "") or input.source_trace
-    source_class = _prov.source_class_for(
-        default="asserted",
-        requested=getattr(input, "source_class", None),
-        source_trace=source_trace,
-    )
+    source_trace, source_class, source_resource_id = _stored_source(w)
 
     memory_row = {
         "org": input.org,
@@ -1075,7 +1076,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # restatement keeps the live value's (`_evidence_class`).
         "evidence_class": w.evidence_class,
         # The embedding row below carries it too; the row every mirror copies from must.
-        "source_resource_id": input.source_resource_id,
+        "source_resource_id": source_resource_id,
         "version": version,
         "tombstoned_at": None,
         "expires_at": expires_at,
@@ -1118,12 +1119,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
-    memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
-    if input._grounding:
-        # What the row rests on: the document an accepted curator's draft cites, or the
-        # checked references of a proposal's citations.
-        memory_row["grounding"] = input._grounding
-        memory_row["evidence"] = input._evidence
+    if not input._extracted:
+        memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
+    memory_row |= _stored_support(w)
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -1251,6 +1249,71 @@ async def _evidence_class(input: MemorySetInput, restated: MemoryRow | None) -> 
     if not declared and restated is not None:
         return restated.evidence_class
     return declared or ""
+
+
+def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
+    """The source trace, class and resource id the write's row stores. The server's own
+    trace (`MemorySetInput._trace`) stands in for the caller's, and the class is the one
+    the server decides from the op and the trace, which the body may only downgrade
+    (`source_class_for`). A memory.pin that restates the live value
+    (`MemorySetInput._pin_op`) says nothing about where the text came from: the row keeps
+    each of the three its request does not change, as the version the request is served
+    holds them. A trace or a resource id sent back as that version holds it is kept, not
+    named: a caller that pins a row it read sends both back. The class is the stored one
+    unless the request names a class or another trace, which decide it as on any write,
+    so no version stores a trace beside the class of another one. The trace is kept, and
+    compared, as a new version of the row carries it (`carried_trace`), one only the
+    server writes included: a trace that a read serves and a request may carry
+    (`caller_trace`) is that one. The class is kept as it is stored, so a row that stores
+    none keeps none and reads as copied text (`fenced_class`)."""
+    input = w.input
+    trace = getattr(input, "_trace", "") or input.source_trace
+    requested = getattr(input, "source_class", None)
+    decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
+    if not _restating_pin(w):
+        return trace, decided, input.source_resource_id
+    held = carried_trace(w.existing.source_trace)
+    named = trace not in ("", held) or bool((requested or "").strip())
+    return (
+        trace or held,
+        decided if named else w.existing.source_class,
+        input.source_resource_id or w.existing.source_resource_id,
+    )
+
+
+def _stored_support(w: _SetWrite) -> dict[str, str]:
+    """The `grounding` and `evidence` columns the write sets. What the row rests on, when
+    the server set it for the write (`MemorySetInput._grounding`): the document an
+    accepted curator's draft cites, or the checked references of a proposal's citations.
+    Else, for a memory.pin that restates the live value and stores the trace and the
+    resource id of the version the request is served (`_stored_source`), the grade and
+    the evidence of that version: they are about that trace and that resource. A pin
+    that names another trace or another resource id sets neither, as any other write,
+    and a revision resets both (`REVISION_RESETS`)."""
+    input = w.input
+    if input._grounding:
+        return {"grounding": input._grounding, "evidence": input._evidence}
+    if not _restating_pin(w):
+        return {}
+    held = w.existing
+    trace, _, resource_id = _stored_source(w)
+    if (trace, resource_id) != (carried_trace(held.source_trace), held.source_resource_id):
+        return {}
+    return {"grounding": held.grounding, "evidence": held.evidence}
+
+
+def _restating_pin(w: _SetWrite) -> bool:
+    """Whether the write is a memory.pin (`MemorySetInput._pin_op`) of the value the
+    version the request is served holds: as it was written (`_SetWrite.restated`), or as
+    a read serves it (`served_sha256`), which is what a caller that pins a memory it read
+    sends back. On ClickHouse a read serves an object without its null members and empty
+    objects, and a whole float as an integer, so the two hashes of such a value differ.
+    This decides the source fields and the grade alone (`_stored_source`,
+    `_stored_support`): the rest of the write reads `_SetWrite.restated`, so a value sent
+    as a read serves it is a changed value there."""
+    if w.existing is None or not getattr(w.input, "_pin_op", False):
+        return False
+    return w.restated or w.new_sha == served_sha256(w.existing)
 
 
 async def _pin_maker(input: MemorySetInput) -> str:
@@ -1381,9 +1444,16 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
     """What the answer says of what the write stored: its label, the row (none on a noop),
-    the step an agent's pin takes, and, once the row it stored or merged into states its
-    facts (`_set_merge` decides a merge's), its notes and the count of its types."""
+    what its chunk step did with the row's value (a dry run's would do), the step an
+    agent's pin takes, and, once the row it stored or merged into states its facts
+    (`_set_merge` decides a merge's), its notes and the count of its types."""
     out._label = w.label
+    if not out.noop or out.dry_run:
+        # Planned here for every write, though only a batch entry written alone reads it
+        # (`bulk_labels._answer_alone`): a dry run's answer carries no `_row` that reader
+        # could plan from.
+        planned = set_chunks.planned(w.memory_row, w.input.value)
+        out._set_chunks = planned if out.dry_run else planned.stored(out.chunks_written)
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
@@ -1420,16 +1490,11 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> str:
     apart = _stored_in(input, w.label) != input.namespace
     if apart and input.proposed:
         raise _held_apart()
-    writer = review_gate.writer()
-    if input.proposed or not review_policy.decides(
-        input.user_id,
-        input.session_id,
-        dry_run=input.dry_run,
-    ):
+    if input.proposed:
         return ""
-    scope = input.org, input.namespace
-    rules = await review_gate.rule_of(ch, *scope)
-    rule = await review_gate.rule_for(*scope, writer, rules[scope])
+    rule = await review_gate.writer_rule(
+        ch, input.org, input.namespace, input.user_id, input.session_id, dry_run=input.dry_run
+    )
     if not review_policy.proposes(rule, w.existing, w.restated):
         return ""
     if apart:

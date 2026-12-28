@@ -24,7 +24,7 @@ from server.core.lease_writes import fenced
 from server.core.principals import UNMAPPED, USER
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.person_hash import hash_prefix
-from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
+from server.erasure.domain.scopes import ERASED
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import removal_markers
 from server.erasure.store.mutations import (
@@ -59,6 +59,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PRESENTER_PERSON,
     QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
@@ -85,7 +86,7 @@ from server.erasure.store.predicates import (
     UID,
     label_actors,
     principal_subject,
-    session_pred,
+    table_session_pred,
 )
 from server.erasure.store.steps_memory import EVENT_TABLES, SPEAKER_EVENTS, SPEAKER_SPEND
 from server.erasure.store.steps_pg import (
@@ -225,13 +226,10 @@ async def _delete_user_keys_with_older_owner(org: str, user_id: str, ch: _CHClie
 async def delete_conversations_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """One session's turns, thread, embeddings and saved versions."""
+    """One session's turns, thread, embeddings and saved versions, its namespace's derived
+    shadow's too (`table_session_pred`)."""
     return await _delete_many(
-        _conversation_tables(),
-        org,
-        session_pred("thread_id"),
-        {"ns": namespace, "sid": session_id},
-        ch,
+        _conversation_tables(), org, table_session_pred, {"ns": namespace, "sid": session_id}, ch
     )
 
 
@@ -295,18 +293,20 @@ async def delete_session_briefs_by_user(
 async def _delete_many(
     tables: Sequence[str],
     org: str,
-    scope_where: str,
+    scope_where: str | Callable[[str], str],
     params: dict[str, Any],
     ch: _CHClient | None,
     *,
     tombstoned_by: datetime | None = None,
 ) -> int:
+    """`delete_scoped` over each of `tables`, by one `scope_where` or by the predicate it
+    builds for each table (`table_session_pred`)."""
     total = 0
     for table in tables:
         total += await delete_scoped(
             table,
             org=org,
-            scope_where=scope_where,
+            scope_where=scope_where if isinstance(scope_where, str) else scope_where(table),
             params=params,
             tombstoned_by=tombstoned_by,
             ch=ch,
@@ -694,6 +694,26 @@ async def delete_decision_mining_by_namespace(
         )
 
 
+# The decision versions a removal stripped for their remaining sources to state again
+# (`server.memory.store.decision_rederivations.TABLE`).
+DECISION_REDERIVATIONS_TABLE = "loom.decision_rederivations"
+
+
+async def delete_decision_rederivations_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The re-derivation rows of the namespace's decisions: keys, record ids, a removal
+    and the sources' addresses, never a source's words."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_REDERIVATIONS_TABLE,
+            org=org,
+            scope_where=NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
 async def delete_decision_strata_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -745,9 +765,7 @@ async def delete_run_reads_by_session(
     return await delete_scoped(
         RUN_READS_TABLE,
         org=org,
-        scope_where=session_pred(
-            "session_id", namespace_column=SESSION_NAMESPACE_COLUMNS[RUN_READS_TABLE]
-        ),
+        scope_where=table_session_pred(RUN_READS_TABLE),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )
@@ -1516,6 +1534,37 @@ async def delete_copy_rules_by_namespace(
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
 
 
+PRESENTERS_TABLE = "loom.knowledge_source_presenters"
+
+
+async def delete_presenters_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Who presented to each observed source registered in the namespace, every version."""
+    return await delete_scoped(
+        PRESENTERS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_presenters_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the user's presenter rows, under any of `spellings`: their
+    presents, their connection id and their listing times on every observed source of the
+    org. The sort key orders a source's presenters, not a person's, so the predicate
+    matches no prefix of it past the org and the step reads every part of the org. The
+    count runs with sequential consistency, so a present another replica acknowledged is
+    deleted too."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTERS_TABLE,
+            org=org,
+            scope_where=PRESENTER_PERSON,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
+
+
 async def delete_org_identity_members_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1575,10 +1624,11 @@ async def delete_index_build_row(
     ch: _CHClient | None = None,
 ) -> None:
     """The `build` row alone of the namespace, or of each namespace of a list, in
-    `table` (a status word, counters, and a cursor and recall sample that are copies of
-    source keys), of the slot an index's build row takes (`IndexSpec.slot`). The slot is
-    in the predicate, so a `method` or a `reset` row written while the delete runs stays,
-    and so does another index's `build` row of the same table."""
+    `table`, in `slot`: the namespace's, or a scope's of an index built per scope, of the
+    slot an index's build row takes (`IndexSpec.slot`) (a status word, counters, and a
+    cursor and recall sample that are copies of source keys). The slot is in the
+    predicate, so a `method` or a `reset` row written while the delete runs stays, and so
+    does another index's `build` row of the same table."""
     one = isinstance(namespace, str)
     await erasure_mutations.run_lightweight_delete(
         table,
@@ -2249,13 +2299,9 @@ async def delete_run_ledger_by_user(
 async def delete_run_ledger_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """The rows of one session's runs."""
+    """The rows of one session's runs, each table's by its session predicate."""
     return await _delete_many(
-        _RUN_LEDGER_TABLES,
-        org,
-        session_pred("session_id"),
-        {"ns": namespace, "sid": session_id},
-        ch,
+        _RUN_LEDGER_TABLES, org, table_session_pred, {"ns": namespace, "sid": session_id}, ch
     )
 
 

@@ -1,6 +1,6 @@
 """Which sources mine decisions and when a document is mined (`server.knowledge.domain.
 mining`), with the mining options a source's controls row stores
-(`source_controls.mining_switch`, `mining_json_of`)."""
+(`source_controls.mining_switch`, `mining_json_of`, `MiningOptions.quiet_s`)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from server.knowledge.domain import mining
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
-from server.knowledge.domain.source_controls import mining_switch
+from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.test_knowledge_sources import ATTESTED, FOLDER
 from tests.unit.test_source_uri_prefix import _assigned
@@ -112,6 +112,21 @@ def test_a_controls_row_gives_its_mining_options_and_an_unreadable_one_none() ->
     assert controls_domain.mining_json_of({**row, "retention_scope": "nonsense"}, **of) == ""
 
 
+@pytest.mark.parametrize(
+    ("raw", "quiet"),
+    [
+        ("", 21_600),
+        ('{"quiet_period_s": 600}', 600),
+        ('{"quiet_period_s": 0}', 0),
+        ('{"quiet_period_s": -1}', 21_600),
+        ('{"quiet_period_s": true}', 21_600),
+        ('{"quiet_period_s": "600"}', 21_600),
+    ],
+)
+def test_a_source_s_quiet_period_is_its_own_else_the_deployment_s(raw: str, quiet: int) -> None:
+    assert MiningOptions.parse(raw).quiet_s(21_600) == quiet
+
+
 @pytest.mark.parametrize("origin", sorted(mining.THREAD_ORIGINS))
 def test_a_thread_is_ripe_its_quiet_period_after_its_last_message(origin: str) -> None:
     assert mining.ripe_at(T0, origin, 3600) == T0 + timedelta(hours=1)
@@ -159,7 +174,53 @@ def test_a_machine_authored_document_is_told_by_its_author_or_its_format(
 def test_a_document_is_mined_at_its_revision_and_text() -> None:
     assert mining.mined_revision({"source_revision": "r1"}) == "r1"
     assert mining.mined_revision({"source_revision": "r1", "text_sha256": "ab"}) == "r1@ab"
-    assert mining.mined_revision({}) == ""
+    assert mining.mined_revision({"tags": ["source:decks"], "revision": 3}) == ""
+
+
+def test_an_upload_is_mined_at_its_stored_text_unless_it_records_its_own_revision() -> None:
+    """Fails when an upload, which records no source revision, reads one revision for
+    every text it is written with, or a new revision for the same text; a row stored
+    without the hash of its text is mined at its revision."""
+    head = {"tags": ["meeting"], "revision": 3, "content_sha256": "ab"}
+    assert mining.mined_revision(head) == "ab"
+    assert mining.mined_revision({**head, "revision": 4}) == "ab"
+    assert mining.mined_revision({**head, "content_sha256": "cd"}) == "cd"
+    assert mining.mined_revision({**head, "content_sha256": ""}) == "3"
+    assert mining.mined_revision({**head, "source_revision": "v9"}) == "v9"
+    assert mining.mined_revision({**head, "actor": domain.REPO_DOCUMENTS_ACTOR}) == ""
+
+
+PERSON = "human:ana@acme.com"
+
+
+def test_an_upload_is_a_document_no_source_and_no_owning_writer_wrote() -> None:
+    """Fails when a source's copy, or a repository's Markdown file or a live source's
+    schema card, which carry no `source:` tag, reads as an upload."""
+    assert mining.is_upload([], PERSON) and mining.is_upload(["meeting", "q3"], PERSON)
+    assert mining.is_upload(["meeting"], "process:ci-bot")
+    assert not mining.is_upload(["meeting", "source:decks"], PERSON)
+    repo_file = ["source-kind:repo_file", "repo:r1"]
+    assert not mining.is_upload(repo_file, domain.REPO_DOCUMENTS_ACTOR)
+    assert not mining.is_upload([], domain.LIVE_CARDS_ACTOR)
+    assert not mining.is_upload([], domain.SYNC_WORKER_ACTOR)
+
+
+def test_a_namespace_s_uploads_are_a_source_no_check_admits() -> None:
+    """Fails when the uploads' id differs between processes, matches another namespace's
+    or could be a registered source's, or when a source check (the native and assigned
+    switches, `eligible`) reads the uploads as a source of its own."""
+    src = mining.uploads_source("acme", "docs")
+    assert src.source_id == mining.uploads_source_id("acme", "docs")
+    assert mining.uploads_source_id("acme", "docs") == mining.uploads_source_id("acme", "docs")
+    others = {mining.uploads_source_id("acme", "notes"), mining.uploads_source_id("globex", "docs")}
+    assert src.source_id not in others and len(others) == 2
+    assert mining.is_uploads_source(src) and not mining.is_uploads_source(_native())
+    assert not domain.served(src) and not domain.is_assigned(src)
+    assert not mining.eligible(src) and not mining.mines(src, ON)
+    assert mining.may_be_uploads_id(src.source_id)
+    for registered in ("00000000-0000-4000-8000-0000000000d1", "id-decks", ""):
+        assert not mining.may_be_uploads_id(registered)
+    assert mining.uploads_label("docs") == "Uploaded files in docs"
 
 
 def test_a_document_is_said_at_its_last_message_else_its_own_times() -> None:

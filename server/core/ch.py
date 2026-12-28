@@ -17,14 +17,14 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, cast
+from typing import Any, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -37,6 +37,7 @@ from server.core import (
     diagnostics,
     leg_work,
     remote_ch,
+    replicas,
     request_work,
     scan_slots,
     write_deadline,
@@ -50,6 +51,7 @@ from server.core.ch_errors import (
     UNFINISHED_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
+    VIOLATED_CONSTRAINT_CODE,
     WIDTH_MISMATCH_CODE,
     error_code,
     error_line,
@@ -67,7 +69,13 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OrgMovingError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
@@ -795,11 +803,96 @@ def _driver_release() -> str:
         return ""
 
 
+_DRIVER_RELEASE = _driver_release()
+
+# clickhouse-connect 1.14 runs three Python scans over each statement's text, and each
+# answer depends on the text alone, so `_cache_sql_scans` caches them by text. Delete
+# through the `_cache_sql_scans()` call, with test_ch_sql_scans.py, once the driver caches
+# these answers itself or runs the scans in C.
+_SQL_SCAN_DRIVERS = ("1.14.0",)
+# not a setting: bounds the workaround's memory; deleted with it
+_SQL_SCAN_CACHE_SIZE = 2048
+# not a setting: bounds one entry's memory; deleted with the workaround
+_SQL_SCAN_MAX_CHARS = 16_384
+
+
+def _cacheable(query: Any) -> bool:
+    """Whether a scan's answer for `query` is cached: a str (a bytes text holds binary
+    values) of up to `_SQL_SCAN_MAX_CHARS` characters, sent outside `uncaptured()` (whose
+    texts may hold a secret) and `as_analyst()` (a caller's SQL, rarely sent twice)."""
+    return (
+        type(query) is str
+        and len(query) <= _SQL_SCAN_MAX_CHARS
+        and not _uncaptured_var.get()
+        and _analyst_var.get() is None
+    )
+
+
+def _cached_by_text[T](scan: Callable[[Any], T]) -> Callable[[Any], T]:
+    """`scan` with its answers cached by text (`_cacheable`)."""
+    cached = functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)(scan)
+
+    @functools.wraps(scan)
+    def scan_cached(query: Any) -> T:
+        return cached(query) if _cacheable(query) else scan(query)
+
+    return scan_cached
+
+
+def _cached_bind_matches(
+    scan: Callable[[str, Collection[str]], list[tuple[str, str]]],
+) -> Callable[[str, Collection[str]], list[tuple[str, str]]]:
+    """`_server_bind_matches` with its answers cached by text (`_cacheable`). The names of
+    binary values change the answer, so a call that has some (Loom sends none) is scanned
+    each time. Each caller gets a list of its own."""
+
+    @functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)
+    def cached(query: str) -> tuple[tuple[str, str], ...]:
+        return tuple(scan(query, ()))
+
+    @functools.wraps(scan)
+    def bind_matches(query: str, binary_names: Collection[str]) -> list[tuple[str, str]]:
+        if binary_names or not _cacheable(query):
+            return scan(query, binary_names)
+        return list(cached(query))
+
+    return bind_matches
+
+
+def _cache_sql_scans() -> None:
+    """Put the cached scans in each driver module that imported the driver's. Another
+    driver release is left alone."""
+    if _DRIVER_RELEASE not in _SQL_SCAN_DRIVERS:
+        return
+    from clickhouse_connect.driver import _backendclient, asyncclient, binding, client, query
+
+    swaps = {
+        "_server_bind_matches": _cached_bind_matches(binding._server_bind_matches),
+        "_query_is_read_only": _cached_by_text(binding._query_is_read_only),
+        "_strip_trailing_semicolons": _cached_by_text(binding._strip_trailing_semicolons),
+    }
+    # Not `_backend.httpcommon`: it also scans a command's text joined to the command's
+    # data, which must not be cached.
+    for module in (binding, query, client, asyncclient, _backendclient):
+        for name, scan in swaps.items():
+            if name in vars(module):
+                setattr(module, name, scan)
+
+
+_cache_sql_scans()
+
+
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
-# a resend could go unseen, so no refused batch counts and its write keeps its fences.
+# a resend could go unseen, so no refused batch counts and its write keeps its fences, and a
+# held job counts each insert as one that may have been sent twice (`_sent_once`).
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
-_DRIVER_RELEASE = _driver_release()
+
+
+def _sent_once(resent: int) -> bool:
+    """Whether the driver is known to have sent a guarded batch once, having sent it again
+    `resent` times that this process could count."""
+    return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
@@ -807,7 +900,7 @@ def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     which the driver had sent again `resent` times: counted as having written nothing
     only when ClickHouse refused it before the statement ran and the driver had not sent
     the batch again. After a resend, the answer says nothing of the sends before it."""
-    if resent or _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+    if not _sent_once(resent):
         return
     if refused_before_it_ran(answer, insert_into=qualify(table)):
         _count_nothing_written()
@@ -960,7 +1053,8 @@ _POOL_WAITING = _Waiting()
 _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
-# has room for them beside the pool.
+# has room for them beside the pool. The slots keep the tenant reserve, as the
+# pool does, under the tenant key the stream is opened under.
 STREAM_SLOTS = 4
 # Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
@@ -1113,8 +1207,11 @@ def shared_context() -> Context:
     shared beyond it: a load other requests join, a deferred write. Its statements hold
     none of a best-effort claim's slots, are never refused for them and keep no deadline of
     the claim's, take no slot of the pool's share or of the org's scan slots, are sent as
-    any read and are counted in no search's leg; a `statement_timeout()` around the block
-    (a claim's bound) still applies."""
+    any read and are counted in no search's leg; a `statement_timeout()` around the block (a
+    claim's bound) still applies. Two callers put the scan slot account back: a deferred task
+    (`background.outside_request`), whose reads are its request's, and the recall-credit
+    closer read (`recall_credit.consumer_closed_loop`), which counts on the claim of the
+    search that starts it."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
@@ -1131,7 +1228,10 @@ def shared_work() -> Iterator[None]:
     snapshot, whose answer every request reads. Its statements run outside the
     `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, read checks, scan slot
     account and search leg, so a refusal is never kept as everyone's answer, the fill never
-    queues behind one request's share or slot, and its cost is charged to no search's leg."""
+    queues behind one request's share or slot, and its cost is charged to no search's leg. A
+    deferred task started inside the block (`background.create_deferred_task`) starts
+    outside the scan slot account too: a load every caller joins, started there, counts on
+    no request's slots."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
@@ -1447,12 +1547,19 @@ DEADLINE_MESSAGE = "rmt carry deadline"
 _FENCE_MAX_S = 60
 
 
+def unscoped_write_limit_s() -> float:
+    """The longest any process's write runs on the server: the configured write timeout,
+    or `_FENCE_MAX_S` when it sets none. A bound on another process's write reads this,
+    which no statement bound of the caller's scope shortens."""
+    limit = float(settings.ch_timeout_write_s)
+    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+
+
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
-    longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none. A positive scoped statement bound can only shorten this receiver limit."""
-    limit = float(settings.ch_timeout_write_s)
-    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    longer limit of its own: `unscoped_write_limit_s`. A positive scoped statement bound
+    can only shorten this receiver limit."""
+    bound = unscoped_write_limit_s()
     scoped = statement_timeout_var.get()
     return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
@@ -1464,6 +1571,23 @@ def start_guard(deadline_ms_sql: str) -> str:
         f"throwIf(toUnixTimestamp64Milli(now64(3)) > {deadline_ms_sql}, "
         f"{sql_string(DEADLINE_MESSAGE)}) = 0"
     )
+
+
+# A condition a leased insert in this task carries beside its start guard (`insert_guard`):
+# a content writer's head insert lands only while its namespace's placement admits it.
+_insert_guard_var: ContextVar[str] = ContextVar("ch_insert_guard", default="")
+
+
+@contextmanager
+def insert_guard(condition: str) -> Iterator[None]:
+    """Every leased insert in this block lands only while `condition` holds when its query
+    starts: a `throwIf` that refuses it, built from literals alone, since a guarded batch's
+    statement takes no parameters. Only a leased insert carries it (`rmt_carry.under_lease`)."""
+    token = _insert_guard_var.set(condition)
+    try:
+        yield
+    finally:
+        _insert_guard_var.reset(token)
 
 
 class LateSendError(BackendUnavailableError):
@@ -1492,7 +1616,9 @@ def _fenced_condition(table: str, stored: frozenset[str] | None, deadline: float
         else f"throwIf(({_stray_columns_sql(table, stored)}) != 0, "
         f"{sql_string(FENCE_MESSAGE)}) = 0 AND "
     )
-    return f"{fence}{start_guard(str(round(deadline * 1000)))}"
+    guard = _insert_guard_var.get()
+    extra = f" AND {guard}" if guard else ""
+    return f"{fence}{start_guard(str(round(deadline * 1000)))}{extra}"
 
 
 def _fenced_statement(table: str, columns: list[str], type_names: list[str], condition: str) -> str:
@@ -1631,7 +1757,9 @@ async def _make_driver(
         log.warning(
             "clickhouse-connect %s is not a release whose resend of a batch is counted "
             "(%s): a memory write on the ClickHouse authority that ClickHouse refuses keeps "
-            "its fences until they expire",
+            "its fences until they expire, and on the Postgres authority a purge, an "
+            "erasure, a redaction or a demote waits out the sends of the shared rows and "
+            "records just written",
             _DRIVER_RELEASE or "of an unknown release",
             ", ".join(_RESEND_COVERED_DRIVERS),
         )
@@ -1706,7 +1834,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: TenantPool | None
     _share_slots: TenantPool | None
-    _stream_slots: asyncio.Semaphore
+    _stream_slots: TenantPool
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
     # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
@@ -1743,7 +1871,7 @@ class CHClient:
             share = max(1, limit // 2)
             d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
             d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
-        d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_stream_slots", TenantPool(lambda: STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
@@ -1985,8 +2113,6 @@ class CHClient:
                     if not cm.expired():
                         raise
                     _POOL_TIMEOUTS_TOTAL += 1
-                    from server.core.errors import BackendTimeoutError
-
                     log.warning(
                         "ch %s: %s statement ran past its %.0f s deadline; slot released, "
                         "not retried",
@@ -2320,6 +2446,17 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
+    async def _acquire_stream_slot(self, key: str) -> None:
+        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
+        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
+        `settings` is the statement's."""
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
+            raise OverloadedError(
+                "every streaming read of this process is busy; retry shortly",
+                retry_after_s=_POOL_RETRY_AFTER_S,
+            )
+
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2331,7 +2468,10 @@ class CHClient:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
         of the `STREAM_SLOTS` until the block exits, not a pool slot, since the client sets
-        how long that takes. `settings` are this statement's own ClickHouse settings."""
+        how long that takes. The slot counts against the tenant key the stream is opened
+        under (`current_key`): a request's org where its tenant slot or its route set one,
+        else `-`. A stream counts on no scan slot, because it stays open while the rows it
+        yields are checked. `settings` are this statement's own ClickHouse settings."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2358,7 +2498,8 @@ class CHClient:
 
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
-        await acquire_slot(self._stream_slots, "streaming read")
+        key = current_key()
+        await self._acquire_stream_slot(key)
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2371,7 +2512,7 @@ class CHClient:
                 for gen in held:
                     await self._retire_if_done(gen)
             finally:
-                self._stream_slots.release()
+                self._stream_slots.give(key)
 
     async def execute(
         self,
@@ -2487,6 +2628,21 @@ class CHClient:
         second attempt."""
         if not rows:
             return
+        # A write counts on no search's scan slots, and neither do the reads it sends for
+        # itself: its column types, carried versions, a quorum retry's replica count.
+        account_token = scan_slots.ACCOUNT.set(None)
+        try:
+            await self._insert(table, rows, settings, frozenset(required_columns))
+        finally:
+            scan_slots.ACCOUNT.reset(account_token)
+
+    async def _insert(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: dict[str, Any] | None,
+        required: frozenset[str],
+    ) -> None:
         settings = await _guard_statement("", table, settings)
         from server.core import governance_journal
 
@@ -2494,7 +2650,6 @@ class CHClient:
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
         # checks again.
         write_deadline.check("a ClickHouse insert")
-        required = frozenset(required_columns)
         _validate_required_insert_columns(table, rows, required)
         # Before the DESCRIBE — that read is the first statement
         # to raise code 60 against a table the service does not have yet.
@@ -2507,20 +2662,56 @@ class CHClient:
         # Every row of a table under namespace retention leaves with its target's stamps.
         send_by = await retention_stamps.stamp_rows(self, table, rows)
         token = retention_stamps.send_by(send_by)
+        refused: dict[str, str] = {}
         try:
             if not rmt_carry.carries(table):
-                await self._insert_batch(table, rows, settings, required)
+                refused |= await self._insert_by_org(table, rows, settings, required)
             else:
                 async with rmt_carry.writing():
                     # A version row keeps the columns a newer build's migration added.
                     for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                        await self._insert_batch(table, batch, settings, required)
+                        refused |= await self._insert_by_org(table, batch, settings, required)
         finally:
             retention_stamps.reset_send_by(token)
-        # Once per call, after the last batch; a marker that fails fails the write.
+        # Once per call, after the last batch, for the rows that landed; a marker that fails
+        # fails the write.
         from server.core import unconfirmed
 
-        await unconfirmed.mark_direct(table, rows)
+        landed = [r for r in rows if _row_org(r) not in refused] if refused else rows
+        await unconfirmed.mark_direct(table, landed)
+        if refused:
+            raise OrgRowsRefused(table, refused)
+
+    async def _insert_by_org(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: dict[str, Any] | None,
+        required_columns: frozenset[str],
+    ) -> dict[str, str]:
+        """`_insert_batch`, returning the orgs whose rows a move's constraint refused, each
+        with the state it stands for (`_move_refusal`): once it refuses a batch holding rows
+        of more than one org, each org's rows are sent again apart, so the other orgs' rows
+        land."""
+        try:
+            await self._insert_batch(table, rows, settings, required_columns)
+            return {}
+        except Exception as e:
+            state = _move_refusal(e)
+            if not state:
+                raise
+        by_org = _rows_by_org(rows)
+        if len(by_org) == 1:
+            return dict.fromkeys(by_org, state)
+        refused = {}
+        for org, some in by_org.items():
+            try:
+                await self._insert_batch(table, some, _org_token(settings, org), required_columns)
+            except Exception as e:
+                if not (state := _move_refusal(e)):
+                    raise
+                refused[org] = state
+        return refused
 
     async def _insert_batch(
         self,
@@ -2567,11 +2758,13 @@ class CHClient:
         stored: frozenset[str] | None,
         settings: dict[str, Any],
         deadline: float,
+        handed: list[_GuardedBatch],
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
-        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`). The batch
+        handed to the driver is added to `handed`: it counts the driver's resends of it."""
         try:
             ctx = await self.client.create_insert_context(
                 table, columns, column_type_names=type_names, settings=settings
@@ -2604,6 +2797,7 @@ class CHClient:
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
         ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        handed.append(cast(_GuardedBatch, ctx))
         try:
             return await self.client.data_insert(ctx)
         except Exception as e:
@@ -2714,15 +2908,22 @@ class CHClient:
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
+                handed: list[_GuardedBatch] = []
                 try:
                     res = await self._fenced_insert(
-                        table, data, columns, type_names, stored, fenced, deadline
+                        table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(str(fenced["query_id"]))
+                    rmt_carry.note_ended(
+                        str(fenced["query_id"]),
+                        resent=not all(_sent_once(b.resent) for b in handed),
+                    )
                 except Exception as e:
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(str(fenced["query_id"]))
+                        rmt_carry.note_ended(
+                            str(fenced["query_id"]),
+                            resent=not all(_sent_once(b.resent) for b in handed),
+                        )
 
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
@@ -3040,7 +3241,7 @@ _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency"
 
 
 class ContentShardClient(CHClient):
-    """The client of one content shard: its database on a member of its warehouse,
+    """The client of one content shard: its database on a service of its warehouse,
     `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
     Loom's settings, guards, query tags and quota key
     (docs/architecture/content-directory.md). Every statement on a shard decides what a
@@ -3095,14 +3296,15 @@ class ContentShardClient(CHClient):
                 raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
 
 
-# One client per (member, database) this process reached, which the registry's members and
-# shards bound: a switch of a warehouse's inserting member adds the new member's, and the
-# old member's stays open until shutdown.
+# One client per (service endpoint, database) this process reached, which the registry's
+# services and shards bound: a change of a warehouse's services adds the new endpoint's, and
+# the old one's stays open until shutdown. A single-service warehouse's writes and searches
+# share one client.
 _content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
 
 
 async def content_shard_client(host: str, port: int, database: str) -> ContentShardClient:
-    """The client of `database` on the member at `host:port`, connected on first use."""
+    """The client of `database` on the service at `host:port`, connected on first use."""
     key = (host, port, database)
     client = _content_shards.get(key)
     if client is None:
@@ -3135,6 +3337,240 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+class OrgRowsRefused(OrgMovingError):
+    """A move's constraint refused the rows of `orgs` in an insert into `table`; every other
+    org's rows landed, and were marked as a direct write's are. A caller that buffers rows
+    drops the named orgs' rows, never sends the insert again whole. The answer names the
+    first org and the state its refusal stands for (`_move_refusal`)."""
+
+    def __init__(self, table: str, refused: dict[str, str]) -> None:
+        orgs = sorted(refused)
+        super().__init__(orgs[0], refused[orgs[0]])
+        self.table, self.orgs = table, orgs
+
+
+def _move_refusal(e: BaseException) -> str:
+    """The state a move's constraint that refused an insert stands for, '' for any other
+    error: `incoming` for the target's `loom_in_*`, `moving` for the source's `loom_out_*`,
+    which holds from `moving` until removal."""
+    if error_code(e) != VIOLATED_CONSTRAINT_CODE:
+        return ""
+    text = str(e)
+    if "loom_in_" in text:
+        return "incoming"
+    return "moving" if "loom_out_" in text else ""
+
+
+def _row_org(row: dict[str, Any]) -> str:
+    return str(row.get("org", ""))
+
+
+def _rows_by_org(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        out.setdefault(_row_org(row), []).append(row)
+    return out
+
+
+def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | None:
+    """`settings` for one org's part of a refused batch: a caller's deduplication token
+    names that part, so the parts do not drop each other."""
+    token = (settings or {}).get("insert_deduplication_token")
+    if not token:
+        return settings
+    return {**(settings or {}), "insert_deduplication_token": f"{token}:{org}"}
+
+
+class _Executes(Protocol):
+    """What `mutate_org` sends a mutation through: a client's `execute`, and `query_one` and
+    `query_all` for the wait of a mutation that asks to be waited for."""
+
+    async def execute(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
+        form_params: bool = ...,
+    ) -> int: ...
+
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = ...
+    ) -> dict[str, Any] | None: ...
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = ...
+    ) -> list[dict[str, Any]]: ...
+
+
+def mutations_bounded() -> bool:
+    """Whether `mutate_org` checks this process's mutations and bounds each attempt by
+    `write_limit_s()`: on a cell (LOOM_CELL set, under the Postgres authority)."""
+    from server.core import pg
+
+    return bool(settings.cell) and pg.enabled()
+
+
+async def mutate_org(
+    orgs: Collection[str] | None,
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    settings: dict[str, Any] | None = None,
+    form_params: bool = False,
+    client: _Executes | None = None,
+) -> int:
+    """Send a mutation (`ALTER TABLE ... UPDATE|DELETE`, `DELETE FROM`, `UPDATE ... SET`) of
+    the rows of `orgs` (None: any org) through `client` (else the serving client), as
+    `execute`. Off a cell it is exactly `execute`. On a cell each attempt is checked against
+    the move listing (`org_registry.check_mutation`), counted in flight (`org_move.counted`)
+    and sent under `write_limit_s()` with no wait; a mutation that asked to be waited for
+    is waited for after the count (`_wait_until_done`). Why each step: cells.md, "Moving an
+    org"."""
+    from server.core import org_move, org_registry
+
+    ch: _Executes = client or get_client()
+    # Only the arguments the caller gave: off a cell the call is exactly its `execute`.
+    options: dict[str, Any] = {"form_params": True} if form_params else {}
+    given: dict[str, Any] = {
+        k: v for k, v in (("params", params), ("settings", settings)) if v is not None
+    }
+    if not mutations_bounded():
+        return await ch.execute(sql, **given, **options)
+    named = frozenset(orgs) if orgs is not None else frozenset({org_move.ANY_ORG})
+    holds_map = org_registry.holds()
+    if not holds_map:
+        await org_registry.check_mutation_read(named)
+    waited = _waited_table(sql, settings)
+    wait_s = class_timeout_s(statement_class(sql))  # the caller's bound, read before the scope
+    limit = write_limit_s()
+    sent = {
+        **(settings or {}),
+        "mutations_sync": 0,
+        "lightweight_deletes_sync": 0,
+        "max_execution_time": limit,
+        "lock_acquire_timeout": limit,
+    }
+    tag = f"loom-mutation:{uuid.uuid4().hex}" if waited else ""
+    statement = _SYNC_SETTING.sub(r"\1 = 0", sql)
+    if tag:
+        statement = _tagged(statement)
+        params = {**(params or {}), _TAG_PARAM: tag}
+    with org_move.counted(named, limit) as count:
+
+        def check() -> None:
+            if holds_map:
+                org_registry.check_mutation(named)
+            count()
+
+        with statement_timeout(limit), checked_attempts(check):
+            written = await ch.execute(statement, params=params, settings=sent, **options)
+    if tag:
+        await _wait_until_done(ch, waited, tag, wait_s)
+    return written
+
+
+# A sync setting in a mutation's own SETTINGS clause, which wins over a sent one.
+_SYNC_SETTING = re.compile(r"\b(mutations_sync|lightweight_deletes_sync)(\s*=\s*)(\d+)")
+# The statement leads that register a mutation ClickHouse can be asked to wait for: a
+# lightweight `UPDATE ... SET` writes its patch parts within the statement.
+_MUTATION_LEAD = re.compile(
+    LEADING_COMMENTS + r"(?:ALTER\s+TABLE|(?P<lightweight>DELETE)\s+FROM)\s+(?P<table>[^\s(]+)",
+    re.IGNORECASE,
+)
+# The parameter naming a waited mutation in its WHERE, so system.mutations shows which
+# entries are its own: `({p} = {p})` holds for every row and reaches `command` as a literal.
+_TAG_PARAM = "loom_mutation_tag"
+# The statement's own SETTINGS clause: the last, with no parenthesis after it.
+_OWN_SETTINGS = re.compile(r"\bSETTINGS\b(?=[^()]*$)", re.IGNORECASE)
+_MUTATION_POLL_S = 0.5  # not a setting: how often a waited mutation's entries are read
+# The rest of both reads below: the failure a replica reports, one row per mutation the
+# tag names (a resent attempt registers a second).
+_MUTATION_ENTRIES = """
+       anyIf(latest_fail_reason, latest_fail_reason != '') AS failure
+FROM {mutations}
+WHERE database = {{db:String}} AND table = {{t:String}} AND position(command, {{tag:String}}) > 0
+GROUP BY mutation_id
+"""
+# `done` once every server lists it done.
+_MUTATION_DONE = "SELECT count() = {servers} AND min(is_done) = 1 AS done," + _MUTATION_ENTRIES
+# `done` once as many list it done as the table has active replicas (every server for a
+# table that is not replicated), as a removal waits inside `quorum_writes()`. Only this
+# read asks for the active replicas, which a replicated table's row reads from Keeper.
+_MUTATION_DONE_WHERE_ACTIVE = (
+    """
+WITH (SELECT max(active_replicas) FROM system.replicas
+      WHERE database = {{db:String}} AND table = {{t:String}}) AS active
+SELECT countIf(is_done = 1) >= if(active > 0, active, {servers}) AS done,"""
+    + _MUTATION_ENTRIES
+)
+
+
+def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
+    """The table of a mutation that asks to be waited for until it has run, '' for none:
+    an `ALTER TABLE` with `mutations_sync` above 0, or a `DELETE FROM` with
+    `lightweight_deletes_sync` above 0 or unset (ClickHouse's default is 2), in `settings`
+    or in its own `SETTINGS`, which wins."""
+    m = _MUTATION_LEAD.match(sql)
+    if m is None:
+        return ""
+    lightweight = m.group("lightweight") is not None
+    name = "lightweight_deletes_sync" if lightweight else "mutations_sync"
+    own = [int(s.group(3)) for s in _SYNC_SETTING.finditer(sql) if s.group(1) == name]
+    asked = own[-1] if own else int((settings or {}).get(name, 2 if lightweight else 0) or 0)
+    return m.group("table") if asked else ""
+
+
+def _tagged(sql: str) -> str:
+    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+    SETTINGS."""
+    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    if m := _OWN_SETTINGS.search(sql):
+        return sql[: m.start()] + tautology + sql[m.start() :]
+    return sql + tautology
+
+
+async def _wait_until_done(ch: _Executes, table: str, tag: str, bound_s: float) -> None:
+    """Wait until every replica lists each mutation of `table` registered under `tag` done,
+    for `bound_s` (0: no bound), as ClickHouse waits for one sent with `mutations_sync = 2`:
+    504 past the bound, and 503 once a replica reports one failing, or once none is listed
+    `replicas.FIRST_SEEN_S` after the wait began (killed). Inside `quorum_writes()` a
+    replica that does not answer is left out and every active replica is enough, as a
+    removal's UNFINISHED from an inactive replica answers as done
+    (`_applied_by_active_replicas`)."""
+    quorum = quorum_writes_var.get()
+    db, name = split_table(table)
+    query, params = replicas.read(
+        await replicas.cluster(ch),
+        _MUTATION_DONE_WHERE_ACTIVE if quorum else _MUTATION_DONE,
+        {"db": db, "t": name, "tag": tag},
+        skip_unavailable=quorum,
+    )
+    began = time.monotonic()
+    deadline = began + bound_s if bound_s > 0 else math.inf
+    while True:
+        rows = await ch.query_all(query, params)
+        if rows and all(r["done"] for r in rows):
+            return
+        if failure := next((r["failure"] for r in rows if r.get("failure")), ""):
+            raise BackendUnavailableError(
+                f"a mutation of {table} failed on a replica: {failure}", operation="mutate_org"
+            )
+        now = time.monotonic()
+        if not rows and now - began >= replicas.FIRST_SEEN_S:
+            raise BackendUnavailableError(
+                f"a mutation of {table} is no longer listed: it was killed",
+                operation="mutate_org",
+            )
+        if now >= deadline:
+            raise BackendTimeoutError(
+                f"a mutation of {table} was not done on every replica within {bound_s:g} s",
+                statement_class="ddl",
+                timeout_s=bound_s,
+            )
+        await asyncio.sleep(_MUTATION_POLL_S)
 
 
 _analyst: AnalystCHClient | None = None

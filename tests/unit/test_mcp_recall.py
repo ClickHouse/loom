@@ -161,3 +161,30 @@ def test_related_cases_search_this_namespace_once(monkeypatch: pytest.MonkeyPatc
     ordinary = call("case-reader", {"query": "queue"}, "memory_only")
     assert "How to read the memories below" in ordinary["content"][0]["text"]
     mcp_tools._INSTRUCTED.clear()
+
+
+def test_project_followups_stay_on_the_selected_tools() -> None:
+    from server.transport.lean_results import mcp_op_result
+
+    def grep() -> Any:
+        match = {
+            "path": "a.py",
+            "line": 5,
+            "text": "def worker():",
+            "scope": "worker",
+            "scope_start_line": 5,
+            "scope_end_line": 12,
+        }
+        return mcp_op_result(
+            "code.grep",
+            {"matches": [match]},
+            {"include_body": False, "namespace": "code-demo"},
+            None,
+            toolset="coding",
+        )
+
+    with mcp_tools.guided_tool_names("project"):
+        answer = grep()
+        assert "edit_context_next" not in answer
+        assert "loom_code_read" in answer["next"]
+    assert grep()["edit_context_next"]["tool"] == "loom_code_edit_context"

@@ -966,6 +966,57 @@ First steps:
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
 
+## LoomDecisionMiningBudgetSpent
+
+A source's decisions have waited for its mining budget longer than
+`knowledge_mining_queue_alert_days` (3 by default), for 15 minutes (gauge
+`loom.decision.mining.sources_queued_past_alert`). Each source mines within a daily
+budget in USD, `knowledge_source_mining_daily_budget_usd` unless the source sets its own.
+Once the day's spend reaches it, the `decision_mining` worker queues the source's ripe
+documents instead of mining them, and mines them on a later UTC day, newest said first.
+The pass of the process that runs the sharded workers' deployment-wide part counts the
+sources whose budget is spent and that have had a document queued that long. The server
+compares the time with the live setting, so the rule reads no setting. A source with
+budget left is not counted, since its queued documents are being mined, so the alert ends
+at the start of a UTC day and fires again once that day's budget is spent with documents
+still queued that long. A source paused at a budget of 0 is not counted. Nothing is
+dropped while the alert fires: the queued documents are mined once the budget allows.
+
+First steps:
+
+- The `decision_mining` worker's log line "sources with documents queued for a spent
+  budget past the alert days, by org/source", written by that process at each pass that
+  counts any, names each org and source, at most 20.
+- `knowledge.source.list` gives each source's queued documents in
+  `sync.mining_queued`, and a read's coverage gives them in `mining_queued` of the
+  source's entry.
+- Health's **Decision mining spend** section (Is it working) shows what each source spent
+  today and over the last 7 days, in UTC.
+- `loom knowledge source inspect` and the **Decision mining** section of the source's
+  details on the dashboard show the source's budget, what it spent today and the documents
+  queued.
+
+Remedies: raise the source's daily budget, or narrow what it mines, with
+`loom knowledge source update` (or the budget in the **Decision mining** section, for a
+namespace administrator). Only the flags given change:
+
+```bash
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select channels=C0DESIGN1
+```
+
+`--mining-budget default` returns the budget to the deployment's value, and
+`--mining-select all` and `--mining-exclude none` clear the selection and the exclusions.
+Documents a narrower selection leaves out are skipped at their next choice, and the
+queued ones the budget then allows are mined.
+
+A source id the log line names that `knowledge.source.list` does not hold is a namespace's
+uploads, which Health and `cost.summary` name `Uploaded files in <namespace>`
+([mining uploads](../features/knowledge.md#mining-uploads)). No source row holds them, so
+the update above does not apply: they always spend the deployment's budget. Raise
+`knowledge_source_mining_daily_budget_usd`, which every source that sets no budget of its
+own takes too, or turn the namespace's `mine_uploads` off.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge
@@ -1179,17 +1230,25 @@ First step: `/v1/health` (`memory_links_behind`) names the cause, and the
 
 ## LoomCodeContentDrift
 
-More entries than the chart's floor and share of the ingest tier's entries have more
-stale paths than one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3
-hours: content drifts faster than the hourly reconcile repairs it, or the heal fails, so
-positional answers (`code.symbol` lines, `code.enclosing`) are wrong for those files.
-Every tier lag can read 0 meanwhile, since a watermark counts commits walked, not rows
-refreshed.
+More entries than the chart's floor and share of the ingest tier's entries have more stale
+paths left after their last reconcile than one reconcile ingests
+(`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3 hours: content drifts faster than the hourly
+reconcile repairs it, the heal fails, or files missing from the index take the reconcile's
+budget first, so positional answers (`code.symbol` lines, `code.enclosing`) are wrong for
+those files. Every tier lag can read 0 meanwhile, since a watermark counts commits walked,
+not rows refreshed.
 
-First step: the `code_ingest` worker's log for a failing heal.
-`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal`
-re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
-still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
+First step: the `code_ingest` worker's reconcile line for the entry, which gives the paths
+it healed, backfilled, refused and left missing, and its log for a failing heal.
+`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal` re-ingests
+them ([repairs](code-index-operations.md#repairs)). When the paths healed, backfilled and
+refused reach `LOOM_CODE_RECONCILE_HEAL_PER_PASS` and the entry still falls behind, raise
+that setting. When they stop short of it, and the `code_ingest` row in `loom.worker_status`
+for the pass that ran the reconcile has a `heal@` cut for the entry in the `resume` of its
+`detail`, the pass ran out of time first: `LOOM_CODE_INGEST_MAX_PASS_SECONDS` and
+`LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` give it more. While commits wait, so does a larger
+`LOOM_CODE_INGEST_WALK_BUDGET_SHARE`, the share of the pass the commit phase leaves to the
+steps after it, the reconcile among them.
 
 ## LoomVectorIndexBudget
 
@@ -1207,13 +1266,13 @@ into its index, and each pass checks it again, so the build goes on once there i
 and a build slot is free. An index that has been ready keeps serving past the budget,
 and only new builds are held.
 
-It also fires for 15 minutes of a vector graph table at 80% or more of
-`vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
-`loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
-table with the most room under that budget and stays there; with every table offered
-(`vector_index_tables_per_class`) at the budget, or on a managed service with its tables
-together at four times it (`loom.vector_index.service_parts`), a new documents build is
-held before it starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
+It also fires for 15 minutes of a vector graph table at 80% or more of its own part
+budget in active parts (`loom.vector_index.parts` against `loom.vector_index.part_budget`,
+matched on `table`): `vector_index_part_budget`, or half the table's `max_parts_in_total`
+where that is less. A new documents graph is placed in the documents graph table with the
+fewest active parts under its part budget and stays there. With every table offered
+(`vector_index_tables_per_class`) at its budget, a new documents build is held before it
+starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
 `vector_index_parts_per_org_max` of the budget in each table is held the same way, under
 that setting. No insert is refused at the budget, and a held namespace's searches read
 its fallback.
@@ -1224,7 +1283,8 @@ modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
 otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
 document namespace, with the index table it is in and, to a platform admin, that
-table's active parts. Raise the setting the row names, or the cache on every replica
+table's active parts. Raise the setting the row names, or the table's
+`max_parts_in_total` where the status names that limit, or the cache on every replica
 ([document vector index](deployment.md#document-vector-index)), or set a namespace
 back to `brute_force` to give its graph's room, and its parts, to the others.
 
@@ -1234,10 +1294,12 @@ For 6 hours at least one vector index build has been `queued` for a build slot a
 evaluation: one build that waited all that time, or a queue that moves but never
 empties. At most `vector_index_builds_in_flight` builds of an index that has never been
 ready run at once, and at most `vector_index_builds_in_flight_per_org` of one org, and
-the oldest queued build takes the next free slot. The queued namespaces' searches rank
-by the exact scan meanwhile. A queue that does not move is builds in flight that do not
-finish; one that moves without emptying is bounds too low for the namespaces that ask
-for an index.
+the oldest queued build takes the next free slot. Meanwhile a queued document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A queue that does not move is builds in flight that
+do not finish; one that moves without emptying is bounds too low for the namespaces that
+ask for an index.
 
 First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
 and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose
@@ -1261,10 +1323,12 @@ waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved
 
 A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
 rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
-hour after the build began; after that, and at once for any other build, the
-namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
-as they were: its searches read the generation it served before, or the whole coded
-copy as one cluster when it served none.
+hour after the build began; after that, and at once for any other build, a document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A failed `ivf` build leaves the namespace's serving
+clusters as they were: its searches read the generation it served before, or the whole
+coded copy as one cluster when it served none.
 
 The clusters build of a namespace whose graph is asked for, past
 `vector_method_threshold_documents`, fails as an `ivf` build does and is counted under
@@ -1386,6 +1450,62 @@ Then the settings that bound each leg:
   `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` is `exact` or its table holds patch parts, and
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
+
+## LoomVectorMethodThreshold
+
+A vector scope has been at or above 0.8 of its serving method's threshold for 15 minutes,
+by its class and method: the share of `loom.vector.threshold_share`, which the vector
+method threshold watch's lease holder reports from its last pass. A scan's threshold is
+the rows it scans (`vector_method_threshold_<class>`, `vector_method_threshold_exact_<class>`);
+an `ivf` copy's is the larger of the rows its probed clusters hold against the scan
+threshold and its clusters against the router's 32,768; a graph's is the largest of its
+loaded bytes against the org's share of the index memory, its parts against
+`vector_index_part_budget` and its rebuild time against 22 hours. The
+`private` memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
+is the default of `vector_method_report_share`; a deployment that changes the setting
+reads the scopes listed at its own share in the report. The watch changes no method.
+
+First step: `loom knowledge vector-search report --every-org` lists each scope past the
+report share, ranked by its share of the scan CPU, with the methods that would bring it
+back under the share and the cost of the first. An admin of the namespace applies one
+with `loom knowledge vector-search set <method> --namespace <ns> --class <class> --apply`:
+`hnsw` for its documents (scope `whole namespace`), a memory scope (`--scope private` or
+`--scope shared`, each a graph of its own), or its rows of another class, `ivf` for its
+documents or a memory scope, and the class's scan (`codes_first`, or `exact` where the
+vector column carries no codec) with `brute_force`, which reads as the class's scan
+method. The `chunks` memory scope follows the `private` and `shared` scopes, so its
+entry recommends nothing and a set of those scopes changes it. A set of `ivf` or of the
+scan over a graph keeps the graph serving until the move's recall check passes. A scope
+whose configured method is still to serve and that a set of it would queue nothing for
+(a graph or clusters to build, a graph waiting for its copy's clusters, or a move
+waiting for its recall check) names that phase in place of a recommendation, and
+`loom knowledge vector-search status --namespace <ns>` says what holds it; a failed build
+or move is judged again, since a set starts it again. A scope whose graph or clusters
+would help but are withheld names why (`graph_refused`): every vector index turned off
+(`vector_index_memory_budget_bytes` is 0), a server below this release, a ClickHouse
+replica below the floor or unread (a graph alone), a document namespace's index to place
+anew while every index table offered is at its part budget or the org's share of it, or
+their parts are unread (a graph alone), or the graph or the `ivf` router past the memory
+budget or the org's share of it beside the graphs already held. The method is
+recommended again once the refusal clears. A scope with no recommendation otherwise
+needs fewer rows.
+
+## LoomVectorMethodNotHelping
+
+A scope that holds a built graph has had it not helping for an hour: at least 100 of its
+reads in the last hour, and `vector_method_not_helping_share` of them, were filtered,
+key-range or version-resolved, which the graph does not serve, or its rows fell below
+half of `knowledge_vector_index_min_chunks`. Its reads scan either way, so the graph
+costs memory and builds for nothing. A scope whose graph was never built is never
+flagged, nor is the `chunks` memory scope, whose graph follows the `private` and `shared`
+scopes.
+
+First step: the scope in `loom knowledge vector-search report --every-org`, which
+recommends the class's scan: `codes_first`, or `exact` where the vector column carries no
+codec, which
+`loom knowledge vector-search set brute_force --namespace <ns> --class <class> --apply`
+sets for a namespace's rows of the class. The flag clears once the scope no longer
+holds a graph.
 
 ## LoomAgentTrustSurging
 
@@ -1707,6 +1827,45 @@ cleanup, is still behind and fires.
 
 The alert stops once every such erasure has completed, or its ledger row is older than 89
 days.
+
+## LoomDerivedTableDeletedShare
+
+More than `knowledge_derived_deleted_share_alert` (0.10 by default) of a link, alias, facet
+or entity table's rows are tombstones, and the table holds more than 100,000 of them, for
+two hours (gauges `loom.derived_table.deleted_share` and `loom.derived_table.deleted_rows`
+by `table`). A retracted link, a removed alias or facet and a retired entity record are
+tombstone rows: a merge keeps the newest version of each key, the tombstone included, so
+they stay, and every scan and `FINAL` read of the table reads them. The
+`knowledge_derived_share` worker reads each table once an hour under the workers' lease, and
+the process that runs it (the workers child by default, else the workers-lease holder) alone
+reports the gauges; its last pass's shares are in `loom workers status`.
+
+Causes: a source whose items are retracted and asserted again on every pass (a reference or
+facet rule whose output changes between passes, an upstream that renames its items); a
+profile change whose backfill retracted the earlier rules' links; a source or catalogue
+removed in bulk.
+
+First step: the namespaces that hold the tombstones (`state = 'retired'` in place of
+`removed != 0` for `entity_records`):
+
+```sql
+SELECT org, namespace, countIf(removed != 0) AS deleted, count() AS rows
+FROM loom.item_links GROUP BY org, namespace ORDER BY deleted DESC LIMIT 20
+```
+
+Then the derivation counts of that namespace's sources (`links_written` and
+`links_retracted` in `loom.item_derivations`): a source that retracts about as many as it
+writes on every pass churns, and its rule or upstream is the fix. Loom removes a link,
+alias or facet tombstone only in a privacy purge of its document or an erasure, and a
+retired entity record only in an erasure. The link, alias and facet rows of documents
+removed for privacy (a source removed with its documents, a source whose credential stayed
+revoked, retention, a delete in their store, an exclusion rule, an opt-out) go within the
+purge's 24 hours ([LoomDocumentPurgeBehind](#loomdocumentpurgebehind)), so the share a
+removed source leaves falls by itself. The share a bulk retraction leaves stays until its
+documents are purged or erased, and the share of `entity_records` after a catalogue's
+records are retired stays until an erasure runs. Raise
+`knowledge_derived_deleted_share_alert` with `loom settings set` when a share is expected
+to stay.
 
 ## LoomPostgresPoolSaturated
 
@@ -2598,19 +2757,33 @@ A source's last successful turn is older than its freshness bound: the sync inte
 `LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR`, or for a source assigned to a worker subject
 the time its copies may go unverified. A source that never succeeded counts from when it
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
-source last succeeded is kept apart (`last_ok_at` in its sync state). The sync pass
+source last succeeded is kept apart (`last_ok_at` in its sync state). A source that reads
+channels, projects or repositories is no later than the earliest of them that still reads
+([a source's containers](../architecture/document-sources.md#a-sources-containers)), so it
+is behind once one of them passes the bound, though its turns end `ok`. The sync pass
 publishes the count per kind from the states it reads; sources an admin paused are left
-out. The alert's label names the kind alone, never a source or an org.
+out. The alert's label names the kind alone, never a source, a container or an org.
 
 First step: Health → Sources, as an org admin, lists every source with its state, the last
-turn's status and error, and for a status that names its remedy what to do; as a namespace
-admin, `loom knowledge source list` shows the same within one namespace, and prints a line
-on stderr for each source whose upstream API is turned off.
+turn's status and error, and for a status that names its remedy what to do. A source
+behind through one container says `Behind: <container>` in its State cell, and its details
+in Library → Sources list every container with its health and error code. As a namespace
+admin, `loom knowledge source list` shows the same within one namespace, ends a source's
+health line with `, behind in <container>`, and prints a line on stderr for each source
+whose upstream API is turned off.
 
 Causes and remedies:
 
 - A failing status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked`): the
   status and error name it; rotate the credential, reconnect, or fix what the error says.
+- Status `ok`, behind through one container: a Slack channel, Linear project or GitHub
+  repository fails on every turn while the others are read, or one never completed a read.
+  The row's `Behind:` line, `sync.lagging_container` in `knowledge.source.list`, names it,
+  and its entry in `sync.containers` gives its health and error code (`http_503`,
+  `not_found`, `http_404`, `private_unattested`). Fix the access the code names, such as
+  the key's or the installation's reach, or remove the item from the source. A channel or
+  repository that is `stopped` (archived, private, withdrawn from the installation) never
+  holds the source behind.
 - `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
   namespace admin updates the source or asks for a sync, or a check of the source that
   reads the upstream API passes (`loom knowledge source check`). Ask an admin of the

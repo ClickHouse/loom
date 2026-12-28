@@ -15,12 +15,15 @@ import type { CascadeCounts } from "../api/assistant";
 import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
-import type { MailboxVerdict } from "../api/knowledgeSources";
+import type { MailboxVerdict, SourceAssignment } from "../api/knowledgeSources";
+import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
+import type { MiningChoice, MiningView } from "./decisionMining";
+import type { KnowledgeSourceOverlap, KnowledgeSourceWarning } from "./sourceCovering";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -99,6 +102,11 @@ export interface KnowledgeSourceSync {
   /** With `absent_held` above 0: the documents the source held when that listing was
    *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
+  /** With `absent_held` above 0, for a source whose worker puts its documents in
+   *  partitions: each partition whose documents were held, judged on its own,
+   *  `partition` "" for the pooled documents. Empty otherwise; absent from an older
+   *  server. */
+  held_partitions?: HeldPartition[];
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
@@ -255,6 +263,10 @@ export interface KnowledgeSourceSync {
   /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
    *  block type. Empty for other kinds; absent from an older server. */
   skipped_blocks?: Record<string, number>;
+  /** A mirrored source's: the embedded parts with their own access, such as a file's
+   *  comments not every reader of the file may read, that the copies the last turn wrote
+   *  left out. Absent from an older server. */
+  parts_left_out?: number;
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;
@@ -280,6 +292,59 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories,
+   *  failing and behind first, at most 50. Absent from an older server. */
+  containers?: KnowledgeSourceContainer[];
+  /** How many containers the source has, those not listed included. */
+  containers_total?: number;
+  /** The name of the container past the source's freshness bound longest (a Linear
+   *  project's id); "" when none is, and absent from an older server. */
+  lagging_container?: string;
+  /** Where the revalidation of a source whose kind reads its copies again stands; null before
+   *  its first pass and for a mirrored source, absent from an older server. */
+  revalidated?: KnowledgeSourceRevalidation | null;
+}
+
+/** The revalidation pass at the end of each sync turn, which reads again, oldest-checked
+ *  first, the copies a kind's listing cannot vouch for. */
+export interface KnowledgeSourceRevalidation {
+  /** When the walk over every copy in progress started; "" while none is. */
+  rotation_started_at: string;
+  /** When the last walk over every copy ended; "" before the first ends. */
+  previous_rotation_ended_at: string;
+  /** complete · partial · error; "" before the first. A later server may send another. */
+  last_pass: string;
+  /** Copies the upstream answered for in the last pass: read again, missing or moved; never a skipped one. */
+  last_checked: number;
+  /** Copies it retired because the upstream answered them missing. */
+  last_retired: number;
+  /** Moved copies whose old address it retired. */
+  last_moved: number;
+  /** Copies, missing or moved, whose retirement it deferred until the legal holds allow it; they stay live. */
+  last_held: number;
+}
+
+/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
+ *  its own health. */
+export interface KnowledgeSourceContainer {
+  id: string;
+  /** A channel's name or a repository's owner/name; a Linear project's id. */
+  name: string;
+  /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
+  health: string;
+  /** A fixed code of why it is not ok; "" when ok. */
+  error: string;
+  /** Every change in it before this time is in Loom; "" before its first complete read. */
+  synced_through: string;
+  health_since: string;
+  /** When Loom first recorded it; one never read whole is behind from then. */
+  first_seen: string;
+  /** Sync turns in a row it failed. */
+  failures: number;
+  /** Its documents given up on (after three failed passes, or at once when refused or too
+   *  large), and the first five ids. */
+  failing_items: number;
+  failing_item_ids: string[];
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -834,6 +899,9 @@ export interface KnowledgeSource {
    *  or absent to anyone else. */
   rules?: RuleOut[] | null;
   name: string;
+  /** The source's id, as `source.state_changed` webhook events name it; absent from an
+   *  older server. */
+  source_id?: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
@@ -906,7 +974,9 @@ export interface KnowledgeSource {
    *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
    *  absent otherwise. */
   exclude_authors?: string[] | null;
-  /** Who may publish rows drawn from the source's items; absent from an older server. */
+  /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
+   *  controls could not be read, which `degraded` names (`disclosure_unread`); absent from
+   *  an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
@@ -932,12 +1002,21 @@ export interface KnowledgeSource {
    *  rolling Drive source, which is never mined. An assigned source reads its controls'
    *  switch. Absent from an older server. */
   mine_decisions?: boolean;
+  /** The source's decision mining, to a caller shown its sync block: the one view the
+   *  card's Decision mining block prints. Absent from an older server. */
+  mining?: MiningView | null;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;
   /** The document item types the stored author-tag choice covers; null when
    *  `kind_options` is. */
   author_tag_types?: string[] | null;
+  /** gdrive: when an org admin recorded the content owner's written permission (ISO UTC);
+   *  "" with none and to a caller not shown the items, absent from an older server. */
+  terms_attested_at?: string;
+  /** Whether removing the source deletes every copy it wrote for good: an active rolling
+   *  source once every replica purges a removal's copies. Absent from an older server. */
+  removal_purges?: boolean;
   /** The source's contract: its words, bounds, terms and each data set's mode; null when
    *  the server could not read it, absent from an older server. */
   contract?: ContractView | null;
@@ -986,6 +1065,9 @@ export interface KnowledgeSource {
   extractors?: SourceExtractor[];
   /** The re-derivation of its stored items after a change of its link profile. */
   derivation?: SourceDerivation | null;
+  /** Its unresolved-reference report, on a list read with `unresolved` by a namespace
+   *  admin; absent otherwise, and for a source whose links are not checked. */
+  unresolved?: UnresolvedReport | null;
 }
 
 /** One reference extractor a source's link profile runs, with what it did since this
@@ -1035,7 +1117,8 @@ export function extractorListing(
   return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
-/** The mining switch's label, on the add form and the item editor. */
+/** The mining switch's label: on the card's Decision mining block, the add form's mining
+ *  control, and a not-applied line that names `mine_decisions`. */
 export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
@@ -1079,6 +1162,9 @@ export interface KnowledgeSourceKindOptions {
    *  list, the kind's default when none is stored, and an older server none. [] reads no
    *  history. */
   issue_event_fields?: string[] | null;
+  /** gdrive: an org admin's terms attestation, sent as `{reference}` (`""` withdraws it);
+   *  always null in an answer, which says when in `terms_attested_at`. */
+  terms_attestation?: { reference: string } | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1136,15 +1222,6 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
   return typeof stored === "boolean" ? stored : null;
 }
 
-/** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or rolling source is never mined; an assigned
- *  source's switch is set by `mine_decisions` sent alone. */
-export function hasMiningSwitch(
-  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
-): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
-}
-
 /** The least and most days of a rolling Drive source's window, and the window of one that
  *  sets none. */
 export const ROLLING_DAYS_MIN = 2;
@@ -1158,6 +1235,8 @@ export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a rolling source has no mining switch. */
 export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** Why a source kept in the namespace's mirror has no mining switch. */
+export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1171,8 +1250,8 @@ export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): 
   return ROLLING_KINDS.includes(s.kind) && !s.worker_subject;
 }
 
-/** A shared Drive source's window as stored; null for any other source, and from a server
- *  that does not answer it. */
+/** A shared Drive source's window as stored; null for any other source, one that keeps no
+ *  window, and from a server that does not answer it. */
 export function rollingChoice(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options">,
 ): { days: number; rederive: boolean } | null {
@@ -1181,12 +1260,72 @@ export function rollingChoice(
   return { days, rederive: s.kind_options?.rolling_rederive !== false };
 }
 
-/** Whether the days field holds a window a source may set. */
-export function rollingDaysValid(text: string): boolean {
+/** The most days of an attested Drive source's window: the attestation lifts the terms'
+ *  30-day limit (`rolling.MAX_ATTESTED_DAYS`). */
+export const ROLLING_DAYS_ATTESTED_MAX = 365;
+
+/** The days field's help on an attested source that keeps no window. */
+export const ROLLING_NO_WINDOW_HELP = `No window: copies are kept with no age limit. Set ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_ATTESTED_MAX} days to derive each copy again before it is that old.`;
+
+/** A shared Drive source's window as its edit form holds it: `rollingChoice`, or no days on
+ *  an attested source that keeps no window, whose empty field a value fills to start one
+ *  (re-derived, the server's default); null for a source with no window to set. */
+export function rollingForm(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
+): { days: number | null; rederive: boolean } | null {
+  const choice = rollingChoice(s);
+  if (choice !== null || !isRolling(s) || s.kind_options == null || !termsAttested(s)) return choice;
+  return { days: null, rederive: true };
+}
+
+/** The most days a source's window may be: `ROLLING_DAYS_MAX`, or with a terms attestation
+ *  `ROLLING_DAYS_ATTESTED_MAX`. */
+export function rollingDaysMax(attested: boolean): number {
+  return attested ? ROLLING_DAYS_ATTESTED_MAX : ROLLING_DAYS_MAX;
+}
+
+/** The days field's help and problem lines for a source with or without an attestation. */
+export function rollingDaysHelp(attested: boolean): string {
+  if (!attested) return ROLLING_DAYS_HELP;
+  return `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_ATTESTED_MAX} days: a terms attestation lifts the ${ROLLING_DAYS_MAX}-day limit. Each copy is derived again before it is this old.`;
+}
+export function rollingDaysProblem(attested: boolean): string {
+  return `Rolling window: ${ROLLING_DAYS_MIN} to ${rollingDaysMax(attested)} days.`;
+}
+
+/** Whether the days field holds a window a source may set; `attested`: the source holds a
+ *  terms attestation. */
+export function rollingDaysValid(text: string, attested = false): boolean {
   const t = text.trim();
   if (!/^\d+$/.test(t)) return false;
   const n = Number(t);
-  return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+  return n >= ROLLING_DAYS_MIN && n <= rollingDaysMax(attested);
+}
+
+/** Whether a source holds a terms attestation, as its entry says. */
+export function termsAttested(s: Pick<KnowledgeSource, "terms_attested_at">): boolean {
+  return !!s.terms_attested_at;
+}
+
+/** A Drive source's terms, as its details say them: the limit on how long a derived copy
+ *  is kept, or no limit since the day an org admin attested the content owner's
+ *  permission. "" for any other source, and to a caller not shown its options, whose
+ *  entry says nothing of an attestation. */
+export function termsLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
+): string {
+  if (!isRolling(s) || s.kind_options == null) return "";
+  return s.terms_attested_at
+    ? `No limit (attested ${utcDate(s.terms_attested_at)})`
+    : `Derived copies kept at most ${ROLLING_DAYS_MAX} days`;
+}
+
+/** Whether `s` is a source a terms attestation may be recorded on: a Drive source read with
+ *  the namespace's shared credential. */
+export function takesTermsAttestation(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "credential_mode" | "access">,
+): boolean {
+  return isRolling(s) && s.credential_mode === "shared" && s.access === "namespace";
 }
 
 /** What sets the smallest unshare bound a source holds: its sync turns, or its rate budget. */
@@ -1449,6 +1588,20 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
+  /** Of a connected page store or tracker source, to its owner: the items its last complete
+   *  pass did not store because a shared source of the same upstream holds them and admits
+   *  the owner, who reads them there. Null or absent before such a pass counted them, to
+   *  anyone else, for any other source and from an older server; the Coverage section shows
+   *  it above 0 only. */
+  covered?: number | null;
+  /** To a caller shown the source's details: the items it and each other registration of
+   *  its upstream both hold, the most first; a count of copies read per item, a shared
+   *  source's own or the other registration's, goes to a platform admin alone. Null or
+   *  absent before a pass counted them, to anyone else and from an older server. */
+  overlaps?: KnowledgeSourceOverlap[] | null;
+  /** To a caller shown the source's details: why an administrator keeps it beside another
+   *  registration of its upstream; "" for none, absent from an older server. */
+  duplicate_reason?: string;
   /** The documents the source's exclusion list keeps out of it, in the order they were
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
@@ -1577,8 +1730,46 @@ export interface UnfurlView {
   stored?: UnfurlStoredView | null;
 }
 
+/** One group of a source's unresolved references: its checked links of one relation to
+ *  one container of one target scheme. `samples` are target addresses of its unresolved
+ *  links, as the server lists them. */
+export interface UnresolvedGroup {
+  relation: string;
+  /** `issue`, `https://<host>`, or "" for an address without one. */
+  scheme: string;
+  /** The address up to its last `/`: "" for one whose only `/` is its first character. */
+  container: string;
+  links: number;
+  unresolved: number;
+  /** In a scheme the source declares unresolvable: counted apart, never looked up. */
+  unresolvable: number;
+  samples: string[];
+}
+
+/** The links a source's items assert whose target the reader cannot read. */
+export interface UnresolvedReport {
+  links: number;
+  unresolved: number;
+  unresolvable: number;
+  /** The most unresolved first; the totals count every group. */
+  groups: UnresolvedGroup[];
+  /** More groups than `groups` lists. */
+  truncated: boolean;
+  /** When the check last ended a lap of the namespace's links; null before its first lap
+   *  and for a source with no checked link. */
+  checked_at: string | null;
+  /** False while the first walk of the namespace's links runs: what it has not reached is
+   *  in no count. */
+  complete: boolean;
+}
+
 export interface KnowledgeSourceList {
   sources: KnowledgeSource[];
+  /** Request fields a server a release behind did not apply. */
+  ignored_args?: string[] | null;
+  /** Request fields the answer served otherwise, with why: `unresolved` for a caller who
+   *  is not a namespace admin. */
+  applied?: AppliedOption[];
   /** Whether this deployment runs the sync worker. */
   enabled: boolean;
   /** False where add would refuse the namespace; absent from an older server. */
@@ -1590,12 +1781,12 @@ export interface KnowledgeSourceList {
    *  older server. */
   slack_private_channels?: boolean;
   /** Whether a slack source of private channels may keep them for each channel's members
-   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
-   *  server. */
+   *  here: the deployment also runs sign-in and mirrored sources, on and ready. Absent from
+   *  an older server. */
   slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
-   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
-   *  Absent from an older server. */
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources, on
+   *  and ready. Absent from an older server. */
   linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
@@ -1613,6 +1804,36 @@ export interface KnowledgeSourceList {
   /** The most fields one search counts; absent from a server that counts none. */
   facet_count_fields_max?: number | null;
 }
+
+/** What a place's source list offers a source added there: a tracker source's private
+ *  teams kept for each team's members, and a chat source's private channels of a
+ *  restricted place, kept for each channel's members or not. */
+export interface SourceSwitches {
+  teamMembers: boolean;
+  slackPrivateChannels: boolean;
+  slackPrivateChannelMembers: boolean;
+}
+
+/** The switches a source list answers; each is off where an older server answers none. */
+export function sourceSwitches(
+  list: Pick<
+    KnowledgeSourceList,
+    "linear_private_team_members" | "slack_private_channels" | "slack_private_channel_members"
+  >,
+): SourceSwitches {
+  return {
+    teamMembers: list.linear_private_team_members === true,
+    slackPrivateChannels: list.slack_private_channels === true,
+    slackPrivateChannelMembers: list.slack_private_channel_members === true,
+  };
+}
+
+/** A place whose source list is not read: nothing private is offered. */
+export const NO_SOURCE_SWITCHES: SourceSwitches = {
+  teamMembers: false,
+  slackPrivateChannels: false,
+  slackPrivateChannelMembers: false,
+};
 
 export interface CopyCounts {
   expired_sources_week: number;
@@ -1890,6 +2111,13 @@ export interface KnowledgeSourceAddResult {
   recording_links?: boolean;
   /** The added source's tier check (a dry run's, as the add would store it). */
   tier_check?: TierCheck | null;
+  /** What the server chose for a field the add left out: the mining switch's default for
+   *  the source's origin (`mining_origin`). Absent from an older server. */
+  applied?: AppliedOption[];
+  mining_origin?: string;
+  /** What the add stored the source despite, a dry run's included; absent from an older
+   *  server. */
+  warnings?: KnowledgeSourceWarning[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2069,6 +2297,11 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
     (noun) =>
       `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
   ],
+  [
+    "presenters_listed",
+    (noun) =>
+      `Someone reads a copy only if they can see this ${noun}, presented their own account to the source, and their account's last listing held the item.`,
+  ],
 ]);
 
 // The same rules in a list's few words: who reads the copies.
@@ -2077,6 +2310,7 @@ const POLICY_SHORT = new Map<string, string>([
   ["source_permission_checked", "Per provider permissions"],
   ["owner_only", "Its owner"],
   ["current_team_access", "Its owner and linked members"],
+  ["presenters_listed", "Presenters who can open it"],
   ["unavailable", "Nobody for now"],
 ]);
 
@@ -2090,7 +2324,7 @@ const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
   [
     "mirrored_sources_off",
-    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+    "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
   ],
   [
     "worker_copies_off",
@@ -2135,7 +2369,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       : code === "unavailable"
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
-            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+            "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
           : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
@@ -3133,6 +3367,24 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
+/** A partition of an assigned source whose absent documents were held. */
+export interface HeldPartition {
+  partition: string;
+  absent: number;
+  copies: number;
+}
+
+/** One line for each partition whose documents are held while a retirement is held: its
+ *  name, or the pooled documents, and how many of its documents the listing no longer
+ *  named. None for a source the share was judged on whole, and from an older server. */
+export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held" | "held_partitions">): string[] {
+  if (!((sync.absent_held ?? 0) > 0)) return [];
+  return (sync.held_partitions ?? []).map(
+    (p) =>
+      `Held: ${p.partition ? `partition ${p.partition}` : "documents of small or no partitions"} (${p.absent} of ${p.copies} documents absent)`,
+  );
+}
+
 /** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -3145,6 +3397,69 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
   return one
     ? `${what} is no longer listed at the source. Loom kept it, because a listing that drops this many at once is not trusted. It stays searchable until a full sync lists it again or someone accepts the loss.`
     : `${what} are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.`;
+}
+
+/** The name a surface shows for a container of a source of `kind`: a Linear project by its
+ *  id, which is all its turn reads, and any other container (a channel, a repository) by its
+ *  name. */
+export function containerLabel(kind: string, name: string): string {
+  return kind === "linear" ? `project ${name}` : name;
+}
+
+/** A source row's line naming the container past its freshness bound longest; "" when none
+ *  is, and from an older server. */
+export function laggingLine(s: { kind: string; sync: Pick<KnowledgeSourceSync, "lagging_container"> }): string {
+  const name = s.sync.lagging_container ?? "";
+  return name ? `Behind: ${containerLabel(s.kind, name)}` : "";
+}
+
+/** The words of a container's health; a word a later server sends is shown as it is. */
+export const CONTAINER_HEALTH: Record<string, { text: string; state: "success" | "warning" | "danger" | "neutral" }> = {
+  ok: { text: "OK", state: "success" },
+  failing: { text: "Failing", state: "danger" },
+  rate_limited: { text: "Rate limited", state: "warning" },
+  no_access: { text: "No access", state: "danger" },
+  stopped: { text: "Stopped", state: "neutral" },
+};
+
+/** A container's documents given up on (after three failed passes, or at once when refused
+ *  or too large), with up to five ids; "" when none is. */
+export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" | "failing_item_ids">): string {
+  if (!(c.failing_items > 0)) return "";
+  const ids = c.failing_item_ids.join(", ");
+  const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
+  return `${fmtInt(c.failing_items)} given up: ${ids}${more}`;
+}
+
+/** What a source's last revalidation pass did, and when its walk over every copy started or
+ *  the last one ended; "" before its first pass. A copy whose retirement waits on the legal
+ *  holds (one covers it, or they could not be read) is still live, so it is counted apart,
+ *  and only when there is one. A pass stopped while it read copies again retires none of
+ *  them, and one stopped while retiring leaves the rest to the next pass, so a partial pass
+ *  that retired and deferred nothing says so. A failed pass names what it retired or
+ *  deferred before the failure. */
+export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefined): string {
+  if (!r?.last_pass) return "";
+  const when = r.rotation_started_at
+    ? ` (rotation started ${relativeTime(r.rotation_started_at)})`
+    : r.previous_rotation_ended_at
+      ? ` (last rotation ended ${relativeTime(r.previous_rotation_ended_at)})`
+      : "";
+  const applied = r.last_retired + r.last_moved + r.last_held > 0;
+  const held = r.last_held ? `, ${fmtInt(r.last_held)} deferred until legal holds allow retirement` : "";
+  const counts = `${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved${held}`;
+  if (r.last_pass === "error") {
+    return `The last recheck failed${applied ? ` after ${counts}` : ""}; the next sync pass tries again${when}`;
+  }
+  const n = r.last_checked;
+  const line = `Rechecked ${fmtInt(n)} ${n === 1 ? "copy" : "copies"}: ${counts}${when}`;
+  if (r.last_pass !== "partial") return line;
+  return `${line}; last pass partial${applied ? "" : ": nothing retired"}`;
+}
+
+/** Under a containers table that lists fewer than the source has; "" when it lists all. */
+export function containersShownLine(shown: number, total: number): string {
+  return total > shown ? `Showing ${fmtInt(shown)} of ${fmtInt(total)} containers; failing and behind first` : "";
 }
 
 /** What an assigned source's row says while its copies are gone because nobody verified
@@ -3322,8 +3637,12 @@ export function syncBadge(
       const purge = listTimeTitle(sync.revoked_purge_at);
       const due = parseChTime(sync.revoked_purge_at);
       // Once the time has passed a rotation no longer saves the copies: it lets Loom read again.
+      // Only a Slack source answers a deletion time; a rolling Drive source's copies are
+      // deleted within the revocation purge's bound of the first refusal.
       const tip = !(since && purge)
-        ? "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies."
+        ? since
+          ? `The upstream has refused this source's credential since ${since}. Loom deletes the source's copies; rotate it to read the source again.`
+          : "The upstream revoked this source's credential. Loom deletes the source's copies; rotate it to read the source again."
         : due && due.getTime() <= now
           ? `Slack revoked this source's token on ${since}. Loom has been deleting the source's copies since ${purge}; rotate it to read the source again.`
           : `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`;
@@ -3624,8 +3943,8 @@ export const SLACK_PRIVATE_WORDS = {
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
-   *  deployment has mirrored sources off. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+   *  deployment has mirrored sources off or not ready on every server yet. */
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -3973,8 +4292,9 @@ export interface SourceForm {
   linearCredential: LinearCredential;
   clientId: string;
   clientSecret: string;
-  /** Shared credential only: whether decisions are mined from the documents. */
-  mineDecisions: boolean;
+  /** Shared credential only: whether decisions are mined from the documents; the default
+   *  for the source's origin sends nothing. */
+  mineDecisions: MiningChoice;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -3995,11 +4315,45 @@ export interface SourceForm {
    *  namespace admin's override reason, sent with a tier only. */
   tier: string;
   tierReason: string;
+  /** Shared: why the source is kept beside another registration of its upstream, which a
+   *  check's `already_registered` warning asks for; sent when it holds text. */
+  duplicateReason: string;
 }
+
+/** Sets one field of a source form; each form's fields take it. */
+export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
+
+/** A github repository's ignore lists as a form types them, comma-separated. */
+export type IgnoreLists = Pick<SourceForm, "ignoreLabels" | "ignoreIssueAuthors" | "ignoreCommentAuthors">;
+/** What every repository a github form adds takes: its pull requests and ignore lists. */
+export type RepositoryOptions = Pick<SourceForm, "pulls"> & IgnoreLists;
+/** Those options before a person sets one: no pull requests and no ignore list. */
+export const REPOSITORY_DEFAULTS: Readonly<RepositoryOptions> = {
+  pulls: false,
+  ignoreLabels: "",
+  ignoreIssueAuthors: "",
+  ignoreCommentAuthors: "",
+};
 
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Why the new shared source the form adds is never mined, shown in place of its mining
+ *  control, whose choice the add then leaves out: a rolling source, or one kept in the
+ *  namespace's mirror (private channels or teams for their members, meetings for their
+ *  attendees); "" when it may be mined. */
+export function addedNotMined(f: SourceForm): string {
+  if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
+  const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
+  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+}
+
+/** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
+ *  the source's origin or for a source never mined. */
+function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
+  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4019,6 +4373,25 @@ export function sourceCredential(f: SourceForm): string {
 
 /** Every credential field of the form, empty: what a switch of kind or account clears. */
 export const CLEARED_CREDENTIAL = { credential: "", clientId: "", clientSecret: "" } as const;
+
+/** The form of a second tracker source that reads only the customer requests of `form`'s
+ *  teams or workspace, with its credential: the place `form` is added to does not read
+ *  them, and a restricted place picked for this one does. */
+export function customerRequestsForm(form: SourceForm): SourceForm {
+  return {
+    ...emptySourceForm(),
+    kind: "linear",
+    credentialMode: "shared",
+    name: form.name ? `${form.name}-requests` : "",
+    linearScope: form.linearScope,
+    teams: form.teams,
+    linearInclude: ["customer_requests"],
+    linearCredential: form.linearCredential,
+    credential: form.credential,
+    clientId: form.clientId,
+    clientSecret: form.clientSecret,
+  };
+}
 
 /** A tracker form's data sets with `set` ticked or unticked, in LINEAR_DATA_SETS order. */
 export function toggleLinearInclude(include: readonly string[], set: string): string[] {
@@ -4152,16 +4525,13 @@ export function emptySourceForm(): SourceForm {
     githubAppId: "",
     githubInstallationId: "",
     repositories: "",
-    pulls: false,
-    ignoreLabels: "",
-    ignoreIssueAuthors: "",
-    ignoreCommentAuthors: "",
+    ...REPOSITORY_DEFAULTS,
     privateAttested: false,
     credential: "",
     linearCredential: "key",
     clientId: "",
     clientSecret: "",
-    mineDecisions: true,
+    mineDecisions: "default",
     repo: "",
     authorTags: "default",
     comments: false,
@@ -4172,6 +4542,7 @@ export function emptySourceForm(): SourceForm {
     followStore: false,
     tier: INHERIT,
     tierReason: "",
+    duplicateReason: "",
   };
 }
 
@@ -4235,23 +4606,69 @@ export function ignoreEntries(text: string): string[] {
   return pieces(text, LINES, (p) => p.trim());
 }
 
-/** The repository items a github add sends, each with the ignore lists the form names and
- *  `pulls` when the form reads pull requests. */
-export function githubItems(f: SourceForm): Record<string, unknown>[] {
-  const lists = {
-    ...(f.pulls ? { pulls: true } : {}),
-    ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
-    ...(ignoreEntries(f.ignoreIssueAuthors).length
-      ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }
-      : {}),
-    ...(ignoreEntries(f.ignoreCommentAuthors).length
-      ? { ignore_comment_authors: ignoreEntries(f.ignoreCommentAuthors) }
-      : {}),
-  };
+/** Each ignore list's form field and the repository item field it is sent as. */
+const IGNORE_FIELDS = [
+  ["ignoreLabels", "ignore_labels"],
+  ["ignoreIssueAuthors", "ignore_issue_authors"],
+  ["ignoreCommentAuthors", "ignore_comment_authors"],
+] as const;
+
+/** The ignore lists `f` names, as a repository item's fields: each only with an entry. */
+function ignoreListFields(f: IgnoreLists): Record<string, string[]> {
+  return Object.fromEntries(
+    IGNORE_FIELDS.flatMap(([key, field]) => {
+      const entries = ignoreEntries(f[key]);
+      return entries.length ? [[field, entries]] : [];
+    }),
+  );
+}
+
+/** A repository item's ignore entries under `field`. */
+const heldEntries = (item: Record<string, unknown>, field: string): string[] => {
+  const value = item[field];
+  return Array.isArray(value) ? value.map(String) : [];
+};
+
+/** A held repository item's ignore lists, as the form types them. */
+export function storedIgnoreLists(item: Record<string, unknown>): IgnoreLists {
+  return Object.fromEntries(
+    IGNORE_FIELDS.map(([key, field]) => [key, heldEntries(item, field).join(", ")]),
+  ) as IgnoreLists;
+}
+
+/** Whether `lists` names other entries than the held repository `item` holds. */
+export function ignoreListsChanged(lists: IgnoreLists, item: Record<string, unknown>): boolean {
+  return IGNORE_FIELDS.some(
+    ([key, field]) => ignoreEntries(lists[key]).join("\n") !== heldEntries(item, field).join("\n"),
+  );
+}
+
+/** The held repository `item` with the ignore lists `lists` names in place of its own: an
+ *  update's added item replaces the held one whole. */
+export function withIgnoreLists(item: Record<string, unknown>, lists: IgnoreLists): Record<string, unknown> {
+  const { ignore_labels: _, ignore_issue_authors: __, ignore_comment_authors: ___, ...kept } = item;
+  return { ...kept, ...ignoreListFields(lists) };
+}
+
+/** The repository items a github form adds, each with `pulls` when the form reads pull
+ *  requests and the ignore lists it names: a new source's, and those Edit items adds. */
+export function githubItems(f: Pick<SourceForm, "repositories"> & RepositoryOptions): Record<string, unknown>[] {
+  const options = { ...(f.pulls ? { pulls: true } : {}), ...ignoreListFields(f) };
   return githubRepositories(f.repositories).map((full) => {
     const [owner, name] = full.split("/");
-    return { type: "repository", owner, name, ...lists };
+    return { type: "repository", owner, name, ...options };
   });
+}
+
+/** What is wrong with a github form's ignore lists: the server's bounds on each. */
+export function ignoreListProblems(f: IgnoreLists): string[] {
+  const lists = IGNORE_FIELDS.map(([key]) => ignoreEntries(f[key]));
+  const problems: string[] = [];
+  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
+    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
+  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
+    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  return problems;
 }
 
 /** What keeps a github form from being checked: the repositories, the App's id and the
@@ -4263,11 +4680,7 @@ function githubProblems(f: SourceForm): string[] {
   if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim())) problems.push("App ID: the GitHub App's id or client id.");
   if (!/^[1-9][0-9]{0,18}$/.test(f.githubInstallationId.trim()))
     problems.push("Installation ID: the number in the installation's settings address.");
-  const lists = [f.ignoreLabels, f.ignoreIssueAuthors, f.ignoreCommentAuthors].map(ignoreEntries);
-  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
-    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
-  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
-    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  problems.push(...ignoreListProblems(f));
   return problems;
 }
 
@@ -4660,7 +5073,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off";
+    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5322,10 +5735,11 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...(f.mineDecisions ? {} : { mine_decisions: false }),
+      ...addMiningBody(f),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
+      ...duplicateReason(f),
       dry_run: dryRun,
     };
   return {
@@ -5347,13 +5761,14 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // On is the server's default, so only off is sent; no repository is its default too.
+      : // A source never mined sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...(f.mineDecisions ? {} : { mine_decisions: false }),
+          ...addMiningBody(f),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
+          ...duplicateReason(f),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5370,6 +5785,13 @@ function sentConfig(f: SourceForm): Record<string, unknown> {
     : config;
 }
 
+/** The reason a shared add sends for keeping the source beside another registration of
+ *  its upstream: none while the field is empty. */
+function duplicateReason(f: Pick<SourceForm, "duplicateReason">): { duplicate_reason?: string } {
+  const reason = f.duplicateReason.trim();
+  return reason ? { duplicate_reason: reason } : {};
+}
+
 /** The tier an add sends: none for the deployment's, and the reason only with a tier. */
 function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
   if (!sentTier(f.tier)) return {};
@@ -5380,14 +5802,16 @@ function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check. A slack source's private access is: the check reads
-  // other scopes and channels for it, and its notice names who finds the copies. So is a
-  // tracker source's: who reads the copies, which the check answers, follows from it.
+  // Neither the statement, the links switch, the source's options nor the reason for
+  // keeping it beside another registration are what was checked: changing them keeps the
+  // check. A slack source's private access is: the check reads other scopes and channels
+  // for it, and its notice names who finds the copies. So is a tracker source's: who reads
+  // the copies, which the check answers, follows from it.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
+    duplicate_reason: _____,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -5870,6 +6294,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   add_links: "the links to add",
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
+  mining: "the decision mining options",
   backfill_days: "the days of earlier threads to read",
   include: "the file types to pull",
   kind_options: "the source's options",
@@ -5881,6 +6306,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
+  duplicate_reason: "the reason for keeping both",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -5920,12 +6346,6 @@ export function nonBlankLines(text: string): string[] {
     .map((line) => line.trim())
     .filter(Boolean);
 }
-
-/** An add's words: it sends the mining switch only to turn mining off. */
-export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
-  ...SOURCE_FIELD_LABELS,
-  mine_decisions: "decision mining off",
-};
 
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the
@@ -6129,6 +6549,45 @@ export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | 
   return isAssignedSource(s) ? "assigned" : "registered";
 }
 
+/** The assignment the server answered the subject that assigned the source, which Edit
+ *  assignment and a revision's Approve send back; null when the answer lacks a field the
+ *  assignment needs, names a selection the edit dialog has no field for, or carries a
+ *  generation a browser would send back rounded. */
+export function heldAssignment(detail: KnowledgeSourceDetail): SourceAssignment | null {
+  const a = detail.assignment;
+  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
+  if (
+    !a ||
+    !detail.worker_subject ||
+    !detail.reader ||
+    !a.ref ||
+    !a.profile_digest ||
+    !Number.isSafeInteger(a.generation) ||
+    (a.selection !== "selected" && a.selection !== "listed") ||
+    typeof a.changed_since !== "boolean" ||
+    typeof detail.paused !== "boolean" ||
+    typeof detail.max_documents !== "number" ||
+    !Number.isSafeInteger(detail.max_documents) ||
+    items.length === 0 ||
+    (a.selection === "listed" && items.length !== 1) ||
+    !items.every((id): id is string => typeof id === "string" && id !== "")
+  )
+    return null;
+  return {
+    name: detail.name,
+    worker_subject: detail.worker_subject,
+    reader: detail.reader,
+    ref: a.ref,
+    generation: a.generation,
+    profile_digest: a.profile_digest,
+    selection: a.selection,
+    changed_since: a.changed_since,
+    items: items.map((id) => ({ id })),
+    max_documents: detail.max_documents,
+    paused: detail.paused,
+  };
+}
+
 /** Who looks at a source: what a worker source's row offers them, and whether the
  *  exclusion buttons of a source's details carry a reason. */
 export interface SourceCaller {
@@ -6296,6 +6755,8 @@ export function hintShareText(share: number | null | undefined): string {
 const COPIES_WORDS = new Map([
   ["kept", "Stored copies are kept."],
   ["retiring", "Its stored copies will be removed."],
+  // A removed rolling source's: its terms keep no copy once it is removed.
+  ["purging", "Its copies are being deleted for good."],
   ["none", "Nothing is stored for this source."],
 ]);
 
@@ -6907,7 +7368,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off",
+  mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

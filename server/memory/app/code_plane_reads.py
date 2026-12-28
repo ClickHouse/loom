@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -18,8 +18,10 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
 from server.code.domain.lesson import copied_class
+from server.core import label_scope
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
@@ -118,10 +120,7 @@ async def lessons_for_symbol(
     trunk = code.trunk_namespace(org, code_namespace) or code_namespace
     on_trunk = code_namespace == trunk
     stored, head = await asyncio.gather(
-        links_store.for_paths(
-            org, [trunk], list(paths), include_former=True, namespaces=list(namespaces)
-        ),
-        code.indexed_head(org, code_namespace),
+        _lesson_links(org, trunk, paths, namespaces), code.indexed_head(org, code_namespace)
     )
     if fresh_at_commit and head != fresh_at_commit:
         return []
@@ -151,20 +150,18 @@ async def lessons_for_symbol(
         matched = _verified_matches(matched)
         if not matched:
             return []
-    # a memory's state is that of its first matched link, as the ranking below reads it
-    states: dict[str, str] = {}
-    for a, state, _ in matched:
-        states.setdefault(a["memory_id"], state)
     served = await reads.served_excerpts(
         org,
         namespaces,
         [links_store.linked_memory(a) for a, _, _ in matched],
         limit=limit,
-        changed=[mid for mid, state in states.items() if state == "changed"],
+        changed=_changed_memories(matched),
     )
     served, _dropped = await current_file_rows(org, served)
     _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
+    # a link of a row the read left out (another writer's in a shadow) names nothing
+    matched = [(a, state, hint) for a, state, hint in matched if a["memory_id"] in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -173,8 +170,8 @@ async def lessons_for_symbol(
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
-        row = rows.get(a["memory_id"])
-        if row is None or row["mid"] in out:
+        row = rows[a["memory_id"]]
+        if row["mid"] in out:
             continue
         if inputs_now(org, row | {"sha": hash_text(row["content_sha256"])}) != a["inputs_hash"]:
             continue
@@ -211,6 +208,29 @@ async def lessons_for_symbol(
     return [
         lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
     ]
+
+
+async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
+    """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
+    the namespaces and each shadow of them the request reads on loom.memory, with no
+    version an open publication request lets in. A shadow row's links carry the shadow's
+    name, so the links of the lessons are read under these."""
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    return label_scope.read_names(label, table="loom.memory")
+
+
+async def _lesson_links(
+    org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
+) -> list[LinkRow]:
+    """The live links of `trunk` on `paths`, those there before a move or made there
+    included, of the memories the lesson read may serve (`lesson_names`)."""
+    return await links_store.for_paths(
+        org,
+        [trunk],
+        list(paths),
+        include_former=True,
+        namespaces=await lesson_names(org, namespaces),
+    )
 
 
 def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:
@@ -400,6 +420,17 @@ async def decisions_for_paths(
 class ScopeDecision:
     key: str
     record: dict[str, Any]  # the key's active record, parsed
+    # The copied class the record's text is read by (`decision.read_class`): `imported` or
+    # `external`, '' for a decision written in Loom.
+    source_class: str
+
+
+class _ScopeRow(NamedTuple):
+    """A decided row of a scope: what its privacy is judged on, and the class it stores,
+    which its decision is read by."""
+
+    facts: pr_block_select.KeyRowFacts
+    source_class: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -420,7 +451,16 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
     """The decisions of the trunk code namespace `trunk` that name a file of `scope` and
     that the team still pursues, as a public document may show them: the decided ones with
     their active record's text, and a count of the undecided ones. The two are separate
-    reads, so neither cuts the other."""
+    reads, so neither cuts the other. Each listed decision names the copied class its text
+    is read by, so a document that quotes it is stored as copied text. A drafted document
+    reaches readers no item's list was checked for, so no row whose label carries items is
+    read."""
+    with label_scope.per_item_ceiling(Rows.NONE):
+        return await _decisions_in_scope(org, trunk, scope=scope, limit=limit)
+
+
+async def _decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) -> ScopeDecisions:
+    from server.memory.app.decision import read_class
     from server.memory.app.decisions import parse_record_json
     from server.memory.app.for_file import current_file_rows
 
@@ -434,7 +474,7 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
     # Under the Postgres authority, current_file_rows merges each head it keeps at the row's
     # version; the statement's rules run again on the merged row so the two never disagree.
     rows, _gone = await current_file_rows(org, rows)
-    by_key: dict[str, list[pr_block_select.KeyRowFacts]] = {}
+    by_key: dict[str, list[_ScopeRow]] = {}
     for r in rows:
         facts = pr_block_select.KeyRowFacts(
             str(r["memory_key"]),
@@ -451,20 +491,33 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
             and memory_stage.row_stage(r) == "decided"
             and not record_kinds.state_value(str(r["memory_type"]), r["tags"])
         ):
-            by_key.setdefault(facts.memory_key, []).append(facts)
+            by_key.setdefault(facts.memory_key, []).append(_ScopeRow(facts, str(r["source_class"])))
     found = await records.active_decision_records(org, trunk, list(by_key)) if by_key else []
     # Two active records at a key: the newest, as decision.get serves it.
     active = {
         rec.memory_key: rec for rec in sorted(found, key=lambda x: (x.created_at, x.record_id))
     }
     listed = tuple(
-        ScopeDecision(key, parse_record_json(active[key].record_json))
-        for key, facts in by_key.items()
-        if key in active
-        and pr_block_select.served_privacy(pr_block_select.writer_row(active[key].identity, facts))
-        is None
+        ScopeDecision(key, parse_record_json(rec.record_json), read_class(rec.source_class, writer))
+        for key, rec, writer in _shown(by_key, active)
     )
     return ScopeDecisions(listed, cast(int, undecided), truncated=read >= limit)
+
+
+def _shown(
+    by_key: Mapping[str, Sequence[_ScopeRow]], active: Mapping[str, records.DecisionRecord]
+) -> Iterator[tuple[str, records.DecisionRecord, _ScopeRow]]:
+    """Each key a public document may show, in the order read, with its active record and
+    that record's writer's row: the writer holds a live, team-scoped, not sensitive row at
+    the key (`pr_block_select.served_privacy`). Another identity's row at the key says
+    nothing of the record's text, neither of its privacy nor of its class."""
+    for key, rows in by_key.items():
+        rec = active.get(key)
+        if rec is None:
+            continue
+        writer = pr_block_select.writer_row(rec.identity, [r.facts for r in rows])
+        if pr_block_select.served_privacy(writer) is None:
+            yield key, rec, next(r for r in rows if r.facts is writer)
 
 
 async def _definitions_at(
@@ -516,6 +569,15 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
     if lock_wait.gave_up:
         raise TimeoutError
     return result
+
+
+def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[str]:
+    """The memories whose code changed: a memory's state is that of its first matched
+    link, as the ranking of `lessons_for_symbol` reads it."""
+    states: dict[str, str] = {}
+    for a, state, _ in matched:
+        states.setdefault(a["memory_id"], state)
+    return [mid for mid, state in states.items() if state == "changed"]
 
 
 def _verified_matches(

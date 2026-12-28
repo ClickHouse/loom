@@ -1575,6 +1575,7 @@ def _decision_row(key: str, agent: str = "claude", **over: Any) -> dict[str, Any
         "verified_sha256": "",
         "sensitivity": "low",
         "files": ["svc/a.py"],
+        "source_class": "asserted",
     }
     return row | over
 
@@ -1629,6 +1630,23 @@ def _in_scope(limit: int = 200) -> Any:
     )
 
 
+def test_a_scope_decision_is_read_by_the_class_of_the_head_the_authority_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the current row is the head merged over the row the
+    statement read (`current_file_rows`). Fails when a listed decision names the class of
+    the statement's row where its head stores a copied one."""
+    key = "decision:00000000000000aa"
+    _scope_world(
+        monkeypatch,
+        [_decision_row(key, source_class="asserted")],
+        [_record(key)],
+        heads=lambda rows: [row | {"source_class": "external"} for row in rows],
+    )
+    (listed,) = _in_scope().listed
+    assert listed.source_class == "external"
+
+
 def test_scope_decisions_list_and_count_are_read_apart(monkeypatch: pytest.MonkeyPatch) -> None:
     keys = [f"decision:{n:016x}" for n in range(5)]
     _scope_world(
@@ -1663,6 +1681,40 @@ def test_a_merged_head_the_statement_would_leave_out_is_not_listed(
     found = _in_scope()
     assert [d.key for d in found.listed] == [keys[3]]
     assert found.undecided == 4
+
+
+def test_a_drafted_documents_decisions_read_no_row_whose_label_carries_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A drafted document reaches readers no item's list was checked for, so every read of
+    its decisions runs under a `none` per-item ceiling. Fails when one may let in a row
+    whose label carries items, such as a decided decision stored in the trunk's derived
+    shadow under a set every item's list admits the caller to."""
+    from server.core import label_scope
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+
+    key = "decision:00000000000000d0"
+    _scope_world(monkeypatch, [_decision_row(key)], [_record(key)], undecided=1)
+    lets_in: list[bool] = []
+
+    def noting(read: Any) -> Any:
+        async def noted(*args: Any, **kw: Any) -> Any:
+            lets_in.append(label_scope.lets_in_per_item())
+            return await read(*args, **kw)
+
+        return noted
+
+    for module, name in (
+        (reads, "scope_decided"),
+        (reads, "scope_undecided_count"),
+        (for_file, "current_file_rows"),
+        (records_store, "active_decision_records"),
+    ):
+        monkeypatch.setattr(module, name, noting(getattr(module, name)))
+    assert [d.key for d in _in_scope().listed] == [key]
+    assert lets_in == [False] * 4
 
 
 def test_the_line_text_is_the_active_record(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1709,6 +1761,52 @@ def test_the_newest_of_two_active_records_is_shown(monkeypatch: pytest.MonkeyPat
     _scope_world(monkeypatch, [_decision_row(key)], [new, old])
     (listed,) = _in_scope().listed
     assert listed.record["scenario"] == "new"
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "read_by"),
+    [
+        ("external", "external", "external"),
+        ("imported", "imported", "imported"),
+        # A write in Loom replaced the row: the record a copy wrote stays copied.
+        ("asserted", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A record that stores no class is read by its writer's row, and a row that stores
+        # none either as copied.
+        ("imported", "", "imported"),
+        ("", "", "imported"),
+        ("asserted", "", ""),
+        ("asserted", "asserted", ""),
+        ("extracted", "derived", ""),
+    ],
+)
+def test_a_listed_decision_names_the_copied_class_it_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, row_class: str, record_class: str, read_by: str
+) -> None:
+    """Fails when a decision a draft lists does not name the copied class its text is read
+    by, its record's and its writer's row's (`decision.read_class`), or names one for a
+    decision written in Loom."""
+    key = "decision:00000000000000d0"
+    record = _record(key)._replace(source_class=record_class)
+    _scope_world(monkeypatch, [_decision_row(key, source_class=row_class)], [record])
+    (listed,) = _in_scope().listed
+    assert listed.source_class == read_by
+
+
+def test_a_listed_decision_is_read_by_its_writers_row_not_another_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the class of another identity's row at the key, which says nothing of
+    the record's text, decides how the listed decision is read."""
+    key = "decision:00000000000000d0"
+    rows = [
+        _decision_row(key, "agent-b", source_class="asserted"),
+        _decision_row(key, "agent-a", source_class="imported"),
+    ]
+    _scope_world(monkeypatch, rows, [_record(key, "agent-b")])
+    assert [d.source_class for d in _in_scope().listed] == [""]
+    _scope_world(monkeypatch, rows, [_record(key, "agent-a")])
+    assert [d.source_class for d in _in_scope().listed] == ["imported"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1778,3 +1876,29 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
         "under",
     ]
     assert len(await reads.scope_decided("o", "code-shop", **where, limit=2, ch=ch)) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_scopes_decided_rows_carry_the_class_each_stores(tmp_path: Path) -> None:
+    """Fails when the decided rows of a scope are read without their stored class, which
+    each one's decision is read by."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    stored = {"copied": "external", "brought": "imported", "written": "asserted"}
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status, "
+        "source_class) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', 'a', '-', '-', '{key}', '00000000-0000-4000-8000-{n:012d}', "
+            f"'decision', 'v', 1, ['decision', 'decision:decided'], ['svc/a.py'], 'low', "
+            f"'active', '{source_class}')"
+            for n, (key, source_class) in enumerate(stored.items(), 1)
+        )
+    )
+    found = await reads.scope_decided(
+        "o", "code-shop", path="svc", exact="", prefix="svc/", limit=50, ch=ch
+    )
+    assert {r["memory_key"]: r["source_class"] for r in found} == stored

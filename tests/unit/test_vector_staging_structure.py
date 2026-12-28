@@ -66,11 +66,13 @@ def test_each_staging_table_repeats_its_graph_tables_columns_keys_and_index(
 def test_the_fleet_gate_is_the_migration_that_creates_or_changes_the_staging_table(
     spec: IndexSpec,
 ) -> None:
-    """No earlier than the index's own gate, which `instances.read_below_both` refuses."""
+    """No earlier than the index's own gate, which `instances.read_below_both` refuses: the
+    index's gate itself when it comes after the table's last change."""
     (path,) = (ROOT / "schemas" / "migrations").glob(f"{spec.staging_migration}_*.sql")
     text = path.read_text()
     created = f"CREATE TABLE IF NOT EXISTS {spec.staging_table}\n" in text
-    assert created or f"ALTER TABLE {spec.staging_table} ADD COLUMN" in text
+    changed = f"ALTER TABLE {spec.staging_table} ADD COLUMN" in text
+    assert created or changed or spec.staging_migration == spec.migration
     assert spec.staging_migration >= spec.migration
 
 

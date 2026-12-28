@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import ch_params, mode_steps, pg
+from server.core.ch import mutate_org
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.corrections import RESUMED_PLAN_STATES, CorrectionPage
 from server.knowledge.store import pg_corrections
@@ -330,10 +331,12 @@ async def rewrite_frozen(
             cases.append(f"SHA256({column}) = unhex({{{column}{i}_read:String}}), {sql}")
         assignments.append(f"{column} = multiIf({', '.join(cases)}, {column})")
     assignments += ["reason = ''", "decision_reason = ''"]
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         f"ALTER TABLE loom.corrections UPDATE {', '.join(assignments)}"
         " WHERE org = {org:String} AND namespace = {ns:String} AND correction_id = {id:String}"
         " SETTINGS mutations_sync = 2",
         params=params,
         form_params=True,
+        client=ch or _default_client(),
     )

@@ -76,6 +76,19 @@ HELD_APART = (
     "it cannot be held as a proposal for them: send it without proposed, into a namespace "
     "whose review rule does not hold it."
 )
+# The refusal of a capture held for its writer's review (`proposed`) that per-item reads
+# attribute: each of its facts would be stored apart, which nothing held for review is.
+CAPTURE_HELD_APART = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for review: send it without proposed, and each fact is stored as per_item_outcome asks."
+)
+# The refusal of a capture into the namespace-wide scope that per-item reads attribute,
+# where the namespace's review rule would hold each fact it stores apart.
+CAPTURE_UNDER_RULE = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for this namespace's review: send it under a user or a session, or into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
@@ -429,6 +442,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.clear",
             "memory.dedup_collapse",
             "memory.delete",
+            "memory.delete_unreadable",
             "memory.demote",
             "memory.link",
             "memory.lock",
@@ -545,6 +559,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.suites.get",
             "knowledge.suites.list",
             "knowledge.suites.results",
+            "knowledge.vector_search_report",
             "memory.dedup_list",
             "memory.definitions.list",
             "memory.exposure_summary",
@@ -749,6 +764,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory.copy_rule.delete",
             "memory.copy_rule.set",
             "memory.import_evidence",
+            "memory.publish_decline",
+            "memory.publish_request",
             "memory.record.write",
             "memory.user_corrections.decline",
             "memory.user_corrections.dismiss",
@@ -829,6 +846,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "webhook.register",
             "webhook.remove",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.replace",
             "working_memory.set",

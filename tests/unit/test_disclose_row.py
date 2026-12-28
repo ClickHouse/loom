@@ -3,8 +3,9 @@ disclosure takes are refused alone, a disclosure publishes the row as it is, a r
 its person's personal collection has no target to publish to, a row the caller is not
 served answers as a missing id, a kept row whose value cannot be written back as it is is
 refused at its preview, a preview stores nothing, a confirm stores the set its record names
-before its write, and a copy the target already states in another row records nothing.
-Each refusal comes before anything is stored."""
+before its write, a kept row's copy is a write of its key into the target, and a copy the
+target already states in another row records nothing. Each refusal comes before anything
+is stored."""
 
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from server.memory.api.models_crud import MemoryUpdateByIdInput
 from server.memory.api.models_labels import Disclosure, DisclosurePreview
 from server.memory.app import disclose_row, disclosure
 from server.memory.domain.labels import RevisedRow
+from server.memory.domain.provenance import class_from_trace
+from tests.unit.memory_rows import memory_head
 
 PERSON = "ana@acme.example"
 P = ItemRef("kb-docs", "https://wiki.acme.example/p")
@@ -56,12 +59,14 @@ def read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     async def read_row(input: MemoryUpdateByIdInput) -> Any:
         reads.append(input.memory_id)
-        return SimpleNamespace(
+        row = SimpleNamespace(
             namespace="col-me-ana~derived",
             input_namespaces=["kb", f"user:{PERSON}#kept"],
             memory_id=input.memory_id,
             version=1,
         )
+        # A personal collection is no target, and no request names the caller.
+        return disclose_row._Read(row, "", ())
 
     async def gate(op: str) -> None:
         return None
@@ -121,7 +126,13 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """The caller's own row kept in the target `t`'s shadow, every check of the disclosure
     passed: each decision, each copy written (its namespace) and each record (the id it
     names), with the copy's write answering `copied`."""
-    seen: dict[str, list[Any]] = {"decided": [], "stored": [], "written": [], "recorded": []}
+    seen: dict[str, list[Any]] = {
+        "decided": [],
+        "stored": [],
+        "written": [],
+        "recorded": [],
+        "closed": [],
+    }
     row = SimpleNamespace(
         namespace="t~derived",
         input_namespaces=["kb", f"user:{PERSON}#kept"],
@@ -133,6 +144,8 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         entities=[],
         confidence=1.0,
         source_trace="",
+        source_class="asserted",
+        memory_type="fact",
         valid_at=None,
         valid_to=None,
         sensitivity="",
@@ -142,7 +155,11 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     )
 
     async def read_row(input: MemoryUpdateByIdInput) -> Any:
-        return row
+        return disclose_row._Read(row, "t", ())
+
+    async def close_on_disclosure(org: str, memory_id: str, target: str) -> None:
+        # With how many records were stored by then.
+        seen["closed"].append((memory_id, target, len(seen["recorded"])))
 
     async def gate(op: str) -> None:
         return None
@@ -169,6 +186,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
     monkeypatch.setattr(disclose_row, "set_input_from_row", lambda r, **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+    monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close_on_disclosure)
     monkeypatch.setattr(disclosure.labels, "request_person", lambda: PERSON)
     monkeypatch.setattr(disclosure, "decide", decide)
     monkeypatch.setattr(disclosure, "with_item_set", stored)
@@ -183,6 +201,111 @@ def test_a_kept_rows_copy_is_recorded(kept: dict[str, list[Any]]) -> None:
     out = _disclose(_input(**CONFIRM))
     assert out.updated and kept["written"] == ["t"] and kept["recorded"] == [("m2", 41)]
     assert kept["stored"] == [[]]
+    # The row's open requests to the target are published by the copy, once it is recorded.
+    assert kept["closed"] == [("m1", "t", 1)]
+
+
+def _published(monkeypatch: pytest.MonkeyPatch, target: str = "t", **cols: Any) -> Any:
+    """The `memory.set` input that publishes a kept row of `cols` to `target`."""
+    row = memory_head(
+        org="acme",
+        namespace="t~derived",
+        memory_key="deploy-day",
+        value="Ship Friday.",
+        **{"input_namespaces": ["kb", f"user:{PERSON}#kept"], **cols},
+    )
+    sent: list[Any] = []
+
+    async def write(copy: Any, *, op: str, retry_what: str) -> Any:
+        sent.append(copy)
+        return SimpleNamespace(noop=False, merged_into_key="", _row={"memory_id": "m2"})
+
+    monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+    assert asyncio.run(disclose_row._publish_copy(row, target, (P,))) == {"memory_id": "m2"}
+    (copy,) = sent
+    return copy
+
+
+# Fails when a kept row's copy is not a write of the row's key, as it stands, into the
+# target: built with the row's own namespace beside the target, or without a field of the
+# row.
+def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copy = _published(monkeypatch, agent="a", user_id="ana", tags=["plan"])
+    assert (copy.org, copy.namespace, copy.agent, copy.user_id) == ("acme", "t", "a", "ana")
+    assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
+    # The copy carries the row's label without its kept entry, and the items it discloses.
+    assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
+
+
+# Fails when a kept row's copy stores text from outside Loom as text its publisher stated,
+# declares a class only the server decides, loses the marker that says its text was
+# extracted, or hands the target's readers what a trace names.
+@pytest.mark.parametrize(
+    ("stored", "trace", "declared", "carried"),
+    [
+        ("external", "https://wiki.example.com/roadmap", "external", ""),
+        ("imported", "curated_doc://gdrive:plans/roadmap", "imported", ""),
+        ("derived", "", "derived", ""),
+        ("", "", "imported", ""),  # a row that stores no class reads as copied text
+        ("asserted", "wiki:plans/roadmap", None, ""),
+        ("asserted", "correction:c1", None, ""),
+        ("external", "conversation:s1", "external", ""),
+        ("extracted", "conversation:s1", None, "conversation:"),
+        ("extracted", "pipeline:set_from_messages|prompt=p1", None, "pipeline:set_from_messages"),
+        ("observed", "observe.extract:event:k1>k2", None, "observe.extract:event"),
+        ("observed", "observe.extract:hint", None, "observe.extract:"),
+        # A pin that restates the value stores the trace it names and keeps the class.
+        ("extracted", "https://wiki.example.com/plan", None, "conversation:"),
+        ("extracted", "okf:plans/roadmap", None, "conversation:"),
+        ("extracted", "observe.extract:event:k1>k2", None, "conversation:"),
+        ("observed", "", None, "observe.extract:"),
+    ],
+)
+def test_a_kept_rows_copy_keeps_its_class_and_names_no_source(
+    monkeypatch: pytest.MonkeyPatch, stored: str, trace: str, declared: str | None, carried: str
+) -> None:
+    copy = _published(monkeypatch, source_class=stored, source_trace=trace)
+    assert (copy.source_class, copy.source_trace) == (declared, carried)
+    if stored in ("extracted", "observed"):
+        assert class_from_trace(copy.source_trace) == stored
+
+
+# Fails when the copy of a profile built from the target's memories loses the ids
+# `memory.redact` finds it by, which leaves text built from a redacted memory served there,
+# or when a copy no redaction finds by them carries them.
+@pytest.mark.parametrize(
+    ("target", "agent", "kept"), [("t", "-", True), ("u", "-", False), ("t", "a", False)]
+)
+def test_a_published_profile_names_the_memories_of_its_target_it_was_built_from(
+    monkeypatch: pytest.MonkeyPatch, target: str, agent: str, kept: bool
+) -> None:
+    trace = "profile.fold:role:11111111-1111-1111-1111-111111111111"
+    stored = {"memory_type": "profile", "source_class": "derived", "source_trace": trace}
+    kept_only = [f"user:{PERSON}#kept"]  # a namespace entry stores the copy in the shadow
+    copy = _published(monkeypatch, target, agent=agent, input_namespaces=kept_only, **stored)
+    assert (copy.source_class, copy.source_trace) == ("derived", trace if kept else "")
+
+
+# Fails when a disclosure through a request binds another target than the request's the
+# call names, then the row's own, or, for its person alone, the newest request's: the
+# person named in their own request publishes to its target as any holder does.
+def test_a_disclosure_through_a_request_binds_the_requests_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(disclose_row.labels, "request_person", lambda: PERSON)
+    row = SimpleNamespace(input_namespaces=[f"user:{PERSON}#kept"])
+    other = SimpleNamespace(input_namespaces=["user:bea@example.com#kept"])
+    assert disclose_row._bound_target(disclose_row._Read(row, "t", ("u",)), "u") == "u"
+    assert disclose_row._bound_target(disclose_row._Read(row, "t", ("u",)), "t") == "t"
+    assert disclose_row._bound_target(disclose_row._Read(row, "t", ("u",)), "w") == "t"
+    assert disclose_row._bound_target(disclose_row._Read(other, "", ("u", "v")), "v") == "v"
+    assert disclose_row._bound_target(disclose_row._Read(row, "", ()), "t") == ""
+    # Its person is refused another target against the newest request's; anyone else is
+    # answered as for a row it does not read.
+    assert disclose_row._bound_target(disclose_row._Read(row, "", ("u", "v")), "w") == "u"
+    assert disclose_row._bound_target(disclose_row._Read(other, "", ("u",)), "w") is None
 
 
 # Fails when a copy merged into a row the target already holds is audited as a
@@ -193,7 +316,7 @@ def test_a_copy_the_target_already_states_records_nothing(kept: dict[str, list[A
         _disclose(_input(**CONFIRM))
     assert refused.value.extra["reason"] == "already_stated"
     assert refused.value.extra["memory_key"] == "deploy-day"
-    assert kept["written"] == ["t"] and kept["recorded"] == []
+    assert kept["written"] == ["t"] and kept["recorded"] == [] and kept["closed"] == []
 
 
 # Fails when a kept row whose value a copy cannot write back as it is reaches the

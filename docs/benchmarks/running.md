@@ -569,17 +569,65 @@ replica serves the listing the spec pins.
      --trust-snapshot bench/out/trust_snapshot.json
    ```
 
-Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
-verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
-twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+Each `--items` line is `{id, cohort, question, gold}`, and no id is listed twice. A
+person wrote or verified the gold of each item an answer names
+([gold](./methodology.md#gold-a-person-wrote-or-verified)); an item no answer names is not
+judged. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
 `arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
 reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
 answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
 answer with its repeat labels, each claim's decision and citations and no answer text, and
-`run.json` with the spend and the counts by reason. `gate` always prints the verdict
-block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
-of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
-that judges one item and trial twice, or rows of a `--record-confidence` run.
+`run.json` with the spend and the counts by reason. The gate clusters by item, so over
+fewer than 50 items its verdict reads the [few-cluster rule](./methodology.md#few-clusters).
+`gate` always prints the verdict block, and exits 0 on pass, 1 on fail, 3 on any other
+verdict and 2 when it refuses: rows of two judges, rows whose judge is not the one
+`--spec` and `--scoring` describe, an arm that judges one item and trial twice, rows of a
+`--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
+or names an item `--items` lacks.
+
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial of either compared arm that broke before an answer, so an item whose
+every trial broke in both arms counts in its cohort as in the pooled gate. A cohort of 30
+items or more (`min_units` in `bench/goal_report.py`) prints its own verdict block. A
+smaller one is reported: it prints the block's run health and intervals, the
+judge-calibrated one and the one over stable items included, and no verdict. Only the
+pooled verdict sets the exit code. `--by` reads an item's cohort both from its judgments
+and from `--items`, so the two must agree: a judgments line without a cohort refuses, and
+so does one whose cohort differs from its item's in `--items`, as when `--items` is not
+the file that was judged. With `--from-run`, such an item would otherwise count in two
+cohorts: its judgments in theirs, its trials that broke before an answer in the one
+`--items` names.
+
+`answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
+folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
+read (`read_surface.py run --items`), which is then the `--items` file of `run` and `gate`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
+  --from-run /tmp/read_surface/run --items items.jsonl --out bench/out/answers.jsonl
+```
+
+Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
+`item_id`, its arm and trial, the text of the transcript's last assistant turn, its
+`model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
+request of the run. A trial only the run's label judge failed to grade answered and is
+written. Two kinds of trial are left out and printed apart:
+
+- The trials of an item whose gold no person wrote or verified, such as one a read-surface
+  run plans without gold, printed once per item with the reason. No answer names the item,
+  so `run` does not read its gold.
+- The trials that broke before an answer, printed with their reasons. Given the run
+  folder as `--from-run`, the gate counts each as a broken run of its arm, under
+  `--gate-failure-limit`, as the run's own gate does. Without it the gate withholds a
+  comparison in which one arm lacks an item and trial the other answered
+  ([run health](./methodology.md#run-health)).
+
+The command exits 2 with nothing written when `--items`, the plan or `trials.jsonl`
+cannot be read, a trial's item is not in `--items`, a transcript is missing or does not
+hold a trial's messages, its answer does not hash to the trial's `answer_sha256`, or a
+trial makes no valid `--answers` line, such as one whose answer is over 20,000
+characters. It does not read `proofs.json`: gate only arms whose proof passed.
 
 A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
 identity the checker reports) and a second family to ask after it (`second_family`); the
@@ -1051,6 +1099,152 @@ gate passes when the default finds every baseline hit still upstream, and
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
   --classes identifier_only,identifier_with_meaning --identifier-gate \
   --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
+```
+
+#### Vector width
+
+`--prefix-dims DIMS`, on `beir_knowledge.py` or `knowledge_retrieval.py`, asks whether
+document search at the first DIMS coordinates of the embedder's vectors, renormalised,
+answers as well as search at their full width. It asks no server:
+
+- each document is cut into the windows a first write of it cuts;
+- each window and each judged query are embedded once, at the full width, by the embedder
+  the settings name (`LOOM_EMBEDDING_MODEL`);
+- each query ranks every window by an exact cosine scan twice, at the full width and at
+  the prefix, cut as the server cuts a `prefix:<dims>:<model>` vector.
+
+The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
+in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
+prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
+model's width and the flags of a server run (`--param`, `--op`, `--setting`, `--phase`,
+`--namespace`) are refused. The vectors stay under `bench/datasets/vectors/`
+(git-ignored), each batch named by model, width and texts, so a second run or another
+width embeds nothing and a stopped run embeds only the batches it had not kept. With the
+provider key in the environment:
+
+```bash
+export LOOM_EMBEDDING_MODEL=text-embedding-3-large
+for d in scifact nfcorpus arguana fiqa scidocs; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch $d
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/$d \
+    --prefix-dims 1024 --out /tmp/prefix_$d.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/prefix_scifact.3072.json /tmp/prefix_scifact.1024.json --arm-field dims
+```
+
+The scan measures the width alone, not the deployed search: no lexical leg, reranker or
+approximate index. The committed run is in
+[results](./results.md#document-search-at-a-1024-dimension-prefix).
+
+`--sign-codes DIMS` on `beir_knowledge.py` reads the same windows and vectors and asks
+whether a content shard's stored form keeps the scan's nearest windows. Each window's
+DIMS-prefix becomes the int8 vector of record and its sign code, as a writer stores them,
+and the harness prints two recall@10 figures with the gate's verdict
+(`bench/sign_codes.py`): the exact int8 scan against the exact float scan, and the best
+1,000 windows by code score rescored by int8 against the exact int8 scan. It exits 0 only
+when both pass, and writes its report to `--out`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --sign-codes 1024 --out /tmp/sign_codes_scifact.json
+```
+
+The committed run is in [results](./results.md#vectors-of-record-and-sign-codes).
+
+#### Self-hosted embedder cost
+
+`bench/embedder_cost.py` asks what a self-hosted content embedder costs a million tokens on
+its GPU, and how fast it embeds a search's query. A model needs this check and the
+answer-quality comparison to pass before content namespaces embed with it by default ([the
+content embedder](../architecture/content-shards.md#the-content-embedder)). It sends to the
+endpoint the content settings name, through the content embedder's client
+(`content_embedder`), and asks no Loom server. It runs two phases:
+
+- ingest: a BEIR dataset's windows, cut as a write cuts them, each sent once in batch calls
+  and nothing else, `--concurrency` of them in flight, enough that the server's queue never
+  empties;
+- queries: `--queries` of the dataset's test queries, single-text embeds at random gaps,
+  `--queries-a-second` of them a second on average, as searches arrive, with no batch call
+  in flight, each timed to its vector. Each query is due at a time counted from the phase's
+  start, so a late wakeup delays only that query. The rate is required: the content searches
+  a second the replica that serves queries takes at its region's peak, since a lighter load
+  measures its best case.
+
+The phases run apart because the chart's server keeps one first-in, first-out queue. A query
+sent while batch calls keep the GPU busy waits for the batch it is running and every input
+queued before it: at 400,000 tokens a second one batch of 16,384 tokens takes 41 ms. So a
+GPU busy enough to meet the cost line cannot also answer queries within 30 ms, and the query
+phase measures the server with nothing else queued, as a replica that serves only queries
+answers them.
+
+The harness sends from one event loop, which caps the rate it can drive, so the report
+records the share of each phase's time it spent on its own CPU (`ingest_cpu_share`,
+`query_cpu_share`) and the queries a second it sent (`queries_a_second_offered`). Above 0.8
+the harness, not the server, may have set that phase's figure: its rate is a floor of the
+server's and its p99 a ceiling, so the phase can pass the run but not fail it. Queries sent
+below 95% of `--queries-a-second` came from a loop that fell behind: the server took a
+lighter load than asked and each query's time carries the loop's lag, so their p99 can do
+neither.
+
+Tokens are Loom's count of the windows sent, the unit the provider bills, with the
+endpoint's own count beside it. The ingest phase's tokens a second price a million tokens at
+`--gpu-hour-usd`, for one server on one GPU (`--gpus 1`), as the chart runs each replica.
+The price counts the GPU that embeds: a replica that serves only queries is a fixed cost for
+its region rather than a cost a token, so the price leaves it out. The verdict, in this
+order:
+
+- `provider`: above the provider's small model's price a million tokens in Loom's table
+  (`--provider-model`), so content's default embedder stays the provider;
+- `slow`: a query p99 above 30 ms, whatever the price;
+- `reprice`: above `--line-usd` a million tokens, with a query p99 at or below 30 ms, so the
+  self-hosted cost line is repriced at the measured figure;
+- `pass`: at or below the line, with a query p99 at or below 30 ms.
+
+`provider` and `slow` stand whatever the other phase's figure, and `reprice` only with a p99
+that passed. Otherwise a miss on a figure only the harness may have set, or queries sent
+short of the rate, is `harness` instead, no verdict: run it again from a faster core. The
+price, the line and the query rate come from the cost model, so the command names them, with
+the model's parameter count and the server's `--max-batch-tokens`, which the report records.
+
+Run the server the chart's `contentEmbedder` runs, its image by digest with the chart's
+model, port and batch arguments, on a GPU host, and the harness from a checkout on the same
+host. The chart's NetworkPolicy admits only the release's web and workers pods, Loom's image
+carries none of `bench/`'s harnesses, and a port-forward would add its tunnel to every timed
+query. A GPU run needs `LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` at the chart's
+`maxInputTokens`, the model's context, as the Loom pods get it ([content
+embedder](../operations/kubernetes.md#content-embedder)): windows are cut within it, and
+without it the server would cut a longer window that Loom still counts in full.
+
+```bash
+docker run -d --gpus device=0 -p 127.0.0.1:8080:8080 -e API_KEY=<key> \
+  <contentEmbedder.image.repository>@<contentEmbedder.image.digest> \
+  --model-id <model> --revision <revision> --served-model-name <model>@<revision> \
+  --port 8080 --max-batch-tokens 16384
+export LOOM_CONTENT_EMBEDDING_PROVIDER=compatible
+export LOOM_CONTENT_EMBEDDING_BASE_URL=http://127.0.0.1:8080/v1
+export LOOM_CONTENT_EMBEDDING_MODEL=<model>@<revision>
+export LOOM_CONTENT_EMBEDDING_API_KEY=<key>
+export LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS=<contentEmbedder.maxInputTokens>
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch fiqa
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/fiqa \
+  --parameters <count> --batch-tokens 16384 --gpus 1 --gpu-hour-usd <price> \
+  --line-usd <line> --queries-a-second <peak rate> --out /tmp/embedder_cost.json
+```
+
+It exits 0 when the run passes, 4 on `reprice`, 3 on `harness`, 2 when it refuses the
+command or the content settings, before it sends anything, and 1 on any other outcome or a
+crash. A `reprice` is no failure: the self-hosted model stays, at the measured cost.
+`--gpus 0` is a CPU run: it checks that the endpoint answers every input at the content
+width and that the harness counts and times them, exits 0 when they do, and gives no
+verdict, since a CPU's rate says nothing of a GPU's. `--windows N` sends only the first N
+windows: the rate is steady, so a sample that keeps the GPU busy for some minutes measures
+it. A CPU serves a light load, such as the first 60 windows and 20 queries in a few minutes:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
+  --parameters <count> --batch-tokens 16384 --gpus 0 --windows 60 --concurrency 1 \
+  --batch 4 --queries 20 --queries-a-second 0.5
 ```
 
 ### Windows per content class
@@ -1727,9 +1921,10 @@ Once every pair is measured, remove the harness ClickHouse and its data:
 `bench/documents_scale.py` loads ([results](./results.md#load-mix)). It spends: each
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
-private ClickHouse the run may load, and at a server from source with auth on,
+private ClickHouse the run may load. Start a dedicated server from source with auth on,
 background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
-`LOOM_EMBEDDING_DIM=3072`:
+`LOOM_EMBEDDING_DIM=3072`. Set `LOOM_CH_ANALYSIS_ENABLED=true` on that server for
+the `insights.query` calls in the mix.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1800,19 +1995,41 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
-To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
-shell command that restarts one replica and exits 0 once it answers again, with
-`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
-`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
-the 10 minutes after it in the `restart` row. A command still running after those 10
-minutes is stopped, with every process it started, and withholds the row. A restart
-whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
-operator's: the harness only runs it.
+#### Restart hook
+
+`--restart-command` takes the same form in the load mix and in the
+[class run](#documents-class-run): a shell command, written by the operator, that
+restarts one ClickHouse replica and exits 0 once it answers again. Each `{replica}` in
+it is replaced by the replica's name, shell-quoted, and the result runs through a shell.
+The harness only runs it, and stops a hook still running past its time with every
+process it started. The class run's hook must also drop the host's page cache, or its
+cold rows measure warm reads ([what it must do](./results.md#class-run)):
+`docker restart` alone keeps the page cache and returns before ClickHouse answers. On a
+host whose ClickHouse containers are named after the replicas, a script run as root,
+passed as `--restart-command './restart-replica.sh {replica}'`, does both:
+
+```sh
+#!/bin/sh
+# restart-replica.sh <container>: restart a ClickHouse container with a cold page cache.
+set -e
+docker stop "$1"
+sync
+echo 3 > /proc/sys/vm/drop_caches
+docker start "$1"
+until docker exec "$1" clickhouse-client -q 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
+```
+
+To measure searches while a ClickHouse replica restarts, pass `--restart-command` and
+`--restart-replica`, the replica it restarts. The run starts it once, `--restart-at`
+seconds into the schedule (1,500 by default), and judges the searches of the 10 minutes
+after it in the `restart` row. A command still running after those 10 minutes is
+stopped, with every process it started, and withholds the row. A restart whose 10
+minutes end past `--sustain-s` refuses the setup.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
     --tokens tokens.json --spend-cap-usd 150 \
-    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+    --restart-command './restart-replica.sh {replica}' --restart-replica clickhouse-2
 ```
 
 ### Documents scale ladder
@@ -1856,6 +2073,71 @@ row alone: run each hosted rung against a server whose build applied it. `H2` an
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
+
+### Documents class run
+
+`bench/documents_scale_class.py` measures each vector search method's settings at a
+capacity class and can store them ([results](./results.md#class-run)). It spends: the
+server embeds every probe query with the corpus's model, and the legs beside the load mix
+replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
+settings needs a listed corpus at its own width:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission
+```
+
+Point it at a ClickHouse the run may load, and at a server from source that reads that
+ClickHouse, with auth on, the corpus's embedding model and background workers on
+(`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: a leg that sets a
+scope's method waits until the scope serves it and its graph or clusters are built, and
+the scoped leg reads the threshold report. The `knowledge_vector_index` worker that
+builds a documents graph also warms it again after a restart. The run first searches a
+documents scope it loaded through the server, and refuses a server that returns no hit
+(exit 2). A leg is withheld at once when the worker that builds the class's graphs and
+clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
+`--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
+its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
+leg, and may be repeated; the legs `thresholds`, `metadata-filter`, `concurrency`,
+`scoped`, `stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the
+load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
+scope's namespace stays for the next run, so a second run of the same class loads
+nothing. The report is written as each row is judged, to
+`bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
+
+The `cold` leg restarts ClickHouse replicas through an operator's
+[restart hook](#restart-hook), run once for each replica
+([what it must do](./results.md#class-run)): `--restart-command` with `{replica}` in it,
+and `--replicas` naming the bench deployment's replicas, comma-separated; a command
+without `{replica}`, or either flag without the other, refuses the setup (exit 2).
+`--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
+`--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
+`--steady-docs-per-hour` after its hour of back-fill, then erases its namespace. The legs
+read `system.query_log` and `system.part_log` on every replica of the server's
+`LOOM_CH_CLUSTER`, which the bench's ClickHouse must know for a deployment of more than
+one replica:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission --leg lexical --leg literal --leg cold \
+    --leg backfill --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb>
+```
+
+The run prints its plan, each setting with the value in force, the measured one and
+whether it is live or taken at a restart, and changes nothing. To store the plan, run
+again with `--apply-settings`: the run writes each live setting through
+`/v1/admin/settings.set`, and `settings.history` shows every write. A setting an
+administrator changed during the run is kept, and its row says so. The restart settings,
+each class's graph quantization, go to a settings file of the run's own that
+`--settings-file` names (`<report>-settings.yaml` by default), which a later run
+replaces; the run leaves a file it did not write as it is and withholds those rows.
+Merge them into the file `LOOM_SETTINGS_FILE` names and restart the server. A class's
+graph tables take a new quantization only at the next embedding rebuild, and until then
+the memory budget prices each at the quantization it declares. A column's codec is held
+in its table's definition, so the run reports it and sets nothing for it.
 
 ### Web CPU a call
 
@@ -2531,6 +2813,9 @@ line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one fa
 2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
 answers nor writes rows: those stay the run's.
 
+The claim verifier judges a run's answers too: `claim_verifier.py answers --from-run`
+writes them as its `--answers` file ([claim verifier](#claim-verifier)).
+
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
@@ -3189,6 +3474,10 @@ follow-up on it, a second bug in another directory of the same repository, the t
 and the first bug again. Before the fourth prompt the runner breaks the test setup, and one of
 the eight notes in the session's memory says how to repair it
 ([what is measured](./methodology.md#sessions-of-five-turns)).
+
+Use a dedicated test server. The plugin arms call `insights.query` to check the first
+`context.pack` result. Start the offline server with `LOOM_CH_ANALYSIS_ENABLED=true`.
+The `settings` command for a paid run prints that line for the test stack's `.env`.
 
 The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
 `LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of

@@ -2004,11 +2004,12 @@ flowchart LR
 - A user erasure deletes the receipts that name the user: as the end user the read ran
   as (`user_id`), the token's subject (`actor`), the person the read was made for
   (`person`) or a member of its audience (`user:<spelling>` in `audience`), under any
-  spelling the directory ties to the user, all compared lower-cased
-  (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term compares a
-  lower-cased column with `IN` of the bound spellings, or the lower-cased audience entries
-  with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped person is erased as
-  the user `unmapped:<id>`. It fails closed when the directory cannot be read.
+  spelling the directory ties to the user that their account alone holds, all compared
+  lower-cased (`RECEIPT_READER` in `server/erasure/store/predicates.py`). Each term
+  compares a lower-cased column with `IN` of the bound spellings, or the lower-cased
+  audience entries with `hasAny`, forms the `*_lc_bloom_idx` indexes serve. An unmapped
+  person is erased as the user `unmapped:<id>`. It fails closed when the directory cannot
+  be read.
 - A receipt filed under a token's subject with user `-`
   ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
   end user and holds none of a user's content, so the erasure of an end user served
@@ -2071,13 +2072,13 @@ step, run with the bound its count has
 ([maintenance](../operations/maintenance.md#erasure)):
 
 - A user erasure: the reader's receipts stamped up to the second the erasure was
-  recorded in, the census's predicate (`RECEIPT_READER_UP_TO`). The spellings are those
-  the directory ties to the user when the command runs: a spelling it has dropped since
-  the erasure is not matched, and an account it has tied to the user since has its
-  receipts stamped up to that second deleted as the user's. When the directory cannot
-  be read, the command counts and deletes nothing for that erasure and exits 1. The
-  count reads `user_id`, `actor`, `person` and `audience` of every receipt of the org in
-  both stores under the DDL deadline, once for each erasure re-verified; with
+  recorded in, the census's predicate (`RECEIPT_READER_UP_TO`). The spellings are the
+  user's when the command runs: a spelling the directory has dropped since the erasure
+  is not matched, and one it has tied to the user since that their account alone holds
+  has its receipts stamped up to that second deleted as the user's. When the directory
+  cannot be read, the command counts and deletes nothing for that erasure and exits 1.
+  The count reads `user_id`, `actor`, `person` and `audience` of every receipt of the
+  org in both stores under the DDL deadline, once for each erasure re-verified; with
   `--resume`, when the count is not zero, the step's delete and a recount read them
   again. `--org` and `--id` narrow a run.
 - A namespace erasure: the receipts filed under the erased namespaces and stamped before
@@ -2534,34 +2535,35 @@ answer.
 
 A credit never fails its call, and is written like a receipt: it joins the process's read
 batch, so a slow store loses credits, never a call. None is written for an answer made
-under private work or for a mirrored session, and none for an item under a reserved name:
-the table refuses a mirror's or a code store's name with every row of its insert
-(`CONSTRAINT ordinary_namespaces_only`), and the writer drops a derived shadow's name,
-which the gate admits no token to, too. Nothing is written until every live replica runs
-the table's migration (`476_citation_credits.sql`, `MIGRATION` in the store), since an
-older build's erasure has no step for it. The gate does not reach the credits already
-written: after a rollback below that migration, an erasure the older build completes
-leaves the erased namespace's, user's or person's credits, and its census does not count
-them. So before such a rollback, truncate the table, and again once every newer process
-has exited and the send bound has passed, as for the receipts
-([rollback](../operations/upgrades.md#rollback)). `loom.citation.credits` counts each
-item by basis, kind and outcome (`written`, `mirror`, `private`, `gated`, `error`), and
-the gate and a failed credit are each logged at most once a minute.
+under private work or for a mirrored session, and none for an item under a reserved name
+(a mirror's, a code store's, a derived shadow's or the org layer's `_org`): the table
+refuses such a row with every row of its insert (`CONSTRAINT ordinary_namespaces_only`,
+the reserved forms of `naming.not_reserved_sql`), so the writer drops the item before it
+queues the credit. Nothing is written until every live replica runs the table's migration
+(`476_citation_credits.sql`, `MIGRATION` in the store), since an older build's erasure has
+no step for it. The gate does not reach the credits already written: after a rollback
+below that migration, an erasure the older build completes leaves the erased namespace's,
+user's or person's credits, and its census does not count them. So before such a rollback,
+truncate the table, and again once every newer process has exited and the send bound has
+passed, as for the receipts ([rollback](../operations/upgrades.md#rollback)).
+`loom.citation.credits` counts each item by basis, kind and outcome (`written`, `mirror`,
+`private`, `gated`, `error`), and the gate and a failed credit are each logged at most
+once a minute.
 
 Credits are kept for `retention_read_receipts_days`, as the receipts they are read
 against are: the retention pass puts the same window on the table
 ([retention](#retention)). A namespace erasure deletes the credits filed under the
 namespace, and a user erasure the citations the user made, as the end user (`user_id`)
-or the writer (`actor`), under any spelling the directory ties to the user
-(`CREDIT_CITER`), in one `citation_credits.delete` step in each scope; the census counts
-a user's credits stamped up to the second the erasure was recorded in, and a re-verify
-of a completed erasure deletes the late ones as it does receipts ([erasure](#erasure)).
-A person erasure's `speaker.receipts` step deletes, with their receipts, the credits
-that name the person by an identifier that is no Loom user id, as the end user or the
-subject a trusted caller acted for, and that name no Loom user id
-(`SPEAKER_CREDIT_SQL`). Deleting a document is not an erasure scope: its credits stay
-until retention expires them, and nothing counts them, since a count of credits is asked
-only for items a read still serves. A label never writes a credit into an erased
+or the writer (`actor`), under any spelling the directory ties to the user that their
+account alone holds (`CREDIT_CITER`), in one `citation_credits.delete` step in each
+scope; the census counts a user's credits stamped up to the second the erasure was
+recorded in, and a re-verify of a completed erasure deletes the late ones as it does
+receipts ([erasure](#erasure)). A person erasure's `speaker.receipts` step deletes, with
+their receipts, the credits that name the person by an identifier that is no Loom user
+id, as the end user or the subject a trusted caller acted for, and that name no Loom
+user id (`SPEAKER_CREDIT_SQL`). Deleting a document is not an erasure scope: its credits
+stay until retention expires them, and nothing counts them, since a count of credits is
+asked only for items a read still serves. A label never writes a credit into an erased
 namespace: the namespace erasure removes every answer that read it, and a label of a
 removed answer answers as missing.
 

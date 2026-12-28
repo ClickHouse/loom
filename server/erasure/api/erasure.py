@@ -376,7 +376,7 @@ class SpeakerReceiptId(BaseModel):
     # tracker or wiki user id, `slack` for a chat member id
     kind: str
     id_sha256: str  # person_hash(org, "uid", "<kind>:<id>")
-    step: str  # how the preview found it: `email`, `slack_id` or `supplied`
+    step: str  # how the preview found it: `email`, `directory`, `slack_id` or `supplied`
 
 
 class SpeakerReceiptMirror(BaseModel):

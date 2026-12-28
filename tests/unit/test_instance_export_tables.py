@@ -81,6 +81,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.session_term_freq",
             "loom.tracker_hnsw",
             "loom.tracker_hnsw_staging",
+            "loom.vector_access_sets",
             "loom.vector_centroids",
         }
     ),
@@ -134,6 +135,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.agent_cost_rollup_daily",
             "loom.agent_spend_hourly",
+            "loom.decision_mining_spend",
             "loom.memory_exposure_breadth_hourly",
             "loom.memory_reinforcement",
             "loom.memory_usage_totals",
@@ -208,6 +210,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_events_private",
             "loom.agent_turn_usage",
             "loom.audit_log",
+            "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
             "loom.document_mark_events",
@@ -344,9 +347,16 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {"loom.knowledge_held_items"}
     ),
     "label sets and removal entries, which the import stores again from the entries and "
-    "removals of the memories it carries, and the item sets of per-item labels: the export "
+    "removals of the memories it carries, and the item sets of per-item labels, the "
+    "publication requests of kept rows and the record of sets whose items left: the export "
     "leaves every memory whose label carries items behind": frozenset(
-        {"loom.label_item_sets", "loom.label_removals", "loom.label_sets"}
+        {
+            "loom.label_item_sets",
+            "loom.label_items_gone",
+            "loom.label_removals",
+            "loom.label_sets",
+            "loom.publication_requests",
+        }
     ),
     "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
         {"loom.namespace_label_settings"}
@@ -363,6 +373,11 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.principal_groups",
             "loom.sql_access",
         }
+    ),
+    "a person's presents of their own connected account to an observed source: the "
+    "manifest lists the source to register again, and each person presents to it again on "
+    "the target by their own act, after its notice": frozenset(
+        {"loom.knowledge_source_presenters"}
     ),
     "a decision's review records, each naming its reviewer: a carried decision keeps its "
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
@@ -391,6 +406,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "scores the source's miner. The target's measurement owner draws a task of their own": (
         frozenset({"loom.decision_strata"})
     ),
+    "the source deployment's record of what its privacy removals did to mined decisions: "
+    "the versions each stripped for their remaining sources to state again, which the "
+    "target never removed": frozenset({"loom.decision_rederivations"}),
     "what an erasure still owes a namespace: the documents a legal hold keeps waiting, the "
     "removals it deferred, and the copies a person erasure left outside its reach that no "
     "confirmation has judged. The export refuses while one names a namespace it exports "
@@ -590,9 +608,10 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
     ),
     "the source deployment's own record of an org: its cell row, sign-in connections, SCIM "
     "tokens and token issuers, which the target org keeps for itself, its authority "
-    "migration and the evidence of its erasures": frozenset(
+    "migration, its moves between cells and the evidence of its erasures": frozenset(
         {
             "loom.authority_mover_scopes",
+            "loom.cell_move_units",
             "loom.erased_documents",
             "loom.erased_memories",
             "loom.erased_messages",

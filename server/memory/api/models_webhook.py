@@ -1,9 +1,10 @@
 """webhook.register / list / remove / deliveries — wire models.
 
 A namespace admin registers a URL that is told when memory in the namespace
-changes, or when an erasure removed documents of a table or push source whose
-owner webhook it is. Each event carries ids and metadata, never content; the
-receiver reads the memory back with its own token.
+changes, when an erasure removed documents of a table or push source whose owner
+webhook it is, or when one of its sources enters or leaves a failing state. Each event
+carries ids and metadata, never content; the receiver reads the memory or the source
+back with its own token.
 """
 
 from __future__ import annotations
@@ -29,7 +30,9 @@ class TaggedEvents(ClosedModel):
 
 
 class WebhookRegisterInput(BaseModel):
-    """Register a URL that is told when memory in the namespace changes."""
+    """Register a URL that is told of the namespace's memory changes and source state changes.
+    A source state change is a source shared with the namespace entering or leaving a
+    failing state."""
 
     org: str
     namespace: str
@@ -43,13 +46,15 @@ class WebhookRegisterInput(BaseModel):
     secret_ref: str = Field(..., min_length=1, max_length=256)
     # The event types to send; default every memory event. `source.erasure_notice` is sent
     # only to a webhook that names it: a table or push source's owner webhook takes it.
-    # Answers 503 OVERLOADED `rollout_incomplete` until every live process knows it.
+    # `source.state_changed` is sent once when a source shared with the namespace enters or
+    # leaves a failing state. Each answers 503 OVERLOADED `rollout_incomplete` until every
+    # live process knows it.
     # An object in the existing field is refused by servers that accept only a list.
     events: Annotated[list[EventType], Field(min_length=1, fail_fast=True)] | TaggedEvents = Field(
         default_factory=lambda: list(MEMORY_EVENT_TYPES),
         description=(
             "List events (all memory events by default), or send types and require_tag "
-            "to filter writes and revisions. Only a list can request source.erasure_notice."
+            "to filter writes and revisions. Only a list can request a source event."
         ),
     )
 
@@ -85,7 +90,7 @@ class WebhookRegisterOutput(BaseModel):
 
 
 class WebhookListInput(BaseModel):
-    """The namespace's memory webhooks."""
+    """The namespace's webhooks."""
 
     org: str
     namespace: str
@@ -97,8 +102,7 @@ class WebhookListOutput(BaseModel):
 
 
 class WebhookRemoveInput(BaseModel):
-    """Remove one memory webhook; none of its events is sent after the call, save a
-    POST already in flight."""
+    """Remove one webhook; none of its events is sent after the call, save a POST in flight."""
 
     org: str
     namespace: str
@@ -131,6 +135,12 @@ class WebhookDelivery(BaseModel):
     memory_key: str
     memory_id: str
     version: int
+    # A `source.state_changed` event's source (`knowledge.source.list` entries carry the
+    # same `source_id`), the state it entered and the one it left: a failing status or
+    # `ok`. "" on any other event.
+    source_id: str = ""
+    source_state: str = ""
+    previous_state: str = ""
     occurred_at: datetime
     # pending (waiting for its next try), delivered (a 2xx came back) or dead: out of
     # attempts, not delivered within 2.75 days, or never sendable (see last_error).

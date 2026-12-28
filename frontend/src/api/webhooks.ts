@@ -1,5 +1,5 @@
-// Settings → Memory's webhooks: a URL told of the namespace's memory changes, and its
-// deliveries.
+// Settings → Memory's webhooks: a URL told of the namespace's memory changes and of its
+// sources' moves into or out of a failing state, and its deliveries.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -28,7 +28,10 @@ export const WEBHOOK_EVENTS = [
 /** Sent only to a webhook that names it: a table or push source's owner webhook, told when
  *  an erasure removes documents of the source. */
 export const ERASURE_NOTICE = "source.erasure_notice";
-export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number] | typeof ERASURE_NOTICE;
+/** Sent only to a webhook that names it: told when a source shared with the namespace
+ *  starts or stops failing. */
+export const STATE_CHANGED = "source.state_changed";
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number] | typeof ERASURE_NOTICE | typeof STATE_CHANGED;
 
 /** Mirrors `server/memory/api/models_webhook.py::WebhookInfo`. */
 export interface Webhook {
@@ -65,6 +68,11 @@ export interface WebhookDelivery {
   event_id: string;
   event_type: string;
   memory_key: string;
+  /** A `source.state_changed` event's source id and its state before and after: "ok" or
+   *  a failing sync status. "" for any other event, absent from an older server. */
+  source_id?: string;
+  source_state?: string;
+  previous_state?: string;
   occurred_at: string;
   status: "pending" | "delivered" | "dead";
   attempts: number;

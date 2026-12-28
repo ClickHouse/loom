@@ -46,6 +46,7 @@ class FakeOutbox:
         self.now = datetime.now(UTC)
         self.dropped: list[date] = []
         self.calls: list[str] = []
+        self.fenced: set[str] = set()  # the orgs a move fences now
 
     def add(self, committed_at: datetime, **kw: Any) -> dict[str, Any]:
         row = outbox_row(committed_at, **kw)
@@ -85,15 +86,28 @@ class FakeOutbox:
         return [dict(r) for r in self._window(a, b) if r["record_id"] in ids]
 
     async def oldest_day(self, **_: Any) -> date | None:
-        return min((r["committed_at"].date() for r in self.rows), default=None)
+        days = (r["committed_at"].date() for r in self.rows if r["org"] not in self.fenced)
+        return min(days, default=None)
 
-    async def day_ids(self, day: date, after: str, limit: int, **_: Any) -> list[Any]:
+    async def day_ids(
+        self, day: date, after: str, limit: int, *, fenced: Any = (), **_: Any
+    ) -> list[Any]:
         found = sorted(
             (r["record_id"], r["committed_at"])
             for r in self.rows
-            if r["committed_at"].date() == day and r["record_id"] > after
+            if r["committed_at"].date() == day and r["record_id"] > after and r["org"] not in fenced
         )
         return found[:limit]
+
+    async def fenced_orgs(self) -> list[str]:
+        return sorted(self.fenced)
+
+    async def delete_journalled(self, day: date, fenced: list[str]) -> None:
+        self.dropped.append(day)
+        left_out = self.fenced | set(fenced)
+        self.rows = [
+            r for r in self.rows if r["committed_at"].date() != day or r["org"] in left_out
+        ]
 
     async def drop_day(self, day: date, **_: Any) -> None:
         self.dropped.append(day)
@@ -118,6 +132,8 @@ class FakeOutbox:
             "oldest_day",
             "day_ids",
             "drop_day",
+            "delete_journalled",
+            "fenced_orgs",
             "undrained",
             "store_now",
             "replica_delay",
@@ -304,6 +320,37 @@ def test_a_day_past_the_keep_period_drops_only_once_the_journal_holds_it(
     assert env.box.dropped == [old.date()]
     ids = env.journalled()
     assert held["record_id"] in ids and ids.count(missed["record_id"]) == 1
+
+
+def test_a_postgres_day_delete_leaves_out_every_org_its_check_left_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of a Postgres outbox day leaves out only the orgs a move fences
+    at delete time: an org fenced while the check read the day, held again before the
+    delete, would lose its rows of the day unchecked, an unjournalled one with them."""
+    monkeypatch.setattr(journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(drainer, "DROP_CHECKS_PER_PASS", 1)
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=2))
+    env.run()
+    # Two rows of an old day the watermark passed long ago, so only the day's check reads
+    # them; `x` sorts first and is moving when the check begins.
+    old = now - timedelta(days=9)
+    moving = env.box.add(old, record_id="00000000-0000-4000-8000-000000000001")
+    moving["org"] = "x"
+    other = env.box.add(old, record_id="00000000-0000-4000-8000-000000000002")
+    env.box.fenced = {"x"}
+    env.run()  # checks the day's first id it reads, the other org's
+    env.box.fenced = set()  # the move ends with `x` held again
+    env.run()  # no id past it: the day's delete
+    assert env.box.dropped == [old.date()]
+    assert moving in env.box.rows and other not in env.box.rows
+    assert moving["record_id"] not in env.journalled()
+    # The next check reads the row its org's move kept, and journals it before the delete.
+    env.run()
+    env.run()
+    assert env.box.dropped == [old.date(), old.date()] and moving not in env.box.rows
+    assert moving["record_id"] in env.journalled()
 
 
 def test_an_outage_freezes_the_watermark_so_nothing_undrained_is_dropped(env: Env) -> None:

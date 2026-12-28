@@ -998,21 +998,22 @@ def test_the_import_names_a_reason_for_every_refused_verdict() -> None:
     )
     from server.memory.app import memory_import
     from server.memory.domain.memory_import import Reason
+    from server.memory.domain.set_chunk_session import SetChunks
 
     # rejected_before refuses only a session capture held for review, which no import is.
     assert set(memory_import._CHECK_OF) == set(REFUSED) - {REJECTED_BEFORE}
     assert set(memory_import._CHECK_OF.values()) <= set(get_args(Reason))
     skipped = _BulkSetResult(memory_key="k", version=0, conflict_verdict=REVIEW_REQUIRED)
     skipped_as = memory_import._entry_outcome("k", skipped, None)
-    assert skipped_as == ("refused", "review_required", "", "")
+    assert skipped_as == memory_import._Answer("refused", "review_required", chunks=SetChunks())
     stored = _BulkSetResult(memory_key="k", version=7, conflict_verdict="conflict")
-    assert memory_import._entry_outcome("k", stored, None, proposed=True) == (
-        "written",
-        "proposed",
-        "",
-        "",
+    stored._set_chunks = SetChunks(chunked=True)
+    assert memory_import._entry_outcome("k", stored, None, proposed=True) == memory_import._Answer(
+        "written", "proposed", chunks=SetChunks(chunked=True)
     )
-    assert memory_import._entry_outcome("k", stored, None) == ("written", "conflicted", "", "")
+    assert memory_import._entry_outcome("k", stored, None) == memory_import._Answer(
+        "written", "conflicted", chunks=SetChunks(chunked=True)
+    )
 
 
 async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any:

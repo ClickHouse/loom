@@ -14,7 +14,7 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -96,6 +96,7 @@ from server.knowledge.app import (
     legal_holds,
     link_targets,
     marks_confirm,
+    mirror_access_sets,
     protection,
     screening,
     source_claims,
@@ -1448,9 +1449,19 @@ class CommitResult:
     anchors: AnchorOutcome
 
 
+async def chunk_embedder() -> Embedder:
+    """The served embedder, once the coded `chunks` column takes its width
+    (`codes_state.refuse_width`, 503 otherwise); a write asks before the reads that
+    prepare its text: its screen and its links."""
+    embedder = get_embedder()
+    await codes_state.refuse_width("chunks", embedder.dim)
+    return embedder
+
+
 async def prepare_text(
     body: KnowledgeAddInput,
     *,
+    embedder: Embedder,
     route: TextRoute,
     stamp: dict[str, str],
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
@@ -1486,13 +1497,14 @@ async def prepare_text(
     the prior's map when the write stores the prior's own turn-mapped text again, as the
     write path `embed_path` and reusing stored vectors unless `reuse_vectors` is false
     (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
-    no further. A refusal stores nothing. `screened`: what the screen made of `body`, whose
-    text it is (`screened_body`): its hidden spans join the marks, and a chunk that holds a
-    held value's placeholder is not embedded. `writer_kind`: the author kind of the writer
-    `stamp` names (`writer_author_kind`, which the caller reads once for the write), and
-    `keep_kind` keeps the head's (`_plan`). `scope`: the request's label scope of the
-    target, which decides over a document it does not admit as over none (`_seen`): only
-    the revision number and a legal hold on its source tags read that document.
+    no further. A refusal stores nothing. `embedder`: the one `chunk_embedder` checked.
+    `screened`: what the screen made of `body`, whose text it is (`screened_body`): its
+    hidden spans join the marks, and a chunk that holds a held value's placeholder is not
+    embedded. `writer_kind`: the author kind of the writer `stamp` names
+    (`writer_author_kind`, which the caller reads once for the write), and `keep_kind`
+    keeps the head's (`_plan`). `scope`: the request's label scope of the target, which
+    decides over a document it does not admit as over none (`_seen`): only the revision
+    number and a legal hold on its source tags read that document.
     `stored_original`: the original a source worker uploaded under its turn's claim and
     the put verified (sha, size, media type, name), already in the write's namespace,
     stored as the version's with no I/O; refused beside `original_bytes_b64`
@@ -1501,8 +1513,6 @@ async def prepare_text(
     `unfurled`: the quoted sections of `body`'s text, on it, None for none; left out, the
     prior's as the text leaves them (`unfurl.carried`)."""
     # not served: a write's prior row; the write serves no text
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
     # The head's version first: read after the document, a head another write committed
     # since would look like one that read left out (`_heads_left_out`).
     committed = await documents_repo.head_versions(body.org, body.namespace, [body.source_uri])
@@ -2004,6 +2014,12 @@ async def publish_links(head: DocumentRow, links: LinkPlan, pub: DraftPublish) -
     return await document_effects.after_publish(ctx)
 
 
+def _lists(rows: Iterable[DocumentInsertRow]) -> dict[mirror_access_sets.Address, str]:
+    """The access list each document row stores, by its address: what a mirror's copy
+    rows take their access set from (`chunk_writes.insert_chunks`)."""
+    return {mirror_access_sets.address(r): r["access_json"] for r in rows}
+
+
 async def _store_text(
     p: PreparedText,
     admission: DocumentAdmission,
@@ -2026,7 +2042,7 @@ async def _store_text(
         async with commit_guard() if commit_guard is not None else nullcontext():
             # Inside the cleanup: a chunk insert that timed out may land later.
             with traced("ch.insert.chunks", table="loom.chunks", chunk_count=len(chunk_rows)):
-                await chunk_writes.insert_chunks(chunk_rows)
+                await chunk_writes.insert_chunks(chunk_rows, lists=_lists([doc_row]))
             # Before the document row: a person's list of held values joins on its revision.
             await held.insert()
             with traced("ch.insert.documents", table="loom.documents"):
@@ -2616,11 +2632,8 @@ async def handle_knowledge_upsert(
     stored_original: Original | None = None,
     unfurled: unfurl.Sections | None | unfurl.Carry = unfurl.CARRY,
 ) -> KnowledgeUpsertOutput:
-    """Insert new chunks for `source_uri`; soft-supersede prior chunks.
-
-    Used when an upstream source changes after initial ingestion. Searches
-    return the new content by default; superseded chunks remain queryable
-    with explicit `include_superseded=true`.
+    """Insert new chunks for `source_uri` and supersede the previous chunks, which no
+    search returns (`knowledge.get` reads a superseded version with `include_superseded=true`).
 
     Dedup is warn-don't-block: a canonical sha256 over content+title and over each chunk
     surfaces `duplicate_of_uri` (a live doc under a different `source_uri` with the same doc
@@ -2710,6 +2723,7 @@ async def handle_knowledge_upsert(
     input, refused = _with_decisions(input)
     stated = "" if author and author_kind is None else author_kind  # a worker's item: none
     input, stamp = _upsert_stamp(input, stamp, author=author, drafted_by=drafted_by)
+    embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp, stated)
     input = await _building_on_draft(input, stamp)
     input, screened = await _upsert_screened(input, screened, screen_policy, rewrite=rewrite)
@@ -2722,6 +2736,7 @@ async def handle_knowledge_upsert(
     p = await prepare_text(
         input,
         route="knowledge.upsert",
+        embedder=embedder,
         stamp=stamp,
         commit_guard=commit_guard,
         permissions=permissions,
@@ -2808,6 +2823,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     input, refused = _with_decisions(input)
     stamp = authorship(input)
+    embedder = await chunk_embedder()
     writer_kind = await writer_author_kind(stamp)
     input = await _building_on_draft(input, stamp)
     input, screened = await screened_body(input)
@@ -2818,6 +2834,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     p = await prepare_text(
         input,
         route="knowledge.add",
+        embedder=embedder,
         stamp=stamp,
         links=links,
         carry_original=not screened.drop_original,
@@ -4702,7 +4719,10 @@ async def _insert_bulk(
         # A source worker's turn proved again around the inserts, as a single write's.
         async with b.source.commit_guard() if b.source is not None else nullcontext():
             # Inside the cleanup: a chunk insert that timed out may land later.
-            await chunk_writes.insert_chunks([r for s in pending for r in s.chunk_rows])
+            await chunk_writes.insert_chunks(
+                [r for s in pending for r in s.chunk_rows],
+                lists=_lists([s.doc_row for s in pending]),
+            )
             # Before the document rows: a person's list of held values joins on their
             # revisions.
             await held.insert()
@@ -4896,6 +4916,7 @@ async def _bulk_write(
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
     org, ns = input.org, input.namespace
+    embedder = await chunk_embedder()
     drafted = await _draft_links(org, ns, stamp, input.entries)
     folded = [
         e.model_copy(
@@ -4916,8 +4937,6 @@ async def _bulk_write(
         for e in input.entries
     ]
     links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
-    embedder = get_embedder()
-    await codes_state.refuse_width("chunks", embedder.dim)
     # The heads' versions first, as a single write reads them (`prepare_text`). A source
     # worker's batch reads none: its commit decides.
     committed = await documents_repo.head_versions(org, ns, uris) if source is None else {}

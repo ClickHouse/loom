@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
-from server.core import election_fence, hourly_partitions, pg, unconfirmed
+from server.core import election_fence, hourly_partitions, org_registry, pg, unconfirmed
 from server.core.hourly_partitions import LOCK_TIMEOUT, hour_of
 from server.memory.store import pg_memory
 
@@ -306,6 +306,7 @@ async def trim_redactions(keep: timedelta) -> int:
     workers election's term."""
     done = await pg.execute(
         "DELETE FROM loom.memory_redactions WHERE redacted_at < now() - $1::interval "
+        f"AND {org_registry.pg_unfenced_sql('memory_redactions.org')} "
         f"AND {election_fence.fence(2, 3)}",
         keep,
         *election_fence.fence_args(),

@@ -768,7 +768,7 @@ def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> 
     assert shape == (
         '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
         '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
-        '"user:bot:fam#kept"],[],[],""]]}'
+        '"user:bot:fam#kept"],[],[],"",null]]}'
     )
 
 
@@ -1095,30 +1095,76 @@ async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_ov
 
 
 @pytest.mark.asyncio
-async def test_an_ask_that_shows_source_passages_keeps_no_precedent_under_the_hold(
-    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+@pytest.mark.parametrize("marked", [False, True], ids=["unmoved", "write_mark"])
+async def test_an_ask_that_shows_source_passages_keeps_no_precedent(
+    fast_env, settings_override, monkeypatch: pytest.MonkeyPatch, hold: bool, marked: bool
 ) -> None:
-    """While probation is on, an ask that shows source passages (`bodies: "source"`)
-    neither serves nor stores an answer: probation holds a passage by its evidence row,
-    which no stored window names, so a stored answer may have been written from a passage
-    this ask may not read. The first ask stores one, as a build one version older does;
-    the second is synthesized again and leaves that row as it is. With probation off,
-    whose precedents are keyed apart, such an ask stores one and the fast path serves it.
-    Fails when such an ask is served a stored answer under the hold, before retrieval or
+    """An ask that shows source passages (`bodies: "source"`) neither serves a stored
+    answer nor stores one, with the probation hold on or off: a passage is the text of an
+    evidence row, which no stored window names. The first ask runs with the passage check
+    answering false, so a row is stored under the ask's key; the second is synthesized
+    again and leaves that row as it is, with the namespace unmoved (the read before
+    retrieval would decide) and with its write mark at the first retrieval (the retrieving
+    check would). Fails when such an ask is served a stored answer, before retrieval or
     after it, or stores one."""
     from server.memory.app.ask import pipeline
 
-    with monkeypatch.context() as older:
-        older.setattr(pipeline, "_shows_held_passages", lambda _input, _held: False)
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    with monkeypatch.context() as unchecked:
+        unchecked.setattr(pipeline, "_shows_source_passages", lambda _input: False)
         await _ask(bodies="source")
     assert len(fast_env.inserts) == 1
+    if marked:
+        fast_env.marks["ns"] = fast_env.inserts[0]["retrieved_at"].replace(tzinfo=UTC)
     second = await _ask(bodies="source")
+    assert second.source == "synthesized"
     assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
-    assert second.source == "synthesized" and len(fast_env.inserts) == 1
-    settings_override(memory_ask_exclude_unverified_external=False)
-    await _ask(bodies="source")
-    out = await _ask(bodies="source")
-    assert fast_env.searches == 3 and out.route_reason.startswith("precedent:unmoved")
+    assert len(fast_env.inserts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
+    fast_env,
+) -> None:
+    """A stored answer names no audience, and one named by the header or by the token is
+    no field of the request's shape. An audience that is the person read as narrows
+    nothing, so its ask shares the caller's precedent. The namespace stays unmoved, so
+    the read before retrieval would decide, and the request's own `precedents: true`
+    changes nothing. Fails when an ask for a narrowing audience is served a stored answer,
+    before retrieval or after it, or stores one."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
+    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
+    with reach.bound(group):
+        narrowed = await _ask()
+    assert narrowed.source == "synthesized" and fast_env.inserts == []
+    alone = await _ask()
+    assert alone.source == "synthesized" and len(fast_env.inserts) == 1
+    with reach.bound(group):
+        again = await _ask(precedents=True)
+    assert again.source == "synthesized" and len(fast_env.inserts) == 1
+    assert fast_env.searches == 3
+    with reach.bound(own):
+        served = await _ask()
+    assert served.route_reason == "precedent:unmoved:reused=1" and fast_env.searches == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
+async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store_nothing(
+    fast_env, settings_override, hold: bool
+) -> None:
+    """Two identical asks that show source passages (`bodies: "source"`) each retrieve and
+    each make their LLM call, and neither stores a precedent, with the probation hold on
+    or off. Fails when the second is served a stored answer or either ask stores one."""
+    settings_override(memory_ask_exclude_unverified_external=hold)
+    first = await _ask(bodies="source")
+    second = await _ask(bodies="source")
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
 
 
 def _record_hit(key: str = "ticket/7") -> Any:

@@ -518,7 +518,7 @@ measured; `rank_score` is the fusion's, and under `explain` its `score_component
 when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
 say what happened to the key afterwards.
 
-The answer's `coverage` has the shape described above, and three things are particular
+The answer's `coverage` has the shape described above, and four things are particular
 to a search:
 
 - `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
@@ -532,6 +532,11 @@ to a search:
   knowledge section answers for documents, and the block merges its entry. A read of
   the kind itself may answer at another level. The coverage sentence says that only
   this namespace was searched.
+- On `memory.search`, `legs` holds the `memory` leg, whose `vector` entry names the scan
+  the statement read, with `skipped` `version_resolved` for a scope whose graph serves a
+  search with no time field ([vector methods of memory
+  scopes](../../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+  The memory section of `search.query` carries no such leg.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
@@ -838,14 +843,16 @@ the coverage sentence last.
 
 `memory.record.query` takes both time fields and reads the records' version history, not
 the current records. With `known_as_of` it returns the records the query with no time
-field returned at that record time. With `as_of` it returns, for each logical key, the
+field returned at that record time, so a record whose `valid_to` had passed by then is not
+among them, unless it is a requirement, hypothesis, experiment or decision record, which
+that query serves whatever its end. With `as_of` it returns, for each logical key, the
 record that applied at that world time: among the records that had started by then
-(`valid_at`, or the time the record was first written when it states none), the one
-first written last decides the key. It is served while it holds: its status is `active`
-or `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
+(`valid_at`, or the time the record was first written when it states none), the one first
+written last decides the key. It is served while it holds: its status is `active` or
+`superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A record written with no key
-is its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. A record written with no key is
+its own logical key. Filters and predicates select as they do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its

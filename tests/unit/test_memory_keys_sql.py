@@ -11,9 +11,10 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, per_item_scope
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
+from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from tests.unit.ch_fake import RecordingCH
@@ -140,3 +141,49 @@ async def test_live_keys_filters_as_the_exports_listing_does(
     assert keys == listed
     if label is not None:
         assert any("actor = {ls_o:String}" in term for term in keys)
+
+
+# A scope whose shadow set 9 carries items the caller's per-item check admits.
+PER_ITEM = LabelScope(
+    targets=("n",),
+    shadows={"n~derived": (7, 9)},
+    per_item={"n~derived": frozenset({9})},
+    own_actor="sa:x",
+    org="o",
+)
+
+
+def _label_params(params: dict[str, Any]) -> dict[str, Any]:
+    """The values a statement binds for its label condition."""
+    return {k: v for k, v in params.items() if k.startswith(("ls_", "lk_"))}
+
+
+@pytest.mark.parametrize("rows", list(Rows), ids=[r.value for r in Rows])
+@pytest.mark.asyncio
+async def test_live_keys_leaves_out_the_per_item_rows_the_listing_leaves_out(
+    rows: Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.keys leaves out other rows that carry per-item entries than the
+    memory.list pages under the same scope do: under `own` both keep the caller's own rows
+    alone, by their writer, under `none` neither keeps one, under `admitted` both keep
+    every one the caller's check admits. An exporter would take a row only one of them
+    reads for one its pages skipped, or mark complete a bundle short of one."""
+
+    async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+        return PER_ITEM
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ch = RecordingCH(strict=False)
+    everyone = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
+    items = Items.ADMITTED if rows is Rows.ADMITTED else Items.NONE
+    with per_item_scope.bound(PerItemScope(items, rows, own_actor="sa:x", counts=True)):
+        await memory_repo.list_by_namespace(
+            everyone, scope=WHOLE_NAMESPACE, include_proposed=False, ch=ch
+        )
+        await memory_repo.live_keys("o", "n", scope=WHOLE_NAMESPACE, limit=10, ch=ch)
+    listed, keys = ch.calls
+    assert _where_terms(keys.sql) == _where_terms(listed.sql)
+    assert _label_params(keys.params) == _label_params(listed.params)
+    bound = [v for v in _label_params(keys.params).values() if isinstance(v, list)]
+    assert any(9 in v for v in bound) is (rows is not Rows.NONE)
+    assert ("actor = {ls_o:String}" in keys.sql) is (rows is Rows.OWN)

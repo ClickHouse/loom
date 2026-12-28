@@ -15,6 +15,7 @@ import logging
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, get_args
 
@@ -78,7 +79,6 @@ from server.operations.toolsets import (
     assistant_ops,
     capped_list_properties,
     curated_roster,
-    hidden_from_mcp,
     is_assistant,
     is_curated,
     namespace_from_connection,
@@ -130,6 +130,7 @@ from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     callable_on_listing,
+    is_hidden,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -368,7 +369,8 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # unlisted, and a write drawn from restricted items is settled as `per_item_outcome: auto`
 # settles it. The coding tier leaves out decision.record's `owner`, `due` and `evidence`
 # too: a coding session records its own choice, and a client with an owner, a date or a turn
-# to name still sends them. The atomic tier leaves out the entity type alone. `context` alone
+# to name still sends them. The atomic tier leaves out the entity type, and the overflow
+# options of working_memory.append, which its text there does not name. `context` alone
 # lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded`
 # off each listing that joins `context` to another tier, since `core+context` has no room
 # for it.
@@ -391,7 +393,10 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
     "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
-    "atomic": {_LOOM_SEARCH_TOOL_NAME: frozenset(_ENTITY_TYPE_OPTION)},
+    "atomic": {
+        _LOOM_SEARCH_TOOL_NAME: frozenset(_ENTITY_TYPE_OPTION),
+        "working_memory.append": frozenset({"on_overflow", "compact_summary", "ttl_seconds"}),
+    },
 }
 
 
@@ -788,11 +793,28 @@ def _curated_description(toolset: str, op_name: str) -> str | None:
     return tiered or _TOOL_DESCRIPTIONS.get(op_name)
 
 
+_guided_tools: ContextVar[frozenset[str] | None] = ContextVar("guided_tools", default=None)
+
+
+@contextmanager
+def guided_tool_names(selection: str) -> Iterator[None]:
+    """Use the same tools for suggested follow-up calls as for listing and dispatch."""
+    from server.operations.agent_connection import EXTRA, LOOKUP
+
+    token = _guided_tools.set(LOOKUP | EXTRA[selection])
+    try:
+        yield
+    finally:
+        _guided_tools.reset(token)
+
+
 def listed_tool_names(toolset: str | None, schema_profile: str | None = None) -> set[str]:
     """The tool names a `tools/list` on ``toolset`` shows. ``schema_profile`` is
     the URL's own value, as `listing_plane` reads it."""
     from server.settings import settings
 
+    if selected := _guided_tools.get():
+        return set(selected)
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
     plugin = plugin_listing(resolved, schema_profile)
     return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
@@ -901,7 +923,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     # security boundary.
     readonly = toolset == "readonly"
     if is_assistant(toolset):
-        return assistant_ops()
+        return [op for op in assistant_ops() if not is_hidden(op.name, on_assistant=True)]
     if toolset == RECALL_TOOLSET:
         return [op for op in ALL_OPERATIONS if op.name in MCP_RECALL_OPS and op.read_only]
     code_tools = bool(settings.mcp_code_tools)
@@ -918,8 +940,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     upload_tools = settings.mcp_code_upload_tools
     out: list[Operation] = []
     for op in ALL_OPERATIONS:
-        hidden = hidden_from_mcp(op.name, code_upload_tools=upload_tools)
-        if hidden or op.name in SYNTHETIC_TOOL_OPS:
+        if is_hidden(op.name) or op.name in SYNTHETIC_TOOL_OPS:
             continue  # hidden, or listed by its synthetic descriptor below
         if core_only and op.name not in core_ops:
             continue
@@ -1161,8 +1182,57 @@ def _name_ops_in_descriptors(
                 d[schema] = _name_ops_in_fields(d[schema], listed, writes=writes)
 
 
+def _identity_and_listing_fields(
+    input_schema: dict[str, Any], op: Operation, toolset: str, *, guided: bool
+) -> dict[str, Any]:
+    """Expose the identity fields this client needs to address a row."""
+    if is_assistant(toolset):
+        dropped = {"namespace"} if namespace_from_connection(op.name) else set()
+        input_schema = _without(
+            input_schema,
+            set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
+        )
+        if isinstance(input_schema.get("properties"), dict):
+            input_schema["properties"] = capped_list_properties(op.name, input_schema["properties"])
+        input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
+    elif op.name == "memory.get":
+        # A search hit's `next` names the row's agent, user and session: one key holds a
+        # row per writer and session, and the key alone reads the newest. The field
+        # descriptions say to pass them: a compact profile keeps one sentence of each
+        # and drops the tool description's ARGS line.
+        input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+    if guided and op.name == "memory.update":
+        input_schema = _with_identity(
+            input_schema,
+            op,
+            {
+                "agent": "Narrow to this writer ('-' and '*' leave it open).",
+                "user_id": "Narrow to this user ('-' leaves it open).",
+                "session_id": "Narrow to this session ('-' leaves it open).",
+            },
+        )
+    if guided and op.name == "memory.set":
+        # A handoff names the shared row and declares its sources, including
+        # an explicit empty list for a sample supplied from outside Loom.
+        input_schema = _with_identity(
+            _without(input_schema, {"per_item_outcome"}),
+            op,
+            {
+                "agent": "Writer name the next reader uses for this key.",
+                "user_id": "Use '-' for a team finding.",
+                "session_id": "Use '-' for a finding shared across sessions.",
+            },
+        )
+    else:
+        input_schema = _listed_input_fields(input_schema, op.name, toolset)
+    return input_schema
+
+
 async def _tools_descriptor(
-    *, schema_profile: str | None = None, toolset: str | None = None
+    *,
+    schema_profile: str | None = None,
+    toolset: str | None = None,
+    selected: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the MCP tools/list response.
 
@@ -1180,12 +1250,15 @@ async def _tools_descriptor(
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
     descriptors: list[dict[str, Any]] = []
-    plane = listing_plane(toolset, schema_profile)
+    # The guided client already chose a fixed set. A checkout header cannot narrow it.
+    plane = "" if selected is not None else listing_plane(toolset, schema_profile)
     code_only = plane == "code"
     ops, listed = _listing(toolset, plane=plane, plugin=plugin_listing(toolset, schema_profile))
     writes = routes_writes(toolset)
     context = has_context(toolset)
     for op in ops:
+        if selected is not None and op.mcp_tool_name not in selected:
+            continue
         custom = _curated_description(toolset, op.name)
         if custom:
             desc = _without_dead_pointers(custom, op.name, listed, writes=writes)
@@ -1201,24 +1274,9 @@ async def _tools_descriptor(
             # The curated text is the guidance; the model docstring beside it
             # is developer prose.
             input_schema = strip_model_docstring(input_schema)
-        if is_assistant(toolset):
-            dropped = {"namespace"} if namespace_from_connection(op.name) else set()
-            input_schema = _without(
-                input_schema,
-                set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
-            )
-            if isinstance(input_schema.get("properties"), dict):
-                input_schema["properties"] = capped_list_properties(
-                    op.name, input_schema["properties"]
-                )
-            input_schema = _with_identity(input_schema, op, _ASSISTANT_IDENTITY_ARGS)
-        elif op.name == "memory.get":
-            # A search hit's `next` names the row's agent, user and session: one key holds a
-            # row per writer and session, and the key alone reads the newest. The field
-            # descriptions say to pass them: a compact profile keeps one sentence of each
-            # and drops the tool description's ARGS line.
-            input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        input_schema = _listed_input_fields(input_schema, op.name, toolset)
+        input_schema = _identity_and_listing_fields(
+            input_schema, op, toolset, guided=selected is not None
+        )
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -1246,7 +1304,12 @@ async def _tools_descriptor(
         if profile == "full":  # the one profile that sends it
             descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
-    if toolset != RECALL_TOOLSET and not is_assistant(toolset) and (not code_only or context):
+    if (
+        selected is None
+        and toolset != RECALL_TOOLSET
+        and not is_assistant(toolset)
+        and (not code_only or context)
+    ):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )
@@ -1709,16 +1772,27 @@ _COUNTED = (
 )
 
 
-def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
+def _counted(
+    payload: dict[str, Any], counts: tuple[int, ...], *, page: bool, left_out: Mapping[str, int]
+) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
     count line counts: those whose coverage leg served a search, at another time as
     now. A section the request left out, or one skipped, cut off or failed, gets no
     count, since a zero would read as "searched, nothing found": the coverage summary
-    the text starts with names it."""
-    cov = payload.get("coverage") or {}
-    served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
+    the text starts with names it. Nor does a section read partly of which a `page`
+    serves no hit and the reply budget cut none (`left_out`): the page may only restate
+    the leg of the answer it continues, having searched nothing there, and a page whose
+    own search of the section found nothing answers the leg in the same state, so it
+    gets no zero either. The summary names the leg, unless the section was read partly
+    for the request's audience, which no summary names (`summary_sentence`): such a
+    page prints neither a count nor the leg."""
+    legs = (payload.get("coverage") or {}).get("legs") or ()
+    served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
+    restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}
     return [
-        (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
+        (name, word, n)
+        for (name, word), n in zip(_COUNTED, counts, strict=True)
+        if name in served and (n or left_out.get(name) or name not in restated)
     ]
 
 
@@ -1841,7 +1915,7 @@ def _count_lines(
     `type_check` adds its lines (`_type_check_lines`)."""
     query = arguments.get("query", "")
     lines = tracker_text_lines(payload.get("tracker"), top_k)
-    if counted := _counted(payload, counts):
+    if counted := _counted(payload, counts, page=bool(arguments.get("page")), left_out=left_out):
         hits = sum(n for _, _, n in counted)
         each = ", ".join(
             f"{n} {word}" + (f" ({gone} more cut)" if (gone := left_out.get(name)) else "")

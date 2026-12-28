@@ -38,11 +38,13 @@ from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
     WarningCode,
     duration_text,
+    percent,
     words,
 )
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_MIN_CHUNKS_SETTING,
+    VECTOR_NOT_HELPING_SETTING,
     VECTOR_ORG_SHARE_SETTING,
     VECTOR_PART_BUDGET_SETTING,
 )
@@ -123,6 +125,10 @@ SCOPED_GRAPH: Final = (
 DEFAULT_NOT_BUILT: Final = (
     "No graph or clusters are built yet for a scope that follows the class default, "
     "{default}: it is read by a scan of its vectors, and a graph it holds is dropped."
+)
+RARELY_SERVED: Final = (
+    "{percent} of this scope's searches in the last hour were filtered, key-range or "
+    "version-resolved, which a graph does not serve: they would still scan."
 )
 INDEX_ROWS_EXPIRE: Final = (
     "The graph's rows expire with their chunks, {window} after they are written: a TTL "
@@ -341,6 +347,18 @@ def fallback_cost(
     )
 
 
+def rarely_served(dry: DryRun, filtered: float | None, cut: float) -> DryRun:
+    """`dry` of a graph, warning `rarely_served` when the share of the scope's searches
+    the threshold watch last found filtered (`filtered`: None under its fewest reads, or
+    with no finding) reaches `cut`, the share past which a built graph reads as not
+    helping."""
+    if filtered is None or filtered < cut:
+        return dry
+    text = RARELY_SERVED.format(percent=f"{percent(filtered)}%")
+    caution = Caution("rarely_served", VECTOR_NOT_HELPING_SETTING, text)
+    return dry._replace(warnings=(*dry.warnings, caution))
+
+
 def unbuilt_default(scan: DryRun, default: Method) -> DryRun:
     """The dry run of a cleared override whose class default, `default`, is a graph or
     clusters. No build reads a cleared override yet, so the scope is read by a scan:
@@ -372,10 +390,12 @@ def _cautions(
     if loaded and budget is not None and budget.limit:
         share = (budget.deployment + loaded - budget.own) / budget.limit
         if share > WARN_SHARE:
-            text = BUDGET_SHARE.format(percent=f"{share:.0%}") if platform_admin else BUDGET_MOST
+            text = (
+                BUDGET_SHARE.format(percent=f"{percent(share)}%") if platform_admin else BUDGET_MOST
+            )
             warnings.append(Caution("budget_share", VECTOR_BUDGET_SETTING, text))
         if dry.org_share is not None and dry.org_share > WARN_SHARE:
-            text = ORG_SHARE.format(percent=f"{dry.org_share:.0%}")
+            text = ORG_SHARE.format(percent=f"{percent(dry.org_share)}%")
             warnings.append(Caution("org_share", VECTOR_ORG_SHARE_SETTING, text))
     if dry.parts and dry.table_parts > WARN_SHARE * dry.part_budget:
         text = PART_BUDGET.format(parts=f"{dry.table_parts:,}", budget=f"{dry.part_budget:,}")

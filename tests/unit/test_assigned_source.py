@@ -417,6 +417,8 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "mailboxes",
     "mailbox_attestations",
     "mailbox_credential_ack",
+    # A bool: whether decisions are mined from the copies, stored in the source's controls.
+    "mine_decisions",
 }
 # A bool may name the credential it acknowledges: it cannot carry one.
 _NAMED_BOOLS = {"mailbox_credential_ack"}
@@ -1471,8 +1473,10 @@ def test_a_source_s_documents_count_an_email_thread_once(tmp_path: Path) -> None
         )
     probe = assigned_uri(mine, "probe")
     assert asyncio.run(source_store.count_assigned_copies(ORG, HOME, mine, ch=ch)) == 6
-    counted = source_store.count_assigned_documents(ORG, HOME, mine, besides=probe, ch=ch)
-    assert asyncio.run(counted) == 3
+    counted = source_store.count_assigned_documents_by_partition(
+        ORG, HOME, mine, besides=probe, limit=10, ch=ch
+    )
+    assert asyncio.run(counted) == (3, {"": 3})
 
 
 def _preview(**changes: Any) -> Any:

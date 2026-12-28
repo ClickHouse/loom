@@ -289,6 +289,43 @@ async def test_the_grant_read_holds_the_subject_first_and_verified_pairs_only(
     assert unheld <= got.spellings and not unheld & set(got.held)
 
 
+# A service account's grants, two rows under its one spelling.
+_SA_ROWS = (
+    _grant("team-x", "sa:ci@corp.example-0a1b2c"),
+    _grant("team-y", "sa:ci@corp.example-0a1b2c"),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "SET empty_result_for_aggregation_by_empty_set = 1",
+        "SET join_default_strictness = 'ANY'",
+        "SET join_use_nulls = 1",
+    ],
+)
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "dave",  # several rows under one spelling
+        "erin",  # a held spelling with no row, and a capping one with a row
+        "sa:ci@corp.example-0a1b2c",  # two rows under its one spelling
+        "nobody@corp.example",
+    ],
+)
+async def test_a_profile_setting_leaves_the_grant_map_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, profile: str, subject: str
+) -> None:
+    """The grant read answers the same map whatever the profile sets: an aggregation over no
+    rows still answers its row, the join keeps every row of a spelling, and a spelling with
+    no row reads as none whether it joins with '' or NULL."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS))
+    expected = await grant_cache._read(ORG, subject)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS, profile))
+    assert await grant_cache._read(ORG, subject) == expected
+
+
 # The revocation key of the end user `user:u-1@acme.example` of another org, and the
 # subject of a personal token named `ci@corp.example`.
 _USER_KEY = "globex/user:u-1@acme.example"
@@ -1131,9 +1168,11 @@ async def test_an_alias_of_a_handle_in_capitals_names_the_handle_as_stored(
 async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_user_only_typed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """mallory typed bob@corp.example, which no provider vouched for, and dave proved it as
-    his alias. mallory's erasure deletes her own alias and leaves dave's: its address arm
-    takes only the addresses the claim check counts as hers."""
+    """mallory's account stores bob@corp.example unverified, and dave holds it as a verified
+    alias. mallory's erasure selects by her id alone, so it deletes her own alias and leaves
+    dave's: neither arm takes an address her account stores unverified. erin's account
+    stores erin@corp.example unverified too, with no alias at it, and her lists hold her id
+    alone."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations, steps_principals
 
@@ -1153,7 +1192,8 @@ async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_user_only
 
     monkeypatch.setattr(mutations, "run_mutation", run_mutation)
     spellings, addresses = await saga_steps._alias_names(ORG, "mallory")
-    assert (spellings, addresses) == (["bob@corp.example", "mallory"], ["mallory"])
+    assert (spellings, addresses) == (["mallory"], ["mallory"])
+    assert await saga_steps._alias_names(ORG, "erin") == (["erin"], ["erin"])
     await steps_principals.delete_person_aliases_by_user(ORG, spellings, addresses, ch=client)
     ((where, params),) = deletes
     matched = await client.query_all(

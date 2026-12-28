@@ -199,13 +199,13 @@ call. Its `org` and `namespace` are the ones the gate admitted the call in, and 
 not read for them. A call addressed by a row's id is filed in the namespace that holds the
 row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
-`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+`decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of the
 erasure of a namespace or of a session, sent with a token or, on a single-user server, with
-none. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. A `memory.set` or
-`memory.pin` with `private: true` and a `memory.move_to_team` are filed in the person's own
-namespace, or under `-` while it is not known, and never in the team's
-([private notes](security.md#private-notes)). `memory.apply_everywhere`
+none, and a present of `knowledge.source.presenter_set`, in the observed source's
+collection. `memory.copy_to` and `memory.cross_promote` are filed in the namespace they
+write to. A `memory.set` or `memory.pin` with `private: true` and a `memory.move_to_team`
+are filed in the person's own namespace, or under `-` while it is not known, and never in
+the team's ([private notes](security.md#private-notes)). `memory.apply_everywhere`
 by key is filed in the namespace it names, which the gate checks, and keeps its key once
 its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that
@@ -238,7 +238,8 @@ text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memo
 `description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
 key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
 of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
-keys, so no id, key, path, hash or version the answer states; the counts, flags and
+keys and no list under one, so no id, key, path, hash or version the answer states and none
+of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of

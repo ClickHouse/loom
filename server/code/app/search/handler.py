@@ -117,12 +117,12 @@ async def _single_search(
 
     embedder, embedding_model = _search_embedder(input)
 
-    recent_dirs: list[str] = []
     # The transport's read-scope gate pins user_id to a narrowed token's user.
-    if input.user_id and input.user_id != "-":
-        recent_dirs = await _user_recent_dirs(org, input.user_id)
-
-    extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
+    recent_dirs = (
+        await _user_recent_dirs(org, input.user_id)
+        if input.user_id and input.user_id != "-"
+        else []
+    )
 
     # Risk annotations are paid for INSIDE the request budget: reserve their
     # headroom before body-fill so the budget ceiling holds either way, then
@@ -148,11 +148,8 @@ async def _single_search(
     # commit disclosed.
     from server.code.app import search_memo as memo
 
-    rerank = await _request_rerank(input, org, ns)
-    memo_key = None
-    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
-    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
-        memo_key = memo.key_for(
+    async def probe(rerank: str) -> tuple[str, CodeSearchOutput | None]:
+        key = memo.key_for(
             input.model_copy(update={"bodies": bodies}),
             embedding_model=embedding_model,
             rerank=rerank,
@@ -161,12 +158,27 @@ async def _single_search(
             thresholds=(abstain_threshold, noise_floor, confident_similarity),
             shipment=across.applied or "",
         )
-        with code_span("search.memo_probe"):
-            hit = await memo.get(org, ns, memo_key)
-        if hit is not None:
-            return await _replay_memo_hit(
-                hit, input, across, embedding_model=embedding_model, started=started, scope=scope
-            )
+        return key, await _probe_memo(
+            key, input, across, embedding_model=embedding_model, started=started, scope=scope
+        )
+
+    memo_key, hit = None, None
+    # The memo key omits the seen-set. A preview needs a fresh check of local blobs.
+    if bodies not in ("preview", "paths") and memo.enabled(input) and not input.exclude_unit_ids:
+        rerank = await _request_rerank(input, org, ns)
+        memo_key, hit = await probe(rerank)
+    if hit is None:
+        extra_terms, expand_calls = await _expand_query(input, org, ns, budget)
+        if memo_key is None:
+            rerank = await _request_rerank(input, org, ns)
+        elif input.expand and input.rerank == BUILTIN_PICK:
+            # A cap can stop expansion or take effect after it. Check the pick in both cases.
+            current = await _request_rerank(input, org, ns)
+            if current != rerank:
+                rerank = current
+                memo_key, hit = await probe(rerank)
+    if hit is not None:
+        return hit
 
     async with read.prepare_preview(
         org, ns, enabled=bodies == "preview" and budget is None
@@ -217,7 +229,6 @@ async def _single_search(
     # the cause sentence is the first page's, and a later page has none to lose.
     pool_noted = [note for note in degradations.current() if note not in res.cause_noted]
     if expand_calls:
-        # counted as an assist ("query_expand") by the retrieval metrics
         res.retrieval_work["llm_query_expand_calls"] = expand_calls
 
     if (
@@ -529,29 +540,37 @@ async def _annotate_served(res: Any, prefetch: Any, *, reserve: int) -> int:
         return 0
 
 
-async def _replay_memo_hit(
-    hit: dict[str, Any],
+async def _probe_memo(
+    key: str,
     input: CodeSearchInput,
     across: AsOfAcross,
     *,
     embedding_model: str,
     started: float,
     scope: SearchScope,
-) -> CodeSearchOutput:
-    """A memo hit replayed with the current freshness block, traced and stamped on the span like
-    a computed search."""
+) -> CodeSearchOutput | None:
+    """Reuse the ranked page only if this request can also follow its cursor."""
     from server.code.app import search_memo as memo
 
     org, ns = across.org, across.ns
+    with code_span("search.memo_probe"):
+        hit = await memo.get(org, ns, key)
+    if hit is None:
+        return None
+    out = CodeSearchOutput.model_validate_json(hit["payload"])
+    # Two requests can share a ranking but have different cursor parameters.
+    # A miss must leave the freshness window open until the new ranking is complete.
+    if out.has_more and not out.next_cursor:
+        return None
+    if out.next_cursor:
+        out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
+        if out._pool is None:
+            return None
 
     trace_run_id = new_trace_run_id()
-    out: CodeSearchOutput = memo.replay(
-        hit,
-        CodeSearchOutput,
-        as_of=await across.after(),
-        trace_run_id=trace_run_id,
-    )
-    out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
+    memo.replay(hit, out, as_of=await across.after(), trace_run_id=trace_run_id)
+    if not out.next_cursor:
+        out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
     # The coverage is this call's, not the stored search's
     out.note = await embedding_coverage_note(across.repo, org, ns)
     # this call's own wall (the memo probe), not the stored computation's
@@ -636,6 +655,8 @@ def _memo_pool(
         try:
             fields = paging.decode(out.next_cursor, kind="s", params=ph)
         except paging.CursorError:
+            return None
+        if str(fields["r"]).partition(".")[2] != paging.search_scope_digest(scope):
             return None
         return ServedPool(
             org=across.org,

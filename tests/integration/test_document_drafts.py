@@ -263,6 +263,7 @@ async def test_a_stored_draft_reads_back_every_field(ns: str) -> None:
         "namespace": ns,
         "source_uri": URI,
         "title": row.title,
+        "source_class": row.source_class,
         "author": row.actor,
         "author_kind": "agent",
         "session_id": row.session_id,

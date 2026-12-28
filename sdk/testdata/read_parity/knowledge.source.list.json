@@ -10,11 +10,7 @@
         "name": "issues",
         "kind": "github",
         "kind_options": {
-          "issue_event_fields": [
-            "status",
-            "resolution",
-            "assignee"
-          ]
+          "issue_event_fields": ["status", "resolution", "assignee"]
         },
         "sync": {
           "status": "failed",
@@ -40,7 +36,9 @@
               "documents": 3
             }
           ]
-        }
+        },
+        "terms_attested_at": "",
+        "removal_purges": false
       },
       {
         "name": "wiki",
@@ -86,7 +84,9 @@
             "deferred": 2,
             "missed": 1
           }
-        }
+        },
+        "terms_attested_at": "",
+        "removal_purges": false
       }
     ],
     "applied": [],

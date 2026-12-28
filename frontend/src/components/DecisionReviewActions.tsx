@@ -17,9 +17,9 @@ import { ApiError } from "../lib/errors";
 import { refusalLine } from "../lib/errorWords";
 import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
-import { queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
+import { BEING_UPDATED, queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
 import { ProposedRevisionView, RevisionChanges } from "./ProposedRevision";
-import { toast, toastError } from "./Toast";
+import { toast, toastError, toastErrorLine } from "./Toast";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { Alert, Unavailable } from "./ui";
 
@@ -40,6 +40,8 @@ const LABELS: Record<RowAction, string> = {
 };
 const ICONS = { confirm: "check", correct: "pencil", reject: "cross", withdraw: "cross" } as const;
 export const CHANGED_LINE = "Someone changed this decision since you opened it. Reload it to review the current text.";
+// decision.review's 409 reason while the decision's remaining sources state it again.
+const REDERIVING = "rederiving";
 export const WITHDRAWN = "Confirmation withdrawn.";
 // A correction's withdraw keeps the edit, which Edit and confirm… changes again.
 export const WITHDRAWN_EDIT_STAYS = "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it.";
@@ -54,13 +56,23 @@ export const DECLINED = "Declined: the decision stays as it is.";
 export const ACCEPT_LINE = "Accepting makes this the current decision, confirmed as written.";
 export const DECLINE_QUESTION = "Decline this proposed revision? The decision stays as it is.";
 export const PERSON_HELP =
-  "An email of someone with a Loom account, or a person's address, links the person. Other text is kept as a name and is not linked.";
+  "An email a Loom account holds verified, or a person address you can read, links the person. Other text is kept as a name and is not linked.";
 export const CONFIRMS_LINE =
   "Saving confirms this decision as written. Loom stops changing it from its sources; later changes wait as proposed revisions.";
 export const LINKED = "Linked to a person";
 export const NOT_LINKED = "Not linked to a person";
 const REASON_MAX = 500;
 export const RECORD_UNREAD = "Couldn't read this decision's record. Reload to try again.";
+// A review's text that the person's recent reads of restricted documents may have drawn on
+// (`derived_from_mirror`): the server's sentence names API calls, so it is said here instead.
+export const DRAWN_FROM_ITEMS_LINE =
+  "This text may draw on restricted documents you opened recently, which only the people on their access lists may read, while a decision and its reviews are shown across this namespace. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
+// The same for a mark's reason, which the mark itself does not need.
+export const REASON_DRAWN_FROM_ITEMS_LINE =
+  "This reason may draw on restricted documents you opened recently, which only the people on their access lists may read, while a reason is shown to the writers of this namespace. Nothing was saved: mark it wrong without a reason, add the reason as a memory instead, which stays as restricted as those documents, or try again later.";
+
+/** Whether `e` refuses a review's text as drawn from restricted documents. */
+const drawnFromItems = (e: unknown) => e instanceof ApiError && e.detail.reason === "derived_from_mirror";
 
 export interface ReviewFields {
   review_actions?: string[];
@@ -178,7 +190,10 @@ export function DecisionReviewActions({
       toastDone(action, answer);
     } catch (e) {
       if (quiet) throw e;
-      if (e instanceof ApiError && e.status === 409) toast(CHANGED_LINE, "info");
+      if (e instanceof ApiError && e.status === 409)
+        toast(e.detail.reason === REDERIVING ? BEING_UPDATED : CHANGED_LINE, "info");
+      // Only a mark's reason is text sent here: the editor answers its own refusals.
+      else if (drawnFromItems(e)) toastErrorLine(REASON_DRAWN_FROM_ITEMS_LINE, e);
       else toastError(`${failedLabel(action, rejected)} failed`, e);
     } finally {
       setBusy(false);
@@ -621,13 +636,13 @@ function EditDialog({
       if (sent.length === 0) onClose(true);
       else setSaved({ people, sent });
     } catch (e) {
-      // A text changed since it was read is the drawer's line; any other refusal stays here
-      // in the server's words.
+      // A text changed since it was read is the drawer's line; text drawn from restricted
+      // documents stays here in the dashboard's words, any other refusal in the server's.
       if (e instanceof ApiError && e.status === 409) {
         toast(CHANGED_LINE, "info");
         onClose(false);
         onRefused();
-      } else setError(refusalLine(e));
+      } else setError(drawnFromItems(e) ? DRAWN_FROM_ITEMS_LINE : refusalLine(e));
     }
   };
   const personField = (name: PeopleField, label: string) => {

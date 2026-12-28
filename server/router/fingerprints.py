@@ -71,7 +71,8 @@ def registration_refusal(value: Any, registered: Mapping[str, Any], name: str = 
     ]
     if changed:
         return (
-            f"{name}'s {', '.join(changed)} differ from cell {registered['cell']!r}'s registration"
+            f"{name}'s {', '.join(changed)} differ from the registration of "
+            f"cell {registered['cell']!r}"
         )
     if fields.get("oauth_issuer_host", cell.DEFAULTS["oauth_issuer_host"]) != registered["host"]:
         return (

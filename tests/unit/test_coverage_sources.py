@@ -3,12 +3,15 @@ the cache's life, joined by a search that misses the cache while it runs, a fail
 overfull read kept nowhere and answered as unread, an overfull read not sent again for
 the same namespaces, a failed read logged once, a mirrored source listed only to a
 request that searches its mirror, a search answered as unread once its grace is out
-while the read runs on to fill the cache, and the live source ids answered by the same
-read, all of them or those of the kinds asked."""
+while the read runs on to fill the cache, the live source ids answered by the same
+read, all of them or those of the kinds asked, and the sources' documents queued for a
+mining budget, counted in the background, never waited for, and counted again only once
+the count is old."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import timedelta
 from typing import Any
@@ -18,6 +21,7 @@ import pytest
 from server.core.datetimes import utc_now
 from server.knowledge.app import coverage_sources
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -34,7 +38,8 @@ def _src(name: str, namespace: str = "team", kind: str = "web", **changes: Any) 
 
 
 class _Store:
-    """The two store reads `_read` makes, counted."""
+    """The store reads `_read` makes: the sources and their states counted in `calls`,
+    their documents queued for a mining budget in `queued_reads`."""
 
     def __init__(self, sources: list[KnowledgeSource], states: dict[str, str]) -> None:
         self.sources = sources
@@ -42,6 +47,19 @@ class _Store:
         self.calls: list[str] = []
         self.fail: Exception | None = None
         self.limits: list[int] = []
+        self.queued: dict[str, int] = {}
+        self.queued_reads: list[list[str]] = []
+        self.queued_fail: Exception | None = None
+        # Set, the count read answers only once it is.
+        self.count_gate: asyncio.Event | None = None
+
+    async def queued_counts(self, org: str, source_ids: list[str]) -> dict[str, int]:
+        self.queued_reads.append(sorted(source_ids))
+        if self.count_gate is not None:
+            await self.count_gate.wait()
+        if self.queued_fail is not None:
+            raise self.queued_fail
+        return {sid: n for sid, n in self.queued.items() if sid in source_ids}
 
     async def coverage_sources_in(
         self, org: str, namespaces: list[str], *, limit: int
@@ -78,6 +96,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(coverage_sources, "_read", REAL_READ)
     monkeypatch.setattr(store, "coverage_sources_in", held.coverage_sources_in)
     monkeypatch.setattr(store, "read_states_of", held.read_states_of)
+    monkeypatch.setattr(mining_store, "queued_counts", held.queued_counts)
     return held
 
 
@@ -85,6 +104,97 @@ async def test_sources_list_not_current_first_then_by_name(fake: _Store) -> None
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert isinstance(got, list)
     assert [(s.name, s.state) for s in got] == [("archive", "behind"), ("wiki", "current")]
+
+
+async def _counted() -> None:
+    """Wait for the counts the reads started in the background."""
+    await asyncio.gather(*coverage_sources._counting)
+
+
+def _queued(got: coverage_sources.Sources) -> dict[str, int | None]:
+    assert isinstance(got, list)
+    return {s.name: s.mining_queued for s in got}
+
+
+async def test_a_source_with_documents_queued_for_its_mining_budget_lists_them(
+    fake: _Store,
+) -> None:
+    """Fails when a search waits for the count, which reads every mining row of the
+    sources, when a search before the first count notes it as a part of the read it did
+    not do, or when a count that landed is not listed until the states are read again.
+    The count is read once for the namespace's sources, and a source with none queued
+    leaves the field out."""
+    fake.queued, fake.count_gate = {"id-wiki": 7}, asyncio.Event()
+    degradations.begin()
+    got = await asyncio.wait_for(coverage_sources.coverage_sources(ORG, ["team"]), 1.0)
+    assert _queued(got) == {"archive": None, "wiki": None}
+    assert degradations.current() == []
+    fake.count_gate.set()
+    await _counted()
+    degradations.begin()
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert _queued(got) == {"archive": None, "wiki": 7}
+    assert fake.calls == ["sources", "states"]  # the states kept: the count is listed apart
+    assert fake.queued_reads == [["id-archive", "id-drive", "id-wiki"]]
+    assert "mining_queued" not in got[0].model_dump()  # type: ignore[index]
+    assert degradations.current() == []
+
+
+async def test_a_kept_count_is_counted_again_only_once_it_is_old(fake: _Store) -> None:
+    """Fails when each states read counts again: a namespace searched without a pause would
+    read every mining row of its sources once per states lifetime. An old count is listed
+    while the next one runs, and a next one that fails leaves it listed."""
+    fake.queued = {"id-wiki": 7}
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    await _counted()
+    coverage_sources._cache.clear()  # the states' life is out, the count's is not
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    await _counted()
+    assert _queued(got) == {"archive": None, "wiki": 7} and len(fake.queued_reads) == 1
+
+    def aged() -> None:
+        kept = coverage_sources._queued.get((ORG, "team"))
+        assert kept is not None
+        old = dataclasses.replace(kept, at=kept.at - coverage_sources._RECOUNT_S)
+        coverage_sources._queued.put((ORG, "team"), old)
+        coverage_sources._cache.clear()
+
+    aged()
+    fake.queued, fake.count_gate = {"id-wiki": 9}, asyncio.Event()
+    degradations.begin()
+    got = await asyncio.wait_for(coverage_sources.coverage_sources(ORG, ["team"]), 1.0)
+    assert _queued(got) == {"archive": None, "wiki": 7} and degradations.current() == []
+    fake.count_gate.set()
+    await _counted()
+    assert len(fake.queued_reads) == 2
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert _queued(got) == {"archive": None, "wiki": 9}
+    aged()
+    fake.queued_fail = ConnectionError("count down")
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    await _counted()
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert _queued(got) == {"archive": None, "wiki": 9} and len(fake.queued_reads) == 3
+    assert degradations.current() == []
+
+
+async def test_a_queued_count_that_fails_leaves_it_out_and_serves_the_states(
+    fake: _Store,
+) -> None:
+    """Fails when an unread count leaves the documents leg's sources unread or notes the
+    read degraded: the sources are listed with their states and no count."""
+    fake.queued_fail = ConnectionError("count down")
+    fake.queued = {"id-wiki": 7}
+    await coverage_sources.coverage_sources(ORG, ["team"])
+    await _counted()
+    degradations.begin()
+    got = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert isinstance(got, list)
+    assert [(s.name, s.state, s.mining_queued) for s in got] == [
+        ("archive", "behind", None),
+        ("wiki", "current", None),
+    ]
+    assert degradations.current() == []
 
 
 async def test_a_warm_cache_reads_nothing(fake: _Store) -> None:

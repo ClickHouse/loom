@@ -10,9 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from server import boot
 from server.erasure.store.census import namespace_tables
-from server.erasure.store.steps_pg import PG_IN_USE_FROZEN, PG_IN_USE_LIVE, PG_IN_USE_TABLES
+from server.erasure.store.steps_pg import (
+    PG_IN_USE_FROZEN,
+    PG_IN_USE_LIVE,
+    PG_IN_USE_TABLES,
+    PG_ORG_COPIES,
+)
 from server.identity.store.namespace_census import STATE_TABLES
+from tests.unit import schema_ddl
 from tests.unit._pg_tables import migrated_sql
 from tests.unit.test_migrations_additive import _without_comments
 
@@ -63,6 +70,13 @@ EXEMPT: dict[str, str] = {
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
+    "loom.content_batch_logs": (
+        "a content writer's batches, kept 8 days to replay onto a restored shard: keyed by "
+        "the directory's ids and no name. No read serves them: a writer that takes a bucket's "
+        "lease reads the newest one to close the batch it left open. The erasure step that "
+        "will delete a namespace's rows and give the name a fresh `ns_id` (`content.drop`) is "
+        "not built yet, so until then they leave with the table's TTL"
+    ),
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
@@ -72,6 +86,23 @@ EXEMPT: dict[str, str] = {
         "and the deciding principals, no content; a job acts only for the source id it was "
         "written for, which a later owner's source does not carry, and the namespace "
         "erasure deletes them"
+    ),
+    "loom.decision_mining": (
+        "where the decision mining of a source's documents stands: addresses, revisions, "
+        "times and codes, no text; read only by the source id or the document address it was "
+        "written for, and the namespace erasure deletes the rows of both. A later owner's "
+        "registered source has an id of its own; the id of a name's uploads is made from the "
+        "name, so a row left for an upload an earlier owner removed still says where the "
+        "mining of that text at that address ended, which is not mined again, and may name "
+        "decision keys to compare"
+    ),
+    "loom.decision_mining_spend": (
+        "a source's daily spend on mining and on stating decisions again after a removal: "
+        "sums, call counts and removal ids, no address or text; read only by the source id "
+        "it was written for. A later owner's registered source has an id of its own; the id of "
+        "a name's uploads is made from the name, so its uploads' daily budget counts what an "
+        "earlier owner's spent the same UTC day, and nothing else of it is served. Aged out "
+        "after 400 days"
     ),
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
@@ -344,10 +375,12 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.content_namespaces": (
-        "the content directory's row of a name: its numeric id and shards, no content; the "
-        "namespace erasure gives the name a fresh id (`content_directory.renumber`), so a "
-        "later owner reads none of the earlier id's documents, and the row outlives the "
-        "name's content, so reading it would keep every placed name in use"
+        "the content directory's row of a name: its numeric id and shards, no content. The "
+        "server registers no creation hook, so no name has a row to inherit until a "
+        "deployment switches to content shards. The erasure step that gives a name a fresh "
+        "id (`content_directory.renumber`) is not built yet and must exist before that "
+        "switch. The row outlives the name's content, so reading it would keep every placed "
+        "name in use"
     ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
@@ -369,6 +402,10 @@ PG_EXEMPT: dict[str, str] = {
         "deleted with its loom.erasure_ledger row"
     ),
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
+    "loom.cell_move_units": (
+        "each unit an org move copied: a table, bounds and a fingerprint, no content; "
+        "deleted at the move's end"
+    ),
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
     "loom.record_fields": "a record head's field rows; held through their head, which is read",
     "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
@@ -389,6 +426,10 @@ PG_EXEMPT: dict[str, str] = {
     # deletes them with those rows.
     "loom.label_sets": "label state: set ids and label entries, no content",
     "loom.label_removals": "label state: removal entries, no content",
+    "loom.publication_requests": (
+        "a request to publish a kept row of the shadow it names: ids, a content hash, the "
+        "people asked, no content; it admits a holder only to that version of the row"
+    ),
     "loom.run_read_items": (
         "read back only by run key (`reads_of`), so no read serves them to an owner of the "
         "name; item addresses, no content, kept `run_reads_retention_days`"
@@ -476,6 +517,21 @@ def test_each_postgres_head_the_check_reads_stands_in_for_a_state_table() -> Non
     `pg_holds_namespace` reads its live rows from (`ledger_reads.pg_answered_tables`)."""
     assert set(PG_IN_USE_LIVE) <= set(STATE_TABLES)
     assert not set(PG_IN_USE_LIVE) & set(PG_IN_USE_TABLES)
+
+
+def copied_org_tables() -> set[str]:
+    """The ClickHouse tables with an `org` column a `table_copied:` boot step copies."""
+    copied = [s.split(":", 1)[1] for s in boot.MODE_STEPS if s.startswith("table_copied:")]
+    return {f"loom.{t}" for t in copied if "org" in schema_ddl.columns(t)}
+
+
+def test_each_org_table_a_boot_step_copies_is_read_in_postgres_by_the_org_check() -> None:
+    """Under Postgres the org probe leaves out the ClickHouse table of each `table_copied:`
+    step with an `org` column, and `pg_holds_org` reads the Postgres table that took its
+    rows."""
+    assert set(PG_ORG_COPIES) == copied_org_tables()
+    for table in PG_ORG_COPIES.values():
+        assert "org" in {name for name, _ in schema_ddl.pg_column_lines(table)}, table
 
 
 def test_each_frozen_table_the_check_leaves_out_is_read_in_postgres() -> None:

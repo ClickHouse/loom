@@ -763,7 +763,8 @@ lost) is listed, since a redaction refuses a live head and no other store scrubs
 before the clear's recorded time, to the microsecond, and weighing each lock at that time's
 second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
 again under the requester, times and mirror mark of its `erasure.receipt`; one with no
-receipt did not complete, and is left to the recovery worker, which runs its saga again
+receipt is read as one that did not complete (a later erasure of the same scope that ends
+its wait writes none for it), and is left to the recovery worker, which runs its saga again
 under the requester and urgency its request record names, when that record was committed in
 the 88 days before the run started, the five days for a session erasure (a day inside the
 days the recovery worker resumes, so a first pass within a day of the run's start still
@@ -784,18 +785,21 @@ rows through its own path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
-its key alone) would let an erasure of its org delete them. Every erasure of that org that
-completed after the hold, by its receipt or by the erasure ledger under the Postgres
-authority, or that has no completion and may have been running when the hold was placed
-(one with no receipt, or under the Postgres authority one the reconcile counts as still
-open), is therefore listed, and the run neither runs it nor writes its checkpoint again:
-an applied run writes the restored ledger row of each that would still run, but a session
-erasure's, as `failed` with "replay after a restore pending", which no recovery worker
-resumes, writes nothing to Postgres for any, and publishes no knowledge document it held
-for publication while one that completed, but a session erasure, waits; the operator
-places the hold again, then runs the reconcile again, which replays each completed one and
-leaves each open one to the recovery worker once the hold's record reads `held`. A hold
-covers documents alone, so a redaction or a clear runs.
+its key alone) would let an erasure of its org delete them. Every erasure of that org, a
+session erasure apart, that completed after the hold, by its receipt or by the erasure
+ledger under the Postgres authority, or that has no completion and may have been running
+when the hold was placed (one with no receipt, or under the Postgres authority one the
+reconcile counts as still open), is therefore listed, and the run neither runs it nor
+writes its checkpoint again: an applied run writes the restored ledger row of each that
+would still run as `failed` with "replay after a restore pending", which no recovery
+worker resumes, and such a row from its entry for each user or namespace erasure requested
+less than 88 days before the run started that the restored ledger holds no row of, writes
+nothing to Postgres for any, and publishes no knowledge document it held for publication
+while one that completed waits; the operator places the hold again, then runs the
+reconcile again, which replays each completed one and leaves each open one to the recovery
+worker once the hold's record reads `held`. A session erasure deletes no document and
+reads no hold, so the run runs or requeues it as one of any org. A hold covers documents
+alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second
@@ -837,7 +841,9 @@ The outbox holds no memory content, and is classified as such in the erasure cen
 and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
 row is journalled and sealed, and an org's deletion keeps them: a row stays until its day
 ended 8 days ago and the journal holds each of its rows, when the day leaves the outbox. In
-the journal those values are sealed under the month's data key, and the journal's tables are
+Postgres the day's delete leaves out the rows of an org a move fences at the cell, which
+stay until the move has ended there ([moving an org](cells.md#moving-an-org)). In the
+journal those values are sealed under the month's data key, and the journal's tables are
 classified with no memory content. The erasure saga's own record goes to the outbox before
 the saga's first write, and its receipt before its completed row. `loom reconcile` writes an
 erasure's record before it runs the erasure again or requeues it (after a Postgres restore,

@@ -207,6 +207,7 @@ def test_the_sharded_workers_read_a_mirror_claim_group_jobs_or_sync_sources() ->
     assert {w.name for w in _WORKERS if w.sharded} == {
         "code_paths_apply",  # claims the `code_paths` jobs of its shard group's namespaces
         "knowledge_source_sync",  # leases each source's turn
+        "decision_mining",  # leases each source's mining turn
         "ontology_code_refs",
         "code_ingest",
         "code_scip_delta",
@@ -875,15 +876,21 @@ async def _pr_history_legs(
     async def not_first(cfg: Any, repo: Any) -> bool:
         return False
 
+    async def no_other_history(cfg: Any, repo: Any) -> bool:
+        return False  # both ledgers hold only their remote's own PRs
+
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
     monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
+    monkeypatch.setattr(pr_history.closing, "has_remote_history", no_other_history)
     monkeypatch.setattr(pr_history, "_sync_repo", leg("sync", True))
     monkeypatch.setattr(pr_history, "_sync_items", leg("items"))
     monkeypatch.setattr(pr_history, "_fill_pr_heads", leg("heads"))
     monkeypatch.setattr(pr_history.run_links, "resolve_pending", leg("links"))
     monkeypatch.setattr(pr_history, "_backfill_windows", walk)
-    await pr_history._run(pr_history.CodePrHistoryResult())
+    result = pr_history.CodePrHistoryResult()
+    await pr_history._run(result)
+    assert not result.errors, result.errors
     return ran
 
 

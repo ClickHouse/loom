@@ -5,15 +5,17 @@ alone `reviewed`, over the record version it read, and leaves a `stated` field a
 its repeat finishes a restamp it left, where a new confirm would be offered; a writer
 accepts a pending proposed revision (its version written as the current one, then a
 `correct` record, then the proposal `accepted`) or declines it (the proposal `declined`,
-no record), a revision proposed over another version only declines, and a caller below
-writer is refused both in every state, a decision marked wrong included. No proposal stores
-who decided it."""
+no record), an accept whose note per-item reads attribute is refused with nothing written,
+a revision proposed over another version only declines, and a caller below writer is
+refused both in every state, a decision marked wrong included. No proposal stores who
+decided it."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -21,6 +23,7 @@ import pytest
 
 from server.core.errors import (
     AuthInsufficientError,
+    DerivedFromMirrorError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -28,7 +31,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
 from server.memory.app import decision_review as dr
-from server.memory.app import person_identity
+from server.memory.app import labels, person_identity
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.decision_people import people_tags, read_people
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
@@ -54,6 +57,8 @@ class _People:
         self.m = m
         self.record: dict[str, Any] = dict(LEAD)
         self.record_id = "rec-1"
+        # The class the record stores; '' for none.
+        self.record_class = ""
         self.version = 10
         # Another rewrite of the record lands after each read of it, as a scrub may.
         self.moves = False
@@ -77,6 +82,7 @@ class _People:
                 False,
                 people.record_id,
                 (head.agent, head.user_id, head.session_id),
+                source_class=people.record_class,
                 version=people.version,
             )
             people.version += int(people.moves)
@@ -85,7 +91,12 @@ class _People:
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> Any:
             head = m.op.head
             return WriterRecord(
-                head.agent, head.user_id, head.session_id, json.dumps(people.record), T0
+                head.agent,
+                head.user_id,
+                head.session_id,
+                json.dumps(people.record),
+                T0,
+                people.record_class,
             )
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
@@ -145,6 +156,8 @@ class _People:
             "proposal_id": "p1",
             "base_record_id": base,
             "record_json": json.dumps(PROPOSED),
+            # No class: a build without the column stored it.
+            "source_class": "",
             "said_at": SAID,
             "doc_namespace": "ns",
             "source_uri": "mail://thread-9",
@@ -165,9 +178,9 @@ def people(op: _Op, monkeypatch: pytest.MonkeyPatch) -> _People:
     return _People(_Marks(op, monkeypatch), monkeypatch)
 
 
-async def _decide(actor: str, action: str, pid: str = "p1", *, sha: str = SHA) -> Any:
+async def _decide(actor: str, action: str, pid: str = "p1", *, sha: str = SHA, **kw: Any) -> Any:
     hashed = {"if_match_sha256": sha} if action == "accept" else {}
-    return await _review(actor, action, proposed_revision_id=pid, **hashed)
+    return await _review(actor, action, proposed_revision_id=pid, **hashed, **kw)
 
 
 # correct: the people fields
@@ -419,6 +432,29 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     assert len(people.rewrites) == 1
 
 
+async def test_an_accept_with_a_note_drawn_from_items_is_refused(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept keeps a note per-item reads attribute on the review record it
+    writes, served to the namespace's writers, or when a bare accept, which writes only
+    the proposed revision, is refused."""
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    monkeypatch.setattr(dr.labels, "refuse_drawn_from_items", drawn)
+    people.propose()
+    with pytest.raises(DerivedFromMirrorError):
+        await _decide(BEN, "accept", note="Matches the thread")
+    assert asked == ["decision.review"]
+    assert people.m.op.world.records == [] and people.rewrites == [] and people.states == []
+    await _decide(BEN, "accept")
+    assert asked == ["decision.review"] and people.states == ["accepted"]
+    assert [r.action for r in people.m.op.world.records] == ["correct"]
+
+
 async def test_an_accept_sends_the_decisions_lineage_links(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -519,3 +555,205 @@ async def test_the_audit_row_names_the_revision(people: _People) -> None:
     )
     out = (await _decide(BEN, "decline")).model_dump()
     assert dr.review_audit_subject(inp, out)["proposed_revision_id"] == "p1"
+
+
+# The class a reviewer's version stores, and the class the answer names
+
+
+def _classed(people: _People, *, row: str, record: str) -> None:
+    """The decision's row stores the class `row` and its record the class `record`."""
+    heads = people.m.op.world.heads
+    heads[MID] = heads[MID].model_copy(update={"source_class": row})
+    people.record_class = record
+
+
+def _declared(people: _People, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """The class each version a review writes declares: the review's write goes through
+    `decision.rewrite_decision`, whose row and record write is the fixture's."""
+    from server.memory.app import decision
+
+    declared: list[str | None] = []
+    move_head = dr.rewrite_decision
+
+    async def rewrite(row: Any, writer: Any, payload: Any, **kw: Any) -> WrittenDecision:
+        async def write(**fields: Any) -> WrittenDecision:
+            declared.append(fields["source_class"])
+            written: WrittenDecision = await move_head(row, writer, payload, **kw)
+            return written
+
+        monkeypatch.setattr(decision, "_write_decision", write)
+        return await decision.rewrite_decision(row, writer, payload, **kw)
+
+    monkeypatch.setattr(dr, "rewrite_decision", rewrite)
+    return declared
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize(
+    ("record", "written"),
+    [("imported", "imported"), ("external", "external"), ("asserted", None), ("", None)],
+    ids=["imported", "external", "asserted", "unclassed"],
+)
+async def test_a_reviewers_version_keeps_the_class_its_record_is_read_by(
+    people: _People,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    record: str,
+    written: str | None,
+) -> None:
+    """Fails when a reviewer's correction or an accepted revision over a record that
+    stores a copied class, under a row a write in Loom replaced, declares none for the
+    version it writes: the version keeps the record's text and would store it as written
+    in Loom. A record written in Loom, and one that stores no class, declare none under
+    such a row. The revision accepted here stores no class of its own."""
+    _classed(people, row="asserted", record=record)
+    declared = _declared(people, monkeypatch)
+    if action == "accept":
+        people.propose()
+        await _decide(BEN, "accept")
+    else:
+        fields = CorrectFields(outcome="Keep the cache")
+        await _review(BEN, "correct", if_match_sha256=SHA, fields=fields)
+    assert declared == [written]
+
+
+@pytest.mark.parametrize(
+    ("stated", "held", "written"),
+    [
+        ("external", "asserted", "external"),
+        ("derived", "asserted", "derived"),
+        ("external", "derived", "external"),
+        ("derived", "derived", "derived"),
+        ("external", "imported", "imported"),
+        ("derived", "imported", "imported"),
+        ("external", "external", "external"),
+        ("derived", "external", "external"),
+        ("imported", "external", "imported"),
+        ("", "asserted", None),
+        ("", "derived", "derived"),
+        ("", "imported", "imported"),
+        ("", "external", "external"),
+        ("observed", "asserted", None),
+    ],
+)
+async def test_an_accepted_revision_stores_the_strictest_class_of_its_statement_and_its_decision(
+    people: _People,
+    monkeypatch: pytest.MonkeyPatch,
+    stated: str,
+    held: str,
+    written: str | None,
+) -> None:
+    """An accepted revision declares, for the version it writes, the strictest of the
+    class its proposal stores and the decision's, as the same statement written as a
+    version does (`decision.kept_class`). `stated` is the class the proposal stores,
+    `held` the class of the decision's row and record. A document's proposal that stores
+    no class, or a class of Loom's own text that no write may declare, adds none: the
+    version declares the decision's class alone. Fails when the version declares another
+    class."""
+    from server.memory.app import decision
+    from server.memory.domain.provenance import is_declarable
+
+    _classed(people, row=held, record=held)
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class=stated)
+    await _decide(BEN, "accept")
+    assert declared == [written]
+    decided = SimpleNamespace(source_class=held)
+    own = stated if is_declarable(stated) else None
+    assert written == decision.kept_class(own, decided, decided)
+
+
+async def test_an_accepted_revision_of_a_class_loom_does_not_know_is_stored_imported(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A class the proposal stores that Loom does not know is read as `imported`, as
+    such a class on the row or the record is (`provenance.strictest_of`). Fails when the
+    accept declares the decision's class alone."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="mirrored")
+    await _decide(BEN, "accept")
+    assert declared == ["imported"]
+
+
+async def test_an_accepted_revision_of_a_pull_request_that_stores_no_class_is_stored_external(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proposal that stores no class names its statement's class by its source: a pull
+    request's statement declares `external` at most, so its accept adds `external`.
+    Fails when such an accept declares the decision's class alone."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="", source_uri="pr:github.com/acme/shop#7")
+    await _decide(BEN, "accept")
+    assert declared == ["external"]
+
+
+async def test_an_accepted_revision_of_a_pull_request_keeps_the_class_it_stores(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request's proposal that stores a class is accepted with that class: a
+    trusted author's statement declares `derived`. Fails when the accept reads the
+    address before the stored class and adds `external`."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="derived", source_uri="pr:github.com/acme/shop#7")
+    await _decide(BEN, "accept")
+    assert declared == ["derived"]
+
+
+async def test_a_correction_declares_no_class_of_a_pending_revision(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reviewer's correction, which writes no source's text, declares for
+    its version the class of the pending revision it does not accept."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="external")
+    fields = CorrectFields(outcome="Keep the cache")
+    await _review(BEN, "correct", if_match_sha256=SHA, fields=fields)
+    assert declared == [None]
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "named"),
+    [
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("external", "imported", "imported"),
+        ("asserted", "asserted", ""),
+        ("asserted", "", ""),
+        ("external", "asserted", "external"),
+        ("", "asserted", "imported"),
+    ],
+    ids=[
+        "imported record",
+        "external record",
+        "imported record, external row",
+        "written in loom",
+        "unclassed record",
+        "external row",
+        "unclassed row",
+    ],
+)
+async def test_a_review_answer_names_the_class_its_stored_people_are_read_by(
+    people: _People, row: str, record: str, named: str
+) -> None:
+    """Fails when the answer that serves the people a decision's record stores names the
+    class of the decision's row alone: a person the writer of a copied record sent would
+    be read as written in Loom after a write in Loom replaced that row. A record that
+    stores no class is read by its row."""
+    _classed(people, row=row, record=record)
+    out = await _review(BEN, "confirm")
+    assert out.stored_people is not None and out.stored_people.owner == "Priya"
+    assert out.source_class == named
+
+
+async def test_a_review_answer_with_no_stored_people_names_its_rows_class(
+    people: _People,
+) -> None:
+    """Fails when an answer that serves none of the record's people (a mark, which reads
+    no record) names anything but the copied class of the decision's row."""
+    _classed(people, row="external", record="imported")
+    out = await _mark()
+    assert out.stored_people is None and out.source_class == "external"

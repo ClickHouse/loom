@@ -64,8 +64,9 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
@@ -73,6 +74,7 @@ from server.core.ascii_case import ascii_lower
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
 from server.core.principals import PUBLIC, account_address_refusal, has_aliases, is_public
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.settings.catalog import alias_max_cap
@@ -85,6 +87,10 @@ _CACHE: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
 )
 # Bumped by each invalidation of an org: a read in flight across one is not kept.
 _GENERATION: dict[str, int] = {}
+# The cache's reads running, by (org, subject, `_GENERATION`): a miss joins the read of its
+# subject begun since the org's last invalidation rather than sending its own. Other
+# requests may await a read, so it runs outside its starter's best-effort claim and cut.
+_READS: SingleFlight[tuple[str, str, int], list[str]] = SingleFlight()
 
 
 def lowered(subjects: Iterable[str]) -> list[str]:
@@ -195,23 +201,64 @@ async def _or_alone(org: str, subject: str, read: Callable[[], Awaitable[list[st
 
 async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> list[str]:
     """`subject_aliases`, cached the same way, raising when the directory cannot be read:
-    for a caller that must not take a failed read for a subject nothing is tied to."""
+    for a caller that must not take a failed read for a subject nothing is tied to. Misses
+    of a subject at the same time share one read (`_READS`); one that fails raises for each
+    of them and leaves nothing cached."""
     if not has_aliases(subject):
         return [subject] if subject else []
-    key = (org, subject)
-    hit = _CACHE.get(key)
+    hit = _CACHE.get((org, subject))
     if hit is not None:
         return list(hit)
-    started = time.monotonic()
+    from server.core.ch import shared_context
+
     generation = _GENERATION.get(org, 0)
+    out = await _READS.run(
+        (org, subject, generation),
+        lambda: _read_and_keep(org, subject, ch, generation),
+        context=shared_context(),
+    )
+    return list(out)
+
+
+async def _read_and_keep(org: str, subject: str, ch: object | None, generation: int) -> list[str]:
+    started = time.monotonic()
     out = await read_aliases(org, subject, ch)
     if _GENERATION.get(org, 0) == generation:  # else the directory changed while it ran
-        _CACHE.put(key, tuple(out), started=started)
+        _CACHE.put((org, subject), tuple(out), started=started)
     return out
 
 
 # The accounts one subject's tie reads: its handle's, and those whose verified email it is.
 TIE_ROWS = 8  # not a setting: a bound on what one subject matches, not a policy
+# Whether a tie read that returns `TIE_ROWS` accounts raises (`whole_ties`).
+_WHOLE_TIES: ContextVar[bool] = ContextVar("aliases_whole_ties", default=False)
+
+
+class TieCut(Exception):
+    """A tie read inside `whole_ties` returned `TIE_ROWS` accounts: the store may hold
+    more, and the read does not say which it left out."""
+
+    def __init__(self) -> None:
+        super().__init__(f"a subject's tie read returned its bound of {TIE_ROWS} accounts")
+
+
+@contextmanager
+def whole_ties() -> Iterator[None]:
+    """Every read of one subject's tie this block sends to the store (`_rows`) raises
+    `TieCut` when it returns `TIE_ROWS` accounts, for a reader that checks a revocation
+    under each spelling it reads: the statement takes any `TIE_ROWS` of the accounts that
+    name the subject, so past the bound a spelling is left out and its key goes unchecked.
+    A read that returns exactly the bound raises too, since it cannot tell a subject of
+    that many accounts from one of more. The read of a list of keys (`verified_ties`)
+    checks no bound. A caller reads with `fresh=True` (`account_spellings`): a cached
+    answer (`aliases_of`) raises nothing, and `subject_aliases` takes a raise for a
+    failed read. Sign-up and sign-in tie a subject to an account or two, and nothing in
+    the store holds the count under the bound."""
+    token = _WHOLE_TIES.set(True)
+    try:
+        yield
+    finally:
+        _WHOLE_TIES.reset(token)
 
 
 async def _rows(
@@ -252,6 +299,9 @@ async def _rows(
             with_aliases=with_aliases,
             active_only=active_only,
         )
+    # Counted before the filter below: a row it drops took a place of the bound too.
+    if _WHOLE_TIES.get() and sum(1 for r in rows if not r.get("alias")) >= TIE_ROWS:
+        raise TieCut
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
         r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
@@ -954,6 +1004,7 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 
 __all__ = [
+    "TieCut",
     "account_grant_spellings",
     "account_grant_subjects",
     "account_handle",
@@ -975,4 +1026,5 @@ __all__ = [
     "verified_spellings",
     "verified_tie",
     "verified_ties",
+    "whole_ties",
 ]

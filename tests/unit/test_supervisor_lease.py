@@ -506,6 +506,26 @@ def test_modes_other_than_auto_are_always_fresh() -> None:
     assert SupervisorLease("auto").fresh() is False  # nothing acquired yet
 
 
+def test_a_lease_not_held_is_lost_in_every_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an `on` process whose cell gate shut, fresh whatever `held` says, counts
+    as still running the passes, or a holder whose renewals lapsed does."""
+    monkeypatch.setattr(leader, "_CURRENT", None)
+    assert not leader.lost_workers_lease()
+    for mode in ("on", "off"):
+        lease = SupervisorLease(mode)
+        monkeypatch.setattr(leader, "_CURRENT", lease)
+        assert lease.fresh() and leader.lost_workers_lease()
+        lease.held = True
+        assert not leader.lost_workers_lease()
+    lock = _Lock([True], cfg=LeaseConfig(ttl_s=30, lose_after_s=15))
+    holder = _auto(lock)
+    holder.step()
+    monkeypatch.setattr(leader, "_CURRENT", holder)
+    assert holder.held and not leader.lost_workers_lease()
+    lock.last_renew = time.monotonic() - 60
+    assert holder.held and leader.lost_workers_lease()
+
+
 async def test_a_process_that_becomes_the_leader_applies_the_retention_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

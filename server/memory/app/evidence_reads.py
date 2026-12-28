@@ -113,14 +113,16 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
 
 
 async def _belief_links(
-    ch: Any, input: MemoryEvidenceInput, memory_id: str
+    ch: Any, input: MemoryEvidenceInput, memory_id: str, stored_in: str
 ) -> list[dict[str, Any]]:
-    """The belief-source links of the row the read resolved. Versioned, not FINAL: one
-    row per link, latest wins. Keyed on the key, which another user's row can share, so
-    the read keeps the links of `memory_id` alone."""
+    """The belief-source links of the row the read resolved, `memory_id` stored in
+    `stored_in`. Versioned, not FINAL: one row per link, latest wins. Keyed on the key,
+    which another user's row can share, so the read keeps the links of `memory_id` alone,
+    under the namespace the row is in (a labelled row's derived shadow) and under its
+    target, where a consolidation links a summary's sources."""
     params: dict[str, Any] = {
         "o": input.org,
-        "n": input.namespace,
+        "ns": sorted({stored_in, input.namespace}),
         "k": input.memory_key,
         "mid": memory_id,
     }
@@ -129,7 +131,7 @@ async def _belief_links(
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
         "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
         "FROM loom.memory_belief_sources "
-        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
+        "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
         "AND memory_id = {mid:UUID} "
         "GROUP BY evidence_id HAVING tomb_latest IS NULL "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
@@ -177,9 +179,9 @@ async def _key_head(
             axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
-        "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
-        "session_id, source_resource_id, source_class, input_namespaces, label_set_id, "
-        "reach_removed FROM loom.memory FINAL "
+        "SELECT toString(memory_id) AS mid, namespace AS stored_in, value, sensitivity, "
+        "memory_type, agent, user_id, session_id, source_resource_id, source_class, "
+        "input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
@@ -250,6 +252,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     row = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
     ch = _get_client()
     memory_id = str(getattr(row, "memory_id", "") or "") if row is not None else ""
+    stored_in = str(getattr(row, "namespace", "") or input.namespace)
     # The row a decision's trust fields are read from: the key's head, or its wildcard hit.
     trust_row: Any = row
     value: Any = row.value if row is not None else None
@@ -260,11 +263,12 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         hit = await _key_head(ch, input, scope)
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
+            stored_in = str(hit.get("stored_in") or input.namespace)
             sensitivity = str(hit.get("sensitivity") or "")
             source_class = str(hit.get("source_class") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
-    links = await _belief_links(ch, input, memory_id)
+    links = await _belief_links(ch, input, memory_id, stored_in)
     n_links = len(links)
     counts = {"cited": 0, "lexical": 0, "window": 0, "derived": 0}
     scoped: list[tuple[dict[str, Any], str]] = []
@@ -281,7 +285,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     page = scoped[: int(input.limit)]
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
-    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope)
+    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope, stored_in)
     ev_by_id.update(await _source_memories(ch, input, src_ids, scope))
     items: list[Any] = []
     for link, sc in page:

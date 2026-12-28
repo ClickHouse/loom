@@ -529,7 +529,9 @@ def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
     of an entry `user:JOSÉ@x.io` folds to `josÉ@x.io` under "C", whatever the database's
     locale (the column's collation is "C"), so it is left for `josé@x.io`, which
     ClickHouse-only's lowerUTF8 deletes. The persons beyond ASCII are read first, on a
-    connection of their own, and each name widened by them is deleted."""
+    connection of their own, and each name widened by them is deleted. The publication
+    requests naming those names go next, one column at a time, so the holders' index serves
+    the first; only the last marks the step."""
     conn = _WideConn(["josÉ@x.io", "josÈ@x.io"])
     paged: list[Any] = []
 
@@ -537,20 +539,28 @@ def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
     async def dedicated(**_: Any) -> AsyncIterator[_WideConn]:
         yield conn
 
-    async def pages(org: str, delete: str, pred: str, values: Any, user_id: Any) -> int:
-        paged.append((pred, values, user_id))
+    async def pages(
+        org: str, delete: str, pred: str, values: Any, user_id: Any, *, marks: bool = True
+    ) -> int:
+        paged.append((pred, values, user_id, marks))
         return 2
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "_erase_in_pages", pages)
-    assert asyncio.run(steps_pg.delete_pg_label_sets_by_user("o", "U", [SPELLING])) == 2
+    assert asyncio.run(steps_pg.delete_pg_label_sets_by_user("o", "U", [SPELLING])) == 6
     [(sql, args)] = conn.sent
     assert sql == steps_pg._LABEL_SET_WIDE and args == ("o",)
-    assert paged == [(steps_pg._LABEL_SET_OF_USER, ["josÉ@x.io", SPELLING, "u"], "U")]
+    names = ["josÉ@x.io", SPELLING, "u"]
+    assert paged == [
+        (steps_pg._LABEL_SET_OF_USER, names, "U", False),
+        (steps_pg._REQUEST_HOLDING, names, "U", False),
+        (steps_pg._REQUEST_ASKED_BY, names, "U", True),
+    ]
 
 
 def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
-    """The census counts the label sets the delete deletes, by the same names."""
+    """The census counts the label sets and the publication requests the delete deletes, by
+    the same names."""
     conn = _WideConn(["josÉ@x.io"])
     asked: list[tuple[Any, ...]] = []
 
@@ -560,6 +570,8 @@ def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
 
     conn.fetchval = fetchval  # type: ignore[attr-defined]
     counted = asyncio.run(steps_pg._scope_label_state(conn, "o", "user_id", "u", [SPELLING]))
-    assert counted == {"pg:loom.label_sets": 1}
-    [(sql, org, names)] = asked
-    assert steps_pg._LABEL_SET_OF_SPELLINGS in sql and names == ["josÉ@x.io", SPELLING, "u"]
+    assert counted == {"pg:loom.label_sets": 1, "pg:loom.publication_requests": 1}
+    names = ["josÉ@x.io", SPELLING, "u"]
+    [(sets, _, set_names), (requests, _, request_names)] = asked
+    assert steps_pg._LABEL_SET_OF_SPELLINGS in sets and set_names == names
+    assert steps_pg._REQUEST_OF_NAMES in requests and request_names == names

@@ -174,7 +174,7 @@ def _loop_input(loop: Node, source: str, counter: str) -> str:
     return ""
 
 
-def _loop(loop: Node, source: str, counter: str, acc: str, width: str) -> bool:
+def _loop(loop: Node, source: str, counter: str, acc: str, width: str, *, prefix: bool) -> bool:
     digit = _loop_input(loop, source, counter)
     if not digit.isidentifier() or digit in {source, counter, acc}:
         return False
@@ -182,10 +182,12 @@ def _loop(loop: Node, source: str, counter: str, acc: str, width: str) -> bool:
     if len(steps) < 2 or steps[0].type != "if_expression":
         return False
     guard = _code(steps.pop(0))
-    if guard != f"if{digit}<b'0'||{digit}>b'9'{{break;}}" and not re.fullmatch(
-        rf"if!{digit}\.is_ascii_digit\(\)\{{returnErr\([\w:(),]+\);\}}", guard
-    ):
-        return False
+    if guard != f"if{digit}<b'0'||{digit}>b'9'{{break;}}":
+        # A prefix reader must stop at the delimiter and return it in the tail.
+        if prefix or not re.fullmatch(
+            rf"if!{digit}\.is_ascii_digit\(\)\{{returnErr\([\w:(),]+\);\}}", guard
+        ):
+            return False
     if counter:
         if _code(steps.pop()) != counter + "+=1":
             return False
@@ -200,7 +202,7 @@ def _loop(loop: Node, source: str, counter: str, acc: str, width: str) -> bool:
     return len(steps) == 1 and _checked_step(steps[0], acc, digit, width)
 
 
-def _decimal(func: Node) -> str:
+def _decimal(func: Node, *, prefix: bool = False) -> str:
     params = _steps(func.child_by_field_name("parameters"))
     body = _steps(func.child_by_field_name("body"))
     if not params or not 3 <= len(body) <= 4 or params[0].type != "parameter":
@@ -239,9 +241,9 @@ def _decimal(func: Node) -> str:
             != f"{{Ok(({acc},&{source}[{counter}..]))}}"
         ):
             return ""
-    elif not result.startswith(f"Result<{width},") or _code(done) != f"Ok({acc})":
+    elif prefix or not result.startswith(f"Result<{width},") or _code(done) != f"Ok({acc})":
         return ""
-    return width if _loop(loop, source, counter, acc, width) else ""
+    return width if _loop(loop, source, counter, acc, width, prefix=prefix) else ""
 
 
 def _may_exit(step: Node) -> bool:

@@ -106,6 +106,28 @@ async def _definition(c: httpx.AsyncClient, at: dict[str, str], body: str) -> No
     await _call(c, "memory.promote", {**row, "approved_sha256": got["content_sha256"]})
 
 
+async def test_memory_snippet_finds_a_rule_beyond_the_search_clip(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    at, token = _identity(mint_test_token, "memory-snippet")
+    rule = "The harbour rota requires a night watch."
+    value = _text(_ROTA, EXCERPT_LIMIT + 100) + "\n" + rule
+    # A long memory.set also writes passages under a synthetic session. Search the
+    # writer's session so the fact's prefix, not a matching passage, is the baseline.
+    writer = {**at, "agent": "a", "session_id": "watch"}
+    asked = {**writer, "query": "harbour rota night watch", "search_mode": "lexical"}
+    async with _client(control_plane_url, token) as c:
+        row = {**writer, "memory_key": "rota", "memory_type": "semantic"}
+        await _call(c, "memory.set", {**row, "value": value})
+        _, plain = await _hit(partial(_call, c, "memory.search", asked), "rota")
+        assert len(plain["content_excerpt"]) == EXCERPT_LIMIT
+        assert rule not in plain["content_excerpt"]
+        read = partial(_call, c, "memory.search", {**asked, "snippet_chars": 100})
+        _, focused = await _hit(read, "rota")
+        assert rule in focused["content_excerpt"]
+        assert len(focused["content_excerpt"]) <= 100
+
+
 async def test_search_by_path_or_alert_keeps_the_named_fact_and_its_read_filters(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
@@ -275,6 +297,59 @@ async def test_a_key_outside_the_vector_pool_still_beats_references_to_it(
 
             more = await eventually(flushed, description="the parked search page")
             assert more["results"] and all(not r["content_excerpt"] for r in more["results"])
+
+
+@pytest.mark.parametrize(
+    ("session", "key", "alias"),
+    [
+        ("-", "rota/draft", None),
+        ("-", "rota/draft", "rota/approved"),
+        ("run/7", "rota/draft", None),
+        ("run/7", "rota/draft", "rota/approved"),
+        ("-", "/".join(["section"] * 20), None),
+        ("/".join(["part"] * 24), "rota/draft", None),
+    ],
+)
+async def test_a_long_promoted_memory_is_found_only_under_its_shared_key(
+    control_plane_url: str,
+    mint_test_token: Callable[..., str],
+    key: str,
+    session: str,
+    alias: str | None,
+) -> None:
+    target = alias or key
+    at, writer = _identity(mint_test_token, "passages")
+    reader = mint_test_token(
+        org=at["org"], namespaces=[at["namespace"]], roles=["viewer"], subject="pilot@loom.test"
+    )
+    value = _text(_ROTA, 1900)
+    source = dict(at, agent="port", session_id=session, memory_key=key)
+    async with _client(control_plane_url, writer) as c:
+        await _call(
+            c,
+            "memory.set",
+            dict(
+                source,
+                value=value,
+                memory_type="semantic",
+                classify=False,
+                wait_for_verdict=True,
+                labels=[],
+            ),
+        )
+        row = await _call(c, "memory.get", source)
+        await _call(
+            c,
+            "memory.promote",
+            dict(source, target_key=target, approved_sha256=row["content_sha256"]),
+        )
+
+    async with _client(control_plane_url, reader) as c:
+        request = dict(at, agent="pilot", query=ROTA_QUERY, top_k=5, scope="shared", bodies="unit")
+        answer, hit = await _hit(lambda: _call(c, "memory.search", request), target)
+        assert [h["memory_key"] for h in answer["results"]] == [target]
+        assert hit["content_excerpt"] == value
+        assert hit["memory_type"] == "semantic"
 
 
 @pytest.mark.parametrize("bodies", ["none", "full"])

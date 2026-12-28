@@ -1,26 +1,7 @@
 /**
- * Settings → Structure → More → Add starter vocabulary: the starters listed with their
- * words, the picked one planned, a refused term unticked and locked so "Add 11 terms" stays
- * available, "1 refused: show it" ("{n} refused: show them") applying its chip and focusing
- * the refused row, the ticks sent as `only` with Add as, a pick and a re-plan on Add as
- * that leave the focus on their radio and a Retry that moves it to the summary, no Add
- * while the plan of a new Add as has not answered, only the latest plan's answer shown, the
- * first-types line and the types warning following the ticks, a term the apply refuses put
- * back in the table, a busy plan tried once more after the server's wait unless a newer
- * plan was asked for, busy vocabulary checks on the plan and the apply and a busy
- * vocabulary said, the newer version line, also over rows a bulk Accept kept, only for a
- * version that adds terms and counting a seed relation the namespace stores no row of but
- * not an org term it inherits, the list's loading, failure and absent states, a plan or an
- * apply a server without starters refused, a viewer's preview, and the status line's
- * sentence, which under Pending counts a seed relation as accepted. The pickers and the
- * ticks are disabled through a running Add, and Cancel, Close and Escape once its terms are
- * sent, and at the org scope the reach stands above the table, Add confirms with the reach
- * of the ticked terms first, the status line says while that reach is read, a failed reach
- * plan is said as a read that added nothing, a lost connection after the terms were sent is
- * said as a write that may have landed, the last failure stays through a cancelled reach
- * confirm, Cancel, Close and Escape close the dialog while
- * that reach is read, which ends the read and opens no confirm, and every sentence names
- * the scope as "org acme".
+ * Settings → Structure → More → Add starter vocabulary: the starters listed, the one picked
+ * planned and shown with a tick per term, Add and its failures, and at the org scope the
+ * reach above the table and its confirm before Add.
  */
 import { useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
@@ -304,7 +285,7 @@ describe("StarterDialog", () => {
     expect(planOntology).toHaveBeenLastCalledWith(scope, { starter: "customer@1", status: "accepted" });
     expect(screen.getByRole("radio", { name: /^Customer/ })).toHaveFocus();
     await userEvent.click(retry);
-    await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same")).toHaveFocus());
+    await waitFor(() => expect(screen.getByText("Add 1 · Refused 0 · 0 same.")).toHaveFocus());
     const pending = screen.getByRole("radio", { name: PENDING });
     await userEvent.click(pending);
     await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(4));
@@ -456,7 +437,7 @@ describe("StarterDialog", () => {
     const { onClose } = show();
     await pick(/^Engineering/);
     await userEvent.click(screen.getByRole("button", { name: "Add 2 terms" }));
-    await waitFor(() => expect(screen.getByText("Add 1 · Refused 1 · 0 same")).toHaveFocus());
+    await waitFor(() => expect(screen.getByText("Add 1 · Refused 1 · 0 same.")).toHaveFocus());
     const refused = screen.getByRole("checkbox", { name: "Add incident" });
     expect(refused).not.toBeChecked();
     expect(refused).toBeDisabled();
@@ -541,7 +522,7 @@ describe("StarterDialog", () => {
       .mockResolvedValue(plan([row("account", "add")], { version: "customer@1" }));
     show();
     await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
-    const retrying = "Too many vocabulary checks in billing right now; trying again in 3 s";
+    const retrying = "Too many vocabulary checks in billing right now; trying again in 3 s.";
     expect(await screen.findByText(retrying)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: /^Customer/ }));
     await screen.findByRole("checkbox", { name: "Add account" });
@@ -694,6 +675,53 @@ describe("StarterDialog", () => {
       expect(at).toEqual(ORG);
       expect(sent.only).toEqual([{ kind: "entity_type", name: "service" }]);
       expect(expected).toEqual(planned.expect);
+    });
+
+    // Fails when the confirm counts the ticked terms rather than those the plan of what Add
+    // sends still adds, as after Loom added one of them since the preview.
+    it("counts the terms the plan of the ticked terms still adds", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology)
+        .mockResolvedValueOnce(plan([row("service", "add"), row("team", "add")], { reach: REACH }))
+        .mockResolvedValueOnce(plan([row("service", "add"), row("team", "same")], { reach: REACH }));
+      const confirm = vi.spyOn(ConfirmDialog, "confirmAction").mockResolvedValue(false);
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      await userEvent.click(screen.getByRole("button", { name: "Add 2 terms" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalled());
+      expect(vi.mocked(planOntology).mock.calls[1][1].only).toHaveLength(2);
+      expect(confirm.mock.calls[0][0]).toMatchObject({
+        title: "Add 1 term for 14 namespaces?",
+        confirmLabel: "Add 1 term",
+      });
+      expect(applyOntology).not.toHaveBeenCalled();
+    });
+
+    // Fails when Add asks to add terms over a plan of the ticked terms that adds none now,
+    // stays pressable over that plan while the next one runs, or leaves the table offering
+    // terms Loom holds since.
+    it("plans again and asks nothing when the ticked terms add none now", async () => {
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      const held = plan([row("service", "same")]);
+      let replanned: (p: OntologyPlan) => void = () => {};
+      vi.mocked(planOntology)
+        .mockResolvedValueOnce(plan([row("service", "add")], { reach: REACH }))
+        .mockResolvedValueOnce(held)
+        .mockReturnValueOnce(new Promise((resolve) => (replanned = resolve)));
+      const confirm = vi.spyOn(ConfirmDialog, "confirmAction");
+      show(null, [], ORG);
+      await pick(/^Engineering/);
+      await userEvent.click(screen.getByRole("button", { name: "Add 1 term" }));
+      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(3));
+      expect(screen.queryByRole("button", { name: /^Add \d/ })).toBeNull();
+      expect(screen.queryByRole("table")).toBeNull();
+      await act(async () => replanned(held));
+      const summary = await screen.findByText("Nothing to add: org acme holds every term of engineering@1.");
+      await waitFor(() => expect(summary).toHaveFocus());
+      expect(vi.mocked(planOntology).mock.calls[2][1]).toEqual({ starter: "engineering@1", status: "accepted" });
+      expect(screen.queryByRole("button", { name: /^Add \d/ })).toBeNull();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(applyOntology).not.toHaveBeenCalled();
     });
 
     // Fails when an org Add writes, or asks, after the plan of its reach failed, or when its

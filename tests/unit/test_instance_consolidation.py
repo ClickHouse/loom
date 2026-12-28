@@ -1539,7 +1539,7 @@ def test_two_accounts_of_the_bundle_never_land_with_one_email() -> None:
         "subjects": {"b/alice": {"claim": "alice-b"}},
     }
     p = _plan(rows, targets={"t": EMPTY}, rules=rules, subjects={})
-    assert any("its email is also 'a/alice''s" in s for s in p.problems)
+    assert any("its email is also the email of 'a/alice'" in s for s in p.problems)
     assert p.proposals == {"subjects": {"b/alice": "drop"}}
     rules["subjects"]["b/alice"] = "drop"
     assert _plan(rows, targets={"t": EMPTY}, rules=rules, subjects={}).problems == []

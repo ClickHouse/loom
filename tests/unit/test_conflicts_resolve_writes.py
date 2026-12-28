@@ -125,6 +125,9 @@ class _Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     """A conflicted pair: NEW was flagged against OLD."""
+    from tests.unit.claims_fake import fake_key_locks
+
+    fake_key_locks(monkeypatch, wait_s=1.0)
     s = _Store({NEW: _row(NEW, "deploy_day_new", OLD), OLD: _row(OLD, "deploy_day", NEW)})
 
     async def get_by_id(mid: str, **kw: Any) -> Any:

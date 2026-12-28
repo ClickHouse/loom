@@ -1,37 +1,51 @@
 """`memory.update_by_id` with `disclosure`: a person publishes a kept or labelled row they
 read to the readers of its own target (docs/architecture/labels.md, "Disclosure").
 
-The row is the one the caller reads (`namespace_for_id` with viewer, then the caller's
-label scope), never one it must write: a holder confirming a row writes the target, not
-the namespace the row is stored in. A kept row of anyone else, read through nothing, is
-answered as a missing row. The target is the row's own (`disclosure.own_target`), bound
-before any check. A labelled row is rewritten in place without its items
-(`declassify.drop_items`); a kept row is copied into the target as a write of its key over
-memory.set's path, which stores the copy's label without the items or the kept entry once
-it is settled over the version it revises, and retires no kept row, so the kept row stays
-as it was; a copy the target already states in another row stores nothing and is refused
-(409 `already_stated`). The call publishes the row as it is: a change to the row beside
-the disclosure is refused, and `dry_run` previews a disclosure only.
+The row is the one the caller reads (`namespace_for_id` with viewer, then the caller's label
+scope), never one it must write: a holder confirming a row writes the target, not the
+namespace the row is stored in. A kept row of anyone else is answered as a missing row,
+unless an open publication request naming the caller lets it read that version
+(`publish_requests`). The target is bound before any check: the target of such a request
+that the call names, else the row's own (`disclosure.own_target`), else the newest such
+request's. A caller who reads the row through requests alone and names another target is
+answered as for a missing row, and the requests stay open. A kept row's disclosure, once
+recorded, closes its open requests to the target. A labelled row is
+rewritten in place without its items (`declassify.drop_items`); a kept row is copied into
+the target as a write of its key over memory.set's path, which stores the copy's label
+without the items or the kept entry once it is settled over the version it revises, and
+retires no kept row, so the kept row stays as it was; a copy the target already states in
+another row stores nothing and is refused (409 `already_stated`). The call publishes the row
+as it is: a change to the row beside the disclosure is refused, and `dry_run` previews a
+disclosure, or a share (`share.asks_share`), never a revision.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Final
 
 import server.memory.store as memory_repo
-from server.core import label_scope, request_work
+from server.auth import namespace_labels
+from server.core import label_scope, naming, request_work
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.label_scope import ItemRef
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateByIdOutput
 from server.memory.api.models_labels import Disclosure
-from server.memory.app import declassify, disclosure, labels
+from server.memory.app import declassify, disclosure, labels, publish_requests, share
 from server.memory.app.get_output import set_input_from_row
-from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row
+from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row, requested_only
 from server.memory.app.write import handle_memory_set, nested_value_refusal
 from server.memory.domain import labels as label_rules
 from server.memory.domain.delete_marks import carried_trace
+from server.memory.domain.provenance import (
+    class_from_trace,
+    class_marker,
+    fenced_class,
+    is_declarable,
+)
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
 from server.memory.store.rows import MemoryRow, serves_unread_text
 from server.operations.base import Role
 
@@ -43,16 +57,17 @@ ALONE_TEXT: Final = (
     "the row first or after."
 )
 DRY_RUN_ALONE_TEXT: Final = (
-    "dry_run previews a disclosure on memory.update_by_id: send it with disclosure. A "
-    "revision is written as sent."
+    "dry_run previews a disclosure or a share on memory.update_by_id: send it with "
+    "disclosure, or with per_item_outcome labelled. A revision is written as sent."
 )
 
 
 def refuse_without_disclosure(input: MemoryUpdateByIdInput) -> None:
     """422, before anything is read, for a field only a disclosure takes sent without
-    one: `preview_sha256`, and `dry_run`, which previews no revision."""
+    one: `preview_sha256`, and `dry_run` unless it previews a share, since it previews no
+    revision."""
     disclosure.refuse_hash_alone(input.preview_sha256)
-    if input.dry_run:
+    if input.dry_run and not share.asks_share(input):
         raise ValidationError(DRY_RUN_ALONE_TEXT, field="dry_run")
 
 
@@ -64,15 +79,17 @@ async def handle_disclosure_by_id(
     the confirm's checks pass, the row published and the disclosure recorded."""
     if other := sorted(input.model_fields_set - _DISCLOSURE_CALL):
         raise ValidationError(ALONE_TEXT, field=other[0])
-    row = await _read_row(input)
-    if row is None:
+    read = await _read_row(input)
+    target = "" if read is None else _bound_target(read, sent.target)
+    if read is None or target is None:
         # The answer for an id no namespace holds, so the call's ledger row names no
         # namespace either.
         request_work.drop_row_namespace()
         return MemoryUpdateByIdOutput(updated=False, dry_run=input.dry_run)
-    await gate_row(OP)
+    row = read.row
+    # The op's name is written out: tests/unit/test_ledger_row_handler_namespace.py reads it.
+    await gate_row("memory.update_by_id")
     entries = list(row.input_namespaces)
-    target = disclosure.own_target(row.namespace, entries)
     if not target:
         raise disclosure.no_target()
     revised = await labels.revised_row(input.org, row)
@@ -108,13 +125,47 @@ async def handle_disclosure_by_id(
         # The row moved between the confirm's read and its rewrite: nothing was stored.
         raise PreconditionFailedError(disclosure.CHANGED_TEXT, reason="preview_changed")
     await disclosure.record(subject, published)
+    if revised.kept:
+        await publish_requests.close_on_disclosure(input.org, str(row.memory_id), target)
     return MemoryUpdateByIdOutput(updated=True)
 
 
-async def _read_row(input: MemoryUpdateByIdInput) -> MemoryRow | None:
+@dataclass(frozen=True, slots=True)
+class _Read:
+    """The row a disclosure names as the caller reads it, the row's own target for the
+    caller (`disclosure.own_target`), and the targets of the open requests naming the
+    caller that let it read this version, the newest first."""
+
+    row: MemoryRow
+    own: str
+    requested: tuple[str, ...]
+
+
+def _bound_target(read: _Read, sent: str) -> str | None:
+    """The target a disclosure of `read` is bound to: a requested target the call names, so
+    the row's person named in their own request publishes to it as any holder does, else
+    the row's own, else the newest requested one, which the checks then refuse the call's
+    other target against. '' for a row with neither; None for a row the caller reads
+    through requests alone when the call names none of their targets."""
+    if sent in read.requested:
+        return sent
+    if read.own:
+        return read.own
+    if not read.requested:
+        return ""
+    entries = list(read.row.input_namespaces)
+    if label_rules.kept_person(entries) != labels.request_person():
+        return None
+    return read.requested[0]
+
+
+async def _read_row(input: MemoryUpdateByIdInput) -> _Read | None:
     """The row as the caller reads it, or None: an id it reads in no namespace, a row its
-    label scope does not admit, and a kept row of anyone else."""
-    namespace = await namespace_for_id(input.org, input.memory_id, Role.VIEWER, strong=True)
+    label scope does not admit, and a kept row of anyone else that no open request naming
+    the caller lets it read."""
+    namespace = await namespace_for_id(
+        input.org, input.memory_id, Role.VIEWER, strong=True, via_request=True
+    )
     if namespace is None:
         return None
     refuse_wildcard_row(namespace)
@@ -126,13 +177,41 @@ async def _read_row(input: MemoryUpdateByIdInput) -> MemoryRow | None:
         strong=True,
         scope=request_scope(),
     )
-    if row is None:
+    if row is None or await requested_only(input.org, namespace, row):
         return None
     entries = list(row.input_namespaces)
-    person = labels.request_person()
-    if label_scope.holds_kept(entries) and label_rules.kept_person(entries) != person:
+    kept = label_scope.holds_kept(entries)
+    requested: tuple[str, ...] = ()
+    if kept:
+        version = label_scope.row_version(row)
+        targets = await namespace_labels.requested_targets(input.org, str(row.namespace), version)
+        requested = tuple(targets)
+    if kept and label_rules.kept_person(entries) != labels.request_person() and not requested:
         return None
-    return row
+    return _Read(row, disclosure.own_target(row.namespace, entries), requested)
+
+
+# The trace that implies each class no write may declare, for a row whose own does not.
+_CLASS_TRACES: Final = {"extracted": "conversation:", "observed": "observe.extract:"}
+
+
+def _copy_trace(row: MemoryRow, target: str) -> str:
+    """The trace a kept row's copy into `target` carries. For an `extracted` or `observed`
+    row, a prefix that implies the class, without the source the row's trace names, since
+    the target's readers may not be served that source; '' for any other class. A profile
+    built from memories of `target` keeps its trace: `memory.redact` of one of them finds
+    the profiles of its namespace under agent '-' by the ids there."""
+    built = row.memory_type == "profile" and class_marker(row.source_trace) == "profile.fold"
+    if built and row.agent == "-" and naming.target_of(row.namespace) == target:
+        return carried_trace(row.source_trace)
+    if row.source_class not in _CLASS_TRACES:
+        return ""
+    if row.source_class == "observed" and row.source_trace.startswith(EVENT_SOURCE_TRACE):
+        return EVENT_SOURCE_TRACE  # by which reads tell a step's transcript from a fact
+    marker = class_marker(row.source_trace)
+    if class_from_trace(marker) == row.source_class:
+        return marker
+    return _CLASS_TRACES[row.source_class]
 
 
 async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...]) -> dict[str, Any]:
@@ -145,12 +224,15 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
 
     A kept row whose label also names namespaces is copied into the target's shadow, under
     the kept row's own name: there the copy is that row's next version."""
+    held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,
         namespace=target,
         entities=list(row.entities),
         confidence=float(row.confidence),
-        source_trace=carried_trace(row.source_trace),
+        source_trace=_copy_trace(row, target),
+        # A class a write may declare is kept; the trace implies the others.
+        source_class=held if is_declarable(held) else None,
         valid_at=row.valid_at,
         valid_to=row.valid_to,
         sensitivity=row.sensitivity or "",

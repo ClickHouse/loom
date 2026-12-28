@@ -60,6 +60,7 @@ from server.core.vectors.index.domain import (
     PURGE_DUE,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
     SERVING,
     SOURCE,
@@ -67,6 +68,7 @@ from server.core.vectors.index.domain import (
     WAITING,
     HeldBytes,
     IndexState,
+    ReportSlot,
     build_rows,
     fill_wait_ms,
     graph_slot,
@@ -100,6 +102,16 @@ WRITE_UNSET_METHODS = (
     + f"SELECT $1, ns, '{METHOD}', $3, $4::jsonb, $5, {_NOW} "
     + 'FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
     + "ON CONFLICT (org, namespace, slot) DO NOTHING"
+)
+# The threshold watch's rows (`REPORT_KINDS`), their slots its parameters: a row of any
+# other slot is left out, so it writes no index slot.
+WRITE_REPORT_SLOTS = (
+    _INSERT
+    + f"SELECT r.org, r.namespace, r.slot, r.value, r.detail::jsonb, $6, {_NOW} "
+    + "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) "
+    + "AS r(org, namespace, slot, value, detail) "
+    + "WHERE split_part(r.slot, '/', 1) = ANY($7::text[]) "
+    + _REPLACE
 )
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
 # The document index's graph slot (`IndexSpec.graph_slot`), whose row holds the graph
@@ -310,9 +322,7 @@ GRAPH_BYTES_HELD = (
     f"OR {_DEFAULT_GRAPH})"
 )
 # A namespace's `build` row alone: a `method` or a `reset` row written meanwhile stays.
-DELETE_BUILD = (
-    f"DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = '{BUILD}'"
-)
+DELETE_BUILD = "DELETE FROM loom.chunk_vector_state WHERE org = $1 AND namespace = $2 AND slot = $3"
 # Raw rows of the slots `$1`, a list in each detail under the key `$2` cut to its first
 # element: whether it is empty is read, not its length in bytes.
 _SAMPLED = (
@@ -552,6 +562,25 @@ async def write_graph_slot(org: str, namespace: str, table: str, *, actor: str) 
     await pg.execute(WRITE_GRAPH_SLOT, org, namespace, table, _actor(actor))
 
 
+async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
+    """The threshold watch's rows, but for a name Postgres cannot store."""
+    kept = [r for r in rows if not pg.unstorable_key([r.org, r.namespace, r.slot])]
+    if not kept:
+        return
+    orgs, namespaces, _, slots, values, details = (list(c) for c in zip(*kept, strict=True))
+    encoded_details = [json.dumps(encoded(d)) for d in details]
+    await pg.execute(
+        WRITE_REPORT_SLOTS,
+        orgs,
+        namespaces,
+        slots,
+        values,
+        encoded_details,
+        _actor(actor),
+        list(REPORT_KINDS),
+    )
+
+
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:
     """The namespace's `purge` row: a request that the next audit builds the index again."""
     if pg.unstorable(org) or pg.unstorable(namespace):
@@ -676,12 +705,12 @@ async def write_terms_reset(org: str, namespace: str, *, actor: str) -> None:
     )
 
 
-async def delete_build_row(org: str, namespace: str) -> None:
-    """The namespace's `build` row, which a build wrote after an erasure deleted the
-    namespace's state."""
+async def delete_build_row(org: str, namespace: str, slot: str = BUILD) -> None:
+    """The namespace's `build` row in `slot`, which a build wrote after an erasure
+    deleted the namespace's state."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
-    await pg.execute(DELETE_BUILD, org, namespace)
+    await pg.execute(DELETE_BUILD, org, namespace, slot)
 
 
 # --- The boot copy of the ClickHouse table ---

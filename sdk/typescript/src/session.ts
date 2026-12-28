@@ -23,8 +23,9 @@
  * transcript reads (`per-item.ts`): a memory row of the pack that carries per-item
  * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
  * client's token wrote it; a transcript turn that carries it comes back only at `true`. A
- * flush kept outside the namespace, or under another user than the session names, where
- * `resume()` does not read it back, warns with a `LoomKeptWriteWarning`.
+ * flush Loom kept where `resume()` does not read it back, outside the namespace, under
+ * another user than the session names or anywhere at `false`, warns with a
+ * `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
@@ -341,7 +342,8 @@ export class Session {
     // one, else every user's.
     const { userId } = this.opts;
     const named = userId && userId !== "-" ? userId : undefined;
-    warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named);
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, out, this.agent.namespace, automaticPerItem, log, named);
     return out;
   }
 
