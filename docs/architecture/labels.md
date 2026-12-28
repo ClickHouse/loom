@@ -2724,11 +2724,23 @@ The handler reads the namespace's review rule and the session's queued windows f
 attributed call before anything is stored, so a 503 from either read is `retryable`, as
 the item reads' are.
 
-`memory.append_batch` stores its batch whole and no entry apart. It reads the request's
-item reads first, answering 503 `derivation_pending` as above and 422 `label_too_wide`
-(`reads`) for more than one read holds, and refuses a batch they attribute with 422
-`per_item_append`, naming no namespace and storing none of it: `memory.bulk_set` keeps
-such entries.
+`memory.append_batch`, also marked `per_item_only`, gives its whole batch one outcome:
+its keys are new and its item reads are the request's, so its handler settles the label
+once, before any check (`labels.attribution_of`, inside one `labels.one_call`), and
+refuses there with nothing stored, as a capture does: 503 `derivation_pending` and
+`rollout_incomplete`, and 422 `label_too_wide` (`reads`), `per_item_label_over_limit`
+and `person_entry_user`. A batch they attribute is stored whole, in one commit, in the
+target's derived shadow: every row carries the settled label set and its items, under the
+person's login handle when the batch is kept for them and under the request's user
+otherwise, and the label set and item set are stored right before the commit
+(`bulk_set._append_apart`). Each written row answers its label as a `memory.bulk_set`
+row does (`labels.row_fields`: `label_checked`, `input_namespaces`, and `withheld` or
+`withheld_from_readers`), and the call answers `applied` once. Its keys must be fresh
+under both names: the handler reads each key under the target and its shadow, and the
+commit holds each to having no head under either, so a version under either name refuses
+the whole batch. The batch links no evidence and states no graph fact, and a webhook hears
+of no row in the shadow; erasure and its census reach the rows under the shadow, as any
+row stored apart.
 
 A settled write names its item set by the id that set is stored under: the first
 generation no whole purge retired (`labels.item_set_for`; a dry run, which reads nothing

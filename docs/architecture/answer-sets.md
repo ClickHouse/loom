@@ -174,7 +174,9 @@ what the answer may read. A document source or a repository document set in any
 namespace of the set puts the answer in corpus mode, and the catalogue in its prompt
 names each source's namespace when they span more than one. The process keeps a
 catalogue per set and per reader, audience included, so two sets or two audiences never
-share one (`server.assistant.app.catalogue.read`).
+share one (`server.assistant.app.catalogue.read`). The guide of every namespace of the
+set follows the catalogue in the answer's system block, the home namespace's first
+([corpus context](assistant.md#corpus-context)).
 
 A call naming a namespace outside what its op reads, or a `live.query` call whose
 operation belongs to a namespace outside the set, is refused before it is sent,
@@ -243,7 +245,8 @@ alone to a host that asked for an audience. Rules 879 and 883 of
 - `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `read_echo`).
 - `server/assistant/app/tools.py` (`Tools`, `Tools.allowed`, `Tools.forced`) and
   `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`, `ASSISTANT_SET_SEARCH_OPS`).
-- `server/assistant/app/agent.py` (`_mode`): the catalogue read over the set;
+- `server/assistant/app/agent.py` (`_mode`, `_guides`): the catalogue and guide reads
+  over the set;
   `server/assistant/app/ledger_facts.py`: the ledger row's counts.
 - `server/assistant/app/routes.py` (`ask_options`, `_reach`, `_Row`): the chat route's `loom`
   object, and the reach its ledger row records.

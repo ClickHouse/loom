@@ -840,9 +840,21 @@ no secret:
   account on it, which the grant names.
 - `service_records`: for each organization, the connection id of the record its
   `service` operations send.
-- `credential`: in place of `service_records` and `bearer_audience`, the client
-  credentials the worker mints the token of every `service` operation with, for each
-  organization the profile names: the block a service profile takes
+- `service_headers`: in place of `service_records`, for an upstream that takes its
+  keys in named headers rather than as a bearer token: one to four header names, each
+  mapping each organization to the connection id of the record whose token its
+  `service` operations send in that header. Each is a `bearer` record for
+  `bearer_audience`, and the request carries no `Authorization` header. Every record
+  is read before anything is sent, so one that is missing, refused or expired sends
+  nothing. A name is refused when it is `Authorization`, `Proxy-Authorization` or
+  `Cookie`, a header a request sets itself (`Host`, `User-Agent`, `Accept`,
+  `Accept-Encoding`, `Content-Type`, `Content-Length`, `Transfer-Encoding`,
+  `Mcp-Protocol-Version`, `Mcp-Session-Id`) or one an operation's call names, in any
+  spelling.
+- `credential`: in place of `service_records`, `service_headers` and
+  `bearer_audience`, the client credentials the worker mints the token of every
+  `service` operation with, for each organization the profile names: the block a
+  service profile takes
   ([client credentials](../docs/guides/document-worker-as-a-service.md#client-credentials)),
   of kind `client_secret`, `private_key_jwt` or `github_app`. It names files and
   identifiers only, and the profile's digest covers it.
@@ -875,7 +887,8 @@ profile's digest, with its generation equal to the secret's version:
 }
 ```
 
-A profile's digest is the SHA-256 of its canonical JSON without `service_records`.
+A profile's digest is the SHA-256 of its canonical JSON without `service_records`,
+and with the names of `service_headers` alone.
 Compute it offline with the installed worker version, in a directory that holds the
 intended `config.json` and `live/` directory, and put each digest it prints in the
 routes file for each organization, as a profile entry with `"modes": ["live"]` and
@@ -902,17 +915,18 @@ credentials of their own each take a service record, or a profile of their own.
 Loom approves each operation by the SHA-256 of its object as the profile writes it,
 in canonical JSON with no default filled in, so an edited operation answers
 `refused: mapping_changed` until Loom approves it again. When an organization stops
-using a profile, delete its `service_records` entry and revoke its record at the
-credential backend: neither changes the digest the other organizations approved.
+using a profile, delete its `service_records` or `service_headers` entries and revoke
+its records at the credential backend: neither changes the digest the other
+organizations approved.
 
 **Upgrade order.** Upgrade every worker replica that serves live profiles before
 their digests go into the routes file: a worker build that knows no `live_ops`
 refuses to start on a configuration that holds it, and a worker whose configuration
 does not turn it on answers the route `404`, which Loom reads as `denied`. Mount a
-profile with a `credential` block only once every replica runs a build that reads one:
-an earlier build refuses to start on it. Add `live_ops` to Loom's routes file only
-once every Loom server runs a build that reads it: an earlier build refuses to load a
-routes file that holds the key. Before rolling a Loom server back to such a build,
+profile with a `credential` block or `service_headers` only once every replica runs a
+build that reads it: an earlier build refuses to start on it. Add `live_ops` to Loom's
+routes file only once every Loom server runs a build that reads it: an earlier build
+refuses to load a routes file that holds the key. Before rolling a Loom server back to such a build,
 remove the key.
 
 **The grant.** It is signed by the issuer key of a read grant, for the same audience

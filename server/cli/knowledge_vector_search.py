@@ -11,10 +11,12 @@ reads while its graph cannot serve (`--fallback`), or both. It sends a dry run f
 prints what the change costs, the fallback's share of the searches and CPU among it; only
 `--apply` sends the change, and only when the server took every field the dry run sent:
 a server that ignores `vector_class` or `scope` would set the documents method in place
-of the scope asked for, and one that ignores `fallback` would store the call without it.
-Behind one load balancer the apply can still reach such a server after another answered
-the dry run, so an apply whose answer ignored either field says where the server applied
-the method instead and exits 1. With `--json` each command prints the op's answer.
+of the scope asked for, and one that ignores `fallback` would store the call without it,
+so a dry run whose answer ignored any of them ends with the not-applied line and 1. Behind
+one load balancer the apply can still reach such a server after another answered the dry
+run, so an apply whose answer ignored either field says where the server applied the
+method instead and exits 1. `status --class` read by a server that ignored the class
+exits 1 the same way. With `--json` each command prints the op's answer.
 """
 
 from __future__ import annotations
@@ -37,7 +39,14 @@ from server.cli._client import (
     stored_without,
     unapplied,
 )
-from server.cli.knowledge_source import _call, _common, _phrase, _principal
+from server.cli.knowledge_source import (
+    UNSERVED_LINE,
+    _call,
+    _common,
+    _phrase,
+    _principal,
+    no_route,
+)
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
@@ -86,7 +95,6 @@ _OLDER_SERVER: Final = (
     "The server answers the status of an older release, which this command does not "
     "read; upgrade the server, or pass --json to print its answer."
 )
-_STOPPED: Final = "The server does not take {keys} yet; nothing was changed."
 # What a server that ignored the apply's class or scope set in its place.
 _SET_ELSEWHERE: Final = "the server applied the method to the {cls} class's whole namespace instead"
 _HINT: Final = "Pass --apply to set it."
@@ -366,11 +374,17 @@ def status_lines(out: dict[str, Any], only: str | None = None) -> list[str]:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     body = {"vector_class": args.vector_class} if args.vector_class else {}
+    # A server that ignored the class did not answer for it.
+    sent = list(body)
     if args.json:
         # With no `show`, `_call` prints the op's answer as JSON.
-        return _call(args, _OP_STATUS, body)
+        return _call(args, _OP_STATUS, body, sent=sent)
     return _call(
-        args, _OP_STATUS, body, show=lambda out: _print(status_lines(out, args.vector_class))
+        args,
+        _OP_STATUS,
+        body,
+        show=lambda out: _print(status_lines(out, args.vector_class)),
+        sent=sent,
     )
 
 
@@ -479,12 +493,11 @@ def _cmd_set(args: argparse.Namespace) -> int:
     if rc:
         return rc
     dry = answers[0]
-    ignored = sorted(set(dry.get("ignored_args") or ()) & (set(body) - {"method"}))
-    if ignored:
+    sent = [k for k in body if k != "method"]
+    if unapplied(dry, sent):
         if args.json:
             print(json.dumps(dry, indent=2, sort_keys=True))
-        print(_STOPPED.format(keys=", ".join(ignored)), file=sys.stderr)
-        return 2
+        return refuse_unapplied(dry, sent) or 1
     if not args.apply:
         if args.json:
             print(json.dumps(dry, indent=2, sort_keys=True))
@@ -498,7 +511,6 @@ def _cmd_set(args: argparse.Namespace) -> int:
     applied = answers[1]
     # Another server than the dry run's can take the apply: one a release behind sets
     # the method without the class or the scope it ignored, which is no success.
-    sent = [k for k in body if k != "method"]
     missed = unapplied(applied, sent)
     if args.json:
         print(json.dumps(applied, indent=2, sort_keys=True))
@@ -631,6 +643,8 @@ def _report_page(
     if status != 200:
         line = detail_line(status, _phrase(status), answered_detail(out))
         print(f"{REPORT_OP} → {line}", file=sys.stderr)
+        if no_route(status, out.get("detail")):
+            print(UNSERVED_LINE.format(op=REPORT_OP), file=sys.stderr)
         return None
     return out
 

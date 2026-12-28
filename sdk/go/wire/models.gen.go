@@ -18334,6 +18334,7 @@ type MemoryAmendOutput struct {
 
 // MemoryAppendBatchInput is the request to memory.append_batch.
 type MemoryAppendBatchInput struct {
+	PerItemOutcome *string            `json:"per_item_outcome,omitempty"`
 	Audience       Optional[string]   `json:"audience,omitempty"`
 	Org            string             `json:"org"`
 	Namespace      string             `json:"namespace"`

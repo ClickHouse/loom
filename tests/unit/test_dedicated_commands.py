@@ -10,7 +10,10 @@ ops depend on its flags (optional: between them, the examples call every op of `
 the `answers` the fake server gives them: one per op or route an example calls, each op's
 validated against the op's output model, or the path of a JSON file holding them. In an
 example, `{tmp}` is the test's temporary directory and a path under `tests/` resolves from
-the repository root.
+the repository root. A command that reads the stores in place of calling its op (`loom
+doctor`) names the function that reads them as `checks`: the fake server answers it as
+the op, its checks pass on an answer and fail on a refusal or a server out of reach, and
+the functions it names as `other_checks` find nothing.
 
 `CENSUS_COMMANDS` names each command with the flag that brings it into the census; a
 command needs a row once that flag (or, with none, the command) is in its parser.
@@ -49,8 +52,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("server", ("knowledge", "vector-search", "status"), "--class"),
     ("server", ("knowledge", "vector-search", "set"), "--class"),
     ("server", ("knowledge", "vector-search", "report"), None),
-    # `loom doctor --capacity --check` reads the vector method thresholds through the
-    # declared stores and calls no op, so it has no row.
+    ("server", ("doctor",), "--check"),
     # `loom bot create` writes the bot through the stores (`run_connected`) and calls no op
     # or route, so it has no row: `bots.create` is the admin route's.
     ("sdk", ("sources", "catalog"), None),
@@ -139,6 +141,27 @@ def answers(row: dict[str, Any]) -> dict[str, Any]:
     return dict(given)
 
 
+def _checking(
+    row: dict[str, Any], answer: Answer, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, dict]]:
+    """Answer the row's `checks` as its op: no finding on an answer, one failed check
+    otherwise. Its `other_checks` find nothing. The calls seen, in order."""
+    from server.cli.doctor import FAIL
+
+    seen: list[tuple[str, dict]] = []
+    (op,) = row["ops"]
+
+    def checks(*_: Any, **__: Any) -> list[tuple[str, str, str]]:
+        seen.append((op, {}))
+        status, _answer = answer(op, {})
+        return [] if status == 200 else [(op, FAIL, f"answered {status}")]
+
+    monkeypatch.setattr(row["checks"], checks)
+    for other in row["other_checks"]:
+        monkeypatch.setattr(other, lambda *_, **__: [])
+    return seen
+
+
 def run(
     row: dict[str, Any], answer: Answer, monkeypatch: pytest.MonkeyPatch, tmp: Path
 ) -> tuple[int, list[tuple[str, dict]]]:
@@ -154,9 +177,11 @@ def run(
         monkeypatch.setattr("loom.transport.TOKEN_FILE", tmp / "token")
         seen = sdk_answers(monkeypatch, answer)
         return sdk_cli.main(argv), seen
+    checked = _checking(row, answer, monkeypatch) if "checks" in row else []
     seen = server_answers(monkeypatch, answer)
     args = PARSERS["server"].parse_args([*argv, "--server-url", SERVER, "--token", "t"])
-    return dispatch._dispatch(args), seen
+    status = dispatch._dispatch(args)
+    return status, checked + seen
 
 
 def _answering(row: dict[str, Any]) -> Answer:

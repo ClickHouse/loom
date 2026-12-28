@@ -1769,7 +1769,8 @@ async def test_attribution_of_attributes_a_write_by_an_entry_and_holds_it_first(
     off = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME[EXTRACT], None, None, "")
     world.records.clear()
     world.unrecorded_until = None  # any read would raise
-    assert await labels.attribution_of(off) == labels.Attribution(False, "-")
+    got = await labels.attribution_of(off)
+    assert (got.apart, got.user_id) == (False, "-")
 
 
 async def test_an_extraction_takes_the_item_reads_of_its_requests_run_past_the_window(
@@ -1849,7 +1850,7 @@ async def test_attribution_of_refuses_a_kept_capture_that_names_another_user(
     the request's `user_id` does not name, which each row's write refuses 422
     `person_entry_user` only after the model call and the evidence write: the call is
     refused so first, and passes for the person's own handle or no user, naming the person's
-    handle as the user each row is stored under."""
+    handle as the user each row is stored under and in its label's `kept_in`."""
     person_read(1)
     world.admitted = frozenset()
     with pytest.raises(ValidationError) as e:
@@ -1857,7 +1858,8 @@ async def test_attribution_of_refuses_a_kept_capture_that_names_another_user(
     assert e.value.to_detail()["reason"] == "person_entry_user" and world.stored_sets == []
     for user in ("-", P1.upper()):
         got = await labels.attribution_of(_ctx(PERSON, op=EXTRACT, user_id=user))
-        assert got == labels.Attribution(True, P1)
+        assert (got.apart, got.user_id) == (True, P1)
+        assert got.label.resolved is not None and got.label.resolved.kept_in == ("team", P1)
 
 
 async def test_unreadable_item_reads_hold_an_extraction(

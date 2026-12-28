@@ -82,7 +82,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
