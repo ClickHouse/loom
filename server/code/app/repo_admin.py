@@ -1020,18 +1020,12 @@ async def _add_extra_branches(
                 provider=provider,
                 branch=branch,
                 remote_head=head,
-                entry=EntryKeywords(
+                entry=_added_keywords(
+                    input,
                     classification=classification,
                     join_policy=join_policy,
                     github_token=input.access_token,
-                    path_prefixes=_stripped(input.path_prefixes),
-                    exclude=_stripped(input.exclude),
-                    exclude_generated=bool(input.exclude_generated),
-                    scip_producer=str(input.scip_producer or ""),
-                    git_proxy_identity=input.git_proxy_identity,
                     base_namespace=reuse_from,
-                    columns=_indexing_columns(input),
-                    name_stem=input.name,
                 ),
                 by_path=by_path,
             )
@@ -1119,6 +1113,46 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     if input.ignore_file is not None:
         columns["ignore_file"] = input.ignore_file
     return columns
+
+
+def _add_rules(input: CodeRepoAddInput) -> IndexingRules:
+    """The indexing rules an add stores for `input`."""
+    return {
+        "path_prefixes": _stripped(input.path_prefixes),
+        "exclude": _stripped(input.exclude),
+        "exclude_generated": bool(input.exclude_generated),
+        "scip_producer": str(input.scip_producer or ""),
+        "columns": _indexing_columns(input),
+    }
+
+
+def _added_keywords(
+    input: CodeRepoAddInput,
+    *,
+    classification: str,
+    join_policy: str,
+    github_token: str,
+    base_namespace: str,
+) -> EntryKeywords:
+    """What an add registers a branch of `input` with."""
+    return {
+        "classification": classification,
+        "join_policy": join_policy,
+        "github_token": github_token,
+        "git_proxy_identity": input.git_proxy_identity,
+        "base_namespace": base_namespace,
+        "name_stem": input.name,
+        "inherits_trunk_access": inheritance.UNDECIDED,
+        **_add_rules(input),
+    }
+
+
+def unnamed_add_row() -> dict[str, Any]:
+    """The settings of the registry row an add that names none of them stores."""
+    input = CodeRepoAddInput.model_validate({"org": "", "repo": "owner/name"})
+    rules = _add_rules(input)
+    row = {key: value for key, value in rules.items() if key != "columns"}
+    return {**row, **(rules.get("columns") or {}), "repo": input.repo, "trunk": int(input.trunk)}
 
 
 def _require_reach(input: CodeRepoAddInput) -> None:
@@ -1250,17 +1284,12 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch=branch,
         trunk=input.trunk,
         remote_head="",
-        entry=EntryKeywords(
+        entry=_added_keywords(
+            input,
             classification=classification,
             join_policy="approval" if classification == "restricted" else input.join_policy,
             github_token="",
-            path_prefixes=_stripped(input.path_prefixes),
-            exclude=_stripped(input.exclude),
-            exclude_generated=bool(input.exclude_generated),
-            scip_producer=str(input.scip_producer or ""),
-            name_stem=input.name,
             base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
-            columns=_indexing_columns(input),
         ),
         indexer="external",
     )
@@ -1347,18 +1376,12 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch=branch,
         trunk=input.trunk,
         remote_head=head,
-        entry=EntryKeywords(
+        entry=_added_keywords(
+            input,
             classification=classification,
             join_policy=join_policy,
             github_token=token,
-            path_prefixes=_stripped(input.path_prefixes),
-            exclude=_stripped(input.exclude),
-            exclude_generated=bool(input.exclude_generated),
-            scip_producer=str(input.scip_producer or ""),
-            git_proxy_identity=proxy_identity,
             base_namespace=reuse_from,
-            columns=_indexing_columns(input),
-            name_stem=input.name,
         ),
         by_path=by_path,
     )

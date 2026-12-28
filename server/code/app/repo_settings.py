@@ -3,14 +3,14 @@ each applies, from what `code.repo.update` takes."""
 
 from __future__ import annotations
 
-from dataclasses import fields
 from typing import Any
 
 from server.auth import authz
 from server.code.api.models_status import CodeRepoSettings, SettingApplies
 from server.code.app.index import gitrepo
+from server.code.app.index import repo_registry as reg
 from server.code.domain.index.remote import without_user_info
-from server.code.domain.index.repos import WHOLE_TREE, RepoConfig, externally_indexed
+from server.code.domain.index.repos import RepoConfig, externally_indexed, silent_entry
 
 # What `code.repo.update` takes, with whether each applies at once (every process reads the
 # entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
@@ -72,11 +72,20 @@ def _applies(cfg: RepoConfig, field: str) -> SettingApplies:
     return "at_once" if name in AT_ONCE else "next_pass"
 
 
-def _at_default(values: dict[str, Any]) -> list[str]:
+def _unsaid(cfg: RepoConfig) -> RepoConfig:
+    """The entry of `cfg`'s kind that says nothing: for a registry entry what an add that
+    names nothing stores, for a configured one what the reader fills in here."""
+    if cfg.source != "registry":
+        return silent_entry(cfg.org, cfg.classification)
+    from server.code.app import repo_admin  # which reads UPDATABLE from this module
+
+    return reg.row_to_config(repo_admin.unnamed_add_row())
+
+
+def _at_default(cfg: RepoConfig, values: dict[str, Any]) -> list[str]:
     """The held settings whose value is the one an entry that says nothing has."""
-    defaults = {f.name: _plain(f.default) for f in fields(RepoConfig)}
-    defaults["path_prefixes"] = list(WHOLE_TREE)
-    return [name for name in _HELD if values[name] == defaults[name]]
+    unsaid = _unsaid(cfg)
+    return [name for name in _HELD if values[name] == _plain(getattr(unsaid, name))]
 
 
 async def shown_settings(cfg: RepoConfig) -> CodeRepoSettings:
@@ -96,6 +105,6 @@ async def shown_settings(cfg: RepoConfig) -> CodeRepoSettings:
     return CodeRepoSettings(
         source="registry" if cfg.source == "registry" else "config",
         applies={name: _applies(cfg, name) for name in (*_HELD, *_NAMING, *_DERIVED)},
-        at_default=_at_default(values),
+        at_default=_at_default(cfg, values),
         **values,
     )

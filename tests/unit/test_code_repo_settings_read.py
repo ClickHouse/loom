@@ -3,14 +3,27 @@ configured and for a registry entry, with no secret and no path on the server.""
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from server.auth import authz
+from server.code.api.models_repos import CodeRepoAddInput
 from server.code.api.models_status import CodeIndexStatusInput
 from server.code.app import index_status, repo_admin, repo_settings
+from server.code.app.index import repo_registry as reg
+from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
+from server.settings import settings
+from tests.unit.principals import acting_as
+from tests.unit.test_code_repo_self_service import (  # noqa: F401
+    ORG,
+    _platform_admin,
+    _registered,
+    plane,
+)
 from tests.unit.test_code_status_ops import _enable, _fakes  # noqa: F401
 
 _SECRET = "s3cr3t-token-value"
@@ -126,3 +139,92 @@ def test_a_published_snapshot_from_before_the_field_still_reads() -> None:
     data = old.model_dump(mode="json", exclude={"settings"})
     assert CodeIndexStatusOutput.model_validate(data).settings is None
     assert "settings" not in index_status.slim_status_snapshot_json(old)
+
+
+# What a deployment may say for an entry that leaves the key out, none of it RepoConfig's own.
+_DEPLOYMENT: dict[str, Any] = {
+    "code_org_readable": True,
+    "code_git_fetch_pr_heads": False,
+    "code_git_extra_branches": "release/*",
+    "code_ingest_exclude": "vendor/",
+    "code_embed_exclude": "tests/**",
+    "code_ingest_ignore_file": ".indexignore",
+}
+
+
+@pytest.fixture
+def deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in _DEPLOYMENT.items():
+        monkeypatch.setattr(settings, name, value)
+
+
+async def _added(plane: Any, **named: Any) -> RepoConfig:  # noqa: F811
+    """The entry `code.repo.add` stores, read back as its row is."""
+    with acting_as(_platform_admin()):
+        await repo_admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", **named)
+        )
+    (row,) = _registered(plane)
+    return reg.row_to_config({**row, "active": True})
+
+
+def _configured(monkeypatch: pytest.MonkeyPatch, **named: Any) -> RepoConfig:
+    """The entry the configuration reader makes of an array entry with the keys `named`."""
+    entry = {"namespace": "code-widgets", "org": ORG, "repo": "acme/widgets", **named}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    (cfg,) = repos._configured_from_env(settings, {})
+    return cfg
+
+
+def _other(value: Any) -> Any:
+    """A value of the same kind as `value` that is not it."""
+    if isinstance(value, bool):
+        return not value
+    return (*value, "other") if isinstance(value, tuple) else f"{value}other"
+
+
+async def _marked(cfg: RepoConfig) -> set[str]:
+    return set((await repo_settings.shown_settings(cfg)).at_default)
+
+
+async def _assert_every_field_follows(unsaid: RepoConfig) -> None:
+    assert await _marked(unsaid) == set(repo_settings._HELD)
+    for name in repo_settings._HELD:
+        changed = replace(unsaid, **{name: _other(getattr(unsaid, name))})
+        assert await _marked(changed) == set(repo_settings._HELD) - {name}, name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "default"), [({}, True), ({"exclude_generated": False}, False)])
+async def test_a_registry_default_is_what_an_add_stores(
+    plane: Any,  # noqa: F811
+    named: dict[str, Any],
+    default: bool,
+) -> None:
+    cfg = await _added(plane, **named)
+    assert ("exclude_generated" in await _marked(cfg)) is default
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "default"), [({}, True), ({"exclude_generated": True}, False)])
+async def test_a_configured_default_is_what_the_reader_fills_in(
+    monkeypatch: pytest.MonkeyPatch, named: dict[str, Any], default: bool
+) -> None:
+    cfg = _configured(monkeypatch, **named)
+    assert ("exclude_generated" in await _marked(cfg)) is default
+
+
+@pytest.mark.asyncio
+async def test_every_held_field_of_an_add_that_names_nothing_is_its_default(
+    plane: Any,  # noqa: F811
+    deployment: None,
+) -> None:
+    await _assert_every_field_follows(await _added(plane))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("classification", ["standard", "restricted"])
+async def test_every_held_field_of_a_silent_configured_entry_is_its_default(
+    monkeypatch: pytest.MonkeyPatch, deployment: None, classification: str
+) -> None:
+    await _assert_every_field_follows(_configured(monkeypatch, classification=classification))
