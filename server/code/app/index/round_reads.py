@@ -20,6 +20,15 @@ it carries from the cache, so a later file in the round re-reads a name this rou
 redefined (headers before sources); a `code_edges` insert drops its paths and the classes
 its `inherits` rows are from. Prefetch failures fail open to the per-file reads.
 
+A file's SQL lane (`ingest_edges.sql_lane`: a SQL file's statements, or the SQL a Python,
+Go, Java or Ruby file runs) asks the name table for the tables, views, functions and columns
+it references. The prefetch builds each lane and reads its names with the call names, and
+the edge stage takes the lane as the prefetch built it (`sql_lanes`), so it does not build
+it again. The store sends a name read in parts that each fit one HTTP form field, so the
+lanes' names never make the round's read too long for the server. Where a file's symbol rows
+are written before its edges (a first index, or a commit that rewrites the row defining a
+name), a name the file both defines and uses is read again, as a call name is.
+
 A Python file's class hierarchy (`ingest_edges._py_class_bases`) climbs `inherits` rows a
 level at a time; the prefetch reads each level for every file of the round at once
 (`_prefetch_class_bases`), each class once.
@@ -56,12 +65,15 @@ import inspect
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.store.index.edges import EDGE_READ_IDS_MAX, ordered_edges
 from server.code.store.index.symbols import NameCandidates
+
+if TYPE_CHECKING:
+    from server.code.app.index.ingest_edges import SqlLane
 
 logger = logging.getLogger("loom.code_index.round_reads")
 
@@ -130,6 +142,8 @@ class RoundReads:
         self._repo = repo
         self._org, self._ns, self._tier = org, ns, tier
         self.parsed: dict[str, Any] = {}
+        # path -> the SQL lane the prefetch built from the round's parse of it
+        self.sql_lanes: dict[str, SqlLane] = {}
         self._edges: dict[str, list[dict[str, Any]]] = {}
         self._symbols: dict[str, list[dict[str, Any]]] = {}
         self._misses: dict[str, list[dict[str, Any]]] = {}
@@ -363,9 +377,11 @@ class RoundReads:
         """Parse the round's files (skipping what `ingest_file` would refuse before parsing)
         and run the round-wide reads: edges, symbols, call misses and guards, facets, with
         `embedding_model` the chunk rows (`_prefetch_chunk_rows`), and with `edge_stage` the
-        class hierarchies (`_prefetch_class_bases`). A round whose unchanged files run no
-        edge stage (a heal scoped without it) passes `edge_stage=False`. Never raises."""
+        class hierarchies (`_prefetch_class_bases`) and the names of the files' SQL lanes
+        (`sql_lanes`). A round whose unchanged files run no edge stage (a heal scoped
+        without it) passes `edge_stage=False`. Never raises."""
         from server.code.app.index.cpu_gate import off_loop
+        from server.code.app.index.ingest_edges import has_sql_lane, sql_lane
         from server.code.app.index.ingest_parse import parse_for_round
         from server.code.domain.extract.edges_treesitter import collect_call_names
 
@@ -379,12 +395,21 @@ class RoundReads:
                 continue
             self.parsed[path] = parsed
             pf = parsed[0]
-            if pf is not None:
-                try:
-                    file_names[path] = await off_loop(collect_call_names, pf, None)
-                except Exception:  # noqa: BLE001 — the file's own ingest reports it
-                    continue
-                names |= file_names[path]
+            if pf is None:
+                continue
+            try:
+                file_names[path] = await off_loop(collect_call_names, pf, None)
+            except Exception:  # noqa: BLE001 — the file's own ingest reports it
+                continue
+            names |= file_names[path]
+            if not edge_stage or not has_sql_lane(pf):
+                continue
+            try:
+                lane = await off_loop(sql_lane, pf)
+            except Exception:  # noqa: BLE001 — the edge stage builds it and reports it
+                continue
+            self.sql_lanes[path] = lane
+            names |= lane.names
         paths = list(sources)
         await self._read_live_rows(paths, edges_only=edges_only)
         if embedding_model:
