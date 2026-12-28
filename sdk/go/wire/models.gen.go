@@ -16696,10 +16696,11 @@ type KnowledgeSourceWorkerUnlinkOutput = WorkerUnlinkOutput
 
 // KnowledgeSourceWorkerWordResult is a model used by Loom operations.
 type KnowledgeSourceWorkerWordResult struct {
-	Word    string  `json:"word"`
-	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason,omitempty"`
-	Fixture *string `json:"fixture,omitempty"`
+	Word                string         `json:"word"`
+	Outcome             string         `json:"outcome"`
+	Reason              *string        `json:"reason,omitempty"`
+	Fixture             *string        `json:"fixture,omitempty"`
+	EnumerationComplete Optional[bool] `json:"enumeration_complete,omitempty"`
 }
 
 // KnowledgeSuitesAddDraftInput is the request to knowledge.suites.add_draft.
@@ -34009,10 +34010,11 @@ type WithheldTarget struct {
 
 // WordView is a model used by Loom operations.
 type WordView struct {
-	Declared bool             `json:"declared"`
-	Proven   bool             `json:"proven"`
-	ProvenAt Optional[string] `json:"proven_at,omitempty"`
-	Reason   *string          `json:"reason,omitempty"`
+	Declared            bool             `json:"declared"`
+	Proven              bool             `json:"proven"`
+	ProvenAt            Optional[string] `json:"proven_at,omitempty"`
+	Reason              *string          `json:"reason,omitempty"`
+	EnumerationComplete Optional[bool]   `json:"enumeration_complete,omitempty"`
 }
 
 // WorkerAccountChoice is a model used by Loom operations.

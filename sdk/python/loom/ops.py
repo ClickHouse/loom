@@ -24510,6 +24510,7 @@ class WordView(TypedDict, total=False):
     proven: Required[bool]
     proven_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    enumeration_complete: NotRequired[Optional[bool]]
 
 
 class ClocksView(TypedDict, total=False):
@@ -32451,6 +32452,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
                 "live_ops",
                 "relations",
                 "facets",
+                "person_listing",
             ]
         ]
     ]
@@ -32621,11 +32623,13 @@ class KnowledgeSourceWorkerWordResult(TypedDict, total=False):
             "live_ops",
             "relations",
             "facets",
+            "person_listing",
         ]
     ]
     outcome: Required[Literal["proven", "failed", "not_claimed"]]
     reason: NotRequired[str]
     fixture: NotRequired[str]
+    enumeration_complete: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceWorkerCheck(TypedDict, total=False):
