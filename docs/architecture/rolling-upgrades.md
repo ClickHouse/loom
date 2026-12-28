@@ -24574,6 +24574,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
      does not check this rule.
 
+1. **The report phase of an accepted correction resolves a report on a procedure only
+     over a row a procedure write goes over** (no migration; no field and no reason code
+     added). For a report its `procedure` item fixes, `knowledge.corrections.apply`
+     reads the procedure and compares the digest of the graph the row serves with the
+     digest the item published. Both builds read a row whose `graph` no read serves
+     (rule 939's graph its model refuses, rule 977's graph past the bound) by the digest
+     of an empty graph, and an item can publish an empty graph: a row written with such
+     a `graph` after that item's revision was accepted serves the item's digest. Where
+     the digests are equal, N goes on only over a row that holds its fields and its
+     bookkeeping records in the shape Loom writes, the row `procedure.revise` does not
+     refuse as `procedure_unreadable` (rules 939, 955 and 977): it stores the line
+     `open` with `under_test` while that row holds a revision under test and resolves
+     the report otherwise. Over any other row N stores the report's line `open` with
+     `not_served_revision`, the reason both builds store for an added row that is no
+     longer the head its outcome names, calls no `knowledge.reports.update` and writes
+     no audit row for one. The plan stays `partly_applied`, and a repeat of the accept
+     resolves the report once the row is written again in Loom's shape, serves the
+     item's graph and holds no revision under test. N-1 does not ask the row's shape:
+     over such a row it stores `under_test` while the row holds a revision under test, a
+     wait no verdict ends since `procedure.evolve` refuses the row, and resolves the
+     report on the version of the row it read otherwise. While both serve, an accept
+     that reaches N-1 resolves a report N left open or stores `under_test` over N's
+     `not_served_revision`, and an accept that reaches N stores `not_served_revision`
+     over N-1's `under_test`; both builds keep a line stored `resolved` or `dismissed`
+     as it is, so N opens no report N-1 resolved. Over a row in Loom's shape, and for a
+     line `open` with `revision_replaced`, the two builds store the same line. Nothing
+     stored differs beyond the report line each build writes and the report N-1 resolves
+     where N does not. N-1 reads an `open` line N stored as it reads any open line and
+     settles it by its own rule at the next accept, so a rollback needs no step.
+     `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

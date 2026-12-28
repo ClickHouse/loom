@@ -198,7 +198,7 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     An update that keeps the row's text keeps the trace; the hash holds the match to the
     plan's own text. A procedure is the item's when it serves the item's graph, whoever
     revised it to that graph, and holds its fields and its bookkeeping records in the
-    shape Loom writes (`_in_loom_shape`): a graph no read serves is digested as an empty
+    shape Loom writes (`in_loom_shape`): a graph no read serves is digested as an empty
     one and is none a plan published. A proposed graph this build refuses, in a plan an
     older build stored, is none a row serves. The plan read and the accept's resume read
     both ask it, so the row an interrupted accept wrote reads as no change to the
@@ -210,17 +210,18 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
             proposed = graph_digest(proposed_graph(item))
         except ValidationError:
             return False
-        return serving_digest(head) == proposed and _in_loom_shape(head)
+        return serving_digest(head) == proposed and in_loom_shape(head)
     trace = correction_trace(correction_id, item["item"])
     return bool(
         head.source_trace == trace and head.content_sha256 == served_content_sha256(item["value"])
     )
 
 
-def _in_loom_shape(head: MemoryGetOutput) -> bool:
-    """Whether a write goes over the procedure `head`: its row holds no field and no
-    bookkeeping record in another shape than Loom writes
-    (`procedure.refuse_unreadable`)."""
+def in_loom_shape(head: MemoryGetOutput) -> bool:
+    """Whether a write goes over the procedure `head`, a row `serving_digest` digests:
+    its row holds no field and no bookkeeping record in another shape than Loom writes
+    (`procedure.refuse_unreadable`). A row a write refuses is one the reads serve by a
+    default: no plan published it and an accept resolves no report over it."""
     from server.memory.app.procedure import refuse_unreadable
 
     try:
@@ -233,7 +234,9 @@ def _in_loom_shape(head: MemoryGetOutput) -> bool:
 def serving_digest(head: MemoryGetOutput | None) -> str | None:
     """The digest of the graph the procedure `head` serves; None when `head` is None
     or is no procedure. A row that holds no graph, or one no read serves
-    (`procedure.served_graph`), is digested as an empty graph."""
+    (`procedure.served_graph`), is digested as an empty graph, which an item can
+    propose: a caller that takes an equal digest as the item's graph asks
+    `in_loom_shape` too."""
     from server.memory.app.procedure import served_graph
 
     value = None if head is None else head.value
