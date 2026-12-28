@@ -1119,9 +1119,9 @@ def _fresh_heads(
     st: CodeIndexStatusOutput, state: IndexState, entry_producer: str, runs: Collection[str]
 ) -> None:
     """The heads and compiler tiers a coverage answer is judged against, the primary tier's
-    fields and `scip_commit_py`: this call's state read and the tiers the entry `runs` over
-    its tree now. A lag stays only while its watermark and the clone tip are both the ones it
-    counted between, as `published_lags` keeps them.
+    fields, `scip_commit_py` and the health rows: this call's state read and the tiers the
+    entry `runs` over its tree now. A lag stays only while its watermark and the clone tip
+    are both the ones it counted between, as `published_lags` keeps them.
     The cached status is up to `code_status_ttl_s` old: against its `git_head` and tiers a
     commit indexed since would read as not covered, and as covered on the next call. An empty
     state (a failed read) keeps the cached ones."""
@@ -1153,6 +1153,14 @@ def _fresh_heads(
     st.scip_producer = primary.producer if primary else ""
     st.scip_commit = primary.commit if primary else ""
     st.scip_lag = primary.lag if primary else -1
+    st.tier_health = tier_health_rows(
+        state,
+        {
+            "git_head": st.fast_tier_lag,
+            "scip_commit_py": st.scip_py_lag,
+            **{t.watermark_key: t.lag for t in tiers},
+        },
+    )
 
 
 def _fresh_selection(
