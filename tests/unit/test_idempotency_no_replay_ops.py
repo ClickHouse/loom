@@ -8,10 +8,9 @@ a secret, a pending challenge, a source worker's work or budget share, a read un
 caller's access now, the role an invitation's accepter holds now, other orgs' rows, a
 person's rows that an erasure removes, a status that asks the caller to retry and what
 only a person's own call is answered among them. One declared without a row fails by its
-name. An op whose answer is such a read only when it is sent with `dry_run` declares
-`dry_run_replays=False`: its dry run runs again and its other calls keep their replay. An
-op whose handler alone decides the calls that name one of its fields declares which calls
-keep a replay (`keeps_answer`): a call it does not keep runs again.
+name. An op only some of whose calls keep a replay declares which (`keeps_answer`), and a
+call it does not keep runs again: a dry run whose answer is such a read (`no_dry_run`),
+and a call that names a field its handler alone decides (`no_disclosure`).
 """
 
 from __future__ import annotations
@@ -21,7 +20,7 @@ from typing import Any, Literal, get_args, get_origin
 
 import pytest
 
-from server.operations.base import Role
+from server.operations.base import Role, no_dry_run
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 # The answer statuses that ask the caller to send the call again.
@@ -183,16 +182,21 @@ NO_REPLAY_DRY_RUNS = {
 
 @pytest.mark.parametrize("name", sorted(NO_REPLAY_DRY_RUNS))
 def test_a_dry_run_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
-    """The switch names a boolean field the op takes, which the gate reads, on an op whose
-    other calls keep a replay: one that keeps none, or is read-only, needs no switch."""
+    """The rule reads a boolean field the op takes, from the validated input the gate
+    hands it, on an op whose other calls keep a replay: one that keeps none, or is
+    read-only, needs no rule."""
     op = OPERATIONS_BY_NAME[name]
     assert op.input_model.model_fields["dry_run"].annotation is bool
     assert op.replays and not op.read_only
-    assert not op.dry_run_replays, f"a dry run of {name} answers {NO_REPLAY_DRY_RUNS[name]}"
+    assert op.keeps_answer is no_dry_run
+    dry = op.input_model.model_construct(dry_run=True)
+    assert not op.keeps_answer(dry), f"a dry run of {name} answers {NO_REPLAY_DRY_RUNS[name]}"
+    assert op.keeps_answer(op.input_model.model_construct(dry_run=False))
 
 
 def test_every_other_dry_run_replays() -> None:
-    assert {op.name for op in ALL_OPERATIONS if not op.dry_run_replays} == set(NO_REPLAY_DRY_RUNS)
+    named = {op.name for op in ALL_OPERATIONS if op.keeps_answer is no_dry_run}
+    assert named == set(NO_REPLAY_DRY_RUNS)
 
 
 # Each op whose calls that name `disclosure` keep no replay while its other calls keep
@@ -210,16 +214,18 @@ def test_a_call_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     from server.memory.api.models_labels import Disclosure
 
     op = OPERATIONS_BY_NAME[name]
-    assert op.replays and op.dry_run_replays and not op.read_only
+    assert op.replays and not op.read_only
     assert op.keeps_answer is not None
     named = op.input_model.model_construct(disclosure=Disclosure(target="n"))
     assert not op.keeps_answer(named), f"{name} answers {NO_REPLAY_DISCLOSURES[name]}"
     assert op.keeps_answer(op.input_model.model_construct(disclosure=None))
+    # A dry run that names no disclosure keeps its answer, as the op's other calls do.
+    assert op.keeps_answer(op.input_model.model_construct(disclosure=None, dry_run=True))
 
 
 def test_every_other_op_keeps_a_replay_of_each_call() -> None:
     named = {op.name for op in ALL_OPERATIONS if op.keeps_answer is not None}
-    assert named == set(NO_REPLAY_DISCLOSURES)
+    assert named == set(NO_REPLAY_DISCLOSURES) | set(NO_REPLAY_DRY_RUNS)
 
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:

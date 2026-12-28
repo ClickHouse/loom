@@ -26091,10 +26091,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       skill decision keep no stored answer** (no migration; wire change: `replays` of
       `skill.review` and `memory.change_request_decide` in `GET /v1/operations` and
       `ops.capabilities`). N declares `skill.review` and `memory.change_request_decide`
-      `replays=False`, as rule 1013 does for its two ops, and `skill.decide`
-      `dry_run_replays=False`; for `memory.set` and `memory.update_by_id` it declares
-      which calls keep an answer (`Operation.keeps_answer`), and a call that names
-      `disclosure`, a preview or a confirm, keeps none. For each of these calls N
+      `replays=False`, as rule 1013 does for its two ops; for `skill.decide`,
+      `memory.set` and `memory.update_by_id` it declares which calls keep an answer
+      (`Operation.keeps_answer`): a dry run of `skill.decide` and a call that names
+      `disclosure`, a preview or a confirm, keep none. For each of these calls N
       neither stores the answer of a keyed call nor reads one, an answer N-1 stored for
       the key included, so a repeat of the key runs the handler, which alone decides the
       call: a review, a decision on a change request and a disclosure are a person's own
