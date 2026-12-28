@@ -7007,9 +7007,8 @@ def test_an_erasure_held_back_whose_entry_cannot_be_read_leaves_the_others_their
         report=SimpleNamespace(started_at=started),
     )
     assert asyncio.run(cli_restore._leave_held_back(journal)) == 1  # type: ignore[arg-type]
-    failure, *rest = capsys.readouterr().err.splitlines()
-    assert failure.startswith("  failed: KeyError")
-    assert rest == [
+    assert capsys.readouterr().err.splitlines() == [
+        "  failed: KeyError",
         f"  erasure {_HELD}: no waiting row written",
         "loom reconcile: the ledger rows of the erasures held back for a legal hold were "
         "not all written; run again",
