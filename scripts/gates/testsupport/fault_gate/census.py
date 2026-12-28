@@ -408,11 +408,6 @@ MECHANISMS: tuple[Mechanism, ...] = (
                 ),
             ),
             (
-                "postings-per-namespace",
-                "a namespace's postings and term counts",
-                ("postings", "term_df"),
-            ),
-            (
                 "resident-vector-search",
                 "a search's candidates and what it withholds",
                 ("vector_codes", "vector_centres", "access_principal_groups"),

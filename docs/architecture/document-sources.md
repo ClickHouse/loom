@@ -3089,7 +3089,9 @@ same code for any cause. The exceptions are these:
    - Its work figures (statements, rows and bytes read, chunks injected, `llm_calls`,
      `response_tokens`, the stored duration), its `model` and the outcome fields a model
      call can change (`success`, `error_code`, `status_class`) go to a platform admin
-     only, and the error-rate and model metrics leave marked requests out.
+     only, and the error-rate and model metrics leave marked requests out. The answer's
+     `Server-Timing` header carries `app`, `handler` and `provider`, and neither store
+     part (`ch`, `pg`).
      The stored argument map keeps only numeric statement/read/injection work fields,
      a closed outcome status, and the MCP listing the request came from (`toolset`): a
      label from a closed set, named by the caller's connection or header and never
@@ -7474,6 +7476,7 @@ Each implementing pull request lists its own; these pin the model:
   - The sync's audit rows, status, pass notes and log lines naming no mirrored file id
     or address.
   - No reader but a platform admin reading the work figures on a marked row.
+  - A marked request's `Server-Timing` header carrying no `ch` and no `pg` part.
   - A viewer's cost or insights read showing no per-request token spend of another
     person's marked request.
   - A viewer's `cost.summary` grouped by `user_id` and `operation` showing no single

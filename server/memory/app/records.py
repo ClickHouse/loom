@@ -52,7 +52,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
-from server.memory.domain.decision_people import served_record
+from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
@@ -1661,14 +1661,14 @@ def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) ->
     except json.JSONDecodeError:
         record = {}
     rid, schema = str(row["rid"]), str(row.get("schema_name") or "")
-    record, held = served_record(schema, record, states.get(rid, {}))
+    record, field_states = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
         schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=held,
+        field_states=field_states,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),
@@ -1751,7 +1751,9 @@ async def handle_memory_record_conflicts(
         )
         for r in rows[: input.limit]
     ]
-    return MemoryRecordConflictsOutput(rows=out, truncated=len(rows) > input.limit)
+    return MemoryRecordConflictsOutput(
+        rows=served_conflicts(out), truncated=len(rows) > input.limit
+    )
 
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
