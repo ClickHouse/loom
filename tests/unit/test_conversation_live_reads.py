@@ -263,36 +263,36 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 # What ClickHouse-only sends, by builder: the SHA-256 of its statements (`_digest`), cut to
 # 16 hex digits. A change of a builder's ClickHouse-only text pins its new digest here.
 DIGESTS = {
-    "batch_page": "6f8c72770c4de3a3",
-    "batch_size": "b23e6ce0b41cabbc",
+    "batch_page": "fa7b825bf597a264",
+    "batch_size": "3143b2ffe4efe944",
     "candidate_partitions": "5fcf6ec01c29fbfa",
-    "conversation_turn_numbers": "2942b795c1220ddb",
-    "conversation_window": "0a138769e5d9e0f5",
+    "conversation_turn_numbers": "725182be4be5fd92",
+    "conversation_window": "df736562ab3df860",
     "count_thread_msgs": "3070c2c43af3aeaa",
-    "embedding_state": "55f099608d88cae8",
+    "embedding_state": "4df32587638098a4",
     "export_conversations": "0eddae3339b3a76e",
     "export_conversations.user": "d815c39efe319c8b",
     "instance_export._left_behind": "a6bb97e78233e42a",
     "list_saved_messages": "c0c0fa7a3ae9613c",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
-    "live_messages": "c846409f22916c3e",
+    "live_messages": "5ec97043fe3e7734",
     "live_threads": "8a3a6aff736237ad",
     "live_turns": "8a942bcac23aca28",
-    "message_exists": "4520f2e6b9daab41",
-    "message_state": "c7adeb6e64a025df",
+    "message_exists": "3a67416dd7e94817",
+    "message_state": "4f9fa6042ce5067d",
     "opening_turns": "5dfd4a88e284a71a",
     "rank_conversations": "8a6b79a3c1974954",
     "rank_conversations.saved": "43f63b872838fa0b",
     "recent_threads": "eac0d27a19a897fa",
-    "removed_msg_ids": "4d6276bfd985db3d",
+    "removed_msg_ids": "fa73337cc94a0f2f",
     "saved_message_ids": "79690d4bb0348cfe",
     "term_freq.rebuild": "a104b62e0b14c82d",
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",
     "thread_turns.opening_turns": "0a7466f16f89db21",
     "titler_candidates": "fa03f554a941d8f7",
-    "tombstone_embedding_if_message_gone": "8942e839b59640a1",
+    "tombstone_embedding_if_message_gone": "ac87768dc6c452f5",
     "tombstone_embeddings": "1840344f1d1df98f",
 }
 # Builders only the Postgres authority calls, and those whose ClickHouse-only text is its
@@ -505,7 +505,15 @@ def _reads_a_column(select: str, alias: str | None) -> bool:
     )
 
 
-_STATE_BUILDERS = ("saved_sql", "user_is_sql", "saved_by_sql", "state_join", "user_column")
+_STATE_BUILDERS = (
+    "saved_sql",
+    "user_is_sql",
+    "saved_by_sql",
+    "state_join",
+    "user_column",
+    "saved_column",
+    "saved_at_column",
+)
 # Builders whose Postgres statements keep the rows' own columns by design, with why.
 OWN_COLUMNS = {
     # The rows' owners decide a save before its claim; the head replaces their saved
@@ -710,6 +718,10 @@ ALLOWED = {
     "server/core/vectors/index/classes.py": (
         "the conversations vector class, whose graph holds conversation_embeddings' and "
         "session_summaries' rows by their own tombstone and user, no statement"
+    ),
+    "server/cli/doctor_rollback.py": (
+        "a rollback check asks whether any turn carries a label set; its tombstone test "
+        "reads another table"
     ),
     "server/core/governance_journal.py": (
         "the tables a removal path deletes from, and a record's user, no statement"

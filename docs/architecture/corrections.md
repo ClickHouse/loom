@@ -675,12 +675,17 @@ is the one readers are served. For each report, in this order:
 4. The item that fixes the report ([check 5](#checks-at-submission)) must be applied:
    otherwise the line is `open` with `item_refused` and that item.
 5. A report on a procedure waits for the procedure's own evaluation. The procedure is
-   read: while it serves the item's graph with the revision under test, the line is
-   `open` with `under_test`; when it serves another graph, the evaluation restored the
-   graph before or someone revised the procedure, and the line is `open` with
-   `revision_replaced`. Once the revision is accepted, the report is resolved on the
-   version of the procedure's row read here: each evaluation rewrites the row, so the
-   version the accept published is no longer the served one.
+   read, and the first of these that holds decides the line. When the procedure serves
+   another graph than the item's, the evaluation restored the graph before or someone
+   revised the procedure, and the line is `open` with `revision_replaced`. Over a row a
+   procedure write refuses as `procedure_unreadable`, the line is `open` with
+   `not_served_revision` and no call is made, under test or not: the reads serve such a
+   row by a default, so a graph no read serves is compared as the empty graph, which an
+   item can publish, and the procedure's evaluation refuses the row too. While the row
+   holds a revision under test, the line is `open` with `under_test`. Once the revision
+   is accepted, the report is resolved on the version of the procedure's row read here:
+   each evaluation rewrites the row, so the version the accept published is no longer
+   the served one.
 6. A report with no target is resolved with a reference to the added row
    (`resolution_kind: "memory"`, the row's key and agent); the report record reads the
    revision itself. The added row's head is read first: when it is not the `memory_id`
@@ -703,7 +708,7 @@ A line is `{report_id, state, resolution_revision, reason, item}`:
 | `item_refused`           | `item`, which lists the report or fixes it, is not applied                                                                                                                                            |
 | `under_test`             | the procedure revision is not accepted yet                                                                                                                                                            |
 | `revision_replaced`      | the procedure serves another graph than the item's                                                                                                                                                    |
-| `not_served_revision`    | readers are served another revision than the published one                                                                                                                                            |
+| `not_served_revision`    | readers are served another revision than the published one, or a procedure's row that a procedure write refuses                                                                                       |
 | a code of the report     | the report record refused the resolution: `target_gone`, `not_newer`, `not_accepted`, `awaits_promotion`, `reference_gone` and [its other codes](knowledge-reports.md#maintainers-actions), unchanged |
 | `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error, a refusal with no code; it is logged                                                                            |
 
@@ -715,7 +720,10 @@ While a line is open the plan is `partly_applied` and `apply` stays in `actions`
 same call, with the same hash, publishes nothing for an applied item and settles the
 open lines. A line the plan cannot settle (the target was deleted, readers are served a
 later revision, the procedure revision was replaced) is closed on the report itself,
-with a resolve or a dismissal; the next accept reads the report as settled.
+with a resolve or a dismissal; the next accept reads the report as settled. A line open
+over a procedure's row that a procedure write refuses is settled by a repeat of the
+accept once the row is written again in Loom's shape, serves the item's graph and holds
+no revision under test, or is closed on the report itself.
 `knowledge.corrections.cancel` rejects a `partly_applied` plan whether an item or a line
 holds it open. `get` serves the stored lines as `reports`, empty until an accept ran; a
 plan that names no report has none and is `applied` when its items are.

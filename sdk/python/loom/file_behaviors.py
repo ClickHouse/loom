@@ -18,7 +18,6 @@ from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
     _OTHER_OWNER,
-    _checked_files,
     _locations,
     _ordered_anchors,
 )
@@ -26,7 +25,7 @@ from loom.file_selection import (
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Words = frozenset[bytes]
@@ -115,19 +114,11 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | Non
 def behavior_request(
     catalog: FileCatalog,
     query: str,
-    org: str,
-    namespace: str,
+    files: Mapping[str, str],
     preview: Mapping[str, Any],
     terms: _Terms,
 ) -> Behavior | None:
-    if (
-        org != catalog.org
-        or namespace != catalog.namespace
-        or not (request := _observation(query, terms))
-    ):
-        return None
-    files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not (request := _observation(query, terms)):
         return None
     # A search across the checkout can also return data alongside the code.
     # An unexamined source file could contain a competing implementation.
@@ -216,7 +207,7 @@ def _branch(
     fn: Node,
     name: str,
     words: Callable[[str], _Words],
-    subject: str,
+    method: _Declaration | None,
     scoped: list[file_scoped_pairs.Method],
 ) -> Branch | None:
     """Only identifiers in code can supply evidence. Keep each predicate separate."""
@@ -224,10 +215,10 @@ def _branch(
     if not body:
         return None
     operation = words(name)
-    verbs = set(words(file_scoped_pairs.leading(name))) if subject else set()
+    verbs = set(words(file_scoped_pairs.leading(name))) if method else set()
     splits: list[file_scoped_pairs.Split] = []
     rejections: list[file_scoped_pairs.Rejection] = []
-    identifiers = set(operation)
+    identifiers: set[bytes] = set()
     conditions: list[set[bytes]] = []
     compounds: set[_Words] = {operation} if len(operation) >= 2 else set()
     compares = False
@@ -264,7 +255,7 @@ def _branch(
             child.type == "==" for child in node.children
         ):
             compares = True
-        if subject:
+        if method:
             if node.type == "raise_statement" and (
                 check := file_scoped_pairs.rejection(node, words)
             ):
@@ -286,15 +277,21 @@ def _branch(
             conditions.append(set())
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
-    if subject and conditions:
+    if method and conditions:
         scoped.append(
             file_scoped_pairs.Method(
-                subject, frozenset(verbs), frozenset(identifiers), tuple(splits), tuple(rejections)
+                method,
+                operation,
+                frozenset(verbs),
+                frozenset(identifiers),
+                tuple(splits),
+                tuple(rejections),
             )
         )
     checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
     if not checks or not compounds:
         return None
+    identifiers.update(operation)
     if compares and name == "__eq__" and (owner := _enclosing_type(fn)):
         # The class owns this operator. A bare equality in another method
         # is not an implementation of the type's equality protocol.
@@ -370,10 +367,12 @@ def branches(
             if path.endswith(".go"):
                 for key in absent_keys(fn):
                     defaults[key] = "" if key in defaults else path
-            subject = (
-                file_scoped_pairs.owner(catalog, fn, label, path) if path.endswith(".py") else ""
+            method = (
+                file_scoped_pairs.direct_method(catalog, fn, label, path)
+                if path.endswith(".py")
+                else None
             )
-            if site := _branch(path, fn, label, words, subject, scoped):
+            if site := _branch(path, fn, label, words, method, scoped):
                 result.append(site)
             if not path.endswith(".ts"):
                 continue

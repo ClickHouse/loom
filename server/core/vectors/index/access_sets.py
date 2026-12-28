@@ -56,8 +56,8 @@ MIGRATION: Final = 495
 # not a setting: past this many sets a reader's ranges are no narrower read than the
 # whole mirror, and their parameter grows past what a statement should bind
 MAX_SET_RANGES: Final = 1024
-# The coded copy's index granularity (`loom.chunk_ivf`): the rows one key range reads at
-# least.
+# not a setting: the coded copy's (`loom.chunk_ivf`) own `index_granularity`, which its
+# migration fixes: the rows one key range reads at least
 GRANULE_ROWS: Final = 256
 
 # Each mirror's row of set 0, which a sync turn's count writes with the rows no writer

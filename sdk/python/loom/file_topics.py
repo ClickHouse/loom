@@ -35,7 +35,7 @@ class Topic:
     types: frozenset[tuple[str, str]]
     simple: frozenset[str]
     families: frozenset[tuple[str, str]]
-    compounds: frozenset[tuple[str, ...]]
+    spellings: frozenset[tuple[str, ...]]
     rivals: frozenset[str]
     owners: frozenset[str]
     members: tuple[tuple[frozenset[str], frozenset[str]], ...]
@@ -74,7 +74,7 @@ def topic(
     types: set[tuple[str, str]] = set()
     simple: set[str] = set()
     declared: set[str] = set()
-    compounds = set()
+    spellings = set()
     # Short words such as API can rule out a match even when they cannot
     # establish one on their own.
     rivals = {_compact(file.stem)}
@@ -100,10 +100,10 @@ def topic(
             terms = _spelling(name, all_words=True)
             if name.isalpha() and len(name) >= 4:
                 simple.add(name.lower())
-            if len(set(_terms(terms))) >= 2:
+            if (kind in ("method", "function") and len(terms) == 1) or len(set(_terms(terms))) >= 2:
                 if len(terms) == 2 and kind in ("class", "struct", "interface", "enum"):
                     types.add((terms[0], terms[1]))
-                compounds.add(terms)
+                spellings.add(terms)
     members = tuple(
         (frozenset(_parts(k.rsplit("::", 1)[-1])), frozenset(name.lower() for name in v))
         for k, v in functions.items()
@@ -119,7 +119,7 @@ def topic(
         frozenset(types),
         frozenset(simple),
         _families(declared, functions),
-        frozenset(compounds),
+        frozenset(spellings),
         frozenset(rivals),
         frozenset(owners),
         members,
@@ -143,7 +143,9 @@ def _declared(
 ) -> bool:
     # Two different phrases on the same topic, or one two-part declaration.
     overlaps = set()
-    for name in module.compounds:
+    for name in module.spellings:
+        if len(name) < 2:
+            continue
         matched = frozenset(name) & terms
         if len(matched) >= 2:
             # A longer name in another file can cover the same pair.
@@ -265,6 +267,19 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     # A complete type name can be more specific than its first word as
     # a directory. Another declaration can still own the same phrase.
     named = {m.path for m in modules if m.types.intersection(phrases)}
+    if (
+        winner
+        and not pair
+        and len(modules) > 1
+        and (not named or named == {winner.path})
+        and _competing_declaration(
+            query,
+            winner.stem,
+            winner.names,
+            (name for m in modules if m is not winner for name in m.spellings),
+        )
+    ):
+        return ()
     if named:
         alternatives = {m.path for m in modules if _declared(m, terms, phrases, competing)}
         return tuple(named) if len(named) == 1 and competing | alternatives <= named else ()
@@ -278,13 +293,6 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
                 m is not winner and _rival(m, subject, terms, phrases) for m in modules
             ):
                 return ()
-        elif len(modules) > 1 and _competing_declaration(
-            query,
-            winner.stem,
-            winner.names,
-            (name for m in modules if m is not winner for name in m.compounds),
-        ):
-            return ()
         return (winner.path,)
     exact = set(words)
     # A pair of operations named on one type is more specific than a

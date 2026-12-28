@@ -331,6 +331,7 @@
   "context.pack::vocabulary_manifest": 1,
   "context.pack::vocabulary_query": 1,
   "context.pack::vocabulary_seen": 1,
+  "conversation.append::per_item_outcome": 1,
   "conversation.get::audience": 1,
   "conversation.get::include_per_item": 1,
   "conversation.get::reply_chars": 1,

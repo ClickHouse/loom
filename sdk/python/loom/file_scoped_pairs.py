@@ -6,8 +6,23 @@ import re
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
-from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_intent import (
+    _COMMAND,
+    _REPORT_REQUEST,
+    _SEPARATOR,
+    _TEMPORAL,
+    class_roles,
+    paired_locations,
+    sentences,
+    simple_report,
+)
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    _locations,
+    _ordered_anchors,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -32,8 +47,13 @@ _OTHER = re.compile(
     r"locations?|methods?|class(?:es)?|functions?|branch(?:es)?|files?|paths?|declarations?|"
     r"(?:part|code|logic|source|implementation) (?:that|for|of|in|which))\b"
 )
-
-
+OTHER_CLASS_TARGET = re.compile(
+    r"n['’]t\b|\b(?:not|no|never|cannot|neither|nor|or|then|except|excluding|instead|without|"
+    r"whether|unless|rather|but|also|alongside|plus|including|another|"
+    r"avoid|avoids|references?|callers?|callees?|helpers?|"
+    r"methods|functions|files|paths|classes|definitions?|declarations?)\b",
+    re.I,
+)
 _WIDTHS = "one two three four five six seven eight nine ten eleven twelve".split()
 
 
@@ -51,7 +71,7 @@ class _Location(NamedTuple):
     operands: Split | None
 
 
-def _class(catalog: FileCatalog, name: str) -> _Declaration | None:
+def indexed_class(catalog: FileCatalog, name: str) -> _Declaration | None:
     rows = catalog._owners.get(name, ())
     if len(rows) != 1:
         return None
@@ -66,7 +86,9 @@ def _class(catalog: FileCatalog, name: str) -> _Declaration | None:
     return row
 
 
-def _method(cls: _Declaration, label: str, rows: tuple[_Declaration, ...]) -> _Declaration | None:
+def indexed_method(
+    cls: _Declaration, label: str, rows: tuple[_Declaration, ...]
+) -> _Declaration | None:
     if len(rows) > 128:
         return None
     target = cls.qualified + "::" + label
@@ -103,7 +125,7 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
     if not part or _OTHER.search(part[3]):
         return None
     name, verb, rest = part.groups()
-    cls = _class(catalog, name)
+    cls = indexed_class(catalog, name)
     if not cls:
         return None
     # An ordering modifier may refer back to an operand of this action.
@@ -133,7 +155,7 @@ def _step(catalog: FileCatalog, step: str, terms: _Terms) -> _Location | None:
             return None
         words = operands.first | operands.second
     # The syntax pass can only confirm indexed direct methods.
-    if not any(_method(cls, label, rows) for label, rows in catalog._owners.items()):
+    if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
         return None
     return _Location(name, cls.path, operation, words, operands)
 
@@ -168,37 +190,42 @@ class Rejection(NamedTuple):
 
 
 class Method(NamedTuple):
-    owner: str
+    declaration: _Declaration
+    operation: _Words
     verbs: _Words
-    identifiers: _Words
+    body: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
 
+    @property
+    def identifiers(self) -> _Words:
+        return self.operation | self.body
 
-def owner(catalog: FileCatalog, fn: Node, label: str, path: str) -> str:
+
+def direct_method(catalog: FileCatalog, fn: Node, label: str, path: str) -> _Declaration | None:
     """Check both direct declarations, including their spans in this checkout."""
     block = fn.parent
     cls = block.parent if block and block.type == "block" else None
     if not cls or cls.type != "class_definition" or cls.has_error:
-        return ""
+        return None
     if not cls.parent or cls.parent.type != "module" or cls.parent.has_error:
-        return ""
+        return None
     name = cls.child_by_field_name("name")
     if not name or not name.text:
-        return ""
+        return None
     subject = name.text.decode()
-    row = _class(catalog, subject)
+    row = indexed_class(catalog, subject)
     if (
         not row
         or row.path != path
         or row.start != cls.start_point.row + 1
         or row.end != cls.end_point.row + 1
     ):
-        return ""
-    method = _method(row, label, catalog._owners.get(label, ()))
+        return None
+    method = indexed_method(row, label, catalog._owners.get(label, ()))
     if not method or method.start != fn.start_point.row + 1 or method.end != fn.end_point.row + 1:
-        return ""
-    return subject
+        return None
+    return method
 
 
 def _slice(value: Node) -> tuple[bytes, bytes] | None:
@@ -356,7 +383,7 @@ def _matches(request: Split, actual: Split) -> bool:
 
 
 def _supports(action: _Location, other: _Location, method: Method, terms: _Terms) -> bool:
-    if method.owner != action.name:
+    if method.declaration.qualified.split("::")[-2] != action.name:
         return False
     words = method.identifiers & action.words
     if operands := action.operands:
@@ -384,3 +411,149 @@ def paths(
         if not any(_supports(action, other, method, terms) for method in evidence):
             return ()
     return tuple(dict.fromkeys(loc.path for loc in pair))
+
+
+class SharedFile(NamedTuple):
+    path: str
+    first: str
+    second: str
+    left: bytes
+    right: bytes
+    report: _Words
+    modifiers: _Words
+
+    def supported(self, methods: tuple[Method, ...]) -> bool:
+        # Each method must connect its own detail to the same reported input.
+        left: set[bytes] = set()
+        right: set[bytes] = set()
+        for method in methods:
+            owner = method.declaration.qualified.rpartition("::")[0]
+            if owner not in (self.first, self.second):
+                continue
+            body = method.body
+            if owner == self.first and self.left in body:
+                left.update(self.report & body)
+            if owner == self.second and self.right in body:
+                right.update(self.report & body)
+        return bool(left & right)
+
+
+_MORE_ACTIONS = re.compile(
+    r"\b(?:along|together|paired|combined|coupled|joined) with\b"
+    r"|\b(?:followed|besides|additionally|separately)\b"
+    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b"
+    r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
+    r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
+    re.I,
+)
+_SEPARATE = re.compile(
+    r"\b(?:files?|paths?|modules?|packages?|(?:sub)?(?:folders?|dirs?|director(?:y|ies)|trees?)|"
+    r"repos?|repositor(?:y|ies)|locations?|separate|different|distinct|other|elsewhere|"
+    r"additional|alternate|unrelated|second|third|only|exclusively)\b",
+    re.I,
+)
+# The listing can cover just one subtree. An absent directory name is
+# no evidence that a location constraint can be ignored.
+_SCOPE = re.compile(
+    r"\b(?:under|within|inside|outside|below|beneath|underneath|above|over|at|near|"
+    r"in(?! (?:the )?(?:absence|case|event) of)|from(?! (?:an?|the) ))\b",
+    re.I,
+)
+_QUALIFIER = re.compile(
+    r"\b(?:in|from|against|with|by|via|using|despite|although|so that|at|to|"
+    r"under|within|through|around|into|over|between|per|like|about|whose|that)\b",
+    re.I,
+)
+
+_TRAILING = re.compile(
+    r"[a-z]+ly|clockwise|otherwise|backwards?|forwards?|today|tomorrow|yesterday|twice|often|sometimes|always|"
+    r"soon|later|earlier|everywhere|elsewhere|together|apart|here|there|offline|online|overnight|"
+    r"late|next|upfront|afterwards?",
+    re.I,
+)
+
+
+_ACTION = re.compile(r"([a-z]+) (?:(?:an?|the|each|every) )?(?:([a-z]+) )?([a-z]+)")
+_ADVERB = re.compile(
+    r"always|still|already|often|sometimes|even|now|first|just|again|really|[a-z]+ly"
+)
+
+
+def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
+    # Keep one verb, an optional determiner, at most one modifier, and a
+    # simple object. Neither the predicate nor a condition can supply it.
+    head = _SEPARATOR.split(action, maxsplit=1)[0]
+    head = _TEMPORAL.split(head, maxsplit=1)[0]
+    head = _QUALIFIER.split(head, maxsplit=1)[0].strip()
+    tail = action[len(head) :]
+    if _COMMAND.search(tail) or _REPORT_REQUEST.search(tail) or "you" in tail.split():
+        return None
+    while head:
+        first, _, rest = head.partition(" ")
+        if not _ADVERB.fullmatch(first) or first in {"apply", "supply", "multiply", "reply"}:
+            break
+        head = rest
+    match = _ACTION.fullmatch(head)
+    if not match or _TRAILING.fullmatch(match[3]):
+        return None
+    word = next(terms(match[3]), None)
+    verb = next(terms(match[1]), None)
+    modifier = frozenset(terms(match[2] or ""))
+    if not word or not verb or word == verb or word in modifier or (match[2] and not modifier):
+        return None
+    return word, modifier
+
+
+def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
+    """Find two named classes that can account for both questions in a report."""
+    if "  " in query:
+        return None
+    pair = paired_locations(query)
+    if not pair or not pair.report or not (roles := class_roles(query)):
+        return None
+    names = {v.name for v in roles}
+    if (
+        _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _EXCLUSION.search(query)
+        or OTHER_CLASS_TARGET.search(query)
+        or _SEPARATE.search(query)
+        or not simple_report(pair.report)
+        or _SCOPE.search(pair.report)
+        or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
+        or set(_ordered_anchors(query)) - names
+        or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
+        or any(len(re.findall(rf"\b{name}\b", query)) != 1 for name in names)
+    ):
+        return None
+    a, b = (indexed_class(catalog, v.name) for v in roles)
+    if not a or not b or a.path != b.path or max(a.start, b.start) <= min(a.end, b.end):
+        return None
+    # A bare directory name can also restrict the search to another subtree.
+    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
+    words.difference_update(a.path.lower().split("/")[:-1])
+    if any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules):
+        return None
+    # Count the requests before collapsing the two declarations into one file.
+    if not _locations(query, (a.path, b.path)):
+        return None
+    subjects = set(terms(a.name + " " + b.name))
+    left, right = (frozenset(terms(v.action)) for v in roles)
+    # Even a prompt word such as "branch" in "which branch in Ticket"
+    # is part of the question. It cannot independently link the methods.
+    questions = sentences(query)[-1].text
+    report = frozenset(terms(pair.report)).difference(terms(questions))
+    if not report:
+        return None
+
+    first, second = (_object(v.action, terms) for v in roles)
+    if not first or not second:
+        return None
+    x, y = first[0], second[0]
+    if x in subjects or x in right or y in subjects or y in left:
+        return None
+    modifiers = (first[1] | second[1]).difference(terms(pair.report))
+    for cls in (a, b):
+        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
+            return None
+    return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)
