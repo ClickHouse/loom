@@ -470,3 +470,25 @@ def test_unknown_receiver_writes_in_a_base_package_can_hide_a_method(initializer
         "class Thumbnail:", "from shared.base import Base\nclass Thumbnail(Base):"
     )
     _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize(
+    "caller,helper,query",
+    [("__init__", "parse", components._QUERY), ("bind", "convert", checks._NAMED)],
+)
+def test_a_missing_consumer_rejects_the_class_before_pairing(
+    caller: str, helper: str, query: str
+) -> None:
+    files = {
+        "lib/forms.py": "".join(
+            f"class Form{i}:\n    def {caller}(self): pass\n" for i in range(10)
+        ),
+        "lib/helpers.py": "".join(f"def {helper}_{i}(): pass\n" for i in range(10)),
+    }
+    catalog = _catalog(_package(files))
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert lazy
+    with patch("loom.file_local_calls.Link", side_effect=AssertionError):
+        assert not lazy.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()

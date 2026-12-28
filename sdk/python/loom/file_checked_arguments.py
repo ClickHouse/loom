@@ -137,6 +137,21 @@ class _Candidate(NamedTuple):
     check: str
 
 
+def _check(link: Link) -> str:
+    name = link.target.name.lower()
+    if (
+        not any(w in name for w in ("sequence", "bulk", "batch", "callable"))
+        and "bind" not in link.caller.name.lower()
+    ):
+        return ""
+    parts = _parts(link.target.name)
+    if parts & {_root("sequence"), "bulk", "batch"}:
+        return "sequence"
+    if _root("callable") in parts or "bind" in _parts(link.caller.name):
+        return "callable"
+    return ""
+
+
 def _candidates(catalog: FileCatalog, local_calls: tuple[Link, ...] = ()) -> list[_Candidate]:
     paths = {m.path for m in catalog._modules}
     candidates = []
@@ -144,18 +159,7 @@ def _candidates(catalog: FileCatalog, local_calls: tuple[Link, ...] = ()) -> lis
         caller, target = link.caller, link.target
         if link.kind != "calls" or target.kind != "function":
             continue
-        name = target.name.lower()
-        if (
-            not any(w in name for w in ("sequence", "bulk", "batch", "callable"))
-            and "bind" not in caller.name.lower()
-        ):
-            continue
-        parts = _parts(target.name)
-        if parts & {_root("sequence"), "bulk", "batch"}:
-            check = "sequence"
-        elif _root("callable") in parts or "bind" in _parts(caller.name):
-            check = "callable"
-        else:
+        if not (check := _check(link)):
             continue
         module, _, name = caller.qualified.rpartition("::")[0].rpartition("::")
         owners = [
@@ -187,22 +191,40 @@ def _named_receiver(name: str) -> str:
     return source.removeprefix("bind_to_") if source.startswith("bind_to_") else ""
 
 
-def _possible(catalog: FileCatalog, req: Request) -> Iterator[_Candidate]:
+def _possible(catalog: FileCatalog, req: Request) -> Iterator[Link]:
+    operations: set[tuple[str, str]] | None = None
+
+    def allowed(caller: _Declaration) -> bool:
+        nonlocal operations
+        if req.check == "sequence":
+            return any(req.owner == _digest(_actor(op)) for op in _parts(caller.name))
+        receiver = _named_receiver(caller.name)
+        if req.receiver and receiver and req.receiver != _digest(receiver):
+            return False
+        # The later operation has to be declared on this same class.
+        if operations is None:
+            operations = {
+                (row.path, row.qualified.rpartition("::")[0])
+                for name, rows in catalog._owners.items()
+                if _digest(_root(name.strip("_"))) == req.operation
+                for row in rows
+                if row.kind in ("function", "method") and row.qualified.endswith("::" + name)
+            }
+        return (caller.path, caller.qualified.rpartition("::")[0]) in operations
+
     if not catalog._links_omitted:
-        yield from _candidates(catalog)
+        for link, _, check in _candidates(catalog):
+            if check == req.check and allowed(link.caller):
+                yield link
         return
-
-    def caller(name: str) -> bool:
-        return req.check != "sequence" or any(
-            req.owner == _digest(_actor(op)) for op in _parts(name)
-        )
-
-    for link in probes(catalog, caller_name=caller, scope="method", unique=False):
-        if link.caller.qualified.count("::") == 2 and (
-            "bind" in link.caller.name.lower()
-            or any(w in link.target.name.lower() for w in ("sequence", "batch", "bulk", "callable"))
+    # The probe has already checked the indexed class, method and module paths.
+    sizes = {m.path: m.size_bytes or 0 for m in catalog._modules}
+    for link in probes(catalog, caller_ok=allowed, scope="method", unique=False):
+        if (
+            sizes[link.caller.path] + sizes[link.target.path] <= 512 * 1024
+            and _check(link) == req.check
         ):
-            yield from _candidates(catalog, (link,))
+            yield link
 
 
 def paths(
@@ -214,29 +236,7 @@ def paths(
         # Keep other exclusions visible to the location check.
         query = _UNREAD.sub("", query, count=1)
     if evidence is None:
-        operations: set[tuple[str, str]] | None = None
-        for link, owner, check in _possible(catalog, req):
-            if req.check != check:
-                continue
-            if check == "sequence":
-                if not any(req.owner == _digest(_actor(op)) for op in _parts(link.caller.name)):
-                    continue
-            else:
-                receiver = _named_receiver(link.caller.name)
-                if req.receiver and receiver and req.receiver != _digest(receiver):
-                    continue
-                # The later operation has to be declared on this same class.
-                if operations is None:
-                    operations = {
-                        (row.path, row.qualified.rpartition("::")[0])
-                        for name, rows in catalog._owners.items()
-                        if _digest(_root(name.strip("_"))) == req.operation
-                        for row in rows
-                        if row.kind in ("function", "method")
-                        and row.qualified.endswith("::" + name)
-                    }
-                if (owner.path, owner.qualified) not in operations:
-                    continue
+        if link := next(_possible(catalog, req), None):
             return _locations(query, (link.target.path, link.caller.path))
         return ()
     pairs = {

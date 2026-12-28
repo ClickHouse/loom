@@ -147,7 +147,7 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
                     catalog,
                     unique=False,
                     scope="function",
-                    caller_name=lambda name: name.strip("_") == flow.caller,
+                    caller_ok=lambda row: row.name.strip("_") == flow.caller,
                     target_name=lambda name: name.strip("_") == flow.target,
                 )
             )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -42,6 +42,48 @@ _ENCODE = re.compile(
 )
 
 
+def _constructor(
+    catalog: FileCatalog, caller: _Declaration, names: Iterable[str]
+) -> _Declaration | None:
+    owner = indexed_class(catalog, caller.qualified.split("::")[1])
+    if (
+        not owner
+        or indexed_method(owner, caller.name, catalog._owners.get(caller.name, ())) != caller
+    ):
+        return None
+    if any(
+        name != caller.name and indexed_method(owner, name, catalog._owners[name]) for name in names
+    ):
+        return owner
+    return None
+
+
+def _probe(catalog: FileCatalog) -> Link | None:
+    # Group the potential consumers once, before pairing constructors with parsers.
+    methods: dict[str, set[str]] = {}
+    for name, group in catalog._owners.items():
+        if name != "__init__":
+            for row in group:
+                if row.kind in ("method", "function"):
+                    methods.setdefault(row.qualified.rpartition("::")[0], set()).add(name)
+
+    def allowed(caller: _Declaration) -> bool:
+        if caller.name != "__init__":
+            return False
+        names = methods.get(caller.qualified.rpartition("::")[0])
+        return bool(names and _constructor(catalog, caller, names))
+
+    return next(
+        probes(
+            catalog,
+            caller_ok=allowed,
+            scope="method",
+            target_name=lambda n: "parse" in n and not private(n),
+        ),
+        None,
+    )
+
+
 def _link(
     catalog: FileCatalog, local_calls: tuple[Link, ...] = ()
 ) -> tuple[Link, _Declaration] | None:
@@ -62,18 +104,13 @@ def _link(
     link = candidates[0]
     caller, target = link.caller, link.target
     files = {m.path for m in catalog._modules}
-    owner = indexed_class(catalog, caller.qualified.split("::")[1])
+    owner = _constructor(catalog, caller, catalog._owners)
     if (
         not owner
         or private(target.name)
         or target.qualified != target.path[:-3].replace("/", ".") + "::" + target.name
         or not _module_path(target.path, files)
         or not _module_path(caller.path, files)
-        or indexed_method(owner, caller.name, catalog._owners.get(caller.name, ())) != caller
-        or not any(
-            name != caller.name and indexed_method(owner, name, rows)
-            for name, rows in catalog._owners.items()
-        )
     ):
         return None
     return link, owner
@@ -96,17 +133,13 @@ def paths(
         if parser[1] != field or parser[2] not in ("one", field) or report[2] != consumer[1]:
             return ()
         if sites is None:
-            pairing = _link(catalog)
             if catalog._links_omitted:
-                options = probes(
-                    catalog,
-                    caller_name=lambda n: n == "__init__",
-                    target_name=lambda n: "parse" in n,
-                )
-                pairing = next((v for link in options if (v := _link(catalog, (link,)))), None)
-            if not pairing:
+                if not (link := _probe(catalog)):
+                    return ()
+            elif pairing := _link(catalog):
+                link, _ = pairing
+            else:
                 return ()
-            link, _ = pairing
         else:
             matches = {candidate for candidate, key in sites if key == field}
             if len(matches) != 1:

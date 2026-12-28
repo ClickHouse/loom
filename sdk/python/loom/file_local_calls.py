@@ -65,7 +65,7 @@ def _method(row: _Declaration, rows: Mapping[str, _Declaration]) -> bool:
 def probes(
     catalog: FileCatalog,
     *,
-    caller_name: Callable[[str], bool] | None = None,
+    caller_ok: Callable[[_Declaration], bool] | None = None,
     target_name: Callable[[str], bool] | None = None,
     unique: bool = True,
     scope: Literal["method", "function", "either"] = "either",
@@ -86,7 +86,7 @@ def probes(
             or (scope != "function" and _method(caller, rows))
         ):
             continue
-        if caller.kind in ("method", "function") and (not caller_name or caller_name(caller.name)):
+        if caller.kind in ("method", "function") and (not caller_ok or caller_ok(caller)):
             for target in targets.get(_package(caller.path), ()):
                 if caller.path != target.path:
                     yield Link(caller, target, "calls")
