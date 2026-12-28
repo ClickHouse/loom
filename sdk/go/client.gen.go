@@ -365,6 +365,9 @@ type BudgetStatusInput = wire.BudgetStatusInput
 // BudgetStatusOutput is a model used by Loom operations.
 type BudgetStatusOutput = wire.BudgetStatusOutput
 
+// BuildEstimate is a model used by Loom operations.
+type BuildEstimate = wire.BuildEstimate
+
 // BulkSetEntry is a model used by Loom operations.
 type BulkSetEntry = wire.BulkSetEntry
 
@@ -3881,6 +3884,12 @@ type KnowledgeUpsertInput = wire.KnowledgeUpsertInput
 // KnowledgeUpsertOutput is the response from knowledge.upsert.
 type KnowledgeUpsertOutput = wire.KnowledgeUpsertOutput
 
+// KnowledgeVectorSearchReportInput is the request to knowledge.vector_search_report.
+type KnowledgeVectorSearchReportInput = wire.KnowledgeVectorSearchReportInput
+
+// KnowledgeVectorSearchReportOutput is the response from knowledge.vector_search_report.
+type KnowledgeVectorSearchReportOutput = wire.KnowledgeVectorSearchReportOutput
+
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
 type KnowledgeVectorSearchSetInput = wire.KnowledgeVectorSearchSetInput
 
@@ -6668,6 +6677,9 @@ type SchemaLinkInput = wire.SchemaLinkInput
 // ScopeStatus is a model used by Loom operations.
 type ScopeStatus = wire.ScopeStatus
 
+// ScopeThreshold is a model used by Loom operations.
+type ScopeThreshold = wire.ScopeThreshold
+
 // ScopeWarning is a model used by Loom operations.
 type ScopeWarning = wire.ScopeWarning
 
@@ -7735,6 +7747,15 @@ type VectorLeg = wire.VectorLeg
 
 // VectorPartBudget is a model used by Loom operations.
 type VectorPartBudget = wire.VectorPartBudget
+
+// VectorSearchReportEntry is a model used by Loom operations.
+type VectorSearchReportEntry = wire.VectorSearchReportEntry
+
+// VectorSearchReportInput is a model used by Loom operations.
+type VectorSearchReportInput = wire.VectorSearchReportInput
+
+// VectorSearchReportOutput is a model used by Loom operations.
+type VectorSearchReportOutput = wire.VectorSearchReportOutput
 
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput
@@ -12436,6 +12457,16 @@ func (s KnowledgeService) Upsert(ctx context.Context, in KnowledgeUpsertInput) (
 	return callOperation[KnowledgeUpsertOutput](s.client, ctx, "knowledge.upsert", in)
 }
 
+// VectorSearchReport calls knowledge.vector_search_report.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) VectorSearchReport(ctx context.Context, opts ...Option[KnowledgeVectorSearchReportInput]) (*KnowledgeVectorSearchReportOutput, error) {
+	in := applyOptions(opts)
+	if len(in.Org) == 0 && s.client.identity.Org != "" {
+		in.Org = Some(s.client.identity.Org)
+	}
+	return callOperation[KnowledgeVectorSearchReportOutput](s.client, ctx, "knowledge.vector_search_report", in)
+}
+
 // VectorSearchSet calls knowledge.vector_search_set.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) VectorSearchSet(ctx context.Context, opts ...Option[KnowledgeVectorSearchSetInput]) (*KnowledgeVectorSearchSetOutput, error) {
@@ -17034,6 +17065,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.synthesize":                   {idempotent: true, readOnly: false, replays: false},
 	"knowledge.update_metadata":              {idempotent: true, readOnly: false, replays: true},
 	"knowledge.upsert":                       {idempotent: true, readOnly: false, replays: true},
+	"knowledge.vector_search_report":         {idempotent: true, readOnly: false, replays: false},
 	"knowledge.vector_search_set":            {idempotent: true, readOnly: false, replays: true},
 	"knowledge.vector_search_status":         {idempotent: true, readOnly: true, replays: true},
 	"learnings.list":                         {idempotent: true, readOnly: true, replays: true},
@@ -17458,6 +17490,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
 	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"mine_uploads", ""}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
+	"conversation.append":                    {{"per_item_outcome", ""}},
+	"conversation.import":                    {{"per_item_outcome", ""}},
+	"conversation.save_message":              {{"per_item_outcome", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -17513,7 +17548,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
 	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
-	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
+	"memory.record.write":                    {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"if_record_version", ""}, {"audience", "audience"}},
 	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}, {"char_limit", ""}, {"citations", ""}, {"classify", ""}, {"clear_expiry", ""}, {"confidence", ""}, {"dry_run", ""}, {"entities", ""}, {"evidence_class", ""}, {"expire_reason", ""}, {"files", ""}, {"if_match_sha256", ""}, {"include_per_item", ""}, {"memory_key", ""}, {"memory_type", ""}, {"on_expire", ""}, {"pinned", ""}, {"proposed", ""}, {"relations", ""}, {"sensitivity", ""}, {"source_class", ""}, {"source_resource_id", ""}, {"source_trace", ""}, {"tags", ""}, {"ttl_seconds", ""}, {"valid_at", ""}, {"valid_to", ""}, {"value", ""}},
 	"memory.update":                          {{"entity_types", ""}},
 	"memory.update_by_id":                    {{"entity_types", ""}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"dry_run", "dry_run"}},

@@ -1,21 +1,30 @@
 """The live operation route against a scripted origin and protocol server: a grant
 binds one operation and its body, only the operation's own reviewed tool is called,
-every request stays on the profile's origin, and what one call answers is bounded."""
+every request stays on the profile's origin, a profile's credential block mints the
+token its service operations send, and what one call answers is bounded."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from live_fakes import PERSON_TOKEN, SERVICE_TOKEN, Live, http_op
+from loom_source_worker import live_ops
+from loom_source_worker._syntax import basic_authorization
+from loom_source_worker.client_credentials import TokenSource
 from loom_source_worker.mapping import definition_digest
 from loom_source_worker.read_service import ReadLimits
 from loom_source_worker.sync_types import ToolDefinition
@@ -66,6 +75,74 @@ class _Calls:
 def _server(*tools: ToolDefinition) -> tuple[ToolServer, _Calls]:
     calls = _Calls()
     return ToolServer(list(tools) or [tool("get_status"), tool("remove_all")], calls), calls
+
+
+# The token endpoint a credential block names, and the client it mints for.
+_LOGIN = "login.example.com"
+_CLIENT = "acme-live-reader"
+_SECRET = "s3cret-live-client-value"
+_APP = "Iv1.acme-live-app"
+
+
+class _Minting(Origin):
+    """`site` with a token endpoint beside it at `_LOGIN`, on one transport. Each mint
+    answers the next of `tokens` for an hour: as an OAuth token endpoint at
+    `/oauth2/token`, and with a 201 as a GitHub App installation's token URL at any other
+    path. `mints` are the requests it answered."""
+
+    def __init__(self, site: Origin, *tokens: str) -> None:
+        super().__init__(site.answer)
+        self.site, self.tokens = site, list(tokens)
+        self.mints: list[httpx.Request] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if request.headers["host"] != _LOGIN:
+            return await self.site.handle_async_request(request)
+        self.mints.append(request)
+        token = self.tokens.pop(0)
+        if request.url.path == "/oauth2/token":
+            return json_answer({"access_token": token, "token_type": "Bearer", "expires_in": 3600})
+        expires = datetime.fromtimestamp(time.time() + 3600, UTC).isoformat()
+        grant = {"token": token, "expires_at": expires, "permissions": {"metadata": "read"}}
+        return json_answer(grant, 201)
+
+
+def _secret_block(directory: Path) -> dict[str, Any]:
+    """A client secret block, its secret in a file under `directory`."""
+    path = directory / "client-secret"
+    path.write_text(_SECRET + "\n")
+    os.chmod(path, 0o400)
+    return {
+        "kind": "client_secret",
+        "token_url": f"https://{_LOGIN}/oauth2/token",
+        "client_id": _CLIENT,
+        "secret_file": str(path),
+    }
+
+
+def _app_block(directory: Path) -> dict[str, Any]:
+    """A GitHub App block, its private key in a file under `directory`."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    path = directory / "app-key.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    os.chmod(path, 0o400)
+    return {
+        "kind": "github_app",
+        "token_url": f"https://{_LOGIN}/app/installations/4242/access_tokens",
+        "client_id": _APP,
+        "key_file": str(path),
+    }
+
+
+def _bearers(origin: Origin) -> list[str]:
+    """The bearer token of each request `origin` answered."""
+    return [request.headers["authorization"].removeprefix("Bearer ") for request in origin.requests]
 
 
 async def test_a_body_other_than_the_one_the_grant_signs_is_refused_before_anything_is_read() -> (
@@ -564,6 +641,85 @@ async def test_an_expired_bearer_asks_for_a_reconnect() -> None:
     live.service_record(auth="bearer", expires_at=1)
     assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
     assert origin.requests == []
+
+
+async def test_a_credential_blocks_http_operation_sends_its_minted_token_and_reads_no_record(
+    tmp_path: Path,
+) -> None:
+    """Fails when a `service` operation of a profile with a client secret block reads a
+    record, mints without the client's Basic authorization, sends the origin any token
+    but the minted one or the token anywhere else, or mints again while it is fresh."""
+    site = Origin(_items)
+    minting = _Minting(site, "tok-minted-1", "tok-minted-2")
+    live = Live(minting, [http_op()], service_record=False, credential=_secret_block(tmp_path))
+    for _ in range(2):
+        status, answer = await live.call("get_item", {"id": "one"})
+        assert (status, answer["status"]) == (200, "ok")
+        assert "tok-minted-1" not in json.dumps(answer)
+    assert _bearers(site) == ["tok-minted-1", "tok-minted-1"]
+    (mint,) = minting.mints
+    assert mint.headers["authorization"] == basic_authorization(_CLIENT, _SECRET)
+    assert live.mount.requests == []
+
+
+async def test_a_credential_blocks_tool_call_sends_its_minted_token_and_reads_no_record(
+    tmp_path: Path,
+) -> None:
+    """Fails when a tool call of a profile with a GitHub App block reads a record, mints
+    with anything but the app's assertion, or sends a message of the session without the
+    minted token."""
+    server, calls = _server()
+    minting = _Minting(server, "ghs-minted-1")
+    live = Live(minting, [_status_op()], service_record=False, credential=_app_block(tmp_path))
+    status, answer = await live.call("get_status", {"service": "api"})
+    assert (status, answer["rows"]) == (200, [["operational"]])
+    assert set(_bearers(server)) == {"ghs-minted-1"} and "tools/call" in server.methods
+    (mint,) = minting.mints
+    assert mint.url.path == "/app/installations/4242/access_tokens"
+    assertion = mint.headers["authorization"].removeprefix("Bearer ")
+    assert jwt.decode(assertion, options={"verify_signature": False})["iss"] == _APP
+    assert calls.made == [("get_status", {"service": "api"})] and live.mount.requests == []
+
+
+async def test_a_minted_token_past_its_life_is_minted_again_and_not_answered_reconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call after the minted token's life answers `reconnect`, as a service
+    record past its expiry does, or sends the expired token, rather than minting again."""
+    now = [1000.0]
+    monkeypatch.setattr(live_ops, "TokenSource", functools.partial(TokenSource, now=lambda: now[0]))
+    site = Origin(_items)
+    minting = _Minting(site, "tok-minted-1", "tok-minted-2")
+    live = Live(minting, [http_op()], service_record=False, credential=_secret_block(tmp_path))
+    assert (await live.call("get_item", {"id": "one"}))[0] == 200
+    now[0] += 3600
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok")
+    assert _bearers(site) == ["tok-minted-1", "tok-minted-2"] and len(minting.mints) == 2
+
+
+async def test_an_origin_that_refuses_a_minted_token_is_asked_once_more_with_a_new_one(
+    tmp_path: Path,
+) -> None:
+    """Fails when a 401 to a minted token does not mint once and send the request once
+    more with the new token, or when an origin that refuses that one too is asked a third
+    time or answers anything but `reconnect`."""
+    refused = {"tok-minted-1"}
+
+    def items(request: httpx.Request) -> httpx.Response:
+        if request.headers["authorization"].removeprefix("Bearer ") in refused:
+            return httpx.Response(401)
+        return _items(request)
+
+    site = Origin(items)
+    minting = _Minting(site, "tok-minted-1", "tok-minted-2", "tok-minted-3")
+    live = Live(minting, [http_op()], service_record=False, credential=_secret_block(tmp_path))
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok") and len(minting.mints) == 2
+    refused |= {"tok-minted-2", "tok-minted-3"}
+    assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
+    assert _bearers(site) == ["tok-minted-1", "tok-minted-2", "tok-minted-2", "tok-minted-3"]
+    assert len(minting.mints) == 3
 
 
 async def test_an_operation_that_sends_no_credential_reads_no_record() -> None:

@@ -282,7 +282,8 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:a record's fields rewritten in place, with the record's label columns"
     ),
     ("server/memory/app/records.py", "_write_in_clickhouse"): "op:memory.record.write",
-    ("server/memory/app/records.py", "write_closed_record"): "op:memory.record.write",
+    # A decision's closed record version, which only decision.record writes.
+    ("server/memory/app/records.py", "write_closed_record"): "op:decision.record",
     ("server/memory/app/working_memory.py", "_insert"): "op:working_memory.set",
     ("server/memory/store/inserts.py", "insert_memory_versions"): (
         "store:the memory rows of every memory write, each with the label its op computed "

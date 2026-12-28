@@ -130,12 +130,7 @@ async def test_a_labelled_revision_of_a_kept_row_drops_its_kept_entry(
 async def test_a_bots_write_is_read_by_those_its_items_admit(
     writes: Writes,  # noqa: F811
 ) -> None:
-    w = writes.w
-    sent = await writes.bot_run("bot-item", w.item_p)
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": "bot-note", "value": TEXT}
-    out = await w.ok("wr", "memory.set", body, **sent)
-    held = out["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), out
+    await writes.bot_wrote("bot-item", "bot-note", TEXT)
     for who in ("x", "l"):
         assert await writes.served(who, "bot-note"), who
     for who in ("r", "b"):

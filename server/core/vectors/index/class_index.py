@@ -27,6 +27,13 @@ is not read, when:
   or this process saw a read of it, or of the keys it proposed, fail in the last 30 s;
 - the read asks for more rows than the ceiling, or its candidates would rescore more
   rows than the bound.
+
+Each read notes its vector leg in the request's ledger row
+(`request_work.note_vector_leg`): the method that ranked it (`exact` for a read the
+shadow's `exact` took to full precision), why that is not the scope's own, and whether
+its filters or the scopes it spans keep it from a graph whatever the method, as a graph
+page its terms left short does. The threshold watch counts a scope's reads, and those a
+graph would not serve, from these notes.
 """
 
 from __future__ import annotations
@@ -36,7 +43,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
-from server.core import naming
+from server.core import naming, request_work
 from server.core.ch_errors import timed_out
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
@@ -185,26 +192,26 @@ def _codes(method: methods.MethodState) -> bool:
 
 async def _servable_graph(
     spec: BaseSpec, org: str, namespace: str, *, scope: str, model: str, width: int, limit: int
-) -> vi.IndexState | None:
+) -> tuple[vi.IndexState | None, str]:
     """The state of the namespace's index when its graph may serve a read of `limit`
-    rows of the scope; None when the scan serves."""
+    rows of the scope, with ''; else None, with why the scan serves (`vi.SKIP_REASONS`)."""
     index = CLASS_INDEXES[spec.cls]
     verified = await index_state.verified_states(index, org)
     # A class index builds each namespace as one unit, of scope '', whatever its reads'
     # scopes.
     unit = (namespace, "")
     if verified is None or unit not in verified.states:
-        return None
-    if verified.refusal(namespace, model=model, width=width):
-        return None
+        return None, vi.SKIP_UNVERIFIED
+    if why := verified.refusal(namespace, model=model, width=width):
+        return None, why
     if (index.index_table, org, namespace, spec.table, scope) in _skips:
-        return None
+        return None, vi.SKIP_FAILED
     if limit > settings.vector_index_candidate_ceiling:
-        return None
+        return None, vi.SKIP_PAGE_SIZE
     state = verified.states[unit]
     if not warm.is_warm(state.detail, await warm.replicas()):
-        return None
-    return state
+        return None, vi.SKIP_COLD
+    return state, ""
 
 
 async def nearest(
@@ -237,21 +244,34 @@ async def nearest(
     spec = BASES[base]
     index = CLASS_INDEXES[spec.cls]
     method = await methods.method_for(org, namespace, spec.cls, scope, spec=index)
-    # Whether the shadow's own method lets the scan read the codes first.
+    # Whether the shadow's own method lets the scan read the codes first: where it does
+    # not, the scan ranks every row it reads at full precision.
     shadow_codes = not shadow or _codes(
         await methods.method_for(org, naming.shadow_of(namespace), spec.cls, spec=index)
     )
+    # Why a graph could not serve the read whatever the scope's method.
+    would = vi.SKIP_FILTERED if filtered or spans_scopes else None
+
+    def note(ranked: str, skipped: str | None, would_skip: str | None) -> None:
+        request_work.note_vector_leg(namespace, spec.cls, scope, ranked, skipped, would_skip)
+
     if method.serving != "hnsw":
+        ranked = method.serving if shadow_codes else "exact"
+        note(ranked, method.graph_skip() if method.configured == "hnsw" else None, would)
         return await run(None, limit, codes=shadow_codes and _codes(method))
+    scan = methods.class_scan(spec.cls) if shadow_codes else "exact"
     if filtered or spans_scopes or switched_off():
+        note(scan, would, would)
         return await run(None, limit, codes=shadow_codes)
-    state = await _servable_graph(
+    state, why = await _servable_graph(
         spec, org, namespace, scope=scope, model=model, width=len(vector), limit=limit
     )
     if state is None:
+        note(scan, why, None)
         return await run(None, limit, codes=shadow_codes)
     ceiling = settings.vector_index_candidate_ceiling
     count = min(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), ceiling)
+    why = vi.SKIP_MERGING
     while vi.rescored_by(state.rescored_rows(), count) < vi.RESCORING_BOUND_ROWS:
         found: list[dict[str, Any]] | None = None
         try:
@@ -281,6 +301,7 @@ async def nearest(
                 error_summary(e),
             )
             _skips.put((index.index_table, org, namespace, base, scope), True)
+            why = vi.SKIP_FAILED
             break
         full = sum(int(r["n"]) for r in found) >= count
         beyond = max_distance is not None and any(
@@ -289,9 +310,13 @@ async def nearest(
         held = size(rows)
         complete = enough(rows) if enough is not None else held >= limit
         if complete or not full or beyond:
+            note("hnsw", None, None)
             return rows
+        # The read's terms left the page short: from here on, a read the graph does not serve.
+        why = vi.SKIP_FILTERED
         # At the share of the candidates this page kept, the ceiling's would leave it short.
         if count >= ceiling or held * ceiling < limit * count:
             break
         count = min(count * 4, ceiling)
-    return await run(None, limit, codes=True)
+    note(scan, why, why if why == vi.SKIP_FILTERED else None)
+    return await run(None, limit, codes=shadow_codes)

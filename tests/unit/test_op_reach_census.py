@@ -31,6 +31,7 @@ from server.operations.toolsets import (
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
     MCP_ASSISTANT_OPS,
+    MCP_RECALL_OPS,
     SYNTHETIC_TOOL_OPS,
     listed_under_all,
     op_toolsets,
@@ -400,7 +401,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
         # a hidden op is on none but the assistant roster; `all` only when the all
         # listing carries it
         assert f["toolsets"] == sorted(f["toolsets"])
-        # `tasks` is the task inbox plane's own roster
+        # `tasks` is the task inbox plane's own roster; `recall` is the known-key reader's
         assert set(f["toolsets"]) <= {
             "all",
             "assistant",
@@ -408,6 +409,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
             "coding",
             "context",
             "core",
+            "recall",
             "tracker",
             "tasks",
         }
@@ -417,6 +419,7 @@ def test_catalogue_facets_are_additive_and_json_shaped():
         assert ("core" in f["toolsets"]) == ("mcp_core" in op.reach)
         assert ("atomic" in f["toolsets"]) == ("mcp_atomic" in op.reach)
         assert ("context" in f["toolsets"]) == (op.name in _MCP_CONTEXT_OPS)
+        assert ("recall" in f["toolsets"]) == (op.name in MCP_RECALL_OPS)
         json.dumps(f)
 
 

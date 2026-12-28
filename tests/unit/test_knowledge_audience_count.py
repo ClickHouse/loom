@@ -939,6 +939,24 @@ async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted
     assert degradations.current() == ["knowledge: audience_uncounted (ConnectionError)"]
 
 
+@pytest.mark.parametrize("brute_force", [False, True])
+async def test_the_label_count_reads_full_precision_when_the_page_scans_exact(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, brute_force: bool
+) -> None:
+    """Fails when a search that asks for the exact scan of every namespace counts the rows
+    withheld for their label codes first, which can miss a row its page's exact scan
+    ranks, or when another search stops counting them codes first where the codes apply."""
+    from server.core.vectors import codes_state
+
+    settings_override(vector_search_quantized_codes=True)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
+    _withheld_scope(monkeypatch)
+    ch = _Labelled()
+    await search._label_nearest(_query(counts_labels=True, brute_force=brute_force), ch)
+    [(sql, _params, _tag)] = ch.counted
+    assert ("vector_search_use_quantized_codes = 1" in sql) is not brute_force
+
+
 class _Directory:
     def __init__(self, kinds: dict[str, str]) -> None:
         self.kinds = kinds

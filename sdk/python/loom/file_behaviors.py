@@ -218,7 +218,7 @@ def _branch(
     verbs = set(words(file_scoped_pairs.leading(name))) if method else set()
     splits: list[file_scoped_pairs.Split] = []
     rejections: list[file_scoped_pairs.Rejection] = []
-    identifiers = set(operation)
+    identifiers: set[bytes] = set()
     conditions: list[set[bytes]] = []
     compounds: set[_Words] = {operation} if len(operation) >= 2 else set()
     compares = False
@@ -281,6 +281,7 @@ def _branch(
         scoped.append(
             file_scoped_pairs.Method(
                 method,
+                operation,
                 frozenset(verbs),
                 frozenset(identifiers),
                 tuple(splits),
@@ -290,6 +291,7 @@ def _branch(
     checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
     if not checks or not compounds:
         return None
+    identifiers.update(operation)
     if compares and name == "__eq__" and (owner := _enclosing_type(fn)):
         # The class owns this operator. A bare equality in another method
         # is not an implementation of the type's equality protocol.

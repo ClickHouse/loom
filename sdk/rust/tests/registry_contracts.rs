@@ -5176,6 +5176,16 @@ fn memory_record_write() {
         "memory.record.write:audience"
     );
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.record.write:label_checked"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.record.write:input_namespaces"
+    );
+    assert_eq!(
         encoded["memory_key"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.record.write:memory_key"
@@ -10447,6 +10457,21 @@ fn conversation_append() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.append:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.append:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.append:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["stored"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "conversation.append:stored"
@@ -10477,6 +10502,21 @@ fn conversation_import() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.import:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.import:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.import:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["stored"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "conversation.import:stored"
@@ -10505,6 +10545,21 @@ fn conversation_save_message() {
     let value: clickhouse_loom::ConversationSaveMessageOutput = serde_json::from_str("{\"conversation_id\":\"sample\",\"message_id\":\"sample\",\"indexed\":false,\"ts\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.save_message:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.save_message:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "conversation.save_message:withheld_from_readers"
+    );
     assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -27544,6 +27599,31 @@ fn knowledge_vector_search_set() {
         encoded["applied"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_set:applied"
+    );
+}
+#[test]
+fn knowledge_vector_search_report() {
+    let value: clickhouse_loom::VectorSearchReportInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::VectorSearchReportOutput =
+        serde_json::from_str("{\"report_share\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_report:entries"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_report:next_cursor"
+    );
+    assert_eq!(
+        encoded["last_pass_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_report:last_pass_at"
     );
 }
 #[test]

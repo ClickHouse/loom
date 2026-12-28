@@ -770,6 +770,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/ingest_run.py": "listed",
     "server/knowledge/app/legal_holds.py": "text",
     "server/knowledge/app/lexical_leg.py": "text",
+    # Names `loom.documents.access_keys` in a docstring; its statements are the access
+    # sets store's below.
+    "server/knowledge/app/mirror_access_sets.py": "text",
     "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
@@ -796,6 +799,9 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # A mirror's access-set audit reads its live documents' access keys to find the copy
+    # rows of one source whose set is not their document's; it serves no row.
+    "server/knowledge/store/access_sets.py": "mirror, retirement and sync",
     # `import_copies` pages the live copies one import job wrote, under the source's key
     # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",

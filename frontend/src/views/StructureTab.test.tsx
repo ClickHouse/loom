@@ -2728,7 +2728,12 @@ describe("StructureTab team vocabulary", () => {
         window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
         const before = causedBy(extra);
         listed(before);
-        const dry = { ...answered(before, before, false), reach };
+        // The org's Stop using, as the org op's dry run says it: the org layer holds no facts
+        // to count.
+        const orgStopSentence =
+          "caused_by is no longer used for memory facts in org acme; facts keep their verb, so facts written as causes no longer read as caused_by.";
+        const isStop = action === "stop_using_for_memory_facts";
+        const dry = { ...answered(before, before, false), reach, ...(isStop ? { consequence: orgStopSentence } : {}) };
         vi.mocked(api.setInherited).mockResolvedValueOnce(dry).mockResolvedValueOnce(answered(before, before));
         signInOrgAdmin();
         render(<StructureTab />);
@@ -2737,9 +2742,7 @@ describe("StructureTab team vocabulary", () => {
         else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
         await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
         const confirmLabel = control.startsWith("Show") ? "Show again" : control;
-        const message = action.endsWith("memory_facts")
-          ? `${dry.consequence}\nCopied in payments.`
-          : "Copied in payments.";
+        const message = isStop ? `${orgStopSentence}\nCopied in payments.` : "Copied in payments.";
         expect(asked()).toEqual([{ title, message, confirmLabel }]);
         expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
           [action, true],
@@ -2873,7 +2876,8 @@ describe("StructureTab team vocabulary", () => {
 
       // Fails if the drop of a shadowed decision relation's copy at the org scope asks twice,
       // asks without what the drop keeps or without its reach, offers it as other than the
-      // danger the namespace's confirm offers, or follows before its reach is confirmed.
+      // danger the namespace's confirm offers, follows before its reach is confirmed, or names
+      // a namespace's copy, not the org's, in its row, its menu item or its toast.
       it("drops a decision relation's copy at the org scope after one danger confirm with its reach", async () => {
         const supersedes = causedBy({
           name: "supersedes",
@@ -2892,9 +2896,14 @@ describe("StructureTab team vocabulary", () => {
         vi.mocked(confirmAction).mockResolvedValueOnce(false);
         signInOrgAdmin();
         render(<StructureTab />);
+        expect(
+          await screen.findByText(
+            "Org acme keeps its own copy of the supersedes relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
+          ),
+        ).toBeInTheDocument();
         const drop = async () => {
           await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
-          await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
+          await userEvent.click(await screen.findByRole("menuitem", { name: "Drop org acme's copy" }));
         };
         await drop();
         await waitFor(() =>
@@ -2911,7 +2920,7 @@ describe("StructureTab team vocabulary", () => {
         );
         expect(dryRuns(api.setInherited)).toEqual([true]);
         await drop();
-        await waitFor(() => expect(toast).toHaveBeenCalledWith("Dropped this namespace's copy of supersedes", "ok"));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Dropped org acme's copy of supersedes", "ok"));
         expect(asked()).toHaveLength(2);
         expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
           ["follow", true],

@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- holds a conversation turn in its target's derived shadow (TURN_PER_ITEM_MIGRATION in
+-- server/core/label_scope.py): it numbers such a turn in its thread, finds it when a
+-- re-sent append, an import, a save or an unsave names its msg_id, erases it with its
+-- session, and never folds it into a compaction summary. A turn whose per-item reads
+-- attribute it is stored, kept for its person or labelled with its items, only once
+-- every live process runs this version (machines.fleet_at): an older build would
+-- summarize a kept turn into a row every reader of the thread reads, and leave it behind
+-- when the session is deleted.

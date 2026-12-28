@@ -10,6 +10,7 @@ flattens the bag onto the ledger row beside `out_stage_ms`.
 from __future__ import annotations
 
 import contextvars
+import time
 from typing import Any
 
 import pytest
@@ -369,6 +370,17 @@ def test_a_search_result_keeps_its_own_partition(monkeypatch: pytest.MonkeyPatch
         result={"retrieval_work": {"stage_ms": {"vector_legs": 10.0, "total": 12.0}}},
     )
     assert captured[0].args["out_stage_ms"] == "vector_legs=10"
+
+
+def test_a_stage_marked_since_a_reading_leaves_the_wall_before_it_in_no_stage() -> None:
+    """`since` charges a stage the wall after its reading alone, and never the wall an
+    earlier mark charged already."""
+    bag = rw.begin()
+    bag.last_mark -= 5.0
+    rw.mark_stage("conflict", since=time.perf_counter() - 1.0)
+    assert set(bag.stage_ms) == {"conflict"} and 1000 <= bag.stage_ms["conflict"] < 5000
+    rw.mark_stage("after", since=bag.last_mark - 3.0)
+    assert bag.stage_ms["after"] < 1000
 
 
 # -------------------------------------------------------- the ask's own marks
