@@ -546,10 +546,10 @@ async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_
         stale_scores, stale_read = await leg.run(everyone, 1.0, stale=0.25)
         assert stale_read >= read
         assert stale_scores[:10] == pytest.approx(best)
-        # A reader of 3% of the namespace reads up to ten times as many and finds its best.
+        # A reader of 3% of the namespace reads up to eight times as many and finds its best.
         narrow = [0, 1, 2]
         narrow_scores, narrow_read = await leg.run(narrow, 0.03)
-        assert narrow_read <= 10 * 2.5 * per_term + _GRANULE * parts, (narrow_read, parts)
+        assert narrow_read <= 8 * 2.5 * per_term + _GRANULE * parts, (narrow_read, parts)
         assert narrow_scores[:10] == pytest.approx(await leg.exact(narrow))
     finally:
         client.command("SYSTEM START MERGES postings")

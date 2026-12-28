@@ -115,8 +115,8 @@ async def _unsent(org: str, seqs: list[int]) -> None:
 
 async def _org_ids_apart(dsn: str) -> None:
     """Start the database's org ids at a random value: every test's Postgres starts its
-    sequences again, and the cell's ClickHouse, which every test shares, keys the term
-    statistics by org id."""
+    sequences again, and the cell's ClickHouse, which every test shares, keys the batch
+    logs and the term statistics by org id."""
     conn = await asyncpg.connect(dsn)
     try:
         await conn.execute(

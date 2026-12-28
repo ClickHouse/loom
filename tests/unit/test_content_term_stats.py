@@ -166,7 +166,14 @@ def test_a_term_above_the_cap_draws_no_candidates_and_still_counts_in_the_idfs()
         },
     )
     plan = postings.plan(
-        scope, [common, rare, rare], 1.0, budget=100, margin=2.0, cap=0.1, widen_max=10.0
+        scope,
+        [common, rare, rare],
+        1.0,
+        budget=100,
+        margin=2.0,
+        cap=0.1,
+        widen_below=0.3,
+        widen_max=8.0,
     )
     assert [r.term for r in plan.reads] == [rare]
     assert set(plan.summed.idfs) == {common, rare}
@@ -181,41 +188,56 @@ def test_a_term_the_statistics_hold_no_postings_of_reads_its_best_to_the_target_
     held, new, ended = (postings.term_id(w) for w in ("held", "new", "ended"))
     scope = ScopeStats(1000, 200_000, {held: TermStats(5, ((0, 0, 5),)), ended: TermStats(0, ())})
     plan = postings.plan(
-        scope, [held, new, ended], 0.5, budget=100, margin=2.0, cap=0.1, widen_max=10.0
+        scope,
+        [held, new, ended],
+        0.5,
+        budget=100,
+        margin=2.0,
+        cap=0.1,
+        widen_below=0.3,
+        widen_max=8.0,
     )
     assert plan.reads == (
         TermRead(held, None, None),
-        TermRead(new, None, None, 400),
-        TermRead(ended, None, None, 400),
+        TermRead(new, None, None, 200),
+        TermRead(ended, None, None, 200),
     )
     # Not counted yet: the IDF of a term no chunk holds.
     assert plan.summed.idfs[new] == bm25.idf(0, 1000)
     # An empty scope: every term so, at no cap.
     plan = postings.plan(
-        ScopeStats(0, 0, {}), [new], None, budget=100, margin=2.0, cap=0.1, widen_max=10.0
+        ScopeStats(0, 0, {}),
+        [new],
+        None,
+        budget=100,
+        margin=2.0,
+        cap=0.1,
+        widen_below=0.3,
+        widen_max=8.0,
     )
-    assert plan.reads == (TermRead(new, None, None, 2000),)
+    assert plan.reads == (TermRead(new, None, None, 1600),)
 
 
-def test_a_reader_of_a_share_widens_its_read_up_to_the_most() -> None:
+def test_a_narrow_reader_widens_its_read_up_to_the_most() -> None:
     def widen(share: float | None) -> float:
-        return postings.widening(share, most=10.0)
+        return postings.widening(share, below=0.3, most=8.0)
 
-    assert [widen(s) for s in (1.0, 0.5, 0.25, 0.1, 0.05, 0.0, None)] == pytest.approx(
-        [1.0, 2.0, 4.0, 10.0, 10.0, 10.0, 10.0]
+    assert [widen(s) for s in (1.0, 0.3, 0.1, 0.0375, 0.03, 0.0, None)] == pytest.approx(
+        [1.0, 1.0, 3.0, 8.0, 8.0, 8.0, 8.0]
     )
     t = postings.term_id("alpha")
     scope = ScopeStats(100, 1000, {t: TermStats(5, ((0, 0, 1 << 40),))})
 
     def key(share: float) -> int:
         (r,) = postings.plan(
-            scope, [t], share, budget=1000, margin=2.0, cap=1.0, widen_max=10.0
+            scope, [t], share, budget=1000, margin=2.0, cap=1.0, widen_below=0.3, widen_max=8.0
         ).reads
         assert r.key is not None
         return r.key
 
-    assert key(0.25) / key(1.0) == pytest.approx(4.0, rel=1e-6)
-    assert key(0.01) / key(1.0) == pytest.approx(10.0, rel=1e-6)
+    assert key(0.5) == key(1.0)
+    assert key(0.1) / key(1.0) == pytest.approx(3.0, rel=1e-6)
+    assert key(0.01) / key(1.0) == pytest.approx(8.0, rel=1e-6)
 
 
 def test_the_leg_reads_each_term_to_a_level_a_key_or_a_limit_and_only_readable_groups() -> None:
@@ -253,7 +275,8 @@ def test_the_plan_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(s, "knowledge_content_lexical_postings_per_term", 1000)
     monkeypatch.setattr(s, "knowledge_content_lexical_read_margin", 2.0)
     monkeypatch.setattr(s, "knowledge_content_lexical_df_share_cap", 0.1)
-    monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 10.0)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.3)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 8.0)
 
     def key(share: float) -> int:
         (r,) = content_bm25.lexical_plan(scope, [t], share).reads
@@ -262,8 +285,11 @@ def test_the_plan_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatc
 
     full = key(1.0)
     assert full == int(2000 / (1 << 40) * _KEYS)
+    assert key(0.1) / full == pytest.approx(3.0, rel=1e-6)
     monkeypatch.setattr(s, "knowledge_content_lexical_widen_max", 2.0)
     assert key(0.1) / full == pytest.approx(2.0, rel=1e-6)
+    monkeypatch.setattr(s, "knowledge_content_lexical_widen_below_share", 0.15)
+    assert key(0.1) / full == pytest.approx(1.5, rel=1e-6)
     monkeypatch.setattr(s, "knowledge_content_lexical_read_margin", 1.0)
     assert key(1.0) / full == pytest.approx(0.5, rel=1e-6)
     monkeypatch.setattr(s, "knowledge_content_lexical_df_share_cap", 0.01)

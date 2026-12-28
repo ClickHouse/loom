@@ -354,12 +354,13 @@ def summed(scope: ScopeStats, terms: Sequence[int]) -> Summed:
 # -- the lexical leg's read ---------------------------------------------------------------
 
 
-def widening(share: float | None, *, most: float) -> float:
-    """How many times its read a reader of `share` of the scope reads: 1 over its share,
-    at most `most`. A share that could not be estimated widens to the most."""
+def widening(share: float | None, *, below: float, most: float) -> float:
+    """How many times the leg's read a narrow reader reads: 1 at a readable share of at
+    least `below`, `below / share` under it, at most `most`. A share that could not be
+    estimated widens to the most."""
     if share is None or share <= 0:
         return most
-    return min(max(1.0 / share, 1.0), most)
+    return 1.0 if share >= below else min(below / share, most)
 
 
 @dataclass(frozen=True)
@@ -416,6 +417,7 @@ def plan(
     budget: int,
     margin: float,
     cap: float,
+    widen_below: float,
     widen_max: float,
 ) -> LexicalPlan:
     """The leg's plan over `scope` for the query's `terms`, for a reader of `share` of the
@@ -425,7 +427,7 @@ def plan(
     statistics hold no postings of, one written since its slices' last refresh or in none
     of them, is read to that many postings on each shard."""
     terms = list(dict.fromkeys(terms))
-    target = margin * budget * widening(share, most=widen_max)
+    target = margin * budget * widening(share, below=widen_below, most=widen_max)
     reads: list[TermRead] = []
     for t in terms:
         held = scope.terms.get(t)

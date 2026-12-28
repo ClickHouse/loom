@@ -486,8 +486,10 @@ no postings of, written since its slices' last refresh or in none of them, is re
 shard to the target, its best postings in (level, key) order, with the IDF of a term no
 chunk holds. So a word that only new documents hold is found from their first search.
 
-A caller who can read a share f of the scope reads 1/f times as many, at most
-`knowledge_content_lexical_widen_max` times; a share not estimated reads the most.
+A caller who can read a share of the scope below
+`knowledge_content_lexical_widen_below_share` reads that setting over its share times as
+many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
+most.
 
 The statement keeps each posting whose access-group index is among the caller's readable
 groups of its namespace, sums its BM25 terms per chunk version and group index, and keeps

@@ -135,6 +135,7 @@ def lexical_plan(scope: ScopeStats, terms: Sequence[int], share: float | None) -
         budget=settings.knowledge_content_lexical_postings_per_term,
         margin=settings.knowledge_content_lexical_read_margin,
         cap=settings.knowledge_content_lexical_df_share_cap,
+        widen_below=settings.knowledge_content_lexical_widen_below_share,
         widen_max=settings.knowledge_content_lexical_widen_max,
     )
 

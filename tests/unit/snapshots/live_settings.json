@@ -184,6 +184,7 @@
  "knowledge_content_lexical_df_share_cap",
  "knowledge_content_lexical_postings_per_term",
  "knowledge_content_lexical_read_margin",
+ "knowledge_content_lexical_widen_below_share",
  "knowledge_content_lexical_widen_max",
  "knowledge_content_recount_range_postings",
  "knowledge_content_recount_settle_s",

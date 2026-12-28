@@ -4110,10 +4110,16 @@ class KnowledgeSettings(BaseModel):
     # Chunk versions the lexical leg on a content shard keeps, its best by BM25
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_candidates: Annotated[int, LIVE] = Field(default=200, ge=1, le=10_000)
-    # The most times a caller who can read only a share of a search scope widens the
-    # lexical leg's read on content shards: one over that share, at most this
+    # The share of a content namespace a caller can read below which its lexical leg reads
+    # more postings a term: this share over the caller's times as many, at most
+    # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
     # (docs/architecture/content-shards.md#the-lexical-leg).
-    knowledge_content_lexical_widen_max: Annotated[float, LIVE] = Field(default=10.0, ge=1, le=64)
+    knowledge_content_lexical_widen_below_share: Annotated[float, LIVE] = Field(
+        default=0.3, gt=0, le=1
+    )
+    # The most times a narrow caller's lexical leg on a content shard widens its read
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_widen_max: Annotated[float, LIVE] = Field(default=8.0, ge=1, le=64)
     # Seconds between passes of the refresh that copies the term counts content shards
     # changed into the cell's term statistics, which the lexical leg plans from
     # (docs/architecture/content-shards.md#term-statistics).
