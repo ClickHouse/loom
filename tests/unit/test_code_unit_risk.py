@@ -624,7 +624,7 @@ async def test_a_refused_or_declared_only_file_hands_its_moves_to_the_refresh() 
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
 
-    gone = CallerMove("t1", (("calls", "f", "g", "vendor/x.cpp", 3),), ())
+    gone = CallerMove("t1", (ScipSite("calls", "f", "g", "vendor/x.cpp", 3),), ())
     stats = {
         "vendor/x.cpp": FileIngestStats(
             path="vendor/x.cpp", skipped=True, excluded="excluded: vendored", caller_moves=[gone]
@@ -681,15 +681,12 @@ async def _edit_the_page(
     *,
     elsewhere: tuple[int, ...] = (),
     overload: tuple[int, ...] = (),
-    rule_one_only: bool = False,
+    pairs_only: bool = False,
 ) -> tuple[_Repo, FileIngestStats, set[str]]:
-    """The page calls the card at the lines `before`, and the table is built over every
-    file; then a commit edits the page, which leaves its calls at `after`, and the commit's
-    risk refresh runs. The compiler tier indexed the calls to the card at the lines
-    `compiler`, binds the ones at `elsewhere` to a library's `Card` and the ones at
-    `overload` to a second `Card` the card's file defines, and has not seen the commit. Returns the repository, the page's stats and the files the refresh wrote.
-    `rule_one_only` keeps only the moves whose rows appeared or went, as if a target counted
-    only when a caller pair came or went."""
+    """The table over the page's calls to the card at `before`, then a commit leaving them
+    at `after` and its risk refresh; the compiler rows (to the card, a library's `Card`, a
+    second `Card` in the card's file) predate the commit. `pairs_only` drops moves on both
+    sides."""
     from server.code.app.index import ingest_reconcile as reconcile
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
@@ -713,7 +710,7 @@ async def _edit_the_page(
     stats = FileIngestStats(path=_PAGE)
     calls = [_call_to_card(line) for line in after]
     await reconcile.write_edge_diff(repo, "o", "n", _PAGE, calls, "b" * 40, stats)
-    if rule_one_only:
+    if pairs_only:
         stats.caller_moves = [m for m in stats.caller_moves if not (m.before and m.after)]
     result, held = ingest_budget.CodeIngestResult(), len(repo.inserted)
     await ingest_commit._refresh_unit_risk(repo, "o", "n", "m", "b" * 40, [_PAGE], [stats], result)
@@ -765,15 +762,9 @@ async def test_a_call_that_flips_its_pairing_refreshes_its_target(
     amp_before: int,
     amp_after: int,
 ) -> None:
-    """The compiler holds the page's call to the card at line 612, and `prefer_scip_edges`
-    drops the parser row at the same site: the card's callers count the parser's spelling
-    only while one of the page's rows to it is unpaired. The commit moves a call off that
-    line or onto it, or removes or adds a second call beside the paired one. A second call
-    the compiler bound to a library pairs nothing in the card's file; one it bound to an
-    overload the card's file defines pairs there, though no compiler row there names the
-    card, and a third, unpaired call adds the parser's spelling. The page calls the card
-    before and after, so no caller pair comes or goes; the card's amp still moves, and the
-    refresh rewrites its file to what a full rebuild holds."""
+    """The page calls the card before and after, so no caller pair comes or goes, but
+    whether one of its rows is unpaired changes: the card's amp moves, and the refresh
+    rewrites its file to what a full rebuild holds."""
     kw = {"elsewhere": elsewhere, "overload": overload}
     repo, stats, written = await _edit_the_page([612], before, after, **kw)
     assert [m.target for m in stats.caller_moves] == ["card"]
@@ -783,7 +774,7 @@ async def test_a_call_that_flips_its_pairing_refreshes_its_target(
     assert rebuilt["chCard"][1] == amp_after
 
     # A target that counts only when a caller pair comes or goes keeps the old amp.
-    repo, _, written = await _edit_the_page([612], before, after, **kw, rule_one_only=True)
+    repo, _, written = await _edit_the_page([612], before, after, **kw, pairs_only=True)
     assert written == {_PAGE}
     assert _table_values(repo)["chCard"][1] == amp_before
     assert (await _rebuilt_values(repo))["chCard"][1] == amp_after

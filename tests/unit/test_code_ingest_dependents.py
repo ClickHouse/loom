@@ -24,7 +24,7 @@ from server.code.app.index import dependents as d
 from server.code.app.index.denylist import Denylist
 from server.code.app.index.dependent_pages import Scan, target_batches
 from server.code.app.unit_risk import CallerMove
-from server.code.store.index import CodeRepo
+from server.code.store.index import CodeRepo, ScipSite
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -238,7 +238,9 @@ def _owed(repo: _Repo) -> dict[str, Any]:
     return dict(json.loads(str(row.get("detail") or "{}")).get("paths") or {})
 
 
-_MOVE = CallerMove("target", (), (("calls", "caller", "target", "src/a.cpp", 3),))
+_MOVE = CallerMove("target", (), (ScipSite("calls", "caller", "target", "src/a.cpp", 3),))
+# a refused or failed dependent's edges retired
+_GONE = CallerMove("target", (ScipSite("calls", "old", "target", "src/b.cpp", 5),), ())
 
 
 def _fakes(missing: set[str] | None = None):
@@ -253,11 +255,18 @@ def _fakes(missing: set[str] | None = None):
         caller_moves = [_MOVE]
         call_sources = ["caller"]
 
+    retired = {
+        "src/refused.cpp": SimpleNamespace(skipped=True, caller_moves=[_GONE], call_sources=[]),
+        "src/failed.cpp": SimpleNamespace(
+            skipped=False, error="edges: parse", caller_moves=[_GONE], call_sources=["old"]
+        ),
+    }
+
     async def ingest_file(repo, org, ns, *, path, source, commit_sha, **kw):
         seen.append((path, kw))
         if path == "src/boom.cpp":
             raise ValueError("parse")
-        return _S()
+        return retired.get(path) or _S()
 
     return seen, show_file, ingest_file
 
@@ -953,7 +962,7 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
             repo,
             "o",
             "n",
-            ["src/a.cpp", "src/gone.cpp", "src/boom.cpp"],
+            ["src/a.cpp", "src/gone.cpp", "src/boom.cpp", "src/refused.cpp", "src/failed.cpp"],
             commit_sha=SHA,
             git_dir="/g",
             show_file=show_file,
@@ -961,9 +970,10 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
             embedding_model="m",
         )
     )
-    assert (res.reingested, res.skipped, res.errors) == (1, 1, 1)
-    # the re-extracted file's edge moves, for the commit's risk refresh
-    assert (res.caller_moves, res.call_sources) == ([_MOVE], ["caller"])
+    assert (res.reingested, res.skipped, res.errors) == (1, 2, 2)
+    # every file's edge moves, a refused or failed one's included, for the risk refresh
+    assert sorted(res.caller_moves) == [_MOVE, _GONE, _GONE]
+    assert sorted(res.call_sources) == ["caller", "old"]
 
 
 def test_drain_pending_respects_budget_and_writes_the_rest_back() -> None:
@@ -2243,7 +2253,7 @@ async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     own, earlier, later = (
-        CallerMove(t, (), (("calls", "f", t, "src/a.cpp", 3),)) for t in ("t1", "t2", "t3")
+        CallerMove(t, (), (ScipSite("calls", "f", t, "src/a.cpp", 3),)) for t in ("t1", "t2", "t3")
     )
 
     async def read_owed_record(repo, org, ns):
@@ -2383,9 +2393,11 @@ async def test_a_retried_commit_step_reads_past_a_lagging_replica(monkeypatch) -
     async def fails(*a, **k):
         raise RuntimeError("ch down")
 
+    deps = d.DependentsResult(caller_moves=[_MOVE], call_sources=["caller"])
+
     async def fake_run(repo_, org, ns, **kw):
         runs.append((set(kw["delta"].names_added), sequential_reads_active()))
-        return None, None
+        return None, deps
 
     step = {
         "embedding_model": "m",
@@ -2395,11 +2407,12 @@ async def test_a_retried_commit_step_reads_past_a_lagging_replica(monkeypatch) -
         "result": ingest_budget.CodeIngestResult(),
     }
     with patch("server.code.app.index.dependents.run_for_commit", new=fails):
-        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step)
+        assert await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, owed, **step) is None
     assert _owed(repo) == owed, "the failed step keeps the record"
     with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
-        await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, _owed(repo), **step)
+        got = await ingest_commit._resolve_owed(repo, "o", "n", "/g", SHA, _owed(repo), **step)
     assert runs == [({"helper"}, True)], "the retry sees helper and resolves where it landed"
+    assert got is deps, "the step's result, whose edge moves the risk refresh reads"
     assert repo.reads and all(repo.reads)
     assert _owed(repo) == {}
 

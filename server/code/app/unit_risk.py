@@ -42,7 +42,7 @@ table that removes it:
 An edited unit is a new key (chunk ids are content-addressed), so it misses the table until
 its ingest writes the row: freshness for the unit's own edit is one ingest cycle by
 construction, as it is for a unit whose callers or callees the edge diffs of a commit and of
-its dependents step moved. The max-age bound covers the rest, which the weekly pass
+its dependents steps moved. The max-age bound covers the rest, which the weekly pass
 refreshes: churn (the PR backfill), the tested flag (the test map), a compiler-tier index
 landing, the edges a later dependents drain or the closure repair writes, a reached file
 past the commit's cap, and a target with more than 1,000 caller rows (`risk.CALLERS_LIMIT`),
@@ -482,19 +482,12 @@ class CallerMove(NamedTuple):
 async def amp_moved_targets(
     repo: CodeRepo, org: str, ns: str, moves: Sequence[CallerMove]
 ) -> list[str]:
-    """The targets whose amp a commit's edge diffs moved. Amp counts the distinct names that
-    call a target after `prefer_scip_edges` drops each parser row sharing its site
-    (`scip_site`) with a compiler row read for the target's file, so a caller's parser rows
-    to a target add its name while one of them is unpaired. A move counts its target when
-    that flips, an empty side being all paired: its rows came or went, an edit moved a call
-    onto or off a line the compiler tier (indexed at its own pace) still holds, or added or
-    removed a call beside a paired one.
-
-    A compiler row to the target pairs in every file holding the target. One to another id
-    pairs only where that file holds the other id too, which these rows do not say, so a
-    move with such a site counts its target. One read of the moved files' compiler rows,
-    100 paths a statement, none when no move changed its sites. The risk read selects no
-    revision or call ranges, so `_separate_call` never keeps a paired parser row there."""
+    """Targets whose amp the moves may have changed. A caller's parser name counts while one
+    of its rows to the target is unpaired (`prefer_scip_edges`), so a target counts when
+    that flips between before and after (an empty side is all paired), or when a site holds
+    compiler rows only to other ids, which pair the row only in a file that also defines one
+    of them. One read of the moved files' compiler rows, none when no move's sites changed;
+    the risk read selects no call ranges, so `_separate_call` keeps no paired row."""
     from server.code.store.index import scip_site
 
     changed = [m for m in moves if m.before != m.after]
@@ -508,14 +501,14 @@ async def amp_moved_targets(
     def unpaired(target: str, sites: tuple[ScipSite, ...]) -> bool:
         return any(target not in bound.get(site, ()) for site in sites)
 
-    def unsure(target: str, sites: tuple[ScipSite, ...]) -> bool:
+    def bound_elsewhere(target: str, sites: tuple[ScipSite, ...]) -> bool:
         return any(site in bound and target not in bound[site] for site in sites)
 
     return sorted(
         {
             m.target
             for m in changed
-            if unsure(m.target, m.before + m.after)
+            if bound_elsewhere(m.target, m.before + m.after)
             or unpaired(m.target, m.before) != unpaired(m.target, m.after)
         }
     )

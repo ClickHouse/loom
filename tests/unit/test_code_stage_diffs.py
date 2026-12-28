@@ -15,7 +15,7 @@ from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunk
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.unit_risk import CallerMove
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
-from server.code.store.index import build_row
+from server.code.store.index import ScipSite, build_row
 from server.core.numbers import float32
 from tests.unit.test_code_ingest_stage_scope import _Repo
 
@@ -144,8 +144,8 @@ async def test_write_edge_diff_inserts_new_keys_and_tombstones_gone_ones() -> No
     # the risk refresh's inputs: per caller and target the diff touched, the sites of its
     # rows before and after (the kept call is not touched), and the callers whose calls moved
     assert stats.caller_moves == [
-        CallerMove("id-gone", (("calls", "caller", "gone", PATH, 3),), ()),
-        CallerMove("id-new", (), (("calls", "caller", "new", PATH, 4),)),
+        CallerMove("id-gone", (ScipSite("calls", "caller", "gone", PATH, 3),), ()),
+        CallerMove("id-new", (), (ScipSite("calls", "caller", "new", PATH, 4),)),
     ]
     assert stats.call_sources == ["id-caller"]
 
@@ -167,8 +167,8 @@ async def test_a_call_moved_down_keeps_its_caller_pair() -> None:
     assert stats.caller_moves == [
         CallerMove(
             "id-read",
-            (("calls", "caller", "read", PATH, 2),),
-            (("calls", "caller", "read", PATH, 5),),
+            (ScipSite("calls", "caller", "read", PATH, 2),),
+            (ScipSite("calls", "caller", "read", PATH, 5),),
         )
     ]
     assert stats.call_sources == ["id-caller"]
@@ -205,7 +205,7 @@ async def test_edge_confidence_changes_at_the_same_site(
         assert _columns(updated) == _columns(live | change)
         assert (stats.edges_new, stats.edges_tombstoned) == (1, 0)
         # the same caller pair at the same site: its sites match on both sides
-        site = ("calls", "caller", "read", PATH, 2)
+        site = ScipSite("calls", "caller", "read", PATH, 2)
         assert stats.caller_moves == [CallerMove("id-read", (site,), (site,))]
         assert stats.call_sources == ["id-caller"]
         live = updated | {"confidence": float32(confidence)}

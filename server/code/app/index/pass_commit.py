@@ -39,7 +39,7 @@ class CommitFiles(NamedTuple):
 
     changed_paths: list[str]  # every file it wrote or kept, for the risk refresh
     changed_symbols: list[dict[str, Any]]  # of the files it wrote, for the pack
-    file_stats: list[Any]  # whose edge moves the risk refresh reads, refused files too
+    file_stats: list[FileIngestStats]  # each file's, refused too, for the risk refresh
     done: int  # how many of the commit's files are durable
     kept_files: list[str]  # files, deletes aside, it kept because a newer commit wrote them
 
@@ -121,7 +121,8 @@ async def _ingest_commit(
                 result=result,
                 fail=True,
             )
-            dependents += [deps] if deps else []
+            if deps:
+                dependents.append(deps)
             owed = {}
     files = await _ingest_commit_files(
         repo,
@@ -159,7 +160,8 @@ async def _ingest_commit(
             denylist=denylist,
             result=result,
         )
-        dependents += [deps] if deps else []
+        if deps:
+            dependents.append(deps)
     await _refresh_unit_risk(
         repo,
         org,

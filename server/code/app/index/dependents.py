@@ -713,6 +713,9 @@ async def _reextract_one(
             out.failed_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
+        # a refused file's tombstones and a failed extraction's retired edges move rows too
+        out.caller_moves += getattr(stats, "caller_moves", [])
+        out.call_sources += getattr(stats, "call_sources", [])
         if getattr(stats, "skipped", False):
             out.skipped += 1
             return
@@ -726,8 +729,6 @@ async def _reextract_one(
         out.misses_new += int(getattr(stats, "misses_new", 0))
         out.misses_tombstoned += int(getattr(stats, "misses_tombstoned", 0))
         out.misses_refreshed += int(getattr(stats, "misses_refreshed", 0))
-        out.caller_moves += getattr(stats, "caller_moves", [])
-        out.call_sources += getattr(stats, "call_sources", [])
 
 
 # ---------------------------------------------------------------------------

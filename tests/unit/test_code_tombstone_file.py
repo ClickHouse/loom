@@ -16,6 +16,7 @@ import pytest
 from server.code.app.index import ingest, ingest_headers, ingest_stats
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.unit_risk import CallerMove
+from server.code.store.index import ScipSite
 from server.settings import settings
 
 PATH = "src/gone.cpp"
@@ -118,7 +119,7 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
     assert (stats.guards_tombstoned, stats.misses_tombstoned) == (1, 1)
     assert stats.symbol_names_removed == ["f"] and stats.symbols_tombstoned_ids == ["s1"]
     # the deleted call leaves its target one caller fewer and its caller one callee fewer
-    assert stats.caller_moves == [CallerMove("s9", (("calls", "f", "g", PATH, 4),), ())]
+    assert stats.caller_moves == [CallerMove("s9", (ScipSite("calls", "f", "g", PATH, 4),), ())]
     assert stats.call_sources == ["s1"]
     # a file with no contract row writes nothing to that table
     assert stats.contracts_tombstoned == 0
@@ -131,7 +132,7 @@ class _Refuse:
 
 def test_a_file_the_denylist_now_refuses_hands_its_calls_to_the_risk_refresh() -> None:
     """The denylist refusal tombstones the file as a delete does, through either reader."""
-    move = CallerMove("s9", (("calls", "f", "g", PATH, 4),), ())
+    move = CallerMove("s9", (ScipSite("calls", "f", "g", PATH, 4),), ())
     stats = asyncio.run(
         ingest.ingest_file(
             _Repo(),  # type: ignore[arg-type]
