@@ -699,8 +699,8 @@ async def _turn_context(
     classes of the texts cannot be read. A revision whose text, or whose turn line as
     served (`_reads_whole`), spells a value of a field class the request does not read
     is left out, as one that cannot be read: the turns and the low-confidence spans of
-    its quotes are placed by offsets into the stored text. Nothing of it is served, so
-    the masking counts nothing."""
+    its quotes are placed by offsets into the stored text. Its text and its turn lines
+    are not served, so the masking counts nothing."""
     namespaces = sorted(wanted)
     maps: dict[_DocRevision, TurnMap] = {}
     texts: dict[_DocRevision, str] = {}
@@ -732,7 +732,7 @@ def _reads_whole(
     """Whether a quoted revision spells no value of a field class the request does not
     read, in its stored text and in the line each turn of its map is served as: a line
     collapses the whitespace of its turn and may name its speaker, so it is compared
-    as served."""
+    as it reads before the cut."""
     key = at[:2]
     lines = "\n".join(_words(t, text) for t in tmap.turns) if tmap is not None else ""
     return masking.text(key, text) == text and masking.text(key, lines) == lines

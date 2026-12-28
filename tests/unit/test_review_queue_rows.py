@@ -686,7 +686,7 @@ async def test_a_quote_of_a_text_that_spells_a_hidden_value_is_served_without_it
     assert first is not None and second is not None
     assert (first.text, first.turn_before, first.turn_after) == (stored, "", "")
     assert first.low_confidence_spans == []
-    assert classed.counted == []  # a revision left out serves nothing, so nothing counts
+    assert classed.counted == []  # no text or turn line of a revision left out is served
     # One values read for the facts of the cited documents, one for the quoted revisions.
     both = [(NS, "zoom://m1"), (NS, "zoom://m2")]
     assert [items for items, _, _ in classed.reads] == [both, both]
