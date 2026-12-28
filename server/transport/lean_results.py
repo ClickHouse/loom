@@ -534,7 +534,7 @@ def _kind_counts(kind: dict[str, Any]) -> dict[str, Any]:
 def lean_worklist_kinds(answer: dict[str, Any]) -> dict[str, Any]:
     """A worklist answer with its kinds as an assistant connection carries them. An answer
     that lists rows carries each kind it lists no row of as its counts (`_kind_counts`). A
-    kind's text is about 500 characters, and for every kind together it takes the room the
+    kind's text is about 400 characters, and for every kind together it takes the room the
     listed rows need under the tool result bound. The entry of a kind the answer lists
     rows of is whole. An answer that lists no rows keeps the text of every kind and leaves
     out each count that is null: a count is set under one or two kinds, and the nulls of

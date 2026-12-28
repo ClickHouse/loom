@@ -1453,7 +1453,7 @@ entity-type model call.
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
 every kind's total. Beside its counts, `kinds` holds for each kind text that is the same
 in every answer: why its rows wait (`reason`), and the op and roles that settle and list
-it (`settle_op`, `settle_role`, `listing_role`). That text is about 500 characters a kind,
+it (`settle_op`, `settle_role`, `listing_role`). That text is about 400 characters a kind,
 and for every kind together it is over half of the bound on one tool result
 (`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000). So an answer that lists rows carries
 that text for the listed kind alone, and every other kind as its counts: `kind`, `total`,
