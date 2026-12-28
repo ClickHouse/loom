@@ -819,8 +819,8 @@ describe("ApplyFileDialog", () => {
     expect(prune).not.toBeChecked();
   });
 
-  // Fails when the prune confirm of an earlier plan, which the later plan's confirm answers
-  // as it opens, takes the later plan's Retire rows from behind its question.
+  // Fails when the prune confirm of an earlier plan, which closes as the later plan is asked,
+  // takes the later plan's Retire rows from behind its question.
   it("lists the latest plan's Retire rows behind its prune confirm when it replaces an earlier one", async () => {
     vi.mocked(planOntology)
       .mockResolvedValueOnce(plan([ADD]))
@@ -841,6 +841,41 @@ describe("ApplyFileDialog", () => {
       .slice(1)
       .map((r) => r.getAttribute("data-row"));
     expect(listed).toEqual(["entity_type/deal", "entity_type/old"]);
+  });
+
+  // Fails when an earlier plan's prune confirm stays open after a later plan is asked, so a
+  // later plan shown with no question of its own sits behind the earlier plan's Retire rows,
+  // and a Cancel there, dropped as stale, leaves Prune ticked.
+  it("closes an earlier plan's prune confirm as a later plan is asked, and shows that plan", async () => {
+    let compared: (p: OntologyPlan) => void = () => {};
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, row("deal", "retire")]))
+      .mockReturnValueOnce(new Promise((resolve) => (compared = resolve)));
+    show();
+    await upload();
+    await screen.findByRole("table");
+    const prune = screen.getByRole("checkbox", { name: "Also retire terms not in the file" });
+    await userEvent.click(prune);
+    await screen.findByRole("dialog", { name: "Retire 1 term not in the file?" });
+    // A file picker opened before that plan answered picks under its confirm.
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    fireEvent.change(input, { target: { files: [new File([DOCUMENT], "base.yaml")] } });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Retire/ })).toBeNull());
+    // While the later plan runs, the table keeps the plan shown before the question.
+    expect(screen.getByRole("button", { name: "Apply 1 change" })).toHaveAttribute("aria-busy", "true");
+    const later = plan([ADD, CHANGE]);
+    await act(async () => compared(later));
+    const listed = screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((r) => r.getAttribute("data-row"));
+    expect(listed).toEqual(["entity_type/invoice", "entity_type/customer"]);
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(planSummary(later));
+    expect(screen.getByRole("button", { name: "Apply 2 changes" })).not.toHaveAttribute("aria-busy");
+    expect(prune).toBeChecked();
+    expect(vi.mocked(planOntology).mock.calls[2][1]).toMatchObject({ prune: true, base: DOCUMENT });
+    expect(planOntology).toHaveBeenCalledTimes(3);
   });
 
   // Fails when an earlier plan's answer that lands last replaces the table and the request
@@ -930,6 +965,24 @@ describe("ApplyFileDialog", () => {
     rerender(dialog(false));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(planOntology).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when a file whose read ends after the dialog went is still planned, whose prune
+  // confirm could then open over the page that replaced the dialog.
+  it("plans no file whose read ends after the dialog has gone", async () => {
+    const file = new File([DOCUMENT], "ontology.yaml");
+    let read: (text: string) => void = () => {};
+    file.text = () => new Promise((resolve) => (read = resolve));
+    const dialog = (open: boolean) => (
+      <>{open && <ApplyFileDialog scope={scope} applyReason={null} onApplied={vi.fn()} onClose={vi.fn()} />}</>
+    );
+    const { rerender } = render(dialog(true));
+    fireEvent.change(screen.getByLabelText("loom-ontology/1 file", { selector: "input" }), {
+      target: { files: [file] },
+    });
+    rerender(dialog(false));
+    await act(async () => read(DOCUMENT));
+    expect(planOntology).not.toHaveBeenCalled();
   });
 
   // Fails when a picked earlier version cannot be dropped, when Remove leaves it in the next

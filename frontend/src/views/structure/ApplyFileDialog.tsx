@@ -117,10 +117,11 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * busy server is tried once more after its wait while planning; an apply that meets another
  * save's claim on the vocabulary is sent once more after 1 s. A plan that retires more terms
  * with Prune ticked is shown under its Retire rows, then its count and first names asked,
- * with Apply waiting for the answer. Skip refused is offered while another row writes. An
- * apply refused for terms changed since the preview, or refused now, shows those terms as
- * the server planned them now, to be chosen again or skipped, and the next apply expects
- * them as Loom holds them now. A plan with no row to review says the file changes nothing.
+ * with Apply waiting for the answer; a later plan closes that question as it is asked. Skip
+ * refused is offered while another row writes. An apply refused for terms changed since the
+ * preview, or refused now, shows those terms as the server planned them now, to be chosen
+ * again or skipped, and the next apply expects them as Loom holds them now. A plan with no
+ * row to review says the file changes nothing.
  * The earlier version is read in the file's format: a file picked in the other format drops
  * it. A document fault shows the faulty line in the document that holds it. At the org
  * scope Apply first confirms where what it sends reaches, or plans again when it changes
@@ -168,9 +169,11 @@ export function ApplyFileDialog({
   // The terms an apply refused as changed since the preview, and the plan that lists them: the
   // status line counts them while that plan is in the table, after a failed re-plan too.
   const [changedSince, setChangedSince] = useState<{ plan: OntologyPlan; n: number } | null>(null);
-  // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
-  // table and the controls follow the change made last.
-  const latestPlan = useRef(0);
+  // The latest plan asked for, aborted when a later one is asked or the dialog goes: an earlier
+  // plan's answer is dropped and its prune confirm closes, so the table, the controls and the
+  // question follow the change made last.
+  const latestPlan = useRef<AbortController | null>(null);
+  useEffect(() => () => latestPlan.current?.abort(), []);
   // The retire count of the plan shown with Prune ticked, which the person agreed to.
   const agreed = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -178,8 +181,8 @@ export function ApplyFileDialog({
   const baseButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLParagraphElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
-  // Aborted as the dialog goes: an answer that lands after is dropped, and no reach or prune
-  // confirm opens or stays over another page.
+  // Aborted as the dialog goes: an apply's answer that lands after is dropped, no reach confirm
+  // opens or stays over another page, and no plan starts.
   const gone = useUnmountSignal();
   const helpId = useId();
   // Once the latest plan failed, the controls show the request of the plan in the table again,
@@ -194,8 +197,12 @@ export function ApplyFileDialog({
 
   // `retried`: a busy plan goes once more after the server's wait.
   const replan = async (c: Controls, retried = false): Promise<void> => {
-    const asked = ++latestPlan.current;
-    const latest = () => !gone.current?.aborted && asked === latestPlan.current;
+    // A file whose read ends after the dialog went is not planned.
+    if (gone.current?.aborted) return;
+    latestPlan.current?.abort();
+    const asked = new AbortController();
+    latestPlan.current = asked;
+    const latest = () => !asked.signal.aborted;
     setControls(c);
     setPlanning(true);
     setPlanError(null);
@@ -206,7 +213,7 @@ export function ApplyFileDialog({
       if (!latest()) return;
       const retiring = c.prune ? answer.rows.filter((row) => row.action === "retire") : [];
       if (retiring.length > agreed.current) {
-        const yes = await pruneAgreed(c, answer, retiring);
+        const yes = await pruneAgreed(c, answer, retiring, asked.signal);
         if (!latest()) return;
         // A no unticks Prune: the same controls plan again without it.
         if (!yes) return replan({ ...c, prune: false });
@@ -239,8 +246,14 @@ export function ApplyFileDialog({
 
   // Shows a plan that retires more terms than the person agreed to under its Retire rows, then
   // asks with their count and first names, which a screen reader hears; Apply waits for the
-  // answer (`planning`).
-  const pruneAgreed = async (c: Controls, answer: OntologyPlan, retiring: PlanRow[]): Promise<boolean> => {
+  // answer (`planning`). `stop`: the plan's signal, aborted as a later plan is asked or the
+  // dialog goes, which closes the confirm unanswered.
+  const pruneAgreed = async (
+    c: Controls,
+    answer: OntologyPlan,
+    retiring: PlanRow[],
+    stop: AbortSignal,
+  ): Promise<boolean> => {
     setAsking({ plan: answer, made: c });
     setStatus("");
     const base = docsText(c.base ? "ui.structure.review.prune_base" : "ui.structure.review.prune_no_base");
@@ -249,16 +262,16 @@ export function ApplyFileDialog({
       message: `${retiresWords(retiring)} ${base}`,
       confirmLabel: docsText("ui.structure.review.prune_confirm"),
       danger: true,
-      signal: gone.current,
+      signal: stop,
     });
-    // A yes shows this plan; a no puts back the one the table showed. A later plan's confirm
-    // answers this one at once as it opens: that plan's rows stay behind its own question.
-    setAsking((a) => (a?.plan === answer ? null : a));
+    // A yes shows this plan; a no puts back the one the table showed. A later plan closes this
+    // confirm as it is asked, before it can set a question of its own.
+    setAsking(null);
     return yes;
   };
 
   // Plans the controls on screen with `over` changed.
-  const change = (over: Partial<Controls>) => {
+  const replanWith = (over: Partial<Controls>) => {
     if (form) void replan({ ...form, ...over });
   };
 
@@ -283,7 +296,7 @@ export function ApplyFileDialog({
     setStatus(docsText("ui.structure.review.reading"));
     const text = await picked.text();
     const next = { name: picked.name, text, format: formatOf(picked.name) };
-    if (which === "base") return change({ base: next });
+    if (which === "base") return replanWith({ base: next });
     // A new file's table shows nothing until its plan answers. The server reads the base in
     // the file's format: a file in the other one drops it.
     const kept = form?.base?.format === next.format ? form.base : null;
@@ -293,7 +306,7 @@ export function ApplyFileDialog({
   };
 
   const removeBase = () => {
-    change({ base: null });
+    replanWith({ base: null });
     // The Remove button leaves with the earlier version: the picker in its place takes the focus.
     baseButton.current?.focus();
   };
@@ -445,7 +458,7 @@ export function ApplyFileDialog({
               label={docsText("ui.structure.review.mode")}
               value={form.mode}
               // create_only never retires a term: the server refuses prune with it.
-              onChange={(m) => change(m === "create_only" ? { mode: m, prune: false } : { mode: m })}
+              onChange={(m) => replanWith(m === "create_only" ? { mode: m, prune: false } : { mode: m })}
               options={MODES}
               disabled={busy}
             />
@@ -453,7 +466,7 @@ export function ApplyFileDialog({
               label={docsText("ui.structure.review.prune")}
               checked={form.prune}
               disabled={busy || form.mode === "create_only"}
-              onCheckedChange={(c) => change({ prune: c === true })}
+              onCheckedChange={(c) => replanWith({ prune: c === true })}
             />
           </div>
         )}
@@ -505,7 +518,7 @@ export function ApplyFileDialog({
                 label={docsText("ui.structure.review.retarget", { namespace: where })}
                 checked={form.retarget}
                 disabled={busy}
-                onCheckedChange={(c) => change({ retarget: c === true })}
+                onCheckedChange={(c) => replanWith({ retarget: c === true })}
               />
             )}
           </div>
