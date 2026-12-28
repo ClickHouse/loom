@@ -67154,7 +67154,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
+               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations, and ivf for documents; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
                "metavar": null
               },
               {

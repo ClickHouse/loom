@@ -4448,9 +4448,10 @@ class KnowledgeSettings(BaseModel):
     # pass's scans may take half of it, which leaves 60 of read time for one document's
     # extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
-    # The smallest page a source's listing asks for after a page failed with a server error
-    # or no answer, or, in a source worker's mapped listing, an answer too large to read; at
-    # this size a failing page is asked again at the same size.
+    # The smallest page a source's listing asks for after a page failed (a server error or
+    # no answer; in a GitHub listing also a body that is not JSON; in a source worker's
+    # mapped listing also an answer too large to read); at this size a failing page is
+    # asked again at the same size.
     knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
     # Times one failing listing page is asked again, each at half the size before and never
     # below knowledge_page_size_floor, before the listing is stuck there, a source worker's
@@ -7442,6 +7443,9 @@ class ObservabilitySettings(BaseModel):
     capacity_read_max_bytes: int = Field(default=67_108_864, ge=1)
     # MiB of Postgres working memory for capacity statements; at least 1 MiB.
     capacity_pg_work_mem_mib: int = Field(default=4, ge=1)
+    # The capacity class a class run admitted this deployment to ('' for none), judged on Loom's own
+    # database. SLOs outside it read not_admitted; past 80% of it an incident names the next run.
+    capacity_class: Annotated[Literal["", "10m", "100m"], LIVE] = ""
     # Most audit rows one verifier pass checks; the rest waits for the next pass, which
     # comes after `audit_verifier_behind_interval_seconds`.
     audit_verify_max_rows_per_pass: Annotated[int, LIVE] = Field(default=500000, ge=1)
@@ -8947,8 +8951,10 @@ class RateLimitSettings(BaseModel):
     # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
     # Share of each per-process pool (request and held slots, body bytes, uploads,
-    # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
-    # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+    # ClickHouse and document bucket slots, and the pools listed with them in
+    # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
+    # of that share may take; a Postgres web process adds 2 such connections beside
+    # pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).

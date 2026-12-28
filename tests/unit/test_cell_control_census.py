@@ -760,6 +760,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # Account erasure deletes only the connected registry, not cell control rows.
     "server/knowledge/store/connected_accounts.py": {("erase", "DELETE FROM", "{TABLE}"): 1},
+    # An observed source's listings no presenter row names, and with the source its
+    # presenter rows and every listing of it.
+    "server/knowledge/store/presenters.py": {
+        ("delete_superseded", "DELETE FROM", "{LISTING_TABLE}"): 1,
+        ("delete_of_source", "DELETE FROM", "{table}"): 1,
+    },
     "server/knowledge/store/conversations.py": {
         ("mark_message_saved", "ALTER TABLE", "{table}"): 1,
         ("unsave_message", "DELETE FROM", "{table}"): 1,

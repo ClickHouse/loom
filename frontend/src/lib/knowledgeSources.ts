@@ -1563,6 +1563,41 @@ export function digestPrefix(digest: string): string {
   return digest ? digest.slice(0, 8) : "none";
 }
 
+/** An observed source's presenters and listing, as inspect answers them to an
+ *  administrator of its namespace. */
+export interface KnowledgeSourceObserved {
+  /** People presenting their own account to the source. */
+  presenters: number;
+  /** Presenters whose last complete listing is past the bound, or who have none. */
+  stale: number;
+  /** People admitted once the source's rate can list them at its cadence. */
+  waiting: number;
+  /** Presenters whose first listing has not completed. */
+  in_progress: number;
+  /** Seconds between two listings of each presenter. */
+  cadence_s: number;
+  /** The smallest cadence the source's rate meets for every presenter and waiting person. */
+  smallest_cadence_s: number;
+  /** Listing requests a day the presenters' own accounts send at the cadence, estimated. */
+  listing_requests_per_day: number;
+}
+
+/** The Presenters row of an observed source's Who reads, one line each. */
+export function observedLines(o: KnowledgeSourceObserved): string[] {
+  const people = (n: number) => `${n.toLocaleString()} ${n === 1 ? "person" : "people"}`;
+  const lines = [`${people(o.presenters)} presenting their own account`];
+  if (o.in_progress) lines.push(`${o.in_progress.toLocaleString()} still on their first listing`);
+  if (o.stale) {
+    lines.push(`${o.stale.toLocaleString()} past the listing bound: they read nothing until their next listing`);
+  }
+  if (o.waiting) lines.push(`${people(o.waiting)} waiting until the source's rate can list them`);
+  lines.push(
+    `Each listed every ${durationWords(o.cadence_s)} (the rate meets ${durationWords(o.smallest_cadence_s)} at the ` +
+      `least) · about ${o.listing_requests_per_day.toLocaleString()} listing requests a day`,
+  );
+  return lines;
+}
+
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
@@ -1599,6 +1634,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  source's own or the other registration's, goes to a platform admin alone. Null or
    *  absent before a pass counted them, to anyone else and from an older server. */
   overlaps?: KnowledgeSourceOverlap[] | null;
+  /** Of an observed source, to an administrator of its namespace: its presenters, cadence
+   *  and listing requests, counts only. Null or absent for any other source and caller,
+   *  and from an older server. */
+  observed?: KnowledgeSourceObserved | null;
   /** To a caller shown the source's details: why an administrator keeps it beside another
    *  registration of its upstream; "" for none, absent from an older server. */
   duplicate_reason?: string;

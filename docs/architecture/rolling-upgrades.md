@@ -232,8 +232,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    writes check the election's token (`LEADER_WRITES`), and no ClickHouse write does. An
    older build leaves the lease to a newer one only when their schema versions differ (each
    build's last migration number): a code-only release never hands over, and the old leader
-   keeps the workers until it stops. Either way the order replicas are replaced in does not
-   matter. Under the Postgres authority every workers pod also runs the code workers that
+   keeps the workers until it stops. When a conflict decision can remove both links
+   between sessions of one key, [drain the old resolver](../operations/upgrades.md#conflict-resolver-handover)
+   before allowing those decisions. The old resolver needs both links to recognise the
+   decision and could retire a memory a reviewer kept. Under the Postgres authority
+   every workers pod also runs the code workers that
    read an entry's mirror over the entries it owns
    ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
    hand over: a pod of the older build runs its entries beside the newer schema until it is
@@ -25792,13 +25795,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's `live.query` answers such a call `skipped` with reason `audience`, naming no
       source and reading no registration; an ad hoc call keeps its `generated` and
       `statement_digest`, and a composite's live part there is skipped as well. Its
-      coverage leg is `skipped` with `audience`, which the SDK's `asker_note` reads as live
-      evidence the audience withheld; the broker's classify step reads a leg there the
-      same way. N-1 answers the same call or part `not_found`, a call with its close
-      matches, as for an operation that does not exist. While both builds serve, the same
-      request reads either way by the replica that answers; neither runs the call or
-      serves a row of a namespace the audience does not read, and both answer a namespace
-      the caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
+      coverage leg is `skipped` with `audience`. Each such part counts one in the reply's
+      `withheld.audience`. The reply's leg of its composite call reads `partial`, or
+      `skipped` when no part answered, with `audience` only when the router found that the
+      cut alone kept the call from `ok`. With a part that failed on its own, such as one
+      skipped for a column that a part that answered does not have or a search part read
+      partly for its own timeout, the leg keeps the call's `partial` or `unavailable` with
+      no reason. The SDK's `asker_note` reads a leg with `audience`, or a count under
+      `withheld.audience`, as live evidence the audience withheld, and the broker's
+      classify step reads a leg there the same way. An N-1 build that skips no such call
+      answers the same call or part `not_found`, a call with its close matches, as for an
+      operation that does not exist. An N-1 build that skips a call sent alone but
+      predates the composite part's skip answers an ad hoc call's skip without `generated`
+      and `statement_digest`, and a composite's live part `not_found`, so the composite
+      call's leg reads `partial` or `unavailable` with no reason. An N-1 build that
+      already skips the composite part answers it `skipped` with `audience` and the ad hoc
+      skip with both fields, but its reply leg of the composite call reads `partial` or
+      `unavailable` with no reason. An N-1 build that gives that leg `audience` whenever a
+      part was cut does so beside a part that failed too. An N-1 build that gives it
+      `audience` whenever every other part answered or was skipped reads the two failures
+      above as the cut's, and keeps the call's own state beside a part that failed in any
+      other way. Neither of these two counts the cut in `withheld`, so on the second the
+      reply to a composite call with a part cut and another part failed gives `asker_note`
+      nothing, where N's counts the cut. While both builds serve, the same request reads
+      either way by the replica that answers; neither runs the call or serves a row of a
+      namespace the audience does not read, and both answer a namespace the caller cannot
+      read `not_found`. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
       `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
@@ -25928,6 +25950,95 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_premise_check.py`, `tests/unit/test_ask_attribution.py` and
       `tests/unit/test_pr_record_note.py` check N's side; the mixed-version gate does
       not check this rule.
+
+1041. **An observed source's listing pass** (`512_observed_listing.sql`, which creates
+      `loom.knowledge_presenter_listing` and `loom.knowledge_presenter_sets` and adds
+      `readable_count`, `held_back_count` and `listing_requests` to
+      `loom.knowledge_source_presenters`;
+      `observed.LISTING_MIGRATION`). An observed source exists only once every live
+      process runs migration 509 (rule 1033). N-1's erasure saga and its census know
+      neither new table, so an erasure it ran would leave their rows that name its subject
+      and record the saga `completed`. So only a build of migration 512 runs the listing
+      pass, writes listing and set rows and stores copies, and only once every live
+      process runs migration 512, as one read of the heartbeats kept 30 seconds says
+      (`instances.fleet_at_cached` of `observed.LISTING_MIGRATION`); an unread fleet lists
+      nothing. Until then an observed source's turn lists nothing and ends incomplete with
+      a note, and its presenters' first listings wait, so no row of either table names a
+      person while N-1 serves. A copy's access list names its presenter set
+      (`{"presenters": "<set id>", "unread": false}`), a key N-1's parser does not know:
+      N-1 reads the list as unread and admits nobody to the copy, the closed side, and
+      N-1's sync pass skips an observed source. N's access check admits nobody by a
+      presenter set either, so the copies of an observed source answer no read on any
+      build. N-1 ignores both new tables and the three counts, which default to 0. A
+      present N-1 answers writes its row without the counts, which read 0 until the next
+      pass counts them, and starts it `presenting` without the rate check, so the next
+      pass lists that person as any other presenter. The `listing_cadence_s` and
+      `single_presenter_offer` kind options are taken only by N; N-1 keeps a stored key
+      it does not know as stored, and its update refuses the key as unknown. The pass
+      writes a presenter row only where its version is still the one it read, so a
+      present or stop made on N-1 while a pass runs keeps its row. A rollback to N-1
+      leaves both tables, which N-1 ignores: the listing rows expire with their 14-day
+      TTL, and the set rows stay under the mirror. An erasure N-1 completes after the
+      rollback leaves the rows of either table that name its subject, since its saga has
+      no step for them, and nothing N-1 runs deletes a set row: once N serves again, file
+      each such erasure again, which deletes them. Removing each observed source while N
+      still serves deletes its listing rows, but not the sets, which are the mirror's.
+      `tests/unit/test_observed_domain.py` checks that the constant names the migration,
+      `tests/unit/test_observed_listing.py` that a turn lists nothing until every live
+      process runs it, and `tests/unit/test_access_list.py` that a list naming a set and
+      anything else reads unread; the mixed-version gate does not check this rule.
+
+1042. **An ingest pass of N-1 under ClickHouse alone writes without the entry's refresh
+      lease** (`code_refresh:<org>/<namespace>`; no migration). N's `code_ingest` pass holds
+      the lease for each entry it runs under either authority, and N's `code.refresh`,
+      `loom code backfill`, `loom code reconcile --heal` and `loom code ship` wait for it. A
+      code-only release leaves the workers with N-1's leader until it stops (rule 6), and
+      under ClickHouse alone that leader's pass takes no lease: until it stops, a backfill
+      or heal of N can write an entry beside it, as with every earlier build, and a
+      `code.refresh` of N runs beside it instead of waiting. `loom code ship` keeps its read
+      slack of twice the pass cap under ClickHouse alone, which covers a row N-1's pass
+      builds before a read and inserts after it. Once a replica of N leads, a `code.refresh`
+      that N-1 serves takes the lease without waiting and answers `already_running` while
+      N's pass holds the entry, and the next poll indexes its push. A `loom code ship` of
+      N-1 tries the lease once, so under ClickHouse alone it exits 75 while N's pass holds
+      the entry, and a later run ships it. Under the Postgres authority every build holds
+      the lease and nothing changes. A rollback needs no step: N-1's pass again takes no
+      lease under ClickHouse alone. `tests/unit/test_code_tier_round_robin.py` checks N's
+      side, and the mixed-version gate does not check this rule.
+
+1043. **A derived shadow's documents scope takes `ivf`, clustered within its label sets,
+      once every live process runs migration 513** (migration 513, a gate with no
+      statement; no setting, no wire field added or removed). N clusters a shadow's copy
+      rows within each of their label sets: the target's `build/documents/derived`,
+      `generation/documents/derived` and `recentre/documents/derived` rows and its
+      centroids of the scope `derived` hold the clusters, and the rows of a clustered set
+      move to cluster ids of that set's run. N-1 reads a `derived` row of `ivf` as a
+      method it does not serve (`method_not_served`) and ranks the shadow's copy rows by
+      their scan within the ranges of set 0 and of each label set the reader holds,
+      every cluster id of a set included, so it serves the rows N serves, by a scan;
+      N-1 writes a shadow's copy rows in the fresh tier, which N's routed read of each
+      set reads. N-1's erasure deletes a shadow's copy rows and leaves the centroids
+      under its target, means of vectors it erased, and its delete outside the clusters
+      lease would record a clustered shadow's clusters under the shadow's own name, where
+      no state row may be written, and fail. So a set of `ivf` on the scope waits for
+      every live process to run 513 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), answering
+      `rollout_incomplete` until then, and N's index worker trains, moves and serves no
+      shadow's clusters while a process below 513 is live (`shadow_clusters.run_once`).
+      A rollback to N-1 after a shadow was clustered needs a step first, before any N-1
+      process starts: set the scope back to a scan and wait for N's index worker to empty
+      the target's `build/documents/derived` row. The retire names no generation in the
+      `generation` row, then moves every row of the shadow a cluster id holds, of any
+      model, back into the fresh tier, and once ClickHouse applied the deletes of their
+      former rows deletes every centroid of the scope and empties the build row; it runs
+      with every index turned off for the deployment as well, and does not run once a
+      process below 513 is live. Without the step N-1's erasure would
+      leave the centroids, and its deletes of the shadow's rows, a write's own chunks of
+      a document an erasure removed among them, would fail on a row under a cluster id.
+      `tests/unit/test_shadow_clusters.py` and
+      `tests/unit/test_vector_search_derived_scope.py` check N's side, and
+      `tests/integration/test_derived_shadow_methods.py` and
+      `tests/integration/test_cross_principal_leakage.py` its reads; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

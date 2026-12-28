@@ -19,17 +19,22 @@ releases them all at shutdown.
 A batch: (1) reads the heads of its documents and refuses what an erasure removed, what
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
-its batch log, waited, on the cell's service; (4) inserts every row a version needs, in
-parallel, then (5) its heads, guarded by the namespace's placement, the commit point; (6)
-re-checks its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync
-entries. Every insert is sent under the lease (`rmt_carry.under_lease`), and a send left
-unanswered keeps the bucket from running anything else until it can no longer run. A
-batch whose heads did not land is closed by the holder before its next batch or release.
+its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
+a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
+commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
+inserts its sync entries. Every insert is sent under the lease (`rmt_carry.under_lease`),
+and a send left unanswered keeps the bucket from running anything else until it can no
+longer run. A batch whose heads did not land is closed by the holder before its next batch
+or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
-and drops it otherwise. A change of a namespace's bucket count (`change_buckets`) stops
-every writer of the namespace first.
+and drops it otherwise. Step 4 inserts a `vector_codes` row for each `vectors` row of the
+batch and for each stored vector of a version it narrows, widens or restores, whose list is
+assigned against the slice's centres read just before it is sent, and a bitmap row for
+each principal and source its groups name (`content_vectors`); the close of a batch that
+did not land codes such a version again under its head's group. A change of a namespace's
+bucket count (`change_buckets`) stops every writer of the namespace first.
 """
 
 from __future__ import annotations
@@ -39,8 +44,16 @@ import contextlib
 import logging
 import time
 import uuid
-from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, NoReturn
@@ -51,8 +64,8 @@ from server.core.content_directory import WRITER_LEASE
 from server.knowledge.app import content_vectors, model_switch, writer_client
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain import content_postings, content_seal, segments
-from server.knowledge.domain.access_groups import Group, intern
+from server.knowledge.domain import content_postings, content_seal, segments, vector_lists
+from server.knowledge.domain.access_groups import Group, Interned, bitmap_rows, intern
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, Refusal, StoredHead
 from server.knowledge.domain.hidden_text import ChunkMark
@@ -66,6 +79,7 @@ from server.knowledge.domain.legal_holds import (
 from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import batch_logs, shard_writes, source_keys
 from server.knowledge.store import content_vectors as vector_store
+from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import mark_recount
 from server.knowledge.store.legal_holds import hold_owners
 from server.observability import metrics
@@ -106,6 +120,29 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
     if found is not None and found.released and settings.pg_durability == "synchronous":
         return 0.0
     return _ttl() + rmt_carry.send_bound_s()
+
+
+# Not a setting: the sends, one after another, around a bucket's last batch and in its
+# release: the wait for an unanswered one before each; then the close of a batch that did
+# not land, its mark, log, heads and second mark, the wait for them, and the closing record.
+# Left out: a batch that first opens the bucket's epoch (its placement row, the close of the
+# epoch before and the epoch), and the client's retries of a send. An org's deletion counts
+# the batch logs `ch_timeout_write_s` or more after it deletes them, so it finds a row such a
+# batch lands in between, and its next round deletes it. With that setting at 0 the count
+# follows the delete at once, and a row later still leaves with the table's TTL.
+_LAST_SENDS: Final = 8
+
+
+def last_log_bound_s() -> float:
+    """How long after the last change queued for a bucket its writer may still append a row
+    to the batch log: the batch's delay, the idle time before the release, the renewal tick
+    that starts it, and `_LAST_SENDS` sends."""
+    return (
+        float(settings.content_writer_batch_seconds)
+        + settings.content_writer_idle_release_seconds
+        + _ttl() / 6
+        + _LAST_SENDS * rmt_carry.send_bound_s()
+    )
 
 
 # A writer bucket: (org, namespace, bucket).
@@ -150,6 +187,8 @@ class Bucket:
     stopping: bool = False
     queue: list[tuple[Entry, asyncio.Future[Refusal | None]]] = field(default_factory=list)
     vectors: list[tuple[Embedded, asyncio.Future[bool]]] = field(default_factory=list)
+    # Its slice's centres, which its batches assign their code rows' lists against.
+    lists: content_vectors.SliceLists = field(default_factory=content_vectors.SliceLists)
     flusher: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -344,6 +383,12 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
                     if b.unclosed is not None:
                         await _close_own(b, await _shard(b))
                     await _write_log(b, batch_logs.CLOSING, b.batch, b.prev_landed, "{}")
+                except WriterStarting:
+                    log.warning(
+                        "content writer %s: closing record not written: lease not held; "
+                        "the next take writes it",
+                        b.name,
+                    )
                 except Exception as e:  # noqa: BLE001 — the next holder writes the record
                     log.warning("content writer %s: closing record failed: %s", b.name, e)
                 # The close's own inserts end before the row goes.
@@ -493,7 +538,6 @@ async def _start(b: Bucket) -> None:
     await _open_epoch(b, shard)
     owners = await hold_owners(b.entry.org, [b.entry.namespace])
     b.holds_of = owners.get(b.entry.namespace, b.entry.namespace)
-    b.largest = await group_store.largest_index(shard, b.entry.org_id, b.entry.ns_id, b.bucket)
     b.started = True
 
 
@@ -501,9 +545,12 @@ async def _open_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
     """The bucket's new epoch, inserted before any other row of it, above every epoch of
     every bucket of the namespace on the shard: a change of bucket count gives a bucket
     documents whose heads another bucket wrote, and the new holder's heads sort above
-    them. Then the closing record of the last batch a holder before it left unclosed."""
+    them. Around it, what the holders before it left open is closed (`close_epoch`,
+    `close_batch`). The bucket's largest index, which the holder interns above, is read
+    before `close_batch`, which interns too."""
     last = await shard_writes.epochs(shard, b.entry.org_id, b.entry.ns_id, b.bucket)
     epoch = last.top + 1
+    unclosed = await close_epoch(b, shard, last.own, epoch) if last.own else None
     with _sending(b):
         await shard_writes.insert(
             shard,
@@ -511,47 +558,80 @@ async def _open_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
             [{**b.ids(), **b.names(), "writer_bucket": b.bucket, "epoch": epoch}],
         )
     b.epoch, b.batch, b.prev_landed = epoch, 0, True
-    if last.own:
-        await close_epoch(b, shard)
+    b.largest = await group_store.largest_index(shard, b.entry.org_id, b.entry.ns_id, b.bucket)
+    if unclosed is not None:
+        await close_batch(b, shard, unclosed, last.own)
 
 
-async def close_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
-    """Close what the holders before `b` left open, by the bucket's newest batch log row
-    below `b`'s epoch:
+async def close_epoch(
+    b: Bucket, shard: ch.ContentShardClient, own: int, epoch: int
+) -> batch_logs.Log | None:
+    """Close the bucket's newest epoch, `own`, before `b` inserts its own, `epoch`, by the
+    bucket's newest batch log row below `epoch`:
 
-    - a closing row: nothing is open;
-    - a batch row: a holder stopped before it closed that batch. A batch that did not land
-      gets its `withdrawn` heads at batch 0 of `b`'s epoch, then its closing record;
-    - none: the rows expired (the table's TTL), so whether the last batch landed is unknown.
+    - a batch row: a holder stopped before it closed that batch, which is returned for
+      `close_batch` once `epoch` is in;
+    - a closing row of `own`: nothing is open;
+    - a closing row of an older epoch, or none: `own` holds no row, and gets a closing row
+      at its batch 0 (`_end_epoch`). With none, the rows expired (the table's TTL), so
+      whether the last batch landed is unknown, and the namespace is first marked for the
+      recount: that batch's `term_df` deltas may have landed without its heads, or its heads
+      without its mark.
 
-    The last two mark the namespace for the recount before anything else: a batch's
-    `term_df` deltas may have landed without its heads, or its heads without its mark."""
+    Before `epoch` is in, so a take that fails reads the same epochs again."""
     cell = ch.get_client()
-    below = cb.head_version(b.epoch, 0)
+    below = cb.head_version(epoch, 0)
     last = await batch_logs.newest_below(cell, b.entry.org_id, b.entry.ns_id, b.bucket, below)
+    if last is not None and last.kind == batch_logs.BATCH:
+        return last
     if last is None:
         with _sending(b):
             await mark_recount(shard, **b.ids(), **b.names())
-        return
-    if last.kind == batch_logs.CLOSING:
-        return
+    if last is None or cb.epoch_of(last.head_version) < own:
+        await _end_epoch(b, own)
+    return None
+
+
+async def close_batch(
+    b: Bucket, shard: ch.ContentShardClient, last: batch_logs.Log, own: int
+) -> None:
+    """Close the batch of `last`, which a holder before `b` left open: mark the namespace
+    for the recount, as `close_epoch` does with no row; when the batch did not land, code
+    again the versions it left coded under another group (`_recode_unlanded`) and give it
+    its `withdrawn` heads at batch 0 of `b`'s epoch; then write its closing record, and when
+    `last` is older than `own`, the bucket's epoch before `b`'s, the closing row of `own`
+    (`_end_epoch`)."""
+    close_at = cb.head_version(b.epoch, 0)
     heads = cb.rows_of(last.payload).get("heads", [])
-    landed, withdrawn = await _outcome(b, shard, heads, last.head_version, below)
+    outcome = await _outcome(b, shard, heads, last.head_version, close_at)
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
-        if await _insert_heads(b, shard, withdrawn):
+    await _recode_unlanded(b, shard, outcome.live)
+    with _sending(b):
+        if await _insert_heads(b, shard, outcome.withdrawn):
             await _placement_refused(b)
-    closing = batch_logs.Log(
-        b.entry.org_id,
-        b.entry.ns_id,
-        b.bucket,
-        last.head_version,
-        batch_logs.CLOSING,
-        landed,
-        cb.payload({"heads": withdrawn}),
-        datetime.now(UTC).replace(tzinfo=None),
-    )
-    await batch_logs.write(cell, closing)
+    text = cb.payload({"heads": outcome.withdrawn})
+    closing = _log_row(b, last.head_version, batch_logs.CLOSING, outcome.landed, text)
+    await _send_log(b, closing)
+    if cb.epoch_of(last.head_version) < own:
+        await _end_epoch(b, own)
+
+
+async def _end_epoch(b: Bucket, own: int) -> None:
+    """A closing row at batch 0 of epoch `own`, which holds no row: a batch row its holder
+    lands there past its lease sits above it, and a replay skips it."""
+    await _send_log(b, _log_row(b, cb.head_version(own, 0), batch_logs.CLOSING, True, "{}"))
+
+
+class _Outcome(NamedTuple):
+    """What a close finds of a batch it closes (`_outcome`)."""
+
+    landed: bool
+    # The heads that close a batch that did not land.
+    withdrawn: list[dict[str, Any]]
+    # Its live heads of versions that have a head of their own, whose code rows it may
+    # have moved (`_recode_unlanded`).
+    live: list[Mapping[str, Any]]
 
 
 async def _outcome(
@@ -560,37 +640,42 @@ async def _outcome(
     heads: Sequence[Mapping[str, Any]],
     batch_at: int,
     close_at: int,
-) -> tuple[bool, list[dict[str, Any]]]:
+) -> _Outcome:
     """Whether the batch at head version `batch_at`, whose head rows were `heads`, landed:
     the shard holds a head of `batch_at`, read under sequential consistency, or it wrote no
     head (returned vectors alone, of versions that were live, which a replay may insert
     again). One that did not comes with the `withdrawn` heads, at head version `close_at`,
-    that close it."""
+    that close it, and with its live heads."""
     wanted = [cb.version_of(h) for h in heads]
     if not wanted:
-        return True, []
+        return _Outcome(True, [], [])
     found = await shard_writes.versions_held(shard, b.entry.org_id, b.entry.ns_id, wanted)
     if any(found.get(v) == batch_at for v in wanted):
-        return True, []
-    return False, cb.withdrawn(heads, found, close_at)
+        return _Outcome(True, [], [])
+    live = [h for h in heads if h["state"] == "live" and cb.version_of(h) in found]
+    return _Outcome(False, cb.withdrawn(heads, found, close_at), live)
 
 
 async def _close_own(b: Bucket, shard: ch.ContentShardClient) -> None:
     """Close `b`'s unclosed batch once its sends can no longer run: mark the namespace for
     the recount, since its `term_df` deltas may have landed; then, when it did not land,
+    code again the versions it left coded under another group (`_recode_unlanded`) and
     commit its `withdrawn` heads as a batch of their own."""
     unclosed = b.unclosed
     assert unclosed is not None
     version = await _next_version(b, shard)
-    landed, withdrawn = await _outcome(b, shard, unclosed.heads, unclosed.at, version)
+    outcome = await _outcome(b, shard, unclosed.heads, unclosed.at, version)
     # The mark first: a re-check that raises once the withdrawn heads landed leaves no
     # unclosed batch to send it.
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
-    if withdrawn:
-        await _commit(b, shard, _Built(rows={"heads": withdrawn}), version)
+    # Before the withdrawn heads: until they land the batch stays unclosed, and a close
+    # that fails here runs again whole.
+    await _recode_unlanded(b, shard, outcome.live)
+    if outcome.withdrawn:
+        await _commit(b, shard, _Built(rows={"heads": outcome.withdrawn}), version)
     b.unclosed = None
-    b.prev_landed = b.prev_landed or landed
+    b.prev_landed = b.prev_landed or outcome.landed
 
 
 async def _shard(b: Bucket) -> ch.ContentShardClient:
@@ -626,19 +711,27 @@ def _sending(b: Bucket) -> Iterator[None]:
 
 
 async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: str) -> None:
-    await batch_logs.write(
-        ch.get_client(),
-        batch_logs.Log(
-            b.entry.org_id,
-            b.entry.ns_id,
-            b.bucket,
-            cb.head_version(b.epoch, batch),
-            kind,
-            prev_landed,
-            text,
-            datetime.now(UTC).replace(tzinfo=None),
-        ),
-    )
+    await _send_log(b, _log_row(b, cb.head_version(b.epoch, batch), kind, prev_landed, text))
+
+
+def _log_row(b: Bucket, at: int, kind: str, prev_landed: bool, text: str) -> batch_logs.Log:
+    """`b`'s batch log row at head version `at`."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return batch_logs.Log(b.entry.org_id, b.entry.ns_id, b.bucket, at, kind, prev_landed, text, now)
+
+
+async def _send_log(b: Bucket, row: batch_logs.Log) -> None:
+    """Write `row` on the cell's batch log, each attempt, a retry's included, only while
+    `b`'s lease is held (`_refuse_unless_held`)."""
+    with ch.checked_attempts(lambda: _refuse_unless_held(b)):
+        await batch_logs.write(ch.get_client(), row)
+
+
+def _refuse_unless_held(b: Bucket) -> None:
+    """WriterStarting unless `b`'s last renewal landed within half the TTL. A late renewal
+    keeps the bucket: its next batch runs once one lands."""
+    if not b.lease.held:
+        raise WriterStarting(_ttl() / 6)
 
 
 # -- writing ---------------------------------------------------------------------------------
@@ -760,9 +853,9 @@ async def _batch(
     Raises, having written nothing, when the batch log is not written; OutcomeUnknown when
     the lease was lost by the head insert."""
     await _sends_over(b)
-    if b.stopping or not b.lease.held:
-        # A late renewal keeps the bucket: its next batch runs once one lands.
+    if b.stopping:
         raise WriterStarting(_ttl() / 6)
+    _refuse_unless_held(b)
     b.used_at = time.monotonic()
     order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
     ordered = [entries[i] for i in order]
@@ -794,10 +887,14 @@ async def _batch(
     landed = cb.landing(vectors, heads, b.entry.models)
     if todo or any(landed):
         version = await _next_version(b, shard)
-        built = await _build(b, shard, todo, docs, keys, version)
-        landed = cb.landing(vectors, heads, b.entry.models, built.rows["heads"])
+        landing = [v for v, k in zip(vectors, landed, strict=True) if k]
+        built = await _build(b, shard, todo, docs, keys, version, landing)
+        written = built.rows["heads"]
+        landed = cb.landing(vectors, heads, b.entry.models, written)
         kept = [v for v, k in zip(vectors, landed, strict=True) if k]
         built.rows["vectors"] += [_vector_row(b, v) for v in kept]
+        again = vector_lists.recoded(written, heads)
+        await _code(b, shard, built, again, vector_lists.group_of(written, heads))
         erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
         await _commit(b, shard, built, version, erasure=erasure)
         _observe_vectors(b, kept)
@@ -973,13 +1070,17 @@ def _sealed_head(b: Bucket, e: Entry, key: content_seal.DocumentKey, content_ver
 
 @dataclass
 class _Built:
-    """A batch's rows by table, its `term_df` deltas by deduplication token, and whether
-    it ends a version or moves one between access groups, which marks the namespace for
-    the recount of its counts."""
+    """A batch's rows by table, its `term_df` deltas by deduplication token, whether it ends
+    a version or moves one between access groups, which marks the namespace for the
+    recount of its counts, and what it codes."""
 
     rows: dict[str, list[dict[str, Any]]] = field(default_factory=lambda: defaultdict(list))
     counts: dict[str, list[content_postings.TermCount]] = field(default_factory=dict)
     recount: bool = False
+    # The groups it interned, and the chunk versions it inserts code rows for, whose lists
+    # are assigned just before they are sent.
+    interned: Interned | None = None
+    coded: list[content_vectors.ToCode] = field(default_factory=list)
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
@@ -1005,24 +1106,18 @@ async def _build(
     docs: Mapping[bytes, list[StoredHead]],
     keys: source_keys.BatchKeys,
     version: int,
+    vectors: Sequence[Embedded],
 ) -> _Built:
-    """Every row the batch inserts, its heads at head version `version`. The writes'
-    reads of their live versions' vectors go out at once."""
+    """Every row the batch inserts but its code rows and its returned vectors' rows, its
+    heads at head version `version`. Besides its entries' groups, it interns the stored
+    group of each version it may code whose group no entry sets: a version of `vectors`,
+    the returned vectors it may insert, or one a restore that names no group acts on. So
+    each code row takes its bucket's index for its group. The writes' reads of their live
+    versions' vectors go out at once."""
     built = _Built()
     groups = [e.group for e in entries if e.group is not None]
-    indexes: Mapping[bytes, int] = {}
-    if groups:
-        org_id, ns_id = b.entry.org_id, b.entry.ns_id
-        stored = await group_store.stored_indexes(
-            shard, org_id, ns_id, b.bucket, {g.id for g in groups}
-        )
-        interned = intern(groups, bucket=b.bucket, stored=stored, largest=b.largest)
-        # Never issued twice, whether or not this batch lands.
-        b.largest, indexes = interned.largest, interned.indexes
-        built.rows["access_groups"] = group_store.group_rows(
-            org_id, ns_id, b.bucket, interned, **b.names()
-        )
-        built.rows["access_members"] = group_store.member_rows(org_id, ns_id, interned, **b.names())
+    uncarried = _uncarried_groups(entries, vectors, docs) - {g.id for g in groups}
+    indexes = await _intern(b, shard, built, groups, uncarried)
     writes = [e for e in entries if e.op is Op.WRITE]
     # Raises for a row that names no model, rather than queue a chunk under none.
     models = model_switch.queued_models(b.entry) if writes else ()
@@ -1041,6 +1136,100 @@ async def _build(
             _head_change(b, built, e, docs.get(e.doc_key, []), keys, indexes, version)
         built.rows["sync_entries"] += [{**r, **b.ids(), **b.names()} for r in e.sync]
     return built
+
+
+async def _intern(
+    b: Bucket,
+    shard: ch.ContentShardClient,
+    built: _Built,
+    groups: Sequence[Group],
+    stored: set[bytes],
+) -> Mapping[bytes, int]:
+    """Intern `groups` and the namespace's stored groups `stored` names in `b`'s bucket,
+    adding their `access_groups` and `access_members` rows to `built`: each group's index.
+    A stored group the namespace does not hold is left out."""
+    if not groups and not stored:
+        return {}
+    org_id, ns_id = b.entry.org_id, b.entry.ns_id
+    indexes, read = await asyncio.gather(
+        group_store.stored_indexes(shard, org_id, ns_id, b.bucket, {g.id for g in groups} | stored),
+        group_store.stored_groups(shard, org_id, ns_id, stored),
+    )
+    interned = intern([*groups, *read.values()], bucket=b.bucket, stored=indexes, largest=b.largest)
+    # Never issued twice, whether or not this batch lands.
+    b.largest = interned.largest
+    built.interned = interned
+    built.rows["access_groups"] = group_store.group_rows(
+        org_id, ns_id, b.bucket, interned, **b.names()
+    )
+    built.rows["access_members"] = group_store.member_rows(org_id, ns_id, interned, **b.names())
+    return interned.indexes
+
+
+def _uncarried_groups(
+    entries: Sequence[Entry], vectors: Sequence[Embedded], docs: Mapping[bytes, list[StoredHead]]
+) -> set[bytes]:
+    """The stored groups of the versions a batch may code whose group no entry of it sets:
+    the returned vectors' versions and those a restore acts on, but a version an entry
+    moves to a group of its own, which takes that one."""
+    wanted = {v.version for v in vectors}
+    wanted |= {(e.doc_key, e.content_version) for e in entries if e.op is Op.RESTORE}
+    wanted -= {
+        (e.doc_key, e.content_version)
+        for e in entries
+        if e.op is not Op.WRITE and e.group is not None
+    }
+    groups = vector_lists.groups_before(h for heads in docs.values() for h in heads)
+    return {groups[v] for v in wanted if v in groups}
+
+
+async def _code(
+    b: Bucket,
+    shard: ch.ContentShardClient,
+    built: _Built,
+    again: Collection[tuple[bytes, int]],
+    groups: Mapping[tuple[bytes, int], bytes],
+) -> None:
+    """What `built` codes: its `vectors` rows and the stored vectors of the versions
+    `again`, each under the index `built` gives its version's group in `groups`; and its
+    bitmap rows, one for each (principal, source) its groups name, whether or not stored,
+    each with the code rows it inserts under its indexes."""
+    org_id, ns_id = b.entry.org_id, b.entry.ns_id
+    built.coded = await content_vectors.to_code(
+        shard, org_id, ns_id, b.entry.models, built.rows, again, groups
+    )
+    if built.interned is not None:
+        coded = Counter(c.group_index for c in built.coded)
+        built.rows["access_principal_groups"] = [
+            code_store.bitmap_row(org_id, ns_id, r)
+            for r in bitmap_rows(built.interned.entries(), coded)
+        ]
+
+
+async def _recode_unlanded(
+    b: Bucket, shard: ch.ContentShardClient, written: Sequence[Mapping[str, Any]]
+) -> None:
+    """Code each version a batch that did not land coded under another group again, under
+    its newest head's group (`vector_lists.miscoded`). `written` are the batch's live head
+    rows of versions that have a head of their own. A narrowing's rows would otherwise keep
+    the version from the vector leg of its group's readers until the version is coded
+    again. Its rows go out under the lease and are not logged: a replay codes the version
+    from the batches that landed."""
+    if not written:
+        return
+    before = await _heads(b, shard, {bytes(h["doc_key"]) for h in written})
+    again = vector_lists.miscoded(written, before)
+    if not again:
+        return
+    groups = vector_lists.groups_before(before)
+    built = _Built()
+    await _intern(b, shard, built, [], {groups[v] for v in again})
+    await _code(b, shard, built, again, groups)
+    built.rows["vector_codes"] = await content_vectors.code_rows(
+        b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
+    )
+    with _sending(b):
+        await _send_before_heads(shard, built)
 
 
 def _who(e: Entry) -> dict[str, Any]:
@@ -1238,6 +1427,9 @@ async def _commit(
     """Steps 3 to 7 of a batch at head version `version` whose rows are `built`: its log,
     acknowledged before any shard insert, then its inserts. Raises, having inserted
     nothing, when the log is not written."""
+    # Refused before any attempt, the batch leaves the bucket's batch number and its last
+    # batch's outcome to its next batch's row.
+    _refuse_unless_held(b)
     prev_landed = b.prev_landed
     # A log whose write failed may still be stored: its number is never used again.
     b.batch, b.prev_landed = cb.batch_of(version), False
@@ -1252,22 +1444,13 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
     send goes under the lease, and one left unanswered blocks the bucket (`_sends_over`).
     A head insert that fails other than by the placement guard raises OutcomeUnknown."""
     rows = built.rows
+    # The generations read just before the code rows go out: a batch that codes into one
+    # generation alone was sent before the next one's centres were visible.
+    rows["vector_codes"] = await content_vectors.code_rows(
+        b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
+    )
     with _sending(b):
-        sends = [
-            shard_writes.insert(shard, table, group)
-            for table in cb.BEFORE_HEADS
-            if table != "term_df"
-            for group in _same_columns(rows.get(table, []))
-        ]
-        sends += [
-            shard_writes.insert(shard, "term_df", [c._asdict() for c in counts], token)
-            for token, counts in built.counts.items()
-            if counts
-        ]
-        answers = await asyncio.gather(*sends, return_exceptions=True)
-        for a in answers:
-            if isinstance(a, BaseException):
-                raise a
+        await _send_before_heads(shard, built)
         try:
             # A batch of returned vectors alone has no head: nothing is sent.
             refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
@@ -1288,6 +1471,23 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         await _recheck(b)
         for group in _same_columns(rows.get("sync_entries", [])):
             await shard_writes.insert(shard, "sync_entries", group)
+
+
+async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:
+    """Send `built`'s rows that go before its heads, every one at once, and raise the first
+    failure once all have answered. Run under the lease (`_sending`)."""
+    sends = [
+        shard_writes.insert(shard, table, group)
+        for table in cb.BEFORE_HEADS
+        if table != "term_df"
+        for group in _same_columns(built.rows.get(table, []))
+    ]
+    sends += [
+        shard_writes.insert(shard, "term_df", [c._asdict() for c in counts], token)
+        for token, counts in built.counts.items()
+        if counts
+    ]
+    _raise_first(await asyncio.gather(*sends, return_exceptions=True))
 
 
 async def _insert_heads(

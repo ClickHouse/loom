@@ -312,6 +312,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "states again a decision version a removal stripped from its remaining sources' "
             "quotes, labelled from those sources' documents",
         ),
+        "knowledge_derived_share": (
+            "no_content",
+            "counts the deleted rows of the link, alias, facet and entity tables into gauges",
+        ),
         "knowledge_vector_index": ("no_content", _INDEX),
         "knowledge_vector_method_watch": (
             "no_content",

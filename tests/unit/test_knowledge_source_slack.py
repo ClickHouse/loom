@@ -1364,7 +1364,7 @@ def _ran(
     with (
         source_gate.bound(gate),
         screening.sync_turn(screening.policy_for(gate.controls, source_name=src.name)),
-        source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as d,
+        source_draw.sync_scope(src, deadline=source_sync.pass_end(run)) as d,
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
         asyncio.run(source_sync.resolve_uncharged(src, result))
@@ -1445,7 +1445,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     monkeypatch.setattr(source_gate, "open_gate", opened)
     upstream_budgets.down = True
     run = _pass()
-    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as draws:
+    with source_draw.sync_scope(src, deadline=source_sync.pass_end(run)) as draws:
         turn, _ = asyncio.run(source_sync._kind_turn(src, {}, run))
     source_sync._budget_ending(src, turn, draws)
     assert world.slack.requests == []

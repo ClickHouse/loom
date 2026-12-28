@@ -168,10 +168,10 @@ def test_the_next_pass_starts_each_phase_at_the_entry_the_last_one_cut(
         "commits:code-a",
         "commits:code-b",
         "walk:code-b",
+        "post:code-b",
         "walk:code-c",
         "post:code-c",
         "post:code-a",
-        "post:code-b",
     ], order
     assert result.resume == "o/code-a:walk"
 

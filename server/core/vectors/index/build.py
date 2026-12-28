@@ -752,10 +752,11 @@ async def pass_flights(
     index hold (`states`, the plane's, and `others`), what the budget weighs beside the
     plane's units (`state.budget_extras`): the whole builds of a process below the
     scopes' migration while one is live, else the `ivf` builds of a plane whose scopes
-    build apart, which its units' states do not hold; and the clusters builds of their
+    build apart, which its units' states do not hold; the clusters builds of their
     namespaces whose graph is asked for (`_clusters_in_flight`), which no build row holds,
     by the `clusters` rows of each index (`clusters_rows`): the plane's, which its
-    caller read, are `clusters`."""
+    caller read, are `clusters`; and the `ivf` builds under way that each index's plane
+    runs apart from its units (`IndexSpec.side_builds`)."""
     extras = await index_state.budget_extras(plane.spec, states)
     every = {**others, plane.spec: [*states, *extras]}
     found = budget.flights(
@@ -763,7 +764,7 @@ async def pass_flights(
     )
     for spec, held in every.items():
         rows = clusters if spec == plane.spec else await clusters_rows(spec, held)
-        for org in _clusters_in_flight(rows, held):
+        for org in _clusters_in_flight(rows, held) + await _side_builds_in_flight(spec):
             if org_registry.takes_work(org, refused):
                 found.take(org)
     return found
@@ -793,6 +794,16 @@ def _clusters_in_flight(
         if (str(r["org"]), str(r["namespace"])) in graphs
         and budget.clusters_in_flight(str(r["value"]))
     ]
+
+
+async def _side_builds_in_flight(spec: IndexSpec) -> list[str]:
+    """The org of each `ivf` build in flight (`budget.clusters_in_flight`) that the
+    spec's plane runs apart from its units, by its `build` row (`IndexSpec.side_builds`);
+    nothing is read for a spec with none."""
+    if not spec.side_builds:
+        return []
+    rows = await index_state.read_slots(spec, list(spec.side_builds))
+    return [str(r["org"]) for r in rows if budget.clusters_in_flight(str(r["value"]))]
 
 
 def _record_parts(d: dict[str, Any], parts: dict[str, Any], env: Pass) -> None:
