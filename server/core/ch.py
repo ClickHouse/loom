@@ -1046,7 +1046,8 @@ _POOL_WAITING = _Waiting()
 _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
-# has room for them beside the pool.
+# has room for them beside the pool. The slots keep the tenant reserve, as the
+# pool does, under the tenant key the stream is opened under.
 STREAM_SLOTS = 4
 # Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
@@ -1817,7 +1818,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: TenantPool | None
     _share_slots: TenantPool | None
-    _stream_slots: asyncio.Semaphore
+    _stream_slots: TenantPool
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
     # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
@@ -1854,7 +1855,7 @@ class CHClient:
             share = max(1, limit // 2)
             d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
             d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
-        d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_stream_slots", TenantPool(lambda: STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
@@ -2429,6 +2430,17 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
+    async def _acquire_stream_slot(self, key: str) -> None:
+        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
+        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
+        `settings` is the statement's."""
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
+            raise OverloadedError(
+                "every streaming read of this process is busy; retry shortly",
+                retry_after_s=_POOL_RETRY_AFTER_S,
+            )
+
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2440,7 +2452,10 @@ class CHClient:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
         of the `STREAM_SLOTS` until the block exits, not a pool slot, since the client sets
-        how long that takes. `settings` are this statement's own ClickHouse settings."""
+        how long that takes. The slot counts against the tenant key the stream is opened
+        under (`current_key`): a request's org where its tenant slot or its route set one,
+        else `-`. A stream counts on no scan slot, because it stays open while the rows it
+        yields are checked. `settings` are this statement's own ClickHouse settings."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2467,7 +2482,8 @@ class CHClient:
 
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
-        await acquire_slot(self._stream_slots, "streaming read")
+        key = current_key()
+        await self._acquire_stream_slot(key)
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2480,7 +2496,7 @@ class CHClient:
                 for gen in held:
                     await self._retire_if_done(gen)
             finally:
-                self._stream_slots.release()
+                self._stream_slots.give(key)
 
     async def execute(
         self,

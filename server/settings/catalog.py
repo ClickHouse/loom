@@ -6524,8 +6524,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
     # An org's requests scanning memory vectors past which a new one answers 429, across the
     # deployment (each process takes its share). Under the Postgres authority, the org's own
-    # scan slots, counted across the cell, which every statement of its searches holds
-    # (server/core/scan_slots.py). 0 = no cap.
+    # scan slots, counted across the cell, which every statement of its searches but a
+    # streamed read holds (server/core/scan_slots.py). 0 = no cap.
     memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
     # Under the Postgres authority, the cell's pool of scan slots that an org claims once
     # its own are all held. 0 = no pool.

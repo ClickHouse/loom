@@ -3194,6 +3194,9 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     # The namespace's conversation index, once the turns it copies are gone.
     ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_session),
+    # The chunks a capture stored in the derived shadow, before the evidence rows they copy,
+    # through which alone a person erasure finds them.
+    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
     ("change_requests.delete", memory_steps.delete_change_requests_by_session),

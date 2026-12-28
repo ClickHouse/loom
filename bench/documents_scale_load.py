@@ -771,6 +771,13 @@ class Restart:
         return self.at <= due < self.at + RESTART_WINDOW_S
 
 
+def hook_shell(command: str, replica: str) -> str:
+    """The shell command a restart hook runs for `replica`: `command` with each
+    `{replica}` replaced by the name, shell-quoted, so the name is one word whatever it
+    holds. The class run's hook takes the same form."""
+    return command.replace("{replica}", shlex.quote(replica))
+
+
 @dataclass(frozen=True)
 class Plan:
     """The run's schedules: the main one's segments and the built entries, the side
@@ -830,9 +837,10 @@ async def restart_replica(restart: Restart, driven: Driven, stop: asyncio.Event)
     except TimeoutError:
         pass
     t = time.perf_counter()
-    command = restart.command.replace("{replica}", shlex.quote(restart.replica))
     # A process group of its own, which the stop ends whole.
-    proc = await asyncio.create_subprocess_shell(command, start_new_session=True)
+    proc = await asyncio.create_subprocess_shell(
+        hook_shell(restart.command, restart.replica), start_new_session=True
+    )
     try:
         driven.restart_exit = await asyncio.wait_for(proc.wait(), RESTART_WINDOW_S)
     except TimeoutError:

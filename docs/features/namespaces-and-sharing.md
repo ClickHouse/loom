@@ -3129,8 +3129,10 @@ The guide reaches agents without being asked for:
   each namespace's writers wrote its guide and that a guide cannot change the answer's
   tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
   default; 0 leaves them out), each cut to an equal share of what the shorter ones left
-  when they do not all fit. When the bound cannot hold 200 characters of each, the last
-  guides are left out and a line counts them. A save shows in answers within a minute
+  when they do not all fit. When the bound cannot hold each guide's name, fence and 200
+  characters of its text with the cut note (the whole text of a shorter one), the last
+  guides are left out and a line counts them, from about 25 long guides at the default.
+  A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call
