@@ -618,9 +618,9 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         file="server/knowledge/app/search.py",
         function="_nearest_keys",
         table="loom.chunks",
-        reason="knowledge_scan's statement over the readable shadows of the namespaces a "
-        "request's audience cut, and over the rows of readable shadows that its audience "
-        "withheld for their label; it ranks their chunks to count them under "
+        reason="knowledge_scan's statement over the unfilled readable shadows of the "
+        "namespaces a request's audience cut, and over the rows of readable shadows that "
+        "its audience withheld for their label; it ranks their chunks to count them under "
         "`withheld.audience` and `withheld.label` and serves none",
     ),
     Unprobed(
@@ -629,9 +629,10 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         function="ranked",
         table="loom.chunk_ivf",
         resolved="module constant",
-        reason="knowledge_scan's statement, and the audience count's, over every namespace "
-        "but a derived shadow, ranked from the copy rows under the same scope: the values "
-        "knowledge_copy probes, under the same codec and multiplier",
+        reason="knowledge_scan's statement, and the audience count's, over every namespace, "
+        "a filled derived shadow's within the reader's label ranges, ranked from the copy rows "
+        "under the same scope: the values knowledge_copy probes, under the same codec and "
+        "multiplier",
     ),
 )
 

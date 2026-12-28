@@ -51,7 +51,7 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
+from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS, FILL_TIME_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import (
     ERASED,
@@ -1239,9 +1239,12 @@ def _fill_wait(slot: str, limit_s: int) -> FillWait:
 
 # The postings worker records the start of each fill statement on the `terms` row before
 # it sends it; the copy back-fill records the start of each batch and of each training on
-# the `copy/documents` row before it reads chunk rows.
+# the `copy/documents` row before it reads chunk rows, and the fill of a derived shadow's
+# copy that of each statement on its target's row of it (`shadow_copy`), which stops
+# inside the fill limit.
 TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
 COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+SHADOW_COPY_FILL = _fill_wait(methods.SHADOW_COPY_SLOT, FILL_TIME_LIMIT_SECONDS)
 
 
 async def fill_wait_seconds(

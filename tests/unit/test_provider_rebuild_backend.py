@@ -76,6 +76,8 @@ def setup(monkeypatch):
     )
     effects["recount"] = AsyncMock(return_value={})
     monkeypatch.setattr(storage.vector_copy_state, "recount", effects["recount"])
+    effects["unmark"] = AsyncMock()
+    monkeypatch.setattr(storage.shadow_copy, "unmark", effects["unmark"])
     writes = []
     monkeypatch.setattr(
         runner, "write_configuration", AsyncMock(side_effect=lambda row: writes.append(row))
@@ -100,6 +102,7 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     async def publish(names, original, prepared, **kwargs):
         # every copy is whole on both sides of the swap: no row is cleared before it
         assert effects["clear_slots"].await_args_list == []
+        assert effects["unmark"].await_args_list == []
         checkpoint = json.loads(writes[-1]["progress"])
         assert checkpoint["phase"] == "publish"
         saved = RebuildManifest.from_dict(checkpoint["manifest"])
@@ -149,6 +152,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
         ((DOCUMENT_INDEX, ("generation", "copy/documents", "maintenance", "recentre")), actor),
         ((MEMORY_INDEX, ("generation", "generation/memory/chunks")), actor),
     ]
+    # the copy holds no derived shadow's rows, which are scanned until filled again
+    effects["unmark"].assert_awaited_once_with(**actor)
     # and every memory scope that takes `ivf` builds its copies again from the empty ones
     assert [
         (c.args, c.kwargs) for c in effects["request_reset_every_clustered"].await_args_list
