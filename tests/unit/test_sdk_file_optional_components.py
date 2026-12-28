@@ -319,6 +319,10 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
     "mutation",
     [
         "options.pop('fragment', None)",
+        "dict.pop(options, 'fragment', None)",
+        "dict.update(options, fragment=None)",
+        "dict.__setitem__(options, 'fragment', None)",
+        "dict.clear(options)",
         "options.clear()",
         "cfg = options; cfg.pop('fragment', None)",
         "options['fragment'] = None",
@@ -640,6 +644,9 @@ def test_missing_means_absent_in_the_literal_fallback(value: str) -> None:
         "del defaults['fragment']",
         "defaults.update(fragment='')",
         "defaults.clear()",
+        "dict.pop(defaults, 'fragment', None)",
+        "dict.update(defaults, fragment='')",
+        "dict.__setitem__(defaults, 'fragment', '')",
         "data = defaults; data['fragment'] = ''",
     ],
 )

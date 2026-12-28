@@ -428,8 +428,11 @@ def _changes(
                 if not isinstance(index, ast.Constant) or index.value == field:
                     return True
             case ast.Call(ast.Attribute(ast.Name(receiver), method), args, _) if (
-                receiver == mapping
+                receiver == mapping or receiver == "dict" and args and _name(args[0]) == mapping
             ):
+                # The unbound method takes the mapping as its first argument.
+                if receiver != mapping:
+                    args = args[1:]
                 if method in {
                     "clear",
                     "popitem",
