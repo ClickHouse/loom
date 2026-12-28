@@ -5,7 +5,7 @@ Pure: no I/O; child.py `snapshot` reads the stores and the gate reads through Lo
 I1 no lost acknowledged write: after a quiesce what an acknowledged write stored reads back,
 unless a later acknowledged write or delete, a covering erasure or org D's deletion removed
 it, or the entity extractor wrote it again with its entities (the version history of the
-keys read back above every version stored there says so); a write of unknown outcome is
+keys read back above every version acknowledged there says so); a write of unknown outcome is
 wholly present or wholly absent. During faults a read of a key returns the version
 acknowledged before it began, or a later one, or reports the shortfall.
 I2 no resurrected erased row: no row of an erasure's scope holds a write it covered, no read
