@@ -678,7 +678,7 @@ async def _probe_new(
     with (a slack source's channels stamped, whether it mines (`mining`) and its workspace
     in its config), and what the probe found as it found it. A slack source of private
     channels (`private`) is probed as one, and a source read per item (`per_item`) reads a
-    permission list."""
+    permission list, refused `permissions_unread` when the store refuses it."""
     if kind != "slack":
         # A recording probe reads the config as sent, so a user it refuses is named by the
         # index the request gave it; every add of the kind sends one.
@@ -688,6 +688,8 @@ async def _probe_new(
         rules = bool(input.kind_options and input.kind_options.board_rules)
         probed = _probe_options(kind, probed, attested, projects_read=rules, permissions=per_item)
         found, checked, items = await _probed(kind, items, probed, input.credential)
+        if found.permissions_unread:
+            raise BadConfigError(_PERMISSIONS_UNREAD, reason="permissions_unread")
         return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
 
@@ -3381,8 +3383,6 @@ async def _add_shared(
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
     mirrored = per_item or members
-    if input.repo.strip() and mirrored:
-        raise BadConfigError(_MIRRORED_REPO)
     choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
@@ -3440,8 +3440,6 @@ async def _add_shared(
         mining=choice.on,
         per_item=per_item,
     )
-    if found.permissions_unread:
-        raise BadConfigError(_PERMISSIONS_UNREAD, reason="permissions_unread")
     if attendees:
         _require_participants_readable(probe)
     if kind == "slack":
@@ -3514,14 +3512,14 @@ def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -
     access`) and `mirrored` adds nothing. Otherwise `mirrored` is refused with
     `capability_missing` for a kind whose release does not prove it keeps each item's
     permission list (`domain.mirror_capable`), and as `mirror_refusal` says while mirrored
-    sources are off or sign-in is not required."""
+    sources are off or sign-in is not required. An add stored mirrored either way refuses
+    `repo`: a mirrored source's documents take no repository tag."""
     if members:
         if input.access == domain.NAMESPACE_ACCESS:
             raise BadConfigError(_ACCESS_BY_OPTIONS, reason="access")
+    elif input.access != domain.MIRRORED_ACCESS:
         return False
-    if input.access != domain.MIRRORED_ACCESS:
-        return False
-    if not domain.mirror_capable(kind):
+    elif not domain.mirror_capable(kind):
         instead = ""
         if option := domain.PRIVATE_OPTION.get(kind):
             instead = _MEMBERS_INSTEAD.format(option=option)
@@ -3530,11 +3528,13 @@ def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -
         raise BadConfigError(
             _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
         )
-    if refused := mirror_refusal(
+    elif refused := mirror_refusal(
         "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
     ):
         raise refused
-    return True
+    if input.repo.strip():
+        raise BadConfigError(_MIRRORED_REPO)
+    return not members
 
 
 async def _land_add(
