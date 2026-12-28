@@ -89,7 +89,7 @@ async def _covered(entry: Entry) -> tuple[bool, list[_Delta]]:
     reads each shard's queue first, then each shard exactly
     (docs/architecture/content-shards.md#a-change-of-model)."""
     serving, model = entry.models
-    clients = [await content_directory.client(s) for s in entry.shard_ids()]
+    clients = [await content_directory.writer_client(s) for s in entry.shard_ids()]
     for client in clients:
         if await store.queued_alone(client, entry.org_id, entry.ns_id, serving, model):
             return False, []
@@ -130,7 +130,7 @@ async def _retire(entry: Entry) -> Entry:
         return entry
     with governance_journal.not_journalled("knowledge.model_switch"):
         for shard in entry.shard_ids():
-            client = await content_directory.client(shard)
+            client = await content_directory.writer_client(shard)
             for model in entry.retired:
                 await store.delete_space(
                     client,

@@ -175,7 +175,7 @@ async def test_reuse_reads_one_versions_vectors_and_writes_them_under_the_new_di
 ) -> None:
     org = unique_org("cv-reuse")
     entry = await _place(org, "team", shards.pooled[0])
-    client = await content_directory.client(shards.pooled[0])
+    client = await content_directory.writer_client(shards.pooled[0])
     live = Version(VERSION + 5, DocumentKey(os.urandom(32)))
     texts = ["the first window", "the second window", "the third window"]
     stored = []
@@ -285,7 +285,7 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     database = shards.databases[0]
     team = await _place(org, "team", shard)
     wiki = await _place(org, "wiki", shard)
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     # No merge folds the parts the delete must leave in place beside its patch part.
     ch_client.command(f"SYSTEM STOP MERGES {database}.vectors")
     # team: document 1's live version (3 chunks), and document 2's superseded version 1
@@ -449,7 +449,7 @@ async def test_a_boot_retires_a_switchs_space_and_the_step_that_deletes_it_start
     team = await _place(org, "team", shard)
     monkeypatch.setattr(settings, "content_embedding_model", NEW)
     wiki = await _place(org, "wiki", shard)
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     await _head(client, team, 1, VERSION, "live", 1)
     await _version(client, team, 1, VERSION, 2, (OLD,))
     await _head(client, wiki, 1, VERSION, "live", 1)

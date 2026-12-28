@@ -249,7 +249,7 @@ class _Directory:
     async def serving_models(self) -> list[str]:
         return sorted({e.models[0] for e in self.rows.values() if e.models})
 
-    async def client(self, shard: int) -> _Shard:
+    async def writer_client(self, shard: int) -> _Shard:
         return self.shards[shard]
 
     async def any_placed(self) -> bool:
@@ -282,7 +282,7 @@ def directory(configured: pytest.MonkeyPatch, shard: _Shard) -> _Directory:
         "redirect_switches",
         "start_switches",
         "serving_models",
-        "client",
+        "writer_client",
         "any_placed",
     ):
         configured.setattr(content_directory, name, getattr(found, name))

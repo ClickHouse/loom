@@ -651,7 +651,9 @@ boots before the rollout ends points every switching row back at the old model, 
 space built so far, and the next boot on the new setting points them forward again. After a
 rollout, restarting one replica starts any switch the old replicas left behind.
 
-A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once:
+A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
+It runs on each shard's writer service ([warehouse
+services](content-directory.md#warehouse-services)), since it writes what its reads decide:
 
 1. A row that retires models: once a read of the row confirms it still retires them, the
    step deletes each one's `vectors` (a patch part, with `lightweight_delete_mode =
