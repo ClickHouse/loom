@@ -3208,6 +3208,22 @@ own words. The decisions Loom records itself take their own paths: `question.ans
 records one only for an answer that carries no item, and keeps one that does on its
 question's line, and a mined decision is labelled from its document.
 
+A per-item decision, stored in its collection's access mirror and read only by the
+people the list of its own item admits, takes its reviews' text by another check
+(`labels.refuse_drawn_from_other_items`). The reads that attribute the text are the same.
+An entry of the decision's own item is dropped, since everyone who reads the decision
+reads that item. The text is stored in place when no entry is left, or when every list
+of the items left admits every reader of the decision: the people who read the
+collection (`_people_reading`), narrowed by the own item's list, then checked against
+the others (`item_check.check_for_readers`, stopping at the first one refused). Anything
+else refuses it 422 `derived_from_mirror`, with a message that says the decision is
+served to its own item's readers, and with `items` naming the other items only to a
+caller every one of their lists admits (`labels._caller_admitted`). That covers a reader
+set that cannot be named and a check that cannot be read. Nothing is kept or labelled:
+the decision has one row, read by one list. A correction's `dry_run` runs this check and
+the correction's own (`decision_review._dry_correct`) without the review lease, the
+served-row note or any write, and neither text check counts a dry run's refusal.
+
 A user correction (`loom.memory_user_corrections`, [user
 corrections](../features/memory/user-corrections.md)) is recorded by the session capture,
 which stores what it extracts with no computed label (`memory.set_from_messages` in the

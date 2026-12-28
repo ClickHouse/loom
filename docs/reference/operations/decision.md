@@ -215,6 +215,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
 | `proposed_revision_id` | `str` | `''` | accept and decline only, and required there (refused otherwise: proposed_revision_id): the `proposed_revision_id` of the decision's pending revision. |
+| `dry_run` | `bool` | `False` | correct only (refused with another action: dry_run): run the correction's checks, whether its text may be stored included, and answer as the decision stands, storing and recording nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -237,6 +238,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
 | `review_rule` | `Literal['', 'writer', 'participant']` | On a per-item decision, what let you review it: `writer` (you write its collection) or `participant` (you took part in the item it governs from); the list of that item admits you either way. '' for a confirm you make as a person who took… |
 | `stored_people` | `DecisionPeopleOut \| None` | After confirm, correct and accept: the decision's people fields as its record now stores them, each with its basis, and which of them name no person (`unlinked`); null otherwise. |
+| `dry_run` | `bool` | Echoes the input's dry_run: nothing was stored, and the other fields describe the decision as it stands. |
 
 ## `decision.review_queue`
 

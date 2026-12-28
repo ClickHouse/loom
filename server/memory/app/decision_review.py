@@ -63,6 +63,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name
 from server.core.pg_lease import PublicationPending
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
@@ -140,6 +141,7 @@ from server.memory.domain.review_state import (
     AS_AGENT,
     CORRECTABLE_FIELDS,
     DECISION_REVIEW_MIGRATION,
+    DRY_RUN,
     FIELDS,
     HASH,
     HASHED_ACTIONS,
@@ -795,7 +797,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     found only for a caller the list of its item admits, and reviewed as
     `decision_review_rights.rights` says: by a writer of its collection or a person who
     took part in the item it governs from, and by no one, every action refused
-    `no_reviewer`, when no person the list admits is either."""
+    `no_reviewer`, when no person the list admits is either. A correction's `dry_run` runs
+    its checks outside the lease, since it writes nothing, and answers as the decision
+    stands."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row, collection = await _reviewed_row(input.org, input.memory_id)
@@ -816,6 +820,8 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise ValidationError(ERROR_COPY[FIELDS], reason=FIELDS, field="fields")
     if input.reason and input.action != "reject":
         raise ValidationError(ERROR_COPY[REASON], reason=REASON, field="reason")
+    if input.dry_run and input.action != "correct":
+        raise ValidationError(ERROR_COPY[DRY_RUN], reason=DRY_RUN, field="dry_run")
     if bool(input.proposed_revision_id) != (input.action in PROPOSAL_ACTIONS):
         raise ValidationError(
             ERROR_COPY[REVISION_ID], reason=REVISION_ID, field="proposed_revision_id"
@@ -824,9 +830,10 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
-    async with review_lease(row.org, str(row.memory_id)):
+    lease = nullcontext() if input.dry_run else review_lease(row.org, str(row.memory_id))
+    async with lease:
         out, rule = await _review(input, row, actor, collection)
-    if collection:  # every answer, an accept's and a decline's included
+    if collection:  # every answer, an accept's, a decline's and a dry run's included
         out.namespace, out.review_rule = collection, rule
     if out.changed and input.action in ("correct", "accept"):
         # A version written, sent once the lease is released: the set is sent under it.
@@ -936,7 +943,9 @@ async def _review(
     converge the status, edges and attestation, and answer: a correction whose version's
     publication is pending answers that instead. A per-item decision of `collection` is
     reviewed as its rights say (`_per_item_rights`); the answer comes with the rule that
-    let the caller review it ('' for a decision of the namespace)."""
+    let the caller review it ('' for a decision of the namespace). A correction's dry run
+    stores nothing, an upgrade record included, and answers once its checks pass
+    (`_dry_correct`)."""
     reads = await _review_reads(row, collection)
     head = reads.head
     if head is None:
@@ -945,7 +954,7 @@ async def _review(
     sha = await _checked_sha(input, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
-    stored = await _store_adopted(head, facts, stored)
+    stored = stored if input.dry_run else await _store_adopted(head, facts, stored)
     records = adopted(stored, facts)
     origin = await _origin(head, reads)
     named = input.proposed_revision_id
@@ -986,6 +995,7 @@ async def _review(
             offer,
             origin=origin,
             mark=mark,
+            collection=collection,
         )
         return decided, rule
     record = _repeated(action, records, actor, facts, offer.actions, mark=mark)
@@ -1003,8 +1013,13 @@ async def _review(
     else:
         # After the repeats: a retry is not refused by what changed since.
         _check_offered(action, head, reads, offer, origin=origin)
+        if input.dry_run:
+            dry = await _dry_correct(
+                input, head, records, actor, sha, offer.participant, collection
+            )
+            return dry, rule
         record, after, pending = await _dispatch(
-            input, head, records, actor, sha, offer.participant, mark=mark
+            input, head, records, actor, sha, offer.participant, mark=mark, collection=collection
         )
         stored = [*stored, record]
     if after is not None:
@@ -1138,15 +1153,28 @@ async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
     return (await fallback_origins(head.org, {mid: reads.cite})).get(mid, "document")
 
 
-async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow) -> None:
+async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow, collection: str) -> None:
     """Refuse a review that writes the caller's own text when per-item reads attribute it
     (`labels.refuse_drawn_from_items`): a correction's fields, served to every reader of
-    the decision's namespace, and a record's note or reason, served to its writers. Run
-    by the writes a new record makes (`_dispatch`, `_accept`), once the review's existence
-    and permission checks passed and before its first write; a decline and a repeat write
-    no text."""
-    if input.action == "correct" or input.note or input.reason:
-        ctx = labels.WriteContext.current(head.org, head.namespace, "decision.review")
+    the decision's namespace, and a record's note or reason, served to its writers. A
+    per-item decision of `collection` lives in its mirror, read through the item its
+    active record governs from, so text drawn from that item alone is stored there for
+    its readers, and only reads of another item whose list leaves one of them out refuse
+    it (`labels.refuse_drawn_from_other_items`). Run by the writes a new record makes
+    (`_dispatch`, `_accept`) and by a correction's dry run, which counts no refusal, once
+    the review's existence and permission checks passed and before its first write; a
+    decline and a repeat write no text."""
+    if not (input.action == "correct" or input.note or input.reason):
+        return
+    ctx = labels.WriteContext.current(head.org, head.namespace, _REVIEW, dry_run=input.dry_run)
+    item = ""
+    if collection:
+        active = await _active_record(head)
+        item = decision_mirror.governing_item(active.record) if active is not None else ""
+    if item:
+        own = ItemRef(head.namespace, item)
+        await labels.refuse_drawn_from_other_items(ctx, own, collection)
+    else:
         await labels.refuse_drawn_from_items(ctx)
 
 
@@ -1199,12 +1227,14 @@ async def _dispatch(
     participant: bool,
     *,
     mark: str,
+    collection: str,
 ) -> tuple[ReviewRecord, MemoryRow | None, PublicationPending | None]:
     """Record the caller's action and make its own write: a correction's version, a mark's
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
-    an agent acts for the person (`provenance.hold_mark`)."""
-    await _refuse_drawn_text(input, head)
+    an agent acts for the person (`provenance.hold_mark`); `collection`: the one a
+    per-item decision is reviewed through ('' for any other)."""
+    await _refuse_drawn_text(input, head, collection)
     if input.action == "correct":
         return await _correct(input, head, records, actor, sha, participant, mark=mark)
     if input.action == "reject":
@@ -1379,14 +1409,7 @@ async def _correct(
     confirms. Under Postgres a 'high' row's version may be committed and its publication
     pending (`WrittenDecision.pending`): the record is written all the same, and the pending
     returned for the caller to raise once the head converged."""
-    writer = await _live_writer(head)
-    current = svc.parse_record_json(writer.record_json)
-    changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
-    people_ready = await decision_gates.people_ready()
-    if not people_ready and set(changed) & set(PEOPLE_FIELDS):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    writer, current, changed, people_ready = await _correction(input, head)
     payload = current | {k: v for k, v in changed.items() if k in TEXT_FIELDS}
     if people_ready:
         sent = [changed.get(name) or "" for name in _PERSONS]
@@ -1407,6 +1430,61 @@ async def _correct(
         fields=fields,
         participant=participant,
         mark=mark,
+    )
+
+
+class _Correction(NamedTuple):
+    writer: WriterRecord  # the live record of the decision's own writer
+    current: dict[str, Any]  # that record's fields
+    changed: dict[str, Any]  # the fields the correction changes in it
+    people_ready: bool  # every live server keeps the people fields
+
+
+async def _correction(input: DecisionReviewInput, head: MemoryRow) -> _Correction:
+    """What a correction of `head` changes, decided before anything is written: its
+    writer's live record (`_live_writer`) and the fields it changes there
+    (`corrected_fields`), refused 503 `rollout_incomplete` for a people field until every
+    live server keeps them."""
+    writer = await _live_writer(head)
+    current = svc.parse_record_json(writer.record_json)
+    changed = corrected_fields(input.fields, current, writer_agent=writer.agent)
+    people_ready = await decision_gates.people_ready()
+    if not people_ready and set(changed) & set(PEOPLE_FIELDS):
+        raise OverloadedError(
+            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+        )
+    return _Correction(writer, current, changed, people_ready)
+
+
+async def _dry_correct(
+    input: DecisionReviewInput,
+    head: MemoryRow,
+    records: Sequence[ReviewRecord],
+    actor: str,
+    sha: str,
+    participant: bool,
+    collection: str,
+) -> DecisionReviewOutput:
+    """A correction's dry run, past the checks the review made: whether its text may be
+    stored (`_refuse_drawn_text`, refusing as the correction would) and what it changes
+    (`_correction`), then the decision as it stands, from the head and records already
+    read. Nothing is stored, and no row is noted as served: the answer holds no text."""
+    await _refuse_drawn_text(input, head, collection)
+    await _correction(input, head)
+    facts = row_facts(head, current_sha256=sha)
+    return DecisionReviewOutput(
+        changed=False,
+        memory_id=str(head.memory_id),
+        namespace=head.namespace,
+        source_class=copied_of(head.source_class),
+        version=int(head.version or 0),
+        content_sha256=sha,
+        status=str(head.status or "active"),
+        confirmation=derive_confirmation(records, current_sha256=sha, head_actor=facts.head_actor),
+        actor=actor,
+        sha256_before=sha,
+        participant=participant,
+        dry_run=True,
     )
 
 
@@ -1596,6 +1674,7 @@ async def _review_revision(
     *,
     origin: str,
     mark: str,
+    collection: str,
 ) -> DecisionReviewOutput:
     """Accept or decline the proposed revision `revision`, over the decision's `stored`
     review records as `records` reads them. A revision already in the state the action
@@ -1633,7 +1712,7 @@ async def _review_revision(
             raise _no_revision()
         return await _answer(head, stored, None, changed=True, sha=sha, action=action)
     record, after, pending = await _accept(
-        input, head, records, revision, actor, sha, offer, mark=mark
+        input, head, records, revision, actor, sha, offer, mark=mark, collection=collection
     )
     stored = [*stored, record]
     if after is not None:
@@ -1668,6 +1747,7 @@ async def _accept(
     offer: ReviewOffer,
     *,
     mark: str,
+    collection: str,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """Write the proposed revision as the decision's current version, under its writer's
     identity, said when its statement was, its people fields no person confirmed turned
@@ -1678,7 +1758,7 @@ async def _accept(
     written with the class its statement declared (`_stated_class`) when a write may
     declare it, as the version that statement writes directly is; the row's class and
     the record's join it (`decision.kept_class`)."""
-    await _refuse_drawn_text(input, head)
+    await _refuse_drawn_text(input, head, collection)
     p = revision.proposal
     stated = _stated_class(p)
     writer = await _live_writer(head)

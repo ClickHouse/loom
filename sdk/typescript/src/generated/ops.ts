@@ -7228,6 +7228,7 @@ export interface DecisionReviewInput {
   reason?: string;
   note?: string;
   proposed_revision_id?: string;
+  dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7250,6 +7251,7 @@ export interface DecisionReviewOutput {
   as_admin?: boolean;
   review_rule?: "" | "writer" | "participant";
   stored_people?: DecisionPeopleOut | null;
+  dry_run?: boolean;
 }
 
 export interface DecisionReviewQueueInput {
@@ -34798,7 +34800,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "namespaces": "", "page": "", "audience": "audience"} },
   { name: "decision.purge_orphaned", group: "decision", method: "purgeOrphaned", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
-  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },

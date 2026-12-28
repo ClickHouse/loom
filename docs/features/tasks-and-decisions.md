@@ -323,7 +323,15 @@ reasons are served to the namespace's writers, and neither carries a per-item la
 through their own access lists ([access lists](../architecture/access-lists.md)), or by a writer within
 `labels_token_run_window_s` of such reads, are refused 422 `derived_from_mirror` and write nothing: save the text with
 `memory.set`, which keeps or labels it for those documents' lists
-([labels](../architecture/labels.md#decisions-and-user-corrections)).
+([labels](../architecture/labels.md#decisions-and-user-corrections)). A review of a per-item decision is checked
+against the documents other than its own item instead ([text drawn from
+documents](#reviewing-per-item-decisions)).
+
+`decision.review` with `action: correct` and `dry_run: true` runs every check the correction runs, the text check
+among them, and answers the decision as it stands with `dry_run: true`, storing and recording nothing; it is refused
+as the correction would be. Any other action refuses `dry_run` with reason `dry_run`. **Edit and confirm…** sends the
+dry run once, at the first change, and a refused one shows **Saving will be refused** before the save, with the
+documents the refusal names.
 
 The edges carry no text of the decision: their `evidence` is `["decision.record"]` and their `explanation` is empty.
 An edge names no class, so `memory.provenance` of the memory at its other end would serve a decision copied from
@@ -1255,6 +1263,13 @@ from, and a pending revision stated in another item shows only its origin, its q
   an owner a write stored as a name alone, which names no person a read can check: a reviewer sets an owner for such a
   decision with `correct`, as for any owner who names no person. Nothing is written when a list changes: the list as it
   stands at each read decides.
+- **Text drawn from documents.** A correction, note or reason for a per-item decision is checked against the
+  reviewer's reads of documents other than the decision's own item. Reads of the decision's own item alone, or of
+  documents whose lists admit every reader of the decision (the people who read the collection and are on the item's
+  list), pass. The decision changes in place, for the people its item's list admits. Text drawn from a document whose
+  list leaves out one of those readers is refused 422 `derived_from_mirror`, writing nothing. The refusal's `items`
+  names those documents only to a caller every one of their lists admits. A reader check that cannot be read refuses
+  too.
 
 In the Review queue's **Decisions** tab the entry is the line **N private decisions have an owner who can no longer
 read them.** with **Show decisions**, which sets the filter (`kind=owner_unadmitted`, the chip **Owner can't read it:

@@ -215,6 +215,16 @@ DECISION_FROM_ITEMS_TEXT: Final = (
     "admit, or send it from a run that read none once this writer's reads of them have left "
     "labels_token_run_window_s."
 )
+# The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
+# served to the readers its own document's list admits: refused only for text drawn from
+# another document whose list leaves one of them out.
+DECISION_FROM_OTHER_ITEMS_TEXT: Final = (
+    "This text draws on restricted documents this writer read whose access lists leave out "
+    "some readers of the decision, which is served to the readers its own document's list "
+    "admits; nothing was written. Save it with memory.set, which serves it only to readers "
+    "those documents admit, or send it from a run that read none once this writer's reads "
+    "of them have left labels_token_run_window_s."
+)
 LABEL_TOO_WIDE_TEXT: Final = (
     "This write's label names {n} namespaces after removals, past "
     "write_label_max_namespaces ({limit}): {names}."
@@ -930,11 +940,54 @@ async def refuse_drawn_from_items(ctx: WriteContext, text: str = DECISION_FROM_I
     """Refuse a decision's, a review's or a typed record's text, served across its
     namespace with no item, when per-item reads attribute it (`item_reads_for_write`, whose
     own refusals pass through): 422 `derived_from_mirror` with `text`, counted as a refused
-    write drawn from a mirror. Nothing with no writer."""
+    write drawn from a mirror unless it is a dry run. Nothing with no writer."""
     if not (await item_reads_for_write(ctx)).entries:
         return
-    metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
+    if not ctx.dry_run:
+        metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
     raise DerivedFromMirrorError(text, namespaces=())
+
+
+async def refuse_drawn_from_other_items(ctx: WriteContext, own: ItemRef, collection: str) -> None:
+    """Refuse the text of a review of a decision stored in an access mirror, read through
+    its item `own` by the readers of `collection` that `own`'s list admits, when per-item
+    reads attribute it (`item_reads_for_write`, whose own refusals pass through) to another
+    item whose list leaves one of those readers out (`_item_readers_admitted`): 422
+    `derived_from_mirror` with `DECISION_FROM_OTHER_ITEMS_TEXT`, naming the other items
+    only to a caller every one of their lists admits, counted as a refused write drawn from
+    a mirror unless it is a dry run. Nothing when the reads hold no item but `own`: the
+    text is stored with the decision, whose readers are `own`'s. Nothing with no writer."""
+    found = await item_reads_for_write(ctx)
+    others = sorted({e.item for e in found.entries} - {own})
+    if not others or await _item_readers_admitted(ctx.org, collection, own, others):
+        return
+    if not ctx.dry_run:
+        metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
+    shown = others[: int(settings.write_label_max_items)]
+    named = [_item_ref(i) for i in shown] if await _caller_admitted(ctx.org, others) else None
+    raise DerivedFromMirrorError(DECISION_FROM_OTHER_ITEMS_TEXT, namespaces=(), items=named)
+
+
+async def _item_readers_admitted(
+    org: str, collection: str, own: ItemRef, others: Sequence[ItemRef]
+) -> bool:
+    """Whether every reader of what is read through the item `own` (the people who read
+    `collection` whom `own`'s list admits) is admitted by every list of `others`
+    (`item_check.check_for_readers`, stopping at the first refused). False when the readers
+    cannot all be named or read (`_people_reading`), or the evidence not read."""
+    from server.knowledge.app import item_check
+
+    people = await _people_reading(org, collection)
+    if people is None:
+        return False
+    known = _identities(org)
+    readers = await item_check.check_for_readers(org, [own], people, identities=known)
+    if readers is None:
+        return False
+    ok = await item_check.check_for_readers(
+        org, others, readers, stop_at_refusal=True, identities=known
+    )
+    return ok is not None and len(ok) == len(readers)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:

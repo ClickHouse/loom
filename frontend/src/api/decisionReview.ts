@@ -49,6 +49,8 @@ export interface ReviewResult {
    *  stores them. */
   stored_people?: ReviewedPeople | null;
   degraded?: string[];
+  /** True for a correction's dry run (`previewCorrection`), which stored nothing. */
+  dry_run?: boolean;
 }
 
 /** Review the decision `memoryId`: confirm it as written, correct it (`fields`, then
@@ -79,4 +81,27 @@ export async function reviewDecision(
     ...(opts.note ? { note: opts.note } : {}),
     ...(opts.proposedRevisionId ? { proposed_revision_id: opts.proposedRevisionId } : {}),
   });
+}
+
+/** A correction's dry run, at the content hash `ifMatch` the caller read: runs every check the
+ *  correction runs, whether its text may be stored for the decision's readers included, and
+ *  stores and records nothing. Refused as the correction would be; a server a release behind
+ *  refuses `dry_run` itself and changes nothing. */
+export async function previewCorrection(
+  id: { org: string; namespace: string },
+  memoryId: string,
+  ifMatch: string,
+  fields: CorrectedFields,
+  signal?: AbortSignal,
+): Promise<ReviewResult> {
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    memory_id: memoryId,
+    action: "correct",
+    if_match_sha256: ifMatch,
+    fields,
+    dry_run: true,
+  };
+  return post<ReviewResult>("/v1/decision.review", body, signal);
 }
