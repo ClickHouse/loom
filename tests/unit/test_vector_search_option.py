@@ -34,7 +34,7 @@ from __future__ import annotations
 import json
 import re
 import string
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -47,7 +47,7 @@ from server.core.errors import OverloadedError, PreconditionFailedError, Validat
 from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget, methods, warm
+from server.core.vectors.index import budget, ivf, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
@@ -74,6 +74,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.observability import degradations
@@ -2366,6 +2367,29 @@ async def test_an_ivf_scope_reports_its_generation_and_band(world: World) -> Non
     assert scope.ivf.checked_recall_strict == 0.96 and scope.detail == ""
 
 
+@pytest.mark.parametrize("moving", [False, True])
+async def test_clusters_with_every_index_turned_off_leave_the_scan_serving(
+    world: World, monkeypatch: pytest.MonkeyPatch, moving: bool
+) -> None:
+    """With every index turned off no search reads clusters (`vector_index_read.plan`):
+    a scope set to `ivf`, or moving off `ivf` with a failed check, is served by the
+    class's scan, reason `disabled`, and still reports what its clusters hold."""
+    if moving:
+        failed = {"method": "exact", vi.SERVING: vi.IVF, "reason": vi.RECALL_CHECK_FAILED}
+        world.row.update(method="exact", build=vi.FAILED, build_detail=json.dumps(failed))
+    else:
+        world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    assert _scope(await _status()).serving == vi.IVF
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.reason) == (methods.class_scan("documents"), "disabled")
+    assert scope.detail.startswith("Graph and cluster indexes are switched off")
+    assert (scope.generation, scope.clusters) == (3, 220)
+
+
 async def test_an_ivf_scope_reports_when_its_upkeep_is_due(world: World) -> None:
     """The upkeep is due with an oversized cluster, or a cluster a delete took rows from
     that is not re-centred yet."""
@@ -2980,6 +3004,33 @@ async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
     assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
 
 
+async def test_a_fallback_alone_answers_while_its_copy_tables_parts_are_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a namespace set to `ivf`, a set of the fallback alone answers the dry run of its
+    clusters with the copy table's parts unread: the table holds the clusters' own parts,
+    its part budget is the setting, and the set writes its row."""
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    world.chunks = 5_000_000
+    world.searches = (1_000, 250)
+
+    async def unread(table: str, **_: Any) -> int:
+        raise OverloadedError("busy")
+
+    monkeypatch.setattr(budget, "parts_used", unread)
+    monkeypatch.setattr(budget, "part_budget", unread)
+
+    dry = (await _set_fallback("exact", dry_run=True)).dry_run
+    assert dry.method == vi.IVF and dry.fallback_cost is not None
+    assert dry.table_parts == dry.parts == ivf.BAND_PARTITIONS
+    assert dry.part_budget == settings.vector_index_part_budget
+    assert (await _set_fallback("exact")).changed
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    # A set of the method still meets the count it cannot read.
+    with pytest.raises(OverloadedError):
+        await _set(vi.IVF, dry_run=True)
+
+
 async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3225,3 +3276,148 @@ def test_a_mirror_reads_no_slot_for_its_method() -> None:
                 "ready",
             )
             assert (state.source, state.reason) == ("default", None)
+
+
+def _report_slots(
+    at: Any,
+    cls: str = "documents",
+    scope: str = "",
+    state: str = "report",
+    share: float = 0.85,
+    binding: str = "vector_rows",
+) -> list[watch_store.SlotRow]:
+    """One scope's threshold and not-helping rows, written at `at`: reported."""
+    detail = {
+        "vector_class": cls,
+        "serving": "codes_first",
+        "share": share,
+        "binding": binding,
+        "recommended": ["hnsw"],
+        "scope_vectors": 1_870_000,
+        "projected_p95_ms": 212.5,
+        "cpu_ms_per_search": 850.0,
+        "filtered_share": 0.1,
+        "scan_cpu_share": 0.4,
+        "rate_source": "ledger",
+        "evaluated_at": at.isoformat(),
+    }
+    return [
+        watch_store.SlotRow(ORG, NS, f"threshold/{cls}/{scope}", state, detail, at),
+        watch_store.SlotRow(ORG, NS, f"not_helping/{cls}/{scope}", "clear", detail, at),
+    ]
+
+
+@pytest.mark.parametrize("held", ["none", "unread", "expired"])
+async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold(
+    world: World, held: str
+) -> None:
+    """No slot, an unread one (named in `degraded`) and one the watch stopped rewriting
+    two hours ago answer the documents scope's threshold null."""
+    degradations.begin()
+    if held == "unread":
+        world.threshold = RuntimeError("state down")
+    elif held == "expired":
+        world.threshold = _report_slots(datetime.now(UTC) - timedelta(hours=2))
+    assert _scope(await _status()).threshold is None
+    noted = "knowledge: threshold_unread" in degradations.current()
+    assert noted == (held == "unread")
+
+
+async def test_the_status_carries_the_watchs_report_of_the_namespace(world: World) -> None:
+    """Each scope carries what the watch found of it for an admin, from one read of the
+    listed classes' slots: the documents whole-namespace scope its own, and the memory
+    one none while the watch holds none of the memory scopes."""
+    world.present = frozenset({"documents", "memory"})
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = _report_slots(at)
+    answer = await _status()
+    held = _scope(answer).threshold
+    assert held is not None
+    assert (held.threshold_state, held.evaluated_method, held.binding) == (
+        "report",
+        "codes_first",
+        "vector_rows",
+    )
+    assert (held.share, held.scope_vectors, held.recommended) == (0.85, 1_870_000, ["hnsw"])
+    assert (held.filtered_share, held.rate_source, held.evaluated_at) == (0.1, "ledger", at)
+    assert held.flags == ["method_threshold_passed"]
+    assert _scope(answer, "memory", "private").threshold is None
+    assert world.threshold_read == [("documents", "memory")]
+
+
+async def test_each_memory_scope_carries_what_the_watch_found_of_it(world: World) -> None:
+    """Each memory scope, which takes a method of its own, carries the watch's finding of
+    that scope alone: the private scope's conflict check here. A clear scope carries
+    none, and a derived shadow's is listed under none of them."""
+    world.present = frozenset({"documents", "memory"})
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = [
+        *_report_slots(at, "memory", "shared", "report", 0.9),
+        *_report_slots(at, "memory", "private", "over", 1.12, "conflict_scan"),
+        *_report_slots(at, "memory", "chunks", "clear", 0.3),
+        *_report_slots(at, "memory", "derived", "over", 1.5),
+    ]
+    answer = await _status()
+    found = {
+        scope: (t.threshold_state, t.share, t.binding)
+        for scope in ("private", "shared", "chunks")
+        if (t := _scope(answer, "memory", scope).threshold) is not None
+    }
+    assert found == {
+        "private": ("over", 1.12, "conflict_scan"),
+        "shared": ("report", 0.9, "vector_rows"),
+    }
+    assert _scope(answer).threshold is None
+
+
+@pytest.mark.parametrize(("reads", "warned"), [(100, True), (99, False)])
+async def test_a_graph_over_mostly_filtered_searches_warns_it_is_rarely_served(
+    world: World, reads: int, warned: bool
+) -> None:
+    """The dry run of a graph over a scan scope whose legs were filtered on 80 of 100
+    reads warns `rarely_served`, naming the not-helping share; under 100 reads the watch
+    holds no filtered share, so it does not."""
+    slots = _report_slots(datetime.now(UTC).replace(microsecond=0), state="clear")
+    # The two rows share one detail, as the watch writes them.
+    slots[0].detail.update(filtered_share=0.8 if reads >= 100 else None, rarely_served=warned)
+    world.threshold = slots
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    # One read serves the dry run and the status of the asked class after it.
+    assert world.threshold_read == [("documents",)]
+    found = [w for w in answer.dry_run.warnings if w.code == "rarely_served"]
+    if not warned:
+        assert found == []
+        return
+    [warning] = found
+    assert warning.setting == "vector_method_not_helping_share"
+    assert warning.text.startswith("80% of this scope's searches in the last hour")
+
+
+@pytest.mark.parametrize(("filtered", "shown"), [(0.3, []), (0.5, ["50%"]), (0.625, ["63%"])])
+async def test_a_listed_scope_warns_rarely_served_from_the_not_helping_share(
+    world: World, monkeypatch: pytest.MonkeyPatch, filtered: float, shown: list[str]
+) -> None:
+    """A scope the report lists carries its filtered share whatever it is: the dry run of
+    a graph warns `rarely_served` only once that share reaches the not-helping share, and
+    words it as a whole percent rounded as every other surface rounds it."""
+    monkeypatch.setattr(settings, "vector_method_not_helping_share", 0.5)
+    slots = _report_slots(datetime.now(UTC).replace(microsecond=0))
+    # The two rows share one detail, as the watch writes them.
+    slots[0].detail["filtered_share"] = filtered
+    world.threshold = slots
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    found = [w.text for w in answer.dry_run.warnings if w.code == "rarely_served"]
+    assert [t.split(" of ")[0] for t in found] == shown
+
+
+async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World) -> None:
+    """The report's share of the deployment's scan CPU and its graph refusals are an
+    admin's: a viewer's status reads none of the watch's slots, so none goes unread."""
+    world.admin = False
+    world.threshold = RuntimeError("not read for a viewer")
+    degradations.begin()
+    assert _scope(await _status()).threshold is None
+    assert "knowledge: threshold_unread" not in degradations.current()
+    assert world.threshold_read == []

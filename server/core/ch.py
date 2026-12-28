@@ -3040,7 +3040,7 @@ _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency"
 
 
 class ContentShardClient(CHClient):
-    """The client of one content shard: its database on a member of its warehouse,
+    """The client of one content shard: its database on a service of its warehouse,
     `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
     Loom's settings, guards, query tags and quota key
     (docs/architecture/content-directory.md). Every statement on a shard decides what a
@@ -3095,14 +3095,15 @@ class ContentShardClient(CHClient):
                 raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
 
 
-# One client per (member, database) this process reached, which the registry's members and
-# shards bound: a switch of a warehouse's inserting member adds the new member's, and the
-# old member's stays open until shutdown.
+# One client per (service endpoint, database) this process reached, which the registry's
+# services and shards bound: a change of a warehouse's services adds the new endpoint's, and
+# the old one's stays open until shutdown. A single-service warehouse's writes and searches
+# share one client.
 _content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
 
 
 async def content_shard_client(host: str, port: int, database: str) -> ContentShardClient:
-    """The client of `database` on the member at `host:port`, connected on first use."""
+    """The client of `database` on the service at `host:port`, connected on first use."""
     key = (host, port, database)
     client = _content_shards.get(key)
     if client is None:

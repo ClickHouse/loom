@@ -21,7 +21,7 @@ dry run meets the same ones:
   conversations scope, whose graph is the namespace's (`rules.agent_graph`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included, and for a graph
-  whose build would place the namespace's index anew (`_kept_table`: an index not
+  whose build would place the namespace's index anew (`rules.kept_table`: an index not
   placed in an index table yet, or a failed one with no graph slot row) while every
   table it could take is at the part budget, or at the org's share of it
   (`placement.choose`): its build would be held;
@@ -61,7 +61,9 @@ parts, memory, storage, build, rebuild and cold-load times, dead-row rebuild cad
 search time and budget shares, with a warning for each figure worth reading first; a
 memory graph's figures are those of the rows the scope's build copies, and a graph's of
 the classes code, conversations, entities, tracker and other those of the rows its build
-copies. A set of `default` on the documents class's whole-namespace scope whose class
+copies. A graph of a scope whose searches the threshold watch found mostly filtered
+(`vector_method_not_helping_share` or more of 100 reads or more) warns `rarely_served`.
+A set of `default` on the documents class's whole-namespace scope whose class
 default is `hnsw` over another method's override queues that graph's build as a set of
 `hnsw` does
 (`methods.builds_default`), whatever the namespace's size, and is weighed and refused as
@@ -111,11 +113,15 @@ its coded copy (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget and, once the
 namespace's index is placed or while a move off its graph keeps it serving, of its part
-allowance in that index table (`org_budget`), and each scope's refusals. A viewer's
-(`rules.redact`) holds the sizes of the documents class's whole-namespace scope alone,
-and reads each agent scope as `agent#<n>`. The code class's whole-namespace scope of a
-namespace that indexes a repository's branch is labelled `<repository>@<branch>`, the
-name both ops take for it (`server/transport/namespace_resolve.py`).
+allowance in that index table (`org_budget`), each scope's refusals, and on each scope
+what the vector method threshold watch last found of it (`threshold`, from the watch's
+slots, one read per state table): null while the watch has nothing to report of the
+scope and, with `degraded` naming `threshold_unread`, when its slots cannot be read. What
+the watch advises is an admin's to read (the rule `vector_search_report` states). A
+viewer's (`rules.redact`) holds the sizes of the documents class's whole-namespace scope
+alone, and reads each agent scope as `agent#<n>`. The code class's whole-namespace scope
+of a namespace that indexes a repository's branch is labelled `<repository>@<branch>`,
+the name both ops take for it (`server/transport/namespace_resolve.py`).
 """
 
 from __future__ import annotations
@@ -123,6 +129,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+from collections import defaultdict
 from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -172,6 +179,7 @@ from server.knowledge.api.models_vector_search import (
     OrgBudget,
     ReplicaWarmth,
     ScopeStatus,
+    ScopeThreshold,
     ScopeWarning,
     VectorCopyStatus,
     VectorIvfStatus,
@@ -181,7 +189,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build
+from server.knowledge.app import mirrors, vector_index_read, vector_ivf_build, vector_search_report
 from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
@@ -189,11 +197,17 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
-from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
+from server.memory.domain.vector_index import (
+    INDEX_SPECS,
+    MEMORY_CHUNK_INDEX,
+    scope_spec,
+    state_spec,
+)
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import VECTOR_PART_BUDGET_SETTING, settings
@@ -234,6 +248,44 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
     except Exception as e:  # noqa: BLE001 — an unreadable fact refuses the index, never fails the status
         log.warning("vector search option: %s unreadable: %s", what, error_summary(e))
         return None
+
+
+async def _fact[T](what: str, reading: Awaitable[T], *, strict: bool) -> T | None:
+    """A fact a dry run reads: raised when it cannot be read and `strict`, else None
+    (`_read`)."""
+    return await reading if strict else await _read(what, reading)
+
+
+# What the threshold watch last found of each scope, by class and scope.
+_Watched = Mapping[VectorClass, Mapping[str, ScopeThreshold]]
+
+
+async def _thresholds(org: str, namespace: str, classes: Sequence[VectorClass]) -> _Watched:
+    """What the threshold watch last found of each scope of each of `classes` in the
+    namespace, by class and scope, from one read of each state table their slots are in.
+    Empty, and `degraded` names `threshold_unread`, when they cannot be read."""
+    if not classes:
+        return {}
+    try:
+        found = await watch_store.namespace_slots(org, namespace, classes)
+    except Exception as e:  # noqa: BLE001 — unread slots leave the field null, never fail the status
+        log.warning("vector search option: threshold slots unreadable: %s", error_summary(e))
+        degradations.partial("knowledge", "threshold_unread")
+        return {}
+    return {cls: _class_thresholds(rows) for cls, rows in found.items()}
+
+
+def _class_thresholds(rows: Sequence[watch_store.SlotRow]) -> dict[str, ScopeThreshold]:
+    """What the watch found of each scope of a class, from the class's slot rows."""
+    slots: dict[str, dict[str, watch_store.SlotRow]] = defaultdict(dict)
+    for r in rows:
+        kind, _, rest = r.slot.partition("/")
+        slots[rest.partition("/")[2]][kind] = r  # `<kind>/<class>/<scope>`: a class holds no `/`
+    return {
+        scope: held
+        for scope, by_kind in slots.items()
+        if (held := vector_search_report.scope_threshold(by_kind)) is not None
+    }
 
 
 def _platform() -> bool:
@@ -300,17 +352,6 @@ def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rul
     return facts._replace(part_refusal=chosen.limit, part_budget=limit, half_limit=half)
 
 
-def _placed(index: vi.IndexState) -> str | None:
-    """The index table the namespace's index is in: the one its graph slot names, read
-    with `index` now (a build may just have placed the index), the first for a build
-    that holds partitions with none; None when it is not placed yet."""
-    if index.placed in DOCUMENT_INDEX.tables:
-        return index.placed
-    if index.asks_graph() and index.holds_partitions():
-        return DOCUMENT_INDEX.index_table
-    return None
-
-
 def _parts_table(docs: _Documents) -> str | None:
     """The index table whose parts the namespace's graph holds: the one it is placed in
     (`_Documents.placed`), or while a move off the graph keeps it serving, the one its
@@ -320,20 +361,6 @@ def _parts_table(docs: _Documents) -> str | None:
     if docs.index.serving_graph() is not None:
         return DOCUMENT_INDEX.table_of(docs.index.placed)
     return None
-
-
-def _kept_table(docs: _Documents) -> str | None:
-    """The index table a set of a graph keeps the namespace's index in: the one it is in
-    (`_Documents.placed`), but none for an index with no graph slot row whose build
-    failed. A set of `hnsw` begins that build again from a `queued` row
-    (`methods.Switch.builds`), and a build that begins from it with no slot row places
-    the index like a new one (`build._placement`): so the set and the status judge it by
-    the part budget, as the build will."""
-    index = docs.index
-    failed = index.build == vi.FAILED and not index.failed_for_cache()
-    if failed and index.placed not in DOCUMENT_INDEX.tables:
-        return None
-    return docs.placed
 
 
 async def _choose(org: str) -> placement.Placement | None:
@@ -401,7 +428,7 @@ class _Documents:
     chunk rows an index holds (`rows`: under a retention, those not past their expiry,
     `days` after their time) and those the coded copy holds (`live`: every one until a
     TTL merge removes it), and the index table its index is in (`placed`, None before
-    it is placed: `_placed`)."""
+    it is placed: `rules.placed_table`)."""
 
     index: vi.IndexState
     model: str
@@ -422,9 +449,8 @@ async def _documents(org: str, namespace: str) -> _Documents:
     days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
     live = await repo.live_chunks(org, namespace, model=model)
     rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
-    with own_write_reads():
-        index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
-    return _Documents(index, model, embedder.dim, dims, rows, live, days, _placed(index))
+    index = await index_state.fresh_build_state(DOCUMENT_INDEX, org, namespace)
+    return _Documents(index, model, embedder.dim, dims, rows, live, days, rules.placed_table(index))
 
 
 def _stamp_time(value: Any) -> datetime | None:
@@ -776,11 +802,12 @@ async def _scope(
     docs: _Documents | None,
     refused: dict[str, str],
     reads: _AdminReads | None,
+    threshold: ScopeThreshold | None,
 ) -> ScopeStatus:
-    """One scope's status. The documents whole-namespace scope (`docs` given) also
-    reads what its index holds, and for an admin (`reads`) the part figures."""
-    spec = MEMORY_CHUNK_INDEX if (cls, scope) == ("memory", CHUNKS_SCOPE) else state_spec(cls)
-    state = await methods.method_for(org, namespace, cls, scope, spec=spec)
+    """One scope's status, with what the threshold watch found of it (`threshold`). The
+    documents whole-namespace scope (`docs` given) also reads what its index holds, and
+    for an admin (`reads`) the part figures."""
+    state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
     read_only = rules.READ_ONLY.get((cls, scope))
     # A read-only scope names why it follows others, unless what it serves has a reason
     # of its own: a graph not built yet, or a state that could not be read.
@@ -799,26 +826,28 @@ async def _scope(
         checking = (
             move is not None and move.target == state.configured and docs.index.build != vi.READY
         )
+        clustered = state.serving == vi.IVF or (state.configured == vi.IVF and not checking)
         if state.configured == vi.IVF and state.source == "default" and not checking:
             # `method_for` serves the class's scan, since no build reads the class
             # default: a generation or build an earlier `ivf` row left is none of its
-            # own. With every index switched off, no set of `ivf` begins one either.
-            fields["reason"] = (
-                rules.REASON_DISABLED if budget.switched_off() else rules.REASON_DEFAULT_NOT_BUILT
-            )
-        elif state.serving == vi.IVF or (state.configured == vi.IVF and not checking):
+            # own.
+            fields["reason"] = rules.REASON_DEFAULT_NOT_BUILT
+        elif clustered:
             fields.update(await _clusters(org, namespace, docs))
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state, reads))
         if checking:
             fields.update(_move_check(docs.index))
-            if docs.index.serving_graph() is not None:
+            if docs.index.serving_graph() is not None and (table := _parts_table(docs)):
                 # The graph the move keeps serving, in the table its slot names, and to a
                 # platform admin that table's part figures, as for a graph configured.
-                table = DOCUMENT_INDEX.table_of(docs.index.placed)
                 fields["table"] = table.removeprefix("loom.")
                 if reads is not None and _platform():
                     fields["part_budget"] = await _part_budget(reads, table, None)
+        if clustered and budget.switched_off():
+            # With every index turned off no search reads clusters and no build begins
+            # them (`vector_index_read.plan`): the class's scan serves.
+            fields.update(serving=methods.class_scan("documents"), reason=rules.REASON_DISABLED)
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -846,6 +875,7 @@ async def _scope(
         detail=detail,
         refused=refused,
         warnings=_kept(state, docs),
+        threshold=threshold,
         **fields,
     )
 
@@ -908,6 +938,7 @@ async def _class(
     admin: bool,
     reads: _AdminReads | None,
     docs: _Documents | None,
+    watched: Mapping[str, ScopeThreshold],
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
     scope's state row (`held`), in the order of `rules.listed_scopes`: memory's
@@ -916,7 +947,8 @@ async def _class(
     access mirror lists its scope `mirror` last, alone when the namespace holds neither
     (its mirrored sources' documents live in the mirror). `docs` is the documents class's
     reads, which `_status` made, and None for any other class; with it, an admin's
-    (`reads`) holds each method's refusal."""
+    (`reads`) holds each method's refusal. An admin's scopes also carry what the
+    threshold watch found of them (`watched`, by scope)."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     out = ClassStatus(
@@ -951,6 +983,7 @@ async def _class(
                     docs=whole,
                     refused=refused if not scope else {},
                     reads=reads,
+                    threshold=watched.get(scope),
                 )
             )
     if cls == "documents" and (mirrored := await _mirror_scope(org, namespace, admin=admin)):
@@ -1064,11 +1097,11 @@ class _AdminReads:
         return rules.parts_share(limit, settings.vector_index_parts_per_org_max, mine)
 
     async def chosen(self, docs: _Documents) -> placement.Placement | None:
-        """Where a set of a graph keeps the namespace's index (`_kept_table`), or else
+        """Where a set of a graph keeps the namespace's index (`rules.kept_table`), or else
         where a new placement of it would go now (`_choose`), read once; None when
         unread."""
         if not self._chose:
-            kept = _kept_table(docs)
+            kept = rules.kept_table(docs.index)
             self._chosen = placement.Placement(kept) if kept else await _choose(self.org)
             self._chose = True
         return self._chosen
@@ -1103,24 +1136,32 @@ async def _status(
     only: VectorClass | None = None,
     docs: _Documents | None = None,
     reads: _AdminReads | None = None,
+    watched: _Watched | None = None,
 ) -> dict[str, Any]:
     """The status of every class, each listing its scopes where the namespace holds its
     vectors or a state row of it, and `asked` whatever it holds; or of `only`, which
     lists its scopes whatever the namespace holds. While what the namespace holds
     cannot be read, every class lists its scopes. `docs` is the documents class's
-    reads, when the caller made them after its last write, and `reads` an admin's reads
-    the caller made, which no write changes. An admin's also carries the org's use of
-    the memory budget and each scope's refusals, from one read of the budget, and its use
-    of the part allowance in the graph table the namespace's index is in."""
+    reads, when the caller made them after its last write, and `reads` and `watched`
+    an admin's reads the caller made, which no write changes. An admin's also carries
+    the org's use of the memory budget and each scope's refusals, from one read of the
+    budget, its use of the part allowance in the graph table the namespace's index is
+    in, and what the threshold watch found of each scope listed, from one read of each
+    state table (`_thresholds`)."""
     classes = (only,) if only else VECTOR_CLASSES
     present = None
     if only is None:
         present = await _read("vector classes", methods.classes_present(org, namespace))
     held = await _scopes(org, namespace, classes)
+    listed = {cls: cls == asked or present is None or cls in present for cls in classes}
     if not admin:
-        reads = None
-    elif reads is None:
-        reads = await _admin_reads(org, namespace, "documents")
+        reads, watched = None, {}
+    else:
+        if reads is None:
+            reads = await _admin_reads(org, namespace, "documents")
+        if watched is None:
+            shown = [cls for cls in classes if listed[cls] or held[cls]]
+            watched = await _thresholds(org, namespace, shown)
     if docs is None and "documents" in classes:
         docs = await _documents(org, namespace)
     out = [
@@ -1129,10 +1170,11 @@ async def _status(
             namespace,
             cls,
             held=held[cls],
-            listed=cls == asked or present is None or cls in present,
+            listed=listed[cls],
             admin=admin,
             reads=reads,
             docs=docs if cls == "documents" else None,
+            watched=watched.get(cls, {}),
         )
         for cls in classes
     ]
@@ -1164,13 +1206,15 @@ async def _dry_run(
     change: methods.Switch,
     reads: _AdminReads,
     docs: _Documents | None,
+    watched: Mapping[str, ScopeThreshold],
     *,
     sets_method: bool,
 ) -> reference.DryRun:
-    """What `change` costs. The documents class (`docs`, its rows) also reads, for a
+    """What `change` costs, a graph's with what the threshold watch found of the class's
+    scopes (`watched`, by scope). The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
     built again in their place, and the TTL merge grace of the graph table the set keeps
-    it in or would place it in (`_kept_table`, `_budget_table`) when its rows expire; the
+    it in or would place it in (`rules.kept_table`, `_budget_table`) when its rows expire; the
     parts of a table the placement counted are not read again. A memory graph is priced
     by the rows the scope's build copies, a value row of each head of the scope and a key
     row of each key vector of the build's width, and the chunk graph's rows when the set
@@ -1187,8 +1231,9 @@ async def _dry_run(
     clusters, or as a graph but those, and a namespace that follows that default with
     none asked for gets its graph from the build's discovery, past the graph minimum. A
     set of the fallback alone (`sets_method` false) meets none of a method's refusals, so
-    a count of the graph table's parts it cannot read leaves the table's other parts out,
-    and a part budget it cannot read is vector_index_part_budget."""
+    a count of the parts of the table it counts, the graph's or the copy's, that it cannot
+    read leaves the table's other parts out, and a part budget it cannot read is
+    vector_index_part_budget."""
     cls, method = change.cls, change.method
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
     if unbuilt:
@@ -1197,6 +1242,7 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     part_table = ""
+    counted: int | None = None
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))
@@ -1206,10 +1252,9 @@ async def _dry_run(
     elif method == vi.HNSW and cls in CLASS_INDEXES:
         rows = await class_index_build.graph_rows(cls, org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
-        counted = None
         if docs is not None:
             chosen = await reads.chosen(docs)
-            graph = _budget_table(_kept_table(docs), chosen) or graph
+            graph = _budget_table(rules.kept_table(docs.index), chosen) or graph
             counted = None if chosen is None else chosen.parts.get(graph)
             written = await repo.written_7d(org, namespace, model=docs.model)
             if change.current.configured == vi.HNSW:
@@ -1218,19 +1263,17 @@ async def _dry_run(
             if docs.days:
                 grace_s = await read_ttl_grace_s(graph)
         part_table = graph.removeprefix("loom.")
-        if counted is None and sets_method:
-            counted = await budget.parts_used(part_table)
-        elif counted is None:
-            counted = await _read("vector index parts", budget.parts_used(part_table))
-        table_parts = own_parts if counted is None else counted
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         part_table = copy.removeprefix("loom.")
-        table_parts = await budget.parts_used(part_table)
     part_budget = settings.vector_index_part_budget
     if part_table:
+        if counted is None:
+            reading = budget.parts_used(part_table)
+            counted = await _fact("vector index parts", reading, strict=sets_method)
+        table_parts = own_parts if counted is None else counted
         reading = budget.part_budget(part_table)
-        read = await reading if sets_method else await _read("vector index part budget", reading)
-        part_budget = part_budget if read is None else read
+        limit = await _fact("vector index part budget", reading, strict=sets_method)
+        part_budget = part_budget if limit is None else limit
     memory = cls == "memory"
     scope = reference.Scope(
         cls=cls,
@@ -1262,7 +1305,20 @@ async def _dry_run(
         scan_setting=thresholds.setting(cls),
         target_cluster_rows=settings.vector_ivf_target_cluster_rows,
     )
-    return reference.unbuilt_default(dry, change.method) if unbuilt else dry
+    if unbuilt:
+        return reference.unbuilt_default(dry, change.method)
+    return _rarely_served(dry, method, watched.get(change.scope))
+
+
+def _rarely_served(
+    dry: reference.DryRun, method: Method, found: ScopeThreshold | None
+) -> reference.DryRun:
+    """`dry`, a graph's with the warning `rarely_served` where what the threshold watch
+    last found of the scope (`found`) says most of its searches were filtered."""
+    if method != vi.HNSW or found is None:
+        return dry
+    cut = settings.vector_method_not_helping_share
+    return reference.rarely_served(dry, found.filtered_share, cut)
 
 
 def _budget_refusal(
@@ -1429,7 +1485,12 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     hnsw_docs = graph and docs is not None
     if hnsw_docs and (refusal := rules.refusal(await reads.facts(docs), method)):
         raise PreconditionFailedError(refusal, reason="not_eligible")
-    dry = await _dry_run(org, namespace, change, reads, docs, sets_method=sets_method)
+    # One read of the watch's slots serves the dry run and the status after it, which
+    # reads the asked class alone on a dry run; the set writes none of them.
+    watched = await _thresholds(org, namespace, (cls,) if input.dry_run else VECTOR_CLASSES)
+    dry = await _dry_run(
+        org, namespace, change, reads, docs, watched.get(cls, {}), sets_method=sets_method
+    )
     if input.fallback is not None and docs is not None:
         cost = await _fallback_cost(org, namespace, input.fallback, change.current, docs)
         dry = dry._replace(fallback_cost=cost)
@@ -1488,6 +1549,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
             only=cls if input.dry_run else None,
             docs=None if changed else docs,
             reads=reads,
+            watched=watched,
         )
     applied = _applied(input.method, method) if input.method is not None else []
     return VectorSearchSetOutput(**status, dry_run=_wire(dry), changed=changed, applied=applied)

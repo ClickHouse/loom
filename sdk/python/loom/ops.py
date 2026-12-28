@@ -376,6 +376,7 @@ OpName = Literal[
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_report",
     "knowledge.vector_search_set",
     "knowledge.vector_search_status",
     "learnings.list",
@@ -1016,6 +1017,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_report",
     "knowledge.vector_search_set",
     "knowledge.vector_search_status",
     "learnings.list",
@@ -5189,6 +5191,19 @@ OPS: dict[str, OpSpec] = {
         165,
         False,
         False,
+    ),
+    "knowledge.vector_search_report": OpSpec(
+        "knowledge.vector_search_report",
+        "KnowledgeVectorSearchReportInput",
+        "KnowledgeVectorSearchReportBody",
+        "KnowledgeVectorSearchReportOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1500,
+        False,
+        False,
+        replays=False,
     ),
     "knowledge.vector_search_set": OpSpec(
         "knowledge.vector_search_set",
@@ -9611,7 +9626,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
-    "memory.record.write": {"if_record_version": "", "audience": "audience"},
+    "memory.record.write": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "if_record_version": "",
+        "audience": "audience",
+    },
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -9661,6 +9682,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preview_sha256": "",
         "dry_run": "dry_run",
     },
+    "memory.append_batch": {"per_item_outcome": "", "audience": "audience"},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -10002,7 +10024,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "live.source.rotate": {"audience": "audience"},
     "memory.agents_list": {"reply_offset": ""},
     "memory.aggregate": {"reply_offset": "", "audience": "audience"},
-    "memory.append_batch": {"audience": "audience"},
     "memory.ask": {"audience": "audience"},
     "memory.auto_retirements": {"reply_offset": "", "audience": "audience"},
     "memory.backlinks": {"reply_offset": "", "audience": "audience"},
@@ -34358,6 +34379,99 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     decision_warnings: NotRequired[list["DecisionWarningOut"]]
 
 
+class KnowledgeVectorSearchReportInput(TypedDict, total=False):
+    "List the vector scopes past their method's report share, or whose graph is not"
+
+    org: NotRequired[Optional[str]]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
+    cursor: NotRequired[Optional[str]]
+    page_size: NotRequired[int]
+
+
+class KnowledgeVectorSearchReportBody(TypedDict, total=False):
+    "List the vector scopes past their method's report share, or whose graph is not"
+
+    org: NotRequired[Optional[str]]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
+    cursor: NotRequired[Optional[str]]
+    page_size: NotRequired[int]
+
+
+class KnowledgeVectorSearchReportOutput(TypedDict, total=False):
+    entries: NotRequired[list["VectorSearchReportEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    last_pass_at: NotRequired[Optional[str]]
+    report_share: Required[float]
+
+
+class VectorSearchReportEntry(TypedDict, total=False):
+    "One scope past its report share, or whose graph is not helping."
+
+    org: Required[str]
+    namespace: Required[str]
+    label: NotRequired[str]
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    scope: Required[str]
+    scope_kind: Required[Literal["namespace", "memory", "derived", "mirror"]]
+    configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held", "moving"]]]
+    graph_refused: NotRequired[
+        Optional[
+            Literal[
+                "indexes_off",
+                "fleet_upgrading",
+                "clickhouse_release",
+                "part_budget",
+                "memory_budget",
+            ]
+        ]
+    ]
+    threshold_state: Required[Literal["clear", "report", "over"]]
+    not_helping: Required[bool]
+    share: Required[float]
+    binding: Required[
+        Literal[
+            "vector_rows",
+            "ivf_clusters",
+            "conflict_scan",
+            "graph_memory",
+            "graph_parts",
+            "graph_rebuild",
+            "filtered_share",
+            "below_minimum",
+        ]
+    ]
+    scan_cpu_share: Required[float]
+    scope_vectors: Required[int]
+    projected_p95_ms: Required[float]
+    cpu_ms_per_search: Required[float]
+    filtered_share: NotRequired[Optional[float]]
+    rate_source: Required[Literal["ledger", "default"]]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    cost: NotRequired[Optional["BuildEstimate"]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class BuildEstimate(TypedDict, total=False):
+    "What building the first recommended method takes for a scope's rows: an HNSW"
+
+    storage_bytes: Required[int]
+    memory_bytes: Required[int]
+    build_seconds: Required[int]
+
+
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
     "Set the vector search method of one class and scope of a namespace, what a"
 
@@ -34473,6 +34587,7 @@ class ScopeStatus(TypedDict, total=False):
     ivf: NotRequired[Optional["VectorIvfStatus"]]
     refused: NotRequired[dict[str, str]]
     warnings: NotRequired[list["ScopeWarning"]]
+    threshold: NotRequired[Optional["ScopeThreshold"]]
 
 
 class ReplicaWarmth(TypedDict, total=False):
@@ -34520,9 +34635,53 @@ class ScopeWarning(TypedDict, total=False):
             "default_not_built",
             "index_rows_expire",
             "kept_by_upgrade",
+            "rarely_served",
         ]
     ]
     text: Required[str]
+
+
+class ScopeThreshold(TypedDict, total=False):
+    "What the threshold watch last found of a scope."
+
+    threshold_state: Required[Literal["clear", "report", "over"]]
+    evaluated_method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held", "moving"]]]
+    graph_refused: NotRequired[
+        Optional[
+            Literal[
+                "indexes_off",
+                "fleet_upgrading",
+                "clickhouse_release",
+                "part_budget",
+                "memory_budget",
+            ]
+        ]
+    ]
+    share: Required[float]
+    binding: NotRequired[
+        Optional[
+            Literal[
+                "vector_rows",
+                "ivf_clusters",
+                "conflict_scan",
+                "graph_memory",
+                "graph_parts",
+                "graph_rebuild",
+                "filtered_share",
+                "below_minimum",
+            ]
+        ]
+    ]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    scope_vectors: Required[int]
+    projected_p95_ms: Required[float]
+    cpu_ms_per_search: Required[float]
+    filtered_share: NotRequired[Optional[float]]
+    scan_cpu_share: Required[float]
+    rate_source: Required[Literal["ledger", "default"]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class OrgBudget(TypedDict, total=False):
@@ -34581,6 +34740,7 @@ class DryRunWarning(TypedDict, total=False):
             "default_not_built",
             "index_rows_expire",
             "kept_by_upgrade",
+            "rarely_served",
         ]
     ]
     setting: NotRequired[Optional[str]]
@@ -35612,6 +35772,7 @@ class MemoryAmendOutput(TypedDict, total=False):
 class MemoryAppendBatchInput(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -35633,6 +35794,7 @@ class AppendBatchEntry(TypedDict, total=False):
 class MemoryAppendBatchBody(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -41167,6 +41329,9 @@ class MemoryRecordQueryOutput(TypedDict, total=False):
 
 class MemoryRecordWriteInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     schema_name: Required[str]
@@ -41191,6 +41356,9 @@ class RecordFieldInput(TypedDict, total=False):
 
 class MemoryRecordWriteBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     schema_name: Required[str]
@@ -41209,6 +41377,8 @@ class MemoryRecordWriteBody(TypedDict, total=False):
 
 class MemoryRecordWriteOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    label_checked: NotRequired[Optional[bool]]
+    input_namespaces: NotRequired[list[str]]
     record_id: Required[str]
     field_count: Required[int]
     memory_key: NotRequired[str]
@@ -46322,7 +46492,15 @@ class OpsIncidentsOutput(TypedDict, total=False):
 class OpsIncident(TypedDict, total=False):
     kind: Required[
         Literal[
-            "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+            "readiness",
+            "provider",
+            "worker",
+            "requests",
+            "quota",
+            "source_contract",
+            "admission",
+            "vector_method_threshold",
+            "vector_method_not_helping",
         ]
     ]
     subject: Required[str]

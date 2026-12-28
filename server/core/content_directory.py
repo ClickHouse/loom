@@ -6,10 +6,12 @@ in `loom.content_namespaces`, made in the transaction that creates it (`place`):
 `ns_id`, the content shards that hold its writer buckets, its state and its generation. Its
 org has one row in `loom.content_orgs`, made with its first namespace, holding the numeric
 `org_id` every shard key leads with. The shard registry names each content shard's kind,
-warehouse and database (`register_shard`) and each warehouse's members
-(`register_warehouse`); a shard's statements go to its database on the member that takes the
-inserts (`route`, `client`). This module is the only writer of those tables
-(tests/unit/test_content_directory.py checks it).
+warehouse and database (`register_shard`) and each warehouse's services
+(`register_warehouse`): a shard's writes go to its database on the warehouse's writer
+service (`writer_route`, `writer_client`) and its search statements to the warehouse's
+read-only search service (`search_route`, `search_client`). This module is the only writer
+of those tables (tests/unit/test_content_directory.py checks it, and pins each caller's
+role).
 
 Ids are unique in the fleet: the cell's number (`LOOM_CELL_NUMBER`) in the high bits and the
 cell's sequence in the low 48, never reused. A row changes only with its namespace's
@@ -127,36 +129,17 @@ class Entry:
 
 
 @dataclass(frozen=True)
-class Member:
-    """A warehouse's member: its endpoint (`host:port`), whether it takes the inserts,
-    whether it is the spare, and the start time (epoch seconds) at which it was last found
-    warm, None for none."""
-
-    name: str
-    inserts: bool
-    spare: bool = False
-    started_at: float | None = None
-
-    def as_json(self) -> dict[str, Any]:
-        return {
-            "name": self.name,
-            "inserts": self.inserts,
-            "spare": self.spare,
-            "started_at": self.started_at,
-        }
-
-
-@dataclass(frozen=True)
 class Warehouse:
-    name: str
-    members: tuple[Member, ...]
+    """A content warehouse and the endpoints (`host:port`) of its two services
+    (docs/architecture/content-directory.md#warehouse-services): `writer`, a read-write
+    service that takes every insert, merge, masking pass, compaction and mutation of its
+    shards, and `search`, a read-only service that takes every search statement and merges
+    nothing. A single-service warehouse names one endpoint in both: that service merges and
+    takes every search."""
 
-    def inserting(self) -> Member:
-        """The member that takes every insert, merge and statement of its shards."""
-        for member in self.members:
-            if member.inserts:
-                return member
-        raise BackendUnavailableError("a content warehouse has no inserting member; retry")
+    name: str
+    writer: str
+    search: str
 
 
 @dataclass(frozen=True)
@@ -242,21 +225,39 @@ def _endpoint(name: str) -> tuple[str, int] | None:
     return host, int(port)
 
 
-def route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
-    """Where a shard's statements and inserts go: its database on its warehouse's inserting
-    member, as (host, port, database)."""
-    found = _endpoint(warehouse.inserting().name)
+def _route(shard: Shard, endpoint: str) -> tuple[str, int, str]:
+    found = _endpoint(endpoint)
     if found is None:
-        raise BackendUnavailableError("a content warehouse member has no host:port endpoint")
+        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
     host, port = found
     return host, port, shard.database
 
 
-async def client(shard_id: int) -> ch.ContentShardClient:
-    """The connected client of shard `shard_id`."""
+def writer_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
+    """Where a shard's writes go: its database on its warehouse's writer service, as (host,
+    port, database). Every insert, deletion, masking pass, compaction, mutation and schema
+    change, and every read a write or a placement decides by."""
+    return _route(shard, warehouse.writer)
+
+
+def search_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
+    """Where a shard's search statements go: its database on its warehouse's search
+    service, as (host, port, database)."""
+    return _route(shard, warehouse.search)
+
+
+async def writer_client(shard_id: int) -> ch.ContentShardClient:
+    """The connected client of shard `shard_id` on its warehouse's writer service."""
     shard = await get_shard(shard_id)
     warehouse = await get_warehouse(shard.warehouse)
-    return await ch.content_shard_client(*route(shard, warehouse))
+    return await ch.content_shard_client(*writer_route(shard, warehouse))
+
+
+async def search_client(shard_id: int) -> ch.ContentShardClient:
+    """The connected client of shard `shard_id` on its warehouse's search service."""
+    shard = await get_shard(shard_id)
+    warehouse = await get_warehouse(shard.warehouse)
+    return await ch.content_shard_client(*search_route(shard, warehouse))
 
 
 # Any `placement` row, whatever its state or org, of ids a placement would issue: a rewound
@@ -298,19 +299,21 @@ async def writing() -> AsyncIterator[Writing]:
     await pg_generations.notify(w.notices)
 
 
-async def register_warehouse(w: Writing, name: str, member: str) -> Warehouse:
-    """Register warehouse `name` with its one member, `member` (its endpoint, `host:port`),
-    which takes the inserts."""
-    if not name or not _endpoint(member):
-        raise ShardRefused("a warehouse needs a name and a member endpoint host:port")
-    row = Warehouse(name, (Member(member, inserts=True),))
+async def register_warehouse(w: Writing, name: str, writer: str, search: str) -> Warehouse:
+    """Register warehouse `name` with the endpoints (`host:port`) of its writer service,
+    `writer`, and its read-only search service, `search`. A single-service warehouse names
+    its one endpoint in both."""
+    if not name:
+        raise ShardRefused("a warehouse needs a name")
+    if not (_endpoint(writer) and _endpoint(search)):
+        raise ShardRefused("a warehouse service's endpoint is host:port")
     await w.conn.execute(
         "INSERT INTO loom.content_warehouses (warehouse, services) VALUES ($1, $2)",
         name,
-        [m.as_json() for m in row.members],
+        [writer, search],
     )
     await w.bump("", REGISTRY_KIND)
-    return row
+    return Warehouse(name, writer, search)
 
 
 async def register_shard(
@@ -449,14 +452,15 @@ async def _org_id(conn: Any, org: str) -> tuple[int, bool]:
 
 async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[int]) -> None:
     """Refuse ids `shard`'s `placement` already holds, which a rewound sequence would issue
-    again. The warehouse's row is read in the caller's transaction `conn`."""
+    again. The warehouse's row is read in the caller's transaction `conn`, and the shard on
+    its writer service, since the check decides a placement."""
     row = await conn.fetchrow(
         "SELECT warehouse, services FROM loom.content_warehouses WHERE warehouse = $1",
         shard.warehouse,
     )
     if row is None:
         raise NamespaceNotPlaced("a content shard names a warehouse not registered")
-    c = await ch.content_shard_client(*route(shard, _warehouse(row)))
+    c = await ch.content_shard_client(*writer_route(shard, _warehouse(row)))
     if await held(c, org_id, ns_ids):
         raise ShardRefused("the shard already holds an id this cell issued again")
 
@@ -779,16 +783,10 @@ _READ_REGISTRY = (
 
 
 def _warehouse(row: Mapping[str, Any]) -> Warehouse:
-    members = tuple(
-        Member(
-            str(m["name"]),
-            bool(m["inserts"]),
-            bool(m.get("spare", False)),
-            None if m.get("started_at") is None else float(m["started_at"]),
-        )
-        for m in row["services"]
-    )
-    return Warehouse(str(row["warehouse"]), members)
+    # `services` is the writer's endpoint, then the search service's; a row of another
+    # length raises, as only `register_warehouse` writes one.
+    writer, search = row["services"]
+    return Warehouse(str(row["warehouse"]), str(writer), str(search))
 
 
 async def registry() -> _Registry:

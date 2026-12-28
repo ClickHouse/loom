@@ -759,7 +759,7 @@
     "sdk/python/loom/integrations/langchain.py": "ba72cc8c58a0a5ca2db8b60ff5e227e183913f5a923cabac57cb026ff8a5dc8b",
     "sdk/python/loom/integrations/langgraph.py": "c33088863271866ffb273d7497b05a1ea9575fc3d9d254c273fa808bfa27a26a",
     "sdk/python/loom/integrations/llamaindex.py": "4a2aca621f25ac2c03f73fd556d8a5d2d57905121e50e5776089cf6ca177837d",
-    "sdk/python/loom/integrations/openai_agents.py": "b8fe69152a66bc4401b0d92c2af18b1de1559ead758724cd663e785707eb4f23",
+    "sdk/python/loom/integrations/openai_agents.py": "3071344cbc73bc54052b7ad06a90f2b78a4c8d2103be15508974eea55573ba06",
     "sdk/python/loom/memory.py": "b654dcf3bd3378f358bbf8e61e1fccfcaa0a9930fb4f64de503bc2a08e38637b",
     "sdk/python/loom/run.py": "b9617d254b95d3edd9a6129ae891015474adb64c6e81a43eb5977d05236295a7",
     "sdk/python/loom/session.py": "286785404e2eeebe4a017c5a10befa93b748209ef20161bb1d1a142b85afdcab",
@@ -768,7 +768,7 @@
     "sdk/typescript/src/integrations/langchain.ts": "de359af18ad28f7b51a4731d524c4c6f7c8c66bb6df9e377f7edd2965ff6ce80",
     "sdk/typescript/src/integrations/langgraph.ts": "a7e77253a0cf3b800e8248a2dc20d52ff2817a51754e91dd0bd370ddcf574185",
     "sdk/typescript/src/integrations/mastra-memory.ts": "59db9d4fbe81ec76a0470b0e920c3b050134d25807631e4358322092835a4597",
-    "sdk/typescript/src/integrations/openai-agents.ts": "a37aa1d3b53bfed7ffbcc8b90065ecf025d37fc16a3e1ec8455a749b0f596c6e",
+    "sdk/typescript/src/integrations/openai-agents.ts": "9637f524861616043e38d7e90199ab17423bf83166350c02212d028516f211e8",
     "sdk/typescript/src/session.ts": "4a1fd44f169097ae4e8bc7cdc3d087da2851abcd4546785bd807554188e686f4",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
   }

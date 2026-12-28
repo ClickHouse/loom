@@ -233,6 +233,12 @@ Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
 in the ledger” can refer to a decoder outside the ledger module.
+When several files compete, a report about invoices can match
+the invoice module even if the question asks where the service
+rejects duplicate orders. If another file declares a function named
+`reject` and the invoice declarations do not mention the operation,
+the SDK can leave the choice to the caller. A pronoun such as “its”
+can refer back to the report.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
@@ -438,6 +444,23 @@ arguments and imports, then follows up to two calls inside each module.
 Both modules must mention both details in code. If matching types lead
 to different file pairs, use live search. Inspect the files to confirm
 how the code runs.
+
+For a report followed by a single question about Rust code, the SDK
+can also suggest the library root. The first significant word of the
+question must appear in a function name and a call. The expression with
+the call needs two identifiers or parts of identifiers from the report.
+The check covers one statement with simple calls. A condition can test
+a field or a method result, including a match against `Some`, `Ok` or `Err`.
+When both branches call the same function, one can pass the matched
+value and the other a conversion of the original input. In that case
+the value can identify the result in either branch.
+The SDK skips explicit module and file scopes.
+The function must match the indexed declaration and line range.
+This check covers free functions at the root and inside one inline
+module. It uses the optional Rust parser and parses at most
+128 KiB in the root file and compares the report and question against
+the other sources. A rival function or a close ranking can leave the
+choice to search. Check the function to verify its behavior.
 
 To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
