@@ -135,24 +135,27 @@ the identity columns `agent`, `user_id` and `session_id` sit beside `body`.
 
 Inside `ch.quorum_writes()`:
 
-- Unless the caller sets its own quorum, each insert uses `insert_quorum = 'auto'`,
-  `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`. The wait ends past
-  Keeper's default session timeout, by when a replica that died without a clean shutdown
-  has lost its active node. Parallel quorum inserts let two removals write one table at once.
-- Each such batch first reads the table's `total_replicas` from `system.replicas`. A table
-  with exactly one replica uses `insert_quorum = 1`: after a replica is dropped, each
-  automatic quorum can wait 35 seconds for another acknowledgement and then fail. A count
-  that fails keeps the automatic quorum.
-  A stopped replica still counts toward the total, and the next batch counts a replacement
-  as soon as it joins. A table that is not replicated counts none and ignores the quorum.
-  The insert of an erasure's receipt markers counts the replicas once per slice.
-- An insert that sets its own quorum keeps it. The purge of a document that a label's item
-  set holds retires the set under an automatic quorum (`document_purge._retire_item_sets`),
-  so on one replica that purge fails until a second one joins.
-- An insert refused with `TOO_FEW_LIVE_REPLICAS` (285), `UNKNOWN_STATUS_OF_INSERT` (319) or
-  `TIMEOUT_EXCEEDED` (159) is retried once with `insert_quorum` set to the active replica
-  count `system.replicas` reports, the same block under the same deduplication token. A
-  second failure raises.
+- Unless the caller supplies a quorum, each batch reads the table's `total_replicas` from
+  `system.replicas`. Exactly one registered replica sets `insert_quorum = 1`. An automatic
+  quorum can wait for a second acknowledgement after a replica is dropped. All other counts
+  select `insert_quorum = 'auto'`. A stopped replica still counts, and the next batch counts
+  a replacement as soon as it joins. A table that is not replicated ignores the quorum.
+  A count that fails keeps the automatic quorum.
+- These batches use `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`.
+  The wait ends past Keeper's default session timeout, by when a replica that died without
+  a clean shutdown has lost its active node. Parallel quorum inserts let two removals write
+  one table at once.
+- When `CHClient.insert` selects the quorum and the insert returns `TOO_FEW_LIVE_REPLICAS`
+  (285), `UNKNOWN_STATUS_OF_INSERT` (319) or `TIMEOUT_EXCEEDED` (159), it retries the same
+  block once with the same deduplication token. The retry sets `insert_quorum` to the
+  active replica count from `system.replicas`, with a minimum of one. A second failure
+  raises. A caller that supplies a quorum receives the first quorum error.
+- The marking of removed receipts counts replicas once per slice. It writes the markers
+  without insert deduplication and checks for unmarked receipts. If any remain, it writes
+  the missing markers under the same cutoff and quorum, up to three attempts in all.
+- The purge of a document that a label's item set holds retires the set under an automatic
+  quorum of its own (`document_purge._retire_item_sets`), so on one replica that purge
+  fails until a second one joins.
 - A mutation sent with `mutations_sync = 2` that raises `UNFINISHED` (341) because some
   replicas are inactive answers as done: every active replica applied it, and the
   replicated log carries it to the inactive one when it returns. One warning per table a
