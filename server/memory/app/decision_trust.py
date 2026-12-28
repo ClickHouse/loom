@@ -869,8 +869,13 @@ async def speaking_documents(
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", reason, e)
         return unread
+    # A namespace the first read found the caller does not read stays so for this answer:
+    # with `for_emails` its facts were read as stored, for their participants alone.
+    refused = set(asked) - docs.readable
     return CitedDocs(
-        docs.readable | more.readable, docs.facts | more.facts, docs.unread | more.unread
+        docs.readable | (more.readable - refused),
+        docs.facts | more.facts,
+        docs.unread | more.unread,
     )
 
 

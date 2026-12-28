@@ -1195,6 +1195,37 @@ async def test_with_no_time_left_the_quoted_document_is_not_read(reads):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, False])
+async def test_a_namespace_the_cited_read_found_unreadable_stays_so_for_the_quoted_read(
+    reads, monkeypatch, first
+):
+    """A cited namespace the caller is not found to read has its facts read as stored,
+    for their participants alone. The read of a document a speaking edge quotes there
+    asks for the grant again, and an answer of yes does not make the namespace readable:
+    the answer serves no fact of it."""
+    answers = [first, True]
+    grants: list[str] = []
+
+    async def row_reach(org, ns, role):
+        grants.append(ns)
+        return answers[len(grants) - 1]
+
+    monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+    stored = replace(_facts(), title="Call with ACME-7")
+    reads.facts[(OTHER, "zoom://m")] = stored
+    reads.facts[(OTHER, "zoom://n")] = _facts("zoom://n")
+    cited = {OTHER: {"zoom://m"}}
+    later = _edge(_row(), doc_ns=OTHER, uri="zoom://n", quotes=(LATER,))
+    docs = await decision_trust.cited_documents(ORG, cited, {NS}, with_facts=True, for_emails=True)
+    assert (docs.readable, docs.facts) == (set(), {(OTHER, "zoom://m"): stored})
+    got = await decision_trust.speaking_documents(ORG, [later], cited, docs, {NS}, for_emails=True)
+    assert grants == [OTHER, OTHER], "the quoted document's read asked again"
+    assert got.readable == set()
+    assert set(got.facts) == {(OTHER, "zoom://m"), (OTHER, "zoom://n")}, "for the participants"
+    assert got.unread == set()
+
+
+@pytest.mark.asyncio
 async def test_a_newer_kept_edge_does_not_speak_over_a_live_one(reads):
     row = _row()
     live = replace(_edge(row), said_at=QUOTE.said_at)
