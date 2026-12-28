@@ -239,7 +239,7 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
     # A webhook's receiver: no check runs for it, so no event of the task whose outcome is
     # labelled reaches it, not even its claim; the kept note's event does, with no text in a
     # notice.
-    notice, notice_to = await read(lines.unlabelled)
+    notice, notice_to = await read(functools.partial(lines.unlabelled, w.org))
     assert task_id not in notice and "progress" in notice[kept_id]
     pages: dict[str, tuple[dict[str, set[str]], int]] = {}
     try:
