@@ -23308,6 +23308,7 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
         "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
         "generate_key": True,
     }
+    place_org(control_plane_url, org)
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
     now = datetime.now(UTC)
