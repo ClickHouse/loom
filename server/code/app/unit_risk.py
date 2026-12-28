@@ -21,9 +21,9 @@ table that removes it:
   function symbols (a symbol-shaped search serves symbol units, id =
   symbol_id).
 - `refresh_for_commit` — the ingest's write: the commit's changed files and the files whose
-  amp or callees its edge diffs moved (`amp_moved_targets`), capped, built in the weekly
-  pass's rounds (the reached set is a path-only read, and a set past one round keeps its
-  symbols). The other files keep their rows and stamps.
+  amp or callees its edge diffs moved (`amp_moved_targets` and the call sources), capped,
+  built in the weekly pass's rounds (the reached set is a path-only read, and a set past one
+  round keeps its symbols). The other files keep their rows and stamps.
 - `refresh_namespace` — the weekly pass's write, with churn
   and the tested set read once for the namespace. It is resumable and
   budgeted: one statement reads the newest stamp per path

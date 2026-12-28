@@ -2248,12 +2248,14 @@ async def test_a_commit_reads_the_record_with_sequential_consistency(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changes_a_file", [False, True])
 async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
-    monkeypatch,
+    monkeypatch, changes_a_file: bool
 ) -> None:
     """The step of an earlier record and the commit's own step re-extract dependents whose
-    edges move risk rows as the commit's files do, so the refresh reads all three, even
-    when the commit changes no file the index covers."""
+    edges move risk rows as the commit's files do, so the refresh reads their moves beside
+    the commit's own; a commit that changes no file the index covers runs no step of its
+    own, and the earlier step's moves still reach the refresh."""
     from server.code.app import unit_risk as code_unit_risk
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
@@ -2274,14 +2276,17 @@ async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
             d.DependentsResult(caller_moves=[later], call_sources=["s3"]),
         ]
     )
+    entries = [SimpleNamespace(path="src/a.cpp", status="M")] if changes_a_file else []
 
     async def resolve_owed(*a: Any, **k: Any) -> d.DependentsResult:
         return next(steps)
 
     async def commit_files(*a: Any, owed: dict[str, Any], **k: Any) -> Any:
+        if not changes_a_file:
+            return ingest_commit.CommitFiles([], [], [], 0, [])
         owed["src/a.cpp"] = [["a", "id-a"]]  # the commit's rounds owe their own step
         stats = FileIngestStats(path="src/a.cpp", caller_moves=[own], call_sources=["s1"])
-        return ingest_commit.CommitFiles([], [], [stats], 0, [])
+        return ingest_commit.CommitFiles(["src/a.cpp"], [], [stats], 1, [])
 
     refreshed: list[tuple[Any, ...]] = []
 
@@ -2292,7 +2297,7 @@ async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
     class _Git:
         @staticmethod
         async def diff_files(git_dir, base, sha):
-            return []
+            return entries
 
         @staticmethod
         async def commit_subject(git_dir, sha):
@@ -2321,7 +2326,10 @@ async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
         ingest_file=object(),
         tombstone_file=object(),
     )
-    assert refreshed == [([], [own, earlier, later], ["s1", "s2", "s3"])]
+    if changes_a_file:
+        assert refreshed == [(["src/a.cpp"], [own, earlier, later], ["s1", "s2", "s3"])]
+    else:
+        assert refreshed == [([], [earlier], ["s2"])]
 
 
 @pytest.mark.asyncio
