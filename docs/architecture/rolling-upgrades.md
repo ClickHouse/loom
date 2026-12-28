@@ -25487,6 +25487,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       with the word, `tests/unit/test_absent_share_guard.py` that a commit after another
       turn's groups measures them again and that one after N-1 counted observations under
       N's groups pools them, and the mixed-version gate does not check this rule.
+
 1025. **A typed record past its `valid_to` is not served as current** (no migration; no
       stored shape changes; wire change: `ttl_seconds` on `memory.record.write`). N's
       `memory.record.query` with no time field and the records leg of `memory.search`
