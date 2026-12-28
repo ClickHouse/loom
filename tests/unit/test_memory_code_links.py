@@ -24,6 +24,7 @@ from server.code.app import anchor_follow, anchor_reads, anchor_since
 from server.code.domain import anchor_rows
 from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.core import leases
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
 from server.core.leases import LeaseBusy
@@ -5648,12 +5649,17 @@ async def test_a_linking_failure_still_rechecks_every_repository(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_killed_linking_process_keeps_an_erasure_waiting_two_minutes(monkeypatch) -> None:
-    table = FakeLockTable()
-    monkeypatch.setattr(code_link_pass.queue_locks, "_ch", table)
-    # taken, then neither renewed nor released: its process was killed
-    killed = await code_link_pass.queue_locks.take("code_links/queue")
-    table.advance(119)
+@pytest.mark.parametrize(("write_timeout_s", "ttl_s"), [(60.0, 180), (120.0, 360)])
+async def test_an_erasure_takes_the_queue_lease_of_a_killed_process_once_its_writes_landed(
+    monkeypatch, write_timeout_s: float, ttl_s: int
+) -> None:
+    table = FakeLockTable(clock=lambda: 0.0)
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", write_timeout_s)
+    async with code_links.queue_lease() as killed:
+        held = dict(table.keys["code_links/queue"])
+    table.keys["code_links/queue"] = held  # as a killed holder leaves it: never released
+    table.advance(ttl_s - 1)
     with pytest.raises(LeaseBusy):
         async with code_links.queue_lease(wait_s=0):
             pass

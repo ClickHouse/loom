@@ -733,7 +733,8 @@ flowchart TD
   worker's queue lease, so no pass publishes a cursor it read before the erasure: across
   hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
   to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
-  The lease of a process that died holding it expires within 2 minutes.
+  The lease of a process that died holding it expires after 3 minutes, or three times
+  `LOOM_CH_TIMEOUT_WRITE_S` when that is longer.
 - **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too. A
   tombstone would keep the content in its part, in every merge and backup. On a table that
   is wide or holds large rows (`loom.memory`, `loom.documents`, `loom.conversations`,

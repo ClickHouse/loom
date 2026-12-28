@@ -24,6 +24,7 @@ from typing import Any
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import RepoReads
+from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.domain.anchor import (
     Definition,
     Mention,
@@ -40,7 +41,7 @@ from server.code.domain.index.state import StateEntry
 from server.core import org_registry, pg
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
-from server.core.leases import Lease
+from server.core.leases import Lease, cluster_lease
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import event_refs
 from server.memory.app.code_link_reads import (
@@ -848,6 +849,10 @@ async def sweep_unlinkable(
 
 
 def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[Lease]:
-    """The lease on reading the memory queue; LeaseBusy while another host holds it past
-    `wait_s`."""
-    return link_pass.queue_locks.lease("code_links/queue", wait_s=wait_s)
+    """The lease on reading the memory queue, renewed for the block; LeaseBusy while another
+    host holds it past `wait_s` (1 second by default). An erasure waits for it, so one that a
+    killed process held expires as an entry's does (`entry_lease_ttl_s`): soon, yet not
+    before a cursor write its holder sent last has landed."""
+    return cluster_lease(
+        "code_links/queue", ttl_s=entry_lease_ttl_s(), wait_s=1.0 if wait_s is None else wait_s
+    )

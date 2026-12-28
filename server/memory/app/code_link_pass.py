@@ -19,9 +19,6 @@ log = logging.getLogger(__name__)
 
 # One host rechecks a repository at a time; the lease outlives the worker's pass budget.
 repository_locks = KeyWriteLocks(wait_s=1.0, ttl_s=900)
-# The lease on reading the memory queue, renewed while the pass holds it. An erasure waits
-# for it, so one a killed process held expires in minutes, not after a whole pass budget.
-queue_locks = KeyWriteLocks(wait_s=1.0, ttl_s=120)
 
 
 @dataclass
