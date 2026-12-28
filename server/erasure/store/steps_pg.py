@@ -4493,7 +4493,7 @@ def _kept_needles(spellings: Sequence[str]) -> list[str]:
 
 
 async def _count_kept_tasks(
-    conn: Any, org: str, spellings: Sequence[str], besides: Sequence[UUID] = ()
+    conn: Any, org: str, spellings: Sequence[str], besides: Sequence[UUID]
 ) -> int:
     """The tasks but `besides` that hold a line kept for one of the user's `spellings`,
     updated up to the second the erasure was recorded in
