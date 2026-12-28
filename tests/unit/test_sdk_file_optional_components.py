@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import sys
-from unittest.mock import Mock
+from typing import Any
+from unittest.mock import Mock, patch
 
 import pytest
+from loom.file_catalog import FileCatalog, from_files
 
+from tests.unit import test_sdk_file_handoffs as handoffs
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
 
 _LOADER = "lib/reader.py"
@@ -170,6 +173,12 @@ def test_a_conditional_constructor_can_pass_only_the_original_arguments() -> Non
     )
     sources = {_WRITER: write, _LOADER: read}
     _check(sources, _QUERY, _EXPECT, links=_LINKS)
+    for path, step, new in (
+        (_WRITER, "if isinstance", "options = {}\n        if isinstance"),
+        (_LOADER, "fragment = opts.", "opts = {}\n    fragment = opts."),
+        (_LOADER, "fragment = opts.", "source = {}\n    fragment = opts."),
+    ):
+        _check({**sources, path: sources[path].replace(step, new)}, _QUERY, (), links=_LINKS)
     _check(
         {**sources, _LOADER: read.replace("source['fragment']", "source['query']")},
         _QUERY,
@@ -194,3 +203,36 @@ def test_nested_globals_cannot_supply_a_parser_or_constructor() -> None:
 def test_a_type_parameter_can_shadow_the_imported_parser() -> None:
     source = _RENDER.replace("class Destination", "class Destination[parse_address]")
     _check({**_FILES, _WRITER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_starred_arguments_can_move_the_component_to_another_field() -> None:
+    source = _VALUES.replace(
+        "fragment: str | None", "fragment: str | None\n    query: str | None"
+    ).replace('return Fields("/", end)', 'base = ("/", None)\n    return Fields(*base, end)')
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("name", ["__init__", "raw"])
+def test_a_replaced_method_cannot_supply_either_step(name: str) -> None:
+    source = _RENDER + f"\nDestination.{name} = other\n"
+    _check({**_FILES, _WRITER: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "change", [{"kind": "fixture"}, {"qualified_name": "lib.other::Destination::__init__"}]
+)
+def test_a_constructor_must_match_the_index_before_reading(change: dict[str, str]) -> None:
+    def changed(
+        org: str, namespace: str, payload: dict[str, Any], *, include_links: bool
+    ) -> FileCatalog | None:
+        payload["files"][0]["declarations"][1].update(change)
+        return from_files(org, namespace, payload, include_links=include_links)
+
+    with patch.object(handoffs, "from_files", side_effect=changed):
+        catalog = _catalog(_FILES, _LINKS)
+    reader = Mock(side_effect=AssertionError)
+    deferred = catalog.defer_sources(reader, expected_commit=_REV)
+    assert deferred and not deferred.shortlist(_QUERY, expected_commit=_REV)
+    reader.assert_not_called()
+    local = catalog.with_sources(_FILES, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)

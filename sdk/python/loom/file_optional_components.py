@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from loom.file_class_operands import _barriers
 from loom.file_intent import paired_locations
+from loom.file_keyed_records import private, replacements
 from loom.file_lookups import _assigned, _body, _function
 from loom.file_scoped_pairs import indexed_class, indexed_method
 from loom.file_selection import _locations
@@ -17,7 +18,7 @@ from loom.file_subjects import _direct_import, _module_path, _scope
 from loom.file_validators import _attr, _bindings, _member, _name
 
 if TYPE_CHECKING:
-    from loom.file_catalog import FileCatalog
+    from loom.file_catalog import FileCatalog, _Declaration
     from loom.file_links import Link
 
 _MARK = r"(question mark|hash sign|number sign)"
@@ -40,7 +41,7 @@ _ENCODE = re.compile(
 )
 
 
-def _links(catalog: FileCatalog) -> list[Link]:
+def _link(catalog: FileCatalog) -> tuple[Link, _Declaration] | None:
     candidates = [
         link
         for link in catalog._links
@@ -53,7 +54,21 @@ def _links(catalog: FileCatalog) -> list[Link]:
         and catalog._owners.get(link.target.name) == (link.target,)
         and link.caller.path != link.target.path
     ]
-    return candidates if len(candidates) <= 12 else []
+    if len(candidates) != 1:
+        return None
+    link = candidates[0]
+    caller = link.caller
+    owner = indexed_class(catalog, caller.qualified.split("::")[1])
+    if (
+        not owner
+        or indexed_method(owner, caller.name, catalog._owners.get(caller.name, ())) != caller
+        or not any(
+            name != caller.name and indexed_method(owner, name, rows)
+            for name, rows in catalog._owners.items()
+        )
+    ):
+        return None
+    return link, owner
 
 
 def paths(
@@ -72,10 +87,9 @@ def paths(
         field = "query" if report[1] == "question mark" else "fragment"
         if parser[1] != field or parser[2] not in ("one", field) or report[2] != consumer[1]:
             return ()
-        links = _links(catalog)
-        if len(links) != 1:
+        if not (pairing := _link(catalog)):
             return ()
-        link = links[0]
+        link, _ = pairing
         if sites is not None and (link, field) not in sites:
             return ()
         result = (link.target.path, link.caller.path)
@@ -119,6 +133,7 @@ def _stored(fn: ast.FunctionDef, parser: str) -> str:
                 and keywords[0].arg is None
                 and fn.args.kwarg
                 and _name(keywords[0].value) == fn.args.kwarg.arg
+                and names[fn.args.kwarg.arg] == 1
             ):
                 return ""
             return _attr(target)
@@ -172,10 +187,12 @@ def _write(fn: ast.FunctionDef, receiver: str) -> str:
     return ""
 
 
-def _input(fn: ast.FunctionDef, field: str, before: list[ast.stmt]) -> bool:
+def _input(
+    fn: ast.FunctionDef, field: str, before: list[ast.stmt], names: Mapping[str, int]
+) -> bool:
     if any(arg.arg == field for arg in fn.args.args):
         return True
-    if not fn.args.kwarg:
+    if not fn.args.kwarg or names[fn.args.kwarg.arg] != 1:
         return False
     # A mapping lookup must distinguish an empty value from a missing one.
     for step in before:
@@ -185,11 +202,60 @@ def _input(fn: ast.FunctionDef, field: str, before: list[ast.stmt]) -> bool:
         match value:
             case ast.Call(
                 ast.Attribute(ast.Name(options), "get"),
-                [ast.Constant(key), ast.Subscript(ast.Name(), ast.Constant(index))],
+                [ast.Constant(key), ast.Subscript(ast.Name(source), ast.Constant(index))],
                 [],
             ):
-                return options == fn.args.kwarg.arg and key == index == field
+                return (
+                    options == fn.args.kwarg.arg
+                    and key == index == field
+                    and names[source] == 1
+                    and source != options
+                )
     return False
+
+
+def _slot(tree: ast.Module, constructor: str, call: ast.Call, field: str) -> str:
+    """Only direct arguments to a named tuple give a known field order."""
+    if any(isinstance(a, ast.Starred) for a in call.args):
+        return ""
+    cls = next(
+        (c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == constructor), None
+    )
+    if not cls or cls.decorator_list or cls.keywords or bool(getattr(cls, "type_params", ())):
+        return ""
+    match cls.bases:
+        case [ast.Name("NamedTuple")]:
+            base = "NamedTuple"
+            imported = any(
+                isinstance(n, ast.ImportFrom)
+                and n.module == "typing"
+                and not n.level
+                and any(a.name == base and not a.asname for a in n.names)
+                for n in tree.body
+            )
+        case [ast.Attribute(ast.Name("typing"), "NamedTuple")]:
+            base = "typing"
+            imported = any(
+                isinstance(n, ast.Import) and any(a.name == base and not a.asname for a in n.names)
+                for n in tree.body
+            )
+        case _:
+            return ""
+    if (
+        not imported
+        or _bindings(tree, namespace_only=True)[base] != 1
+        or base in _scope(tree).redirected
+    ):
+        return ""
+    fields = [_name(step.target) for step in cls.body if isinstance(step, ast.AnnAssign)]
+    if not all(fields) or len(fields) != len(set(fields)) or len(call.args) > len(fields):
+        return ""
+    slots = dict(zip(fields, call.args, strict=False))
+    for keyword in call.keywords:
+        if keyword.arg not in fields or not keyword.arg or keyword.arg in slots:
+            return ""
+        slots[keyword.arg] = keyword.value
+    return _name(slots[field]) if field in slots else ""
 
 
 def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
@@ -210,24 +276,12 @@ def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
     names = _bindings(fn, namespace_only=True)
     if names[field] != 1 or names[constructor]:
         return False
-    slots = [_name(k.value) for k in result.keywords if k.arg == field]
-    if result.args:
-        for cls in tree.body:
-            if not isinstance(cls, ast.ClassDef) or cls.name != constructor or cls.decorator_list:
-                continue
-            match cls.bases:
-                case [ast.Name("NamedTuple") | ast.Attribute(ast.Name("typing"), "NamedTuple")]:
-                    pass
-                case _:
-                    return False
-            fields = [_name(step.target) for step in cls.body if isinstance(step, ast.AnnAssign)]
-            if field in fields and fields.index(field) < len(result.args):
-                slots.append(_name(result.args[fields.index(field)]))
-    if len(slots) != 1 or not slots[0] or names[slots[0]] != 1:
+    slot = _slot(tree, constructor, result, field)
+    if not slot or names[slot] != 1:
         return False
     for i, step in enumerate(body[:-1]):
         name, expr = _assigned(step)
-        if name != slots[0]:
+        if name != slot:
             continue
         match expr:
             case ast.IfExp(
@@ -235,16 +289,16 @@ def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
                 ast.Constant(None),
                 ast.Call(ast.Name(), [ast.Name(arg)], _),
             ):
-                return check == arg == field and _input(fn, field, body[:i])
+                return check == arg == field and _input(fn, field, body[:i], names)
     return False
 
 
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> frozenset[tuple[Link, str]]:
-    if not sources or len(links := _links(catalog)) != 1:
+    if not sources or not (pairing := _link(catalog)):
         return frozenset()
-    link = links[0]
+    link, owner = pairing
     a, b = link.caller, link.target
     files = set(sources)
     paths = (a.path, b.path)
@@ -263,10 +317,11 @@ def sites(
     bindings = cache(_bindings)
     start = _bindings(origin, namespace_only=True)
     end = _bindings(target, namespace_only=True)
+    redirected = _scope(origin).redirected
+    changed = replacements(origin)
     if (
-        not (owner := indexed_class(catalog, a.qualified.split("::")[1]))
-        or owner.path != a.path
-        or start[owner.name] != 1
+        start[owner.name] != 1
+        or (owner.name, a.name) in changed
         or start[b.name] != 1
         or end[b.name] != 1
         or start["*"]
@@ -278,22 +333,22 @@ def sites(
         or not (member := _member(origin, owner, a, bindings=bindings))
         or not (parser := _function(catalog, target, b.path, b.name))
         or any(getattr(node, "type_params", ()) for node in (*member, parser))
-        or not _scope(origin).redirected.isdisjoint(
-            (owner.name, b.name, "property", "isinstance", "str")
-        )
+        or not redirected.isdisjoint((owner.name, a.name, b.name, "property", "isinstance", "str"))
         or b.name in _scope(target).redirected
         or not (receiver := _stored(member[1], b.name))
     ):
         return frozenset()
-    found = []
+    fields = set()
     for fn in member[0].body:
         if (
             isinstance(fn, ast.FunctionDef)
             and not getattr(fn, "type_params", ())
+            and fn.name not in redirected
+            and not private(fn.name)
+            and (owner.name, fn.name) not in changed
             and (field := _write(fn, receiver))
             and (row := indexed_method(owner, fn.name, catalog._owners.get(fn.name, ())))
             and _member(origin, owner, row, bindings=bindings, allow_property=True)
-            and _preserved(parser, field, target)
         ):
-            found.append((link, field))
-    return frozenset(found)
+            fields.add(field)
+    return frozenset((link, field) for field in fields if _preserved(parser, field, target))
