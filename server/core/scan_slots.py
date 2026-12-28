@@ -206,6 +206,11 @@ class _Account:
                     self._claim_or_renew(), context=self._claim_context()
                 )
                 self.pending.add_done_callback(_claim_done)
+            # A statement that finds a claim or renewal in flight awaits it rather than send
+            # its own: it waits for Postgres with that claim's bound (`_claim_context`), not
+            # its own, and for a row as that claim does. So once the search has answered,
+            # the closer read can wait the statement timeout behind a deferred task's claim,
+            # and a deferred task can fail at `pg_acquire_wait_ms` behind the closer read's.
             await asyncio.shield(self.pending)
 
     async def _claim_or_renew(self) -> None:
@@ -300,10 +305,10 @@ class Statement:
 # The request's account: every task the request starts sees the same object, a deferred one
 # included (`background.outside_request`). A load other requests join starts without it
 # (`ch.shared_context`, `ch.shared_work`, `background.detached_task`, or a context with it
-# cleared, as the mentor's profile read does): one request's refusal is never theirs. The
-# recall-credit closer read puts it back (`recall_credit.consumer_closed_loop`): a refusal
-# there only leaves the searches that share it uncredited, and its claims wait as
-# `_Account._claim_context` says.
+# cleared, as the mentor's profile read and a centroid load (`router_cache`) do): one
+# request's refusal is never theirs. The recall-credit closer read puts it back
+# (`recall_credit.consumer_closed_loop`): a refusal there only leaves the searches that
+# share it uncredited, and its claims wait as `_Account._claim_context` says.
 ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )

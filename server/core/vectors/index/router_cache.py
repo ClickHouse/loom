@@ -4,7 +4,9 @@ generation numbered again after an erasure is another key. A generation is writt
 and never changed, so a loaded one stays right for as long as the row names it, and is
 kept ROUTER_CACHE_SECONDS, so one no read routes by any more leaves the process. The
 reads of a key that miss share one load (`SingleFlight`); a load that fails is
-remembered as none for UNREAD_SECONDS, and a read with none reads its rows unrouted.
+remembered as none for UNREAD_SECONDS, and a read with none reads its rows unrouted. A load
+runs without the scan slot account of the request that starts it (`scan_slots.ACCOUNT`), so
+no request's refusal is kept as every caller's none.
 
 The coded copies of every class share one (`copy_routers`), and the derived shadows'
 clusters keep one of their own (`server/knowledge/app/shadow_clusters.py`).
@@ -12,10 +14,12 @@ clusters keep one of their own (`server/knowledge/app/shadow_clusters.py`).
 
 from __future__ import annotations
 
+import contextvars
 import logging
 from collections.abc import Awaitable, Callable, Hashable
 from typing import Final
 
+from server.core import scan_slots
 from server.core.error_summary import error_summary
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
@@ -59,7 +63,11 @@ class RouterCache[K: Hashable, V]:
         held = self._held.get(key, MISS)
         if held is not MISS:
             return held
-        return await self._loads.run(key, lambda: self._load(key, load))
+        # Every caller of the key takes the answer, so the load counts on no request's
+        # scan slots: one request's refusal or Postgres wait must not fail it for all.
+        context = contextvars.copy_context()
+        context.run(scan_slots.ACCOUNT.set, None)
+        return await self._loads.run(key, lambda: self._load(key, load), context=context)
 
     async def _load(self, key: K, load: Callable[[], Awaitable[V | None]]) -> V | None:
         started_at = self._held.generation
