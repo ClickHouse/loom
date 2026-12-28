@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -78,12 +78,12 @@ class ScriptedAnswer:
         return json.dumps([self.events, self.model.requests], ensure_ascii=False)
 
 
-@contextlib.asynccontextmanager
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
-    """A client of the server in this process (`_in_process.application`) with the
-    assistant's chat route on, its provider the offline one that `run_case` replaces, and a
-    spend gate that admits every answer. The app the route sends tool calls to is put back
-    at teardown, so no later answer calls this one once its stores are closed."""
+def answering(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
+    """What turns the assistant's chat route on for an app: its provider the offline one
+    that `run_case` replaces and a spend gate that admits every answer, then the route's
+    `attach`, which points the answer's tool calls at that app (`tools.set_app`). The app
+    the route sends tool calls to is put back at teardown, so no later answer calls this
+    one once its stores are closed."""
     from server.assistant.app import routes, runtime, tools
     from server.settings import settings
 
@@ -99,10 +99,17 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncCl
         return None
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    # `routes.attach` points the tool calls at `app` (`tools.set_app`).
     monkeypatch.setattr(tools, "_app", None)
+    return routes.attach
+
+
+@contextlib.asynccontextmanager
+async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.AsyncClient]:
+    """A client of the server in this process (`_in_process.application`) with the
+    assistant's chat route on (`answering`)."""
+    attach = answering(monkeypatch)
     async with _in_process.application(monkeypatch) as app:
-        routes.attach(app)
+        attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url=_in_process.BASE_URL, timeout=120
@@ -147,4 +154,4 @@ async def run_case(
     return ScriptedAnswer(scripted, events)
 
 
-__all__ = ["ROUTE", "ScriptedAnswer", "Turn", "run_case", "served"]
+__all__ = ["ROUTE", "ScriptedAnswer", "Turn", "answering", "run_case", "served"]

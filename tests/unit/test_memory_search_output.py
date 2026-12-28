@@ -3,6 +3,7 @@ not, through the real handler: the vector leg and the head read are faked."""
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ import pytest
 
 from server.memory import store
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import search_pages
+from server.memory.app import after_write, recall_credit, retrieval, search_pages
 from server.memory.app.loom_search import fanout
 from server.memory.app.search import computed, handle_memory_search, handler, telemetry
 from server.memory.domain.fact_scope import PROPOSED_TAG, ServeLine, rank_reasons
@@ -23,7 +24,9 @@ from server.memory.domain.request_repo import (
     set_request_repos,
 )
 from server.memory.domain.search_types import SearchHit
-from server.observability import invocation
+from server.memory.store import usage
+from server.observability import consumer, invocation
+from server.observability.consumer import SOURCE_SELF_REPORTED
 from server.settings import settings
 from server.transport.mcp_tools import why_note
 from tests.unit._memory_search_pkg import patch_handler_name
@@ -2951,7 +2954,7 @@ async def test_a_named_fact_keeps_an_alternative_until_its_last_check(
     monkeypatch.setattr(output, "flag_upstream", upstream)
     credited: list[list[str]] = []
 
-    async def touch(ctx: Any) -> None:
+    async def touch(ctx: Any, decision: Any) -> None:
         credited.append(sorted(h.memory_key for h in ctx.final_hits))
 
     monkeypatch.setattr(handler, "_schedule_auto_touch", touch)
@@ -3249,7 +3252,7 @@ async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
         requests.append((input.user_id, input.session_id, input.run_id, set(input.session_ids)))
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
+                h.memory_key, f"passage {h.memory_key}", (0, 0), "external", False
             )
             for h in hits
         }
@@ -3371,7 +3374,7 @@ async def test_a_ranked_page_reads_the_body_of_the_checked_fact(
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                "receipt", passage, (0, 0), "external"
+                "receipt", passage, (0, 0), "external", False
             )
             for h in hits
         }
@@ -3483,7 +3486,7 @@ async def test_a_cut_checks_the_fact_behind_the_served_passage(
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                "receipt", passage, (0, 0), source
+                "receipt", passage, (0, 0), source, False
             )
             for h in hits
             if h.memory_key == "second"
@@ -3633,7 +3636,7 @@ async def test_a_match_by_path_keeps_the_floor_on_every_page(
     _path_match(world, monkeypatch, key, 0.12)
     credited: list[str] = []
 
-    async def touch(ctx: Any) -> None:
+    async def touch(ctx: Any, decision: Any) -> None:
         credited.extend(h.memory_key for h in ctx.final_hits)
 
     monkeypatch.setattr(handler, "_schedule_auto_touch", touch)
@@ -3683,7 +3686,7 @@ async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
         sources.extend(hit.memory_key for hit in hits)
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
+                h.memory_key, f"passage {h.memory_key}", (0, 0), "external", False
             )
             for h in hits
         }
@@ -3955,7 +3958,7 @@ async def test_a_cut_checks_the_fact_that_gave_a_passage_its_name_match(
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                "receipt", "Check the original receipt.", (0, 0), "external"
+                "receipt", "Check the original receipt.", (0, 0), "external", False
             )
             for h in hits
         }
@@ -4615,7 +4618,7 @@ async def test_a_verified_phrase_never_lends_its_place_to_another_body(
         sources.extend(hit.memory_key for hit in hits)
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, "The source passage.", (0, 0), "external"
+                h.memory_key, "The source passage.", (0, 0), "external", False
             )
             for h in hits
         }
@@ -4910,7 +4913,7 @@ async def test_a_name_and_an_overlapping_guide_take_one_seat_across_pages(
         world.heads[key] = {"status": "rejected"}
     credited: list[list[str]] = []
 
-    async def touch(ctx: Any) -> None:
+    async def touch(ctx: Any, decision: Any) -> None:
         credited.append(sorted(h.memory_key for h in ctx.final_hits))
 
     monkeypatch.setattr(handler, "_schedule_auto_touch", touch)
@@ -5423,13 +5426,65 @@ async def test_recall_credit_goes_to_the_rows_served(
 ) -> None:
     credited: list[list[str]] = []
 
-    async def touch(ctx: Any) -> None:
+    async def touch(ctx: Any, decision: Any) -> None:
         credited.append(sorted(h.memory_key for h in ctx.final_hits))
 
     monkeypatch.setattr(handler, "_schedule_auto_touch", touch)
     _hold(world, x=(ELSEWHERE,), y=(ELSEWHERE,), a=())
     assert await _order(top_k=1) == ["a"]
     assert credited == [["a"]]
+
+
+async def test_a_credited_search_reads_its_consumer_s_closers_beside_retrieval(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vector leg answers only once the closer read has started, so a pass that read
+    the closer window after retrieval times out its vector leg."""
+    import server.core.ch as ch_mod
+
+    store_ch = ch_mod.get_client()
+    reading = asyncio.Event()
+    closer_reads: list[dict[str, Any]] = []
+    credited: list[dict[str, list[str]]] = []
+
+    class _Ledger:
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            if sql != recall_credit._CLOSER_SQL:
+                return await store_ch.query_all(sql, params)
+            closer_reads.append(params or {})
+            reading.set()
+            return [{"seen": 1}]
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            return await store_ch.query_one(sql, params)
+
+    search = retrieval.vector_search
+
+    async def after_the_closer_read(q: Any, *, ch: Any = None) -> list[SearchHit]:
+        await asyncio.wait_for(reading.wait(), 5)
+        return await search(q, ch=ch)
+
+    async def record(org: str, ns_keys: dict[str, list[str]], **kw: Any) -> int:
+        credited.append(ns_keys)
+        return 1
+
+    ledger = _Ledger()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: ledger)
+    monkeypatch.setattr(retrieval, "vector_search", after_the_closer_read)
+    monkeypatch.setattr(usage, "record_usage_for_keys", record)
+    _hold(world, guide=(HERE,))
+    consumer.set_current_consumer("clickgap", SOURCE_SELF_REPORTED)
+    try:
+        out = await handler.handle_memory_search_op(_asked(auto_touch=True))
+        await after_write.drain()
+    finally:
+        consumer.set_current_consumer("", "")
+    assert _keys(out) == ["guide"]
+    assert out.reinforcement == "credited"
+    assert [r["consumer"] for r in closer_reads] == ["clickgap"]
+    assert credited == [{"ns": ["guide"]}]
 
 
 @pytest.mark.parametrize("held", [[], ["a"]])
@@ -5455,8 +5510,12 @@ async def test_a_computed_row_takes_no_recall_credit(
     _hold(world, **dict.fromkeys(held, ()))
     out = await handler.handle_memory_search_op(_asked(auto_touch=True))
     assert _keys(out) == ["derived_aggregate", *held]
+    # Each pass starts one decision, served or not: with no stored row the pool is empty,
+    # and the read-your-writes retry is a second pass. Only a stored row served takes the
+    # credit.
+    assert len(decided) == (1 if held else 2)
     assert out.reinforcement == ("credited" if held else None)
-    assert (len(decided), credited) == ((1, [held]) if held else (0, []))
+    assert credited == ([held] if held else [])
 
 
 async def test_a_replaced_row_does_not_rise_in_place_of_the_row_that_holds_its_text(

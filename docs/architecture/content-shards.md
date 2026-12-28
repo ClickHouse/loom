@@ -18,11 +18,43 @@ by `python scripts/codegen/content_schema.py` and checked by `make lint`. The ru
 (`server/core/schema/content_migrate.py`) applies the files to each shard's database against
 that database's own `_migrations` ledger, under the rules of the cell's
 [migrations](../development/migrations.md): additive only, and an applied file never
-edited. ClickHouse retypes no sort-key column, so a file that changes one drops the table
-and makes it again, after a statement that refuses a shard where the table holds a row
-(`005_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
-runner connects to the shard's database, so a warehouse holds several shards, each with its
-tables and ledger.
+edited. ClickHouse retypes no sort-key column and changes no table's index granularity, so a
+file that changes either drops the table and makes it again, after a statement that refuses
+a shard where the table holds a row (`005_lexical_layout.sql`): no such file drops a row.
+Table names are unqualified: the runner connects to the shard's database, so a warehouse
+holds several shards, each with its tables and ledger.
+
+The rows of `postings` do not depend on the granularity, so on a shard that
+`008_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
+the table again. From the rename to the drop nothing else may reach the shard: no ingestion,
+restore or move, no erasure pass or namespace drop, no masking or compaction pass, no
+recount and no search. A delete in that time misses the rows set aside, which then come
+back, and a search fails or finds too few postings. In the shard's database:
+
+```sql
+RENAME TABLE postings TO postings_kept;
+-- run the runner on the shard, then:
+INSERT INTO postings SELECT * FROM postings_kept;
+DROP TABLE postings_kept SETTINGS max_table_size_to_drop = 0;
+```
+
+`max_table_size_to_drop = 0` lifts the size limit past which ClickHouse refuses to drop or
+empty a table. The `INSERT` commits its parts as it writes them, so one that fails partway
+leaves some of the rows in `postings`, and running it again would copy them twice. A failed
+`INSERT` may also still be running: a client or proxy that gives up does not stop it, and
+`TRUNCATE` does not wait for it. After a failure, stop the copy first, then empty `postings`
+and copy again: `postings_kept` still holds every row. The warehouse's other shards may run
+the same statement, so the search for the copy names the shard's database:
+
+```sql
+-- on ClickHouse Cloud: FROM clusterAllReplicas(default, system.processes)
+SELECT query_id FROM system.processes
+WHERE current_database = currentDatabase() AND query LIKE 'INSERT INTO postings%';
+-- on ClickHouse Cloud: KILL QUERY ON CLUSTER default WHERE ...
+KILL QUERY WHERE query_id = '<id>' SYNC;
+TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0;
+INSERT INTO postings SELECT * FROM postings_kept;
+```
 
 Before it makes any table, the runner reads the member's database engine, the hosts
 `system.clusters` lists for the database (a row for each replica of each shard of its
@@ -59,7 +91,7 @@ rebuilds them on its target.
 | Table                                                | Engine and key                                                                                                                       | Read                                                                                                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heads`                                              | ReplacingMergeTree(`head_version`), `(org_id, ns_id, doc_key, content_version)`                                                      | one row per document version: state, address, access group, wrapped document key and `key_no`, sealed metadata `enc`, label head columns, person columns |
-| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed segment and its chunk's `hidden`, `hidden_passage` and `hidden_reason`                                                                        |
+| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`             |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
@@ -121,8 +153,8 @@ a delete run with `lightweight_delete_mode = 'lightweight_update_force'` writes 
 part, which reads apply and merges fold in, instead of rewriting a compact part whole.
 `heads` uses granularity 256 and 4 KiB compression blocks; `vectors` and `chunk_terms`
 granularity 8, so a candidate's keyed read is one small granule. `postings` use granularity
-1,024 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
-fewer rows but cost more CPU a granule.
+2,048 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
+fewer rows but cost more CPU a granule, and 2,048 costs less CPU than 1,024.
 
 `segments`, `vectors` and `chunk_terms` lead their keys with `content_version`, which rises
 with the batches that write it, so a merged part holds a run of versions and a key falls in
@@ -306,6 +338,46 @@ their distances in the search statement; the erasure passes remove them as they 
 postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
 matches nothing.
+
+## Segments
+
+A shard stores a document's text once, in `segments`: one row per chunk, holding the chunk's
+segment, the text its window adds (`server/knowledge/domain/segments.py`). The chunkers cut
+the windows as they do on the cell, and the segments tile the text from offset 0 with no gap
+and no overlap: segment 0 runs from 0 to window 1's start, segment i from window i's start
+to window i + 1's start, and the last to the end of the text. So the text is the segments
+joined in chunk order, and text no window holds, such as a heading line or a preamble, is in
+the segment before it. A row keeps plain its window's `window_start` and `window_end`, in
+characters, `window_end` exclusive, its version's `chunk_count`, and its chunk's `hidden`,
+`hidden_reason` and `hidden_passage`, so a read picks the segments a window reaches into,
+knows when it holds all of a version, and leaves out hidden chunks, without opening any.
+Chunk i's window is rebuilt from segment i and the segments after it that start before its
+end, and embedded under the context its chunker gave it (`chunking.window_context`): the
+characters the write embedded, so the embedding input's digest is the same.
+
+`enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
+zlib-compressed JSON of the segment's text, its heading path, its speakers and the spans of
+marker lines its windows read as spaces, each left out when empty
+(`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON. Each segment
+carries its own heading path, so one opens without the segments before it.
+
+A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
+the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
+`shard_segments.text_at` (`server/knowledge/store/shard_segments.py`) reads the versions it
+is asked for in one statement on each shard that holds them, the shards concurrently: the
+segments of each version, each row once, joined with the version's newest head row and with
+the number of distinct chunks of the version the shard holds, all read by their keys, the
+number from the key columns alone. It then reads the source keys those heads name in one
+Postgres statement. Versions whose keys pass what one form field carries take as many
+statements as their keys need (`ch_params.chunks`). A read of the preview alone takes chunk
+0 and the segments that start within the first `PREVIEW_BYTES` characters: a character takes
+at least one byte, so they hold the preview's bytes. A version the shard does not hold,
+whose newest head holds no wrapped key, whose source key was deleted, or whose rows are not
+each of its chunks once from 0 is left out, and its caller answers it as missing, so one
+version a write left short does not fail the rest of a page. A preview read leaves such a
+version out too: the number covers the rows it does not open. A wrapped key or a segment
+that does not open is an internal error. `text_at` answers the text and its preview only; a
+content namespace's description, hidden-text columns and change note are not read here.
 
 ## Postings and term counts
 

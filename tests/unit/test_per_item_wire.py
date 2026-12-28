@@ -1,5 +1,6 @@
-"""The ops that carry a write's per-item outcome: every op that stores content, or a task
-or run line (`stores_lines`), takes `per_item_outcome` at the top of its input,
+"""The ops that carry a write's per-item outcome: every op that stores content, a task or
+run line (`stores_lines`), a conversation turn (`stores_turns`), or memory rows that take
+that outcome alone (`per_item_only`), takes `per_item_outcome` at the top of its input,
 answers `withheld` and `withheld_from_readers` on each row it stores and `applied` once,
 and proves the option by `ignored_args` alone; no entry model takes it."""
 
@@ -22,7 +23,8 @@ PER_ITEM_EXEMPT: dict[str, str] = {}
 CARRIER_OPS = sorted(
     op.name
     for op in ALL_OPERATIONS
-    if (op.stores_content or op.stores_lines) and op.name not in PER_ITEM_EXEMPT
+    if (op.stores_content or op.stores_lines or op.stores_turns or op.per_item_only)
+    and op.name not in PER_ITEM_EXEMPT
 )
 
 # Ops that store no new content but take the option to share a kept row they revise,
@@ -34,6 +36,7 @@ ROW_LISTS: dict[str, str] = {
     "knowledge.bulk_add": "written",
     "memory.bulk_set": "written",
     "memory.import": "results",
+    "memory.set_from_messages": "written",
 }
 
 
@@ -49,14 +52,18 @@ def _row_model(annotation: Any) -> type[BaseModel] | None:
     return found if isinstance(found, type) and issubclass(found, BaseModel) else None
 
 
-def test_the_carrier_set_is_every_op_that_stores_content_or_a_line() -> None:
+def test_the_carrier_set_is_every_op_that_stores_content_a_line_or_a_turn() -> None:
     assert CARRIER_OPS == [
+        "conversation.append",
+        "conversation.import",
+        "conversation.save_message",
         "knowledge.bulk_add",
         "knowledge.upsert",
         "memory.bulk_set",
         "memory.import",
         "memory.pin",
         "memory.set",
+        "memory.set_from_messages",
         "question.answer",
         "question.ask",
         "run.complete",
@@ -72,8 +79,15 @@ def test_the_carrier_set_is_every_op_that_stores_content_or_a_line() -> None:
     ]
     for name in PER_ITEM_EXEMPT:
         assert OPERATIONS_BY_NAME[name].stores_content
-    # An op stores content or a line, never both: the line is not a memory row.
-    assert [op.name for op in ALL_OPERATIONS if op.stores_content and op.stores_lines] == []
+    # An op stores content, a line, a turn or rows that take the outcome alone, never two:
+    # a line or a turn is no memory row, and a row takes the label of its writer's reads or
+    # none.
+    marked = [
+        op.name
+        for op in ALL_OPERATIONS
+        if op.stores_content + op.stores_lines + op.stores_turns + op.per_item_only > 1
+    ]
+    assert marked == []
 
 
 def test_task_cancel_and_reopen_take_no_option() -> None:

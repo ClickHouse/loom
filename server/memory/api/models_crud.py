@@ -89,6 +89,7 @@ from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
@@ -359,6 +360,11 @@ class MemoryGetOutput(
     # to a request that sent a time field, else the memory read and what the request's
     # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
+    # The `include_per_item` entry when the request counts what it leaves out: a key whose
+    # row its label scope leaves out answers as one no row holds, and `left_out` counts the
+    # documents of such rows the caller's per-item check admits, 0 when none. Left out
+    # otherwise, and from an entry of a bulk read.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
     unchanged: bool = False
@@ -464,7 +470,7 @@ class MemoryGetOutput(
     names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
-    # `source_gone`, for a row that is no decision.
+    # `source_gone` and `rederiving`, for a row that is no decision.
     quote: QuoteOut | None = None
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
@@ -473,6 +479,11 @@ class MemoryGetOutput(
     # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first
     # and the latest never among them. Left out at 0 and for a row that is no decision.
     lineage_folded: int | None = None
+    # True while one of a mined decision's versions is stated again from its remaining
+    # sources after a privacy removal took another source, and decision.review waits
+    # until it ends. When that version is the current one its text is empty and `quote`
+    # is a remaining source's; otherwise its text is the current version's.
+    rederiving: bool = False
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
@@ -872,6 +883,9 @@ class MemorySetInput(
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: a model wrote the text from messages (an extracted fact written alone
+    # for its label), so the person whose own call it is verifies none of it.
+    _extracted: bool = PrivateAttr(default=False)
     # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
@@ -1060,6 +1074,10 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
     # protected memory); None for any other answer.
     _refusal: dict[str, Any] | None = PrivateAttr(default=None)
+    # Not on the wire: what the write's chunk step did with the value of the row it
+    # stored, or on a dry run would do (`set_chunks.planned`, `SetChunks.stored`). A bulk
+    # write answers it for an entry it wrote alone.
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 class MemoryDeleteInput(_Identity):
@@ -1818,6 +1836,11 @@ class MemoryKeysOutput(BaseModel):
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
+    # The `include_per_item` entry: `left_out` counts the documents of the rows carrying
+    # per-item entries that the read's label scope leaves out and the caller's per-item
+    # check admits, where memory.list counts those rows themselves. Left out when the read
+    # counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
@@ -1951,11 +1974,16 @@ class MemoryGetByIdOutput(
     names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
-    # `source_gone`, for a row that is no decision.
+    # `source_gone` and `rederiving`, for a row that is no decision.
     quote: QuoteOut | None = None
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # True while one of a mined decision's versions is stated again from its remaining
+    # sources after a privacy removal took another source, and decision.review waits
+    # until it ends. When that version is the current one its text is empty and `quote`
+    # is a remaining source's; otherwise its text is the current version's.
+    rederiving: bool = False
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None

@@ -8,6 +8,7 @@ import {
   UNREAD_FAILED,
   type KnowledgeSourceUnread,
 } from "../../lib/sourceUnread";
+import { COVERED_LABEL, coveredWords, HIDDEN_REGISTRATION } from "../../lib/sourceCovering";
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../../test/renderAsRoles";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -254,6 +255,40 @@ describe("Coverage: blocks the last pass left out", () => {
   });
 });
 
+const partsBlock = () =>
+  screen.queryByRole("heading", { name: /^Parts left out, last pass/ })?.closest("section") ?? null;
+
+describe("Coverage: parts the last pass left out", () => {
+  const PER_ITEM: KnowledgeSourceDetail = {
+    ...DETAIL,
+    access: "mirrored",
+    sync: { ...DETAIL.sync, parts_left_out: 3 },
+  };
+
+  // Fails when an administrator cannot read how many embedded parts, such as comments a
+  // viewer may not open, the last pass left out of a per-item source's copies.
+  it("an administrator sees how many parts the last pass left out", async () => {
+    const { container } = show(PER_ITEM, ADMIN);
+    const section = within(partsBlock() as HTMLElement);
+    expect(section.getByRole("heading", { name: /^Parts left out, last pass \(.+\)$/ })).toBeInTheDocument();
+    expect(section.getByText(/^3 parts with their own access/)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a reader of the place, a withheld source, a pass that left nothing out or an
+  // answer without the count shows the block.
+  it("a reader, a withheld source, a zero count and an older answer show no block", () => {
+    const shown = [
+      show(PER_ITEM, READER),
+      show(PER_ITEM, ADMIN, true),
+      show({ ...PER_ITEM, sync: { ...PER_ITEM.sync, parts_left_out: 0 } }, ADMIN),
+      show(DETAIL, ADMIN),
+    ];
+    expect(partsBlock()).toBeNull();
+    for (const s of shown) s.unmount();
+  });
+});
+
 const boardsBlock = () => screen.queryByRole("heading", { name: /^Boards/ })?.closest("section") ?? null;
 
 describe("Coverage: a github source's boards", () => {
@@ -466,5 +501,48 @@ describe("Coverage, Check a link", () => {
     show(DETAIL, ADMIN);
     await userEvent.setup().click(button()!);
     expect(await screen.findByRole("dialog", { name: "Check a link" })).toBeInTheDocument();
+  });
+});
+
+describe("Coverage: covered items and other registrations", () => {
+  // Fails when a connected source's owner is not told how many items a shared source
+  // already gives them, or when an overlap names a place the server left unnamed.
+  it("shows the covered count and each overlap, a hidden registration unnamed", async () => {
+    const detail: KnowledgeSourceDetail = {
+      ...DETAIL,
+      credential_mode: "connected",
+      covered: 12,
+      duplicate_reason: "support reads it apart",
+      overlaps: [
+        { namespace: "eng", name: "wiki", items: 9 },
+        { namespace: "", name: "", items: 1 },
+      ],
+    };
+    const { container } = show(detail, READER);
+    expect(screen.getByText(coveredWords(12))).toBeInTheDocument();
+    const list = screen.getByRole("list", { name: "Items in common with other registrations" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["eng/wiki: 9 items in common", `${HIDDEN_REGISTRATION}: 1 item in common`]);
+    expect(screen.getByText("Kept for: support reads it apart")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows neither to a caller the details are hidden from, nor before a pass counted them", () => {
+    show({ ...DETAIL, overlaps: [{ namespace: "eng", name: "wiki", items: 9 }] }, READER, true);
+    expect(screen.queryByRole("heading", { name: /Also registered/ })).toBeNull();
+    cleanup();
+    show(DETAIL, READER);
+    expect(screen.queryByRole("heading", { name: /Also registered/ })).toBeNull();
+    expect(screen.queryByText(COVERED_LABEL)).toBeNull();
+  });
+
+  // Fails when a connected source that left nothing to a shared source still shows a
+  // Covered row, as one of an org with no shared source would on every card.
+  it("shows no Covered row for a count of 0", () => {
+    show({ ...DETAIL, credential_mode: "connected", covered: 0 }, READER);
+    expect(screen.queryByText(COVERED_LABEL)).toBeNull();
   });
 });

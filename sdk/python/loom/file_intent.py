@@ -40,6 +40,17 @@ def location_request(query: str) -> LocationRequest | None:
     return LocationRequest(report, action)
 
 
+_SEPARATOR = re.compile(
+    r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
+    r"|assuming|provided|given|in\s+(?:the\s+)?(?:case|event)|on\s+condition|as\s+long\s+as"
+    r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to|for"
+    # "to retry" introduces another action. "to the balance" names its object.
+    r"|to(?!\s+(?:a|an|the)\b))\b|,",
+    re.I,
+)
+_TEMPORAL = re.compile(r"\b(?:before|after|during|on|upon)\b", re.I)
+
+
 _PREFACE = re.compile(
     r"^(?:(?:can|could|would|will) you (?:please )?|please |"
     r"i(?:'m| am) (?:trying|looking) to |i(?:'d| would) like to )",
@@ -48,9 +59,47 @@ _PREFACE = re.compile(
 
 
 _COMMAND = re.compile(
-    r"(?:find|locate|identify|show|point|trace|follow|walk|tell|explain|describe|give) ",
+    r"\b(?:find|locate|identify|show|point|trace|follow|walk|tell|explain|describe|give) ",
     re.ASCII | re.I,
 )
+
+
+_REPORT_REQUEST = re.compile(
+    r"\b(?:please|where|which|what|why|how|who|search|list|inspect|check|identify|review|"
+    r"compare|include|look (?:up|for|into|at)|need|want|read|open|name|display|highlight|"
+    r"summarize|print|get|fetch|pinpoint|track|seek|reveal|provide|browse|determine|return|extract|map|"
+    r"(?:looking|searching|asking|hunting) for|would like|(?:i|we)'d like|"
+    r"report (?:each|every|all)|asking|trying to|help|asked for|requesting|me|us|"
+    r"(?:am|are|i'm|we're) after|interested in)\b",
+    re.I,
+)
+_REPORT_START = re.compile(
+    r"^(?:a|an|the|this|that|these|those|my|our|its|it(?:'s)?|"
+    r"i(?:'m|'ve)?|(?:we|they)(?:'re|'ve)?) ",
+    re.I,
+)
+
+
+def simple_report(text: str) -> bool:
+    """A report must not silently absorb another request for a location."""
+    if (
+        not re.fullmatch(r"[a-zA-Z ,'-]+", text)
+        or _COMMAND.search(text)
+        or _REPORT_REQUEST.search(text)
+    ):
+        return False
+    # A time reference can introduce a statement or a request. Require
+    # an explicit subject after it and at the start of each further clause.
+    text = re.sub(r"^(?:after|before|during|since) (?:a|an|the) [a-z]+, ", "", text, flags=re.I)
+    return all(
+        _REPORT_START.match(part.strip())
+        for part in re.split(
+            r", *(?:and |then )?| (?:and|or|then|but|so|thus|now|also|next|"
+            r"plus|yet|hence|therefore) ",
+            text,
+            flags=re.I,
+        )
+    )
 
 
 def command_text(query: str) -> str:
@@ -207,3 +256,48 @@ def pair_text(query: str) -> str:
     # Two standalone questions can ask for an explanation of a single location.
     pair = paired_locations(candidate)
     return candidate if pair and pair.report else query
+
+
+class ClassRole(NamedTuple):
+    name: str
+    action: str
+
+
+_CLASS_JOIN = re.compile(r",? and (?=(?:where|how|which|what|the) )", re.I)
+_CLASS_ACTION = re.compile(
+    r"(?i:(?:where|how) (?:does )?|(?:which|what|the) (?:part|method|function|code|branch) "
+    r"(?:of|in|inside|within|on) (?:the )?(?:class )?)"
+    r"([A-Z][A-Za-z0-9_]*) (?:that |which )?([a-z][a-zA-Z -]*)"
+)
+
+
+def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
+    """Bind two separately requested actions. A class in a report is not a request."""
+    if len(query) > 256 or (" and " not in query.lower() and "?" not in query[:-1]):
+        return None
+    shared_command = False
+    if pair := paired_locations(query):
+        steps = [pair.first, pair.second]
+    else:
+        parts = sentences(query)
+        if len(parts) == 1:
+            steps = _CLASS_JOIN.split(parts[0].action)
+            shared_command = bool(_COMMAND.match(parts[0].action))
+        elif len(parts) == 2 and parts[0].asked:
+            steps = [item.action for item in parts]
+        else:
+            return None
+    if len(steps) != 2:
+        return None
+    roles: list[ClassRole] = []
+    for step in steps:
+        clause = _PAIR_OPEN.sub("", step, count=1)
+        if clause.lower().startswith("the ") and not (
+            _COMMAND.match(step) or (roles and shared_command)
+        ):
+            return None
+        hit = _CLASS_ACTION.fullmatch(clause)
+        if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
+            return None
+        roles.append(ClassRole(hit[1], hit[2]))
+    return (roles[0], roles[1]) if roles[0].name != roles[1].name else None

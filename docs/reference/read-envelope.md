@@ -403,6 +403,20 @@ refused `pattern`, the count is a lower bound on what the search would have read
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
 
+`label` counts the rows of a namespace's derived shadow that a read under an audience
+left out for their label: one that names a namespace the caller reads and the audience
+does not, or the caller's own person entry, which the audience does not hold
+([labels](../architecture/labels.md#reading-a-shadow)). They are counted where `audience`
+is and in the same way: a `memory.search` over the caller's namespaces ranks them with the
+fact leg of its main vector search, and the documents leg's vector leg in one scan beside
+its page; each counts those at or above its page's last row. A count reads only the labels
+whose every entry the caller holds, so it counts no row the caller could not read. The leg
+reads `partial` with `audience` when no count read them (a keyword-only search, a search
+of one memory namespace, a list), when the count fails, runs past its wait or is not sent
+for want of a free pool slot, and when their label carries mirrored items or the shadow
+holds more labels than one read loads or one statement binds. A narrowed summary states
+no `label` count, as it states no `audience` count.
+
 `labelled_namespace` counts namespaces, not items: the namespaces a read over several
 left out because their caller reads every namespace of their default label and the
 request's audience does not ([labels](../architecture/labels.md#reading-a-labelled-namespace)). It is
@@ -742,6 +756,33 @@ HTTP, as the search is; for anyone else the documents leg is `refused`. Under
 `lifecycle: exclude_archived` a page leaves out a hit whose source was archived after the
 cut; when the archives cannot be read it serves the hits as `include` would and says so in
 `applied`, as a search does.
+
+A page reads nothing the answer it continues left unread. Every leg that answer did not
+search whole, such as a memory leg `partial` past a namespace limit or a tier stop, is
+parked beside the hits the cut left out, whichever section those hits are of, and every
+page of the list lists it with the same state and reason and with the page's own `hits`, 0
+for a leg the page serves no hit of, so a page that lists one is not `complete`. Of the
+`namespaces` the list holds for a leg, a page names those its caller reads when the page
+is served. A cut holds the names that answer's view listed, and the list a page ordered by
+date stores to name the next page holds the names the page's view listed; the list a first
+answer ordered by date stores to name its next documents holds every name of the leg, so
+the page it names can name one that answer's view cut to a count. The count the list holds
+in `namespaces_more` is not checked again. A leg `skipped` for a reason that narrows is
+not listed again, and a leg's `ms`, `retry_after_s`, `held_back`, `vector`, `rerank`,
+`lexical`, `literal` and `tier` are that answer's alone. A section whose read fails on the
+page is listed as that read ended. On a page of a search ordered by date, the documents
+leg of the page's own search past its hits and its own `links_expand` leg stand in place
+of the first answer's when they are not `searched`, and take that answer's state, reason
+and `namespaces` when they are, since the page reads nothing before its cursor. The
+`facet_counts` leg of the page's own count, which covers the whole filter set, stands in
+place of the first answer's, so a page whose count is whole lists none. The page such a
+search names for its next documents when no cut parks one restates the legs of the answer
+that names it, but for a first answer's `links_expand` leg. Over MCP a page names the
+namespaces on the lines the first answer names them on; a memory leg that names both the
+names a limit left unread and those the vector search ended before has them all on the
+`Not read` line, since a page lists no `namespaces_searched`. A page's count line prints
+no zero for a section read partly of which the page serves no hit and its reply budget cut
+none.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and

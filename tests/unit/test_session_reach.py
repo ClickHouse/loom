@@ -93,7 +93,9 @@ def test_reach_sql_binds_arrays_and_adds_retention_only_with_a_window() -> None:
     reach = _reach([_row("team", days=10), _row("rec", recording=True)], ["team", "rec"])
     params: dict[str, Any] = {}
     sql = reach_sql(reach, params, time_column="ts")
-    assert params["reach_everyone"] == ["rec"] and params["reach_mine_ns"] == ["team"]
+    # each namespace with its derived shadow, whose turns the label condition admits
+    assert params["reach_everyone"] == ["rec", "rec~derived"]
+    assert params["reach_mine_ns"] == ["team", "team~derived"]
     assert params["reach_writers"] == ["human:" + ANA]
     assert params["reach_floor_ns"] == ["team"] and params["reach_floor_s"] == [NOW - 10 * DAY]
     assert "writer != ''" in sql and "toUnixTimestamp(ts)" in sql
@@ -103,16 +105,20 @@ def test_reach_sql_binds_arrays_and_adds_retention_only_with_a_window() -> None:
     assert "transform" not in reach_sql(open_reach, {}, time_column="ts")
 
 
-def test_pg_reach_sql_binds_the_arrays_reach_sql_binds_after_the_statements_own() -> None:
-    """The Postgres predicate reads the same split as the ClickHouse one: the namespaces
+def test_pg_reach_sql_binds_the_split_reach_sql_binds_after_the_statements_own() -> None:
+    """The Postgres predicate reads the same split as the ClickHouse one, less the derived
+    shadows, whose turns only a statement with a label condition reads: the namespaces
     where every session is read, those where only the writer list's are, and the list,
     numbered after the arguments the statement already holds."""
     reach = _reach([_row("team"), _row("rec", recording=True)], ["team", "rec"])
     bound: dict[str, Any] = {}
     reach_sql(reach, bound)
     args: list[Any] = [ORG]
-    sql = pg_reach_sql(reach, args, namespace="j.namespace", writer="j.owner")
-    assert args == [ORG, bound["reach_everyone"], bound["reach_mine_ns"], bound["reach_writers"]]
+    named = {"namespace": "j.namespace", "writer": "j.owner", "time_column": "j.created_at"}
+    sql = pg_reach_sql(reach, args, **named)
+    assert args == [ORG, ["rec"], ["team"], bound["reach_writers"]]
+    assert bound["reach_everyone"] == ["rec", "rec~derived"]
+    assert bound["reach_mine_ns"] == ["team", "team~derived"]
     assert sql == (
         "(j.namespace = ANY($2::text[]) OR (j.namespace = ANY($3::text[])"
         " AND j.owner = ANY($4::text[]) AND j.owner <> ''))"
@@ -120,26 +126,25 @@ def test_pg_reach_sql_binds_the_arrays_reach_sql_binds_after_the_statements_own(
 
 
 def test_pg_reach_sql_adds_retention_only_with_a_window() -> None:
-    """With a time column the Postgres predicate leaves out a row before its namespace's
-    retention window and binds the floors `reach_sql` binds, after its three arrays.
-    Without a time column, or with no window, it carries no retention term and binds
-    nothing more."""
+    """The Postgres predicate leaves out a row before its namespace's retention window
+    and binds the floors `reach_sql` binds, after its three arrays. With no window it
+    carries no retention term and binds nothing more."""
     reach = _reach([_row("team", days=10), _row("rec", recording=True)], ["team", "rec"])
     bound: dict[str, Any] = {}
     reach_sql(reach, bound, time_column="ts")
     args: list[Any] = [ORG]
-    named = {"namespace": "j.namespace", "writer": "j.owner"}
-    sql = pg_reach_sql(reach, args, **named, time_column="j.created_at")
+    named = {"namespace": "j.namespace", "writer": "j.owner", "time_column": "j.created_at"}
+    sql = pg_reach_sql(reach, args, **named)
     assert args[4:] == [bound["reach_floor_ns"], bound["reach_floor_s"]]
     assert args[4:] == [["team"], [NOW - 10 * DAY]]
     assert sql.endswith(
         " AND j.owner <> '')) AND j.created_at >= to_timestamp(COALESCE("
         "($6::bigint[])[array_position($5::text[], j.namespace)], 0))"
     )
-    for windowless, column in ((reach, ""), (_reach([_row("team")], ["team"]), "j.created_at")):
-        args = [ORG]
-        assert "to_timestamp" not in pg_reach_sql(windowless, args, **named, time_column=column)
-        assert len(args) == 4
+    args = [ORG]
+    windowless = _reach([_row("team")], ["team"])
+    assert "to_timestamp" not in pg_reach_sql(windowless, args, **named)
+    assert len(args) == 4
 
 
 _TURNS = (

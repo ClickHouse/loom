@@ -503,6 +503,15 @@ memory.extraction_status_mine once for their queue ids. When one is pending, run
 held, the save posts with `defer: true`, joins the queue behind them in the session's
 order, and reports through the deferred path. A session with no queued window makes no
 extra request. The check runs on the client, so it also holds against an earlier server.
+A window that the session's per-item reads attribute is extracted in the request whatever
+`defer` asks, so the server holds the order for it: sent with `defer: true` while an
+earlier window the token queued for the session still waits in the queue, it answers 503
+`windows_queued` with `retry_after_s`. The flusher takes it as refused, so the cursor
+rolls back as for any refusal. At SessionEnd the cursor is already gone, so the flusher
+sends the window again after that wait, while the wait ends within the post's 2-minute
+bound (`resendRefused` in `lib/flush-job.mjs`). It does the same for any 503 that names
+`retry_after_s` and is not marked final, such as `derivation_pending` and
+`rollout_incomplete`.
 
 ### Outcomes
 
@@ -514,8 +523,8 @@ for at most 10 minutes from the post's answer (`SAVE_POLL_MS`), each request bou
 - **Refused or unreached** (a 3xx or 4xx, a 5xx with a Loom error code, or no request
   reached the server): the cursor rolls back, so the turns go again at the session's next
   capture, and the line says the save failed, with the reason, and offers `loom: save` to
-  retry now. After a 401 or 403 it says this token cannot save here, so nothing was kept,
-  and promises no retry, since the same token fails again.
+  retry now. After a 401, or a 403 other than `review_required`, it says this token cannot
+  save here, so nothing was kept, and promises no retry, since the same token fails again.
 - **Unknown** (no answer in time, a reset, a 5xx without a Loom error body,
   `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`): the cursor stays moved and the
   window is never resent, since a resend could extract it twice. The flusher lists the
@@ -1172,8 +1181,9 @@ tested with.
 
 Every turn one run writes carries `metadata.import_batch` (`imp_` and 16 hex). The server's
 `conversation.undo_import` (`server/knowledge/app/conversation_undo.py`) reads the caller's
-live, unsaved turns of the batch (`my_writer_list`), takes the next page of at most 10
-threads and the keys one 64 KiB bound parameter carries, holds each page thread's
+live, unsaved turns of the batch (`my_writer_list`), takes the next page of whole turns of
+at most 10 threads, 20 page keys (a thread under each name and label set that holds its
+turns) and the keys one 64 KiB bound parameter carries, holds each page thread's
 saved-state lease in thread order, reconciles the page's embeddings, tombstones the page
 with one `ALTER TABLE … UPDATE` it waits for, inserts a version of the
 `loom.conversation_threads` row of each page thread left with no live turn with its title

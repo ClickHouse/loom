@@ -258,6 +258,7 @@ from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
+from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
     curation,
     decision_cascade_acts,
@@ -273,6 +274,7 @@ from server.memory.app import (
     declassify,
     derived_erasure,
     entity_person_erasure,
+    items_gone,
     labels,
     link_ends,
     person_identity,
@@ -1947,6 +1949,55 @@ async def _disclosure_rights(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 4 and "source_name" in client.sent[-1][0]
 
 
+async def _unreadable_delete(client: _SettingsRecorder) -> None:
+    """A delete of a row that reads for nobody (`memory.delete_unreadable`) by the person it
+    is kept for: the head read, the read of the row's label set, and the read again of its
+    label's items, which decide whether the row is there and may go. The item's mirror is
+    no longer live, so the item has left Loom; the delete itself writes, and is stood in."""
+    shadow = "docs~derived"
+    head = {**_HEAD.model_dump(), "namespace": shadow, "label_set_id": 7}
+    entries = ["docs#0", label_scope.kept_entry("ana")]
+    answers: dict[str, Rows] = {
+        "SELECT DISTINCT agent, user_id, session_id, memory_key": [head],
+        "PREWHERE (org, namespace, agent, user_id, session_id, memory_key)": [head],
+        "SELECT label_set_id, input_namespaces": [{"label_set_id": 7, "input_namespaces": entries}],
+        "namespace IN {shadows:Array(String)}": [
+            {
+                "namespace": shadow,
+                "label_set_id": 7,
+                "input_namespaces": entries,
+                "item_set_id": 101,
+                "item_count": 1,
+            }
+        ],
+        "FROM loom.label_item_sets": [
+            {"item_set_id": 101, "items": [(_LABEL_ITEM.mirror, _LABEL_ITEM.source_uri)]}
+        ],
+    }
+    read: list[str] = []
+    deleted: list[str] = []
+
+    async def delete_unread_row(row: Any) -> bool:
+        deleted.append(str(row.memory_id))
+        return True
+
+    namespace_labels._shadow_sets.clear()
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(client, "query_all", _answering(client, answers, read))
+            patch.setattr("server.core.pg.enabled", lambda: False)
+            patch.setattr(items_gone.labels, "request_person", lambda: "ana")
+            patch.setattr(items_gone.handlers, "delete_unread_row", delete_unread_row)
+            done = await items_gone.handle_delete_unreadable(
+                MemoryDeleteUnreadableInput(org="acme", namespace="docs", memory_id=_HEAD.memory_id)
+            )
+    finally:
+        namespace_labels._shadow_sets.clear()
+    assert done.deleted and deleted == [_HEAD.memory_id]
+    # Through the item's mirror, the last read that decides.
+    assert "loom.knowledge_mirrors" in read[-1], read
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -2504,6 +2555,59 @@ async def _reader_check(client: _SettingsRecorder) -> None:
             "acme", [_LABEL_ITEM], ["bo@example.com"], identities={"bo@example.com": reader}
         )
     assert got is not None and len(client.sent) == 2, client.sent
+
+
+async def _source_cover(client: _SettingsRecorder) -> None:
+    """A connected turn's covering decisions, each of which may retire a person's only
+    readable copy (`source_covering.Cover`): the org's sources that may hold the tenant,
+    the owner's role on each one's namespace and their spellings, the per-item source's
+    mirror and listing, and the central copies' rows. The registry read answers a
+    collection-wide and a per-item central source and the grant read a viewer, so every
+    read is sent."""
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
+    from server.knowledge.store import sources as source_store
+
+    tenant = "linear:org-1"
+    centrals = [
+        KnowledgeSource("acme", "eng", "wiki", "linear", "s-wide", tenant_key=tenant),
+        KnowledgeSource(
+            "acme",
+            "support",
+            "tickets",
+            "linear",
+            "s-item",
+            access=MIRRORED_ACCESS,
+            tenant_key=tenant,
+        ),
+    ]
+    person = KnowledgeSource(
+        "acme",
+        "ada",
+        "issues",
+        "linear",
+        "s-ada",
+        access=MIRRORED_ACCESS,
+        credential_mode="connected",
+        owner_subject="ada@example.com",
+    )
+    shared, one = source_store.shared_sources_of, client.query_one
+
+    async def registry(org: str, kinds: Any, **kw: Any) -> list[KnowledgeSource]:
+        await shared(org, kinds, **kw)
+        return centrals
+
+    async def grant(sql: str, *args: Any, **kw: Any) -> Any:
+        row = await one(sql, *args, **kw)
+        return {"role": "viewer"} if "namespace_grants" in sql else row
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store, "shared_sources_of", registry)
+        patch.setattr(client, "query_one", grant)
+        cover = await source_covering.cover_for(person, {"tenant_key": tenant})
+        assert cover is not None
+        await cover.prefetch([mirror_uri("linear://org-1/issue/i1", "s-ada")])
+    assert len(client.sent) >= 4
 
 
 # Each decision funnel, driven against the recording client.
@@ -3980,6 +4084,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Whether a disclosure's caller may publish an item: its collection, document and
     # source's option, read again at the preview and the confirm.
     "disclosure rights": _disclosure_rights,
+    # Whether a row that reads for nobody is there and its caller may delete it: its head,
+    # its label set and whether an item of its label left Loom.
+    "unreadable row delete": _unreadable_delete,
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
     ),
@@ -4101,6 +4208,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("ops", "00000000-0000-4000-8000-000000000001")],
         ch=c,  # type: ignore[arg-type]
     ),
+    "connected source cover": _source_cover,
 }
 
 

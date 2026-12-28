@@ -17,6 +17,7 @@ from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
     KEY_IDENTIFIED_TYPES,
     KIND_TYPES,
+    PROVEN_QUERY,
     judged_alone,
 )
 from tests.unit.kinds_rows import TAG_CASES, head, row
@@ -29,11 +30,11 @@ def test_kinds_are_the_kind_types() -> None:
 
 
 def test_key_identified_types_hold_every_kind() -> None:
-    assert KIND_TYPES | {DEFINITION} == KEY_IDENTIFIED_TYPES
+    assert KIND_TYPES | {DEFINITION, PROVEN_QUERY} == KEY_IDENTIFIED_TYPES
 
 
-def test_judged_alone_types_are_the_three_kinds_and_definition() -> None:
-    assert JUDGED_ALONE_TYPES == rk.NON_DECISION_KINDS | {DEFINITION}
+def test_judged_alone_types_include_the_non_decision_kinds_definition_and_proven_query() -> None:
+    assert JUDGED_ALONE_TYPES == rk.NON_DECISION_KINDS | {DEFINITION, PROVEN_QUERY}
     assert judged_alone(row("experiment")) and judged_alone(head("hypothesis"))
     assert not judged_alone(row("decision")) and not judged_alone({"memory_type": None})
 

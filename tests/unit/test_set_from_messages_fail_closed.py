@@ -17,7 +17,12 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
-from server.memory.api.models_bulk import REFUSED, MemorySetFromMessagesInput, _BulkSetResult
+from server.memory.api.models_bulk import (
+    REFUSED,
+    MemoryBulkSetOutput,
+    MemorySetFromMessagesInput,
+    _BulkSetResult,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -135,6 +140,7 @@ async def test_a_fallback_of_a_plain_call_is_in_its_degraded(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("projected", [True, False])
+@pytest.mark.usefixtures("no_key_versions")
 async def test_schema_mode_surfaces_stubbed_fields(
     monkeypatch: pytest.MonkeyPatch, projected: bool
 ) -> None:
@@ -150,10 +156,7 @@ async def test_schema_mode_surfaces_stubbed_fields(
     _stub_projections(monkeypatch)
 
     async def _fake_bulk(bulk_input):
-        class _Out:
-            written = [_BulkSetResult(memory_key="rec1", version=1)]
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[_BulkSetResult(memory_key="rec1", version=1)])
 
     async def _fake_inline(*args, **kwargs):
         return projected
@@ -166,7 +169,7 @@ async def test_schema_mode_surfaces_stubbed_fields(
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _fake_inline)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
     out = await mx.handle_memory_set_from_messages(
@@ -205,6 +208,7 @@ async def test_any_pipeline_failure_prevents_digest_generation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_schema_mode_reports_the_fallbacks_noted_during_the_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -220,10 +224,7 @@ async def test_schema_mode_reports_the_fallbacks_noted_during_the_call(
     async def _fake_bulk(bulk_input):
         degradations.note("embed", "fake_vector_kept", "timeout")
 
-        class _Out:
-            written = [_BulkSetResult(memory_key="rec1", version=1)]
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[_BulkSetResult(memory_key="rec1", version=1)])
 
     async def _fake_inline(*args, **kwargs):
         return False
@@ -236,7 +237,7 @@ async def test_schema_mode_reports_the_fallbacks_noted_during_the_call(
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _fake_inline)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
     out = await mx.handle_memory_set_from_messages(
@@ -254,6 +255,7 @@ async def test_schema_mode_reports_the_fallbacks_noted_during_the_call(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_scope_skipped_record_projection_leaves_provider_health_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -269,10 +271,7 @@ async def test_a_scope_skipped_record_projection_leaves_provider_health_alone(
     degradations.begin()
 
     async def _fake_bulk(bulk_input):
-        class _Out:
-            written = [_BulkSetResult(memory_key="rec1", version=1)]
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[_BulkSetResult(memory_key="rec1", version=1)])
 
     async def _fake_inline(*args, **kwargs):
         return False
@@ -285,7 +284,7 @@ async def test_a_scope_skipped_record_projection_leaves_provider_health_alone(
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _fake_inline)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
     try:
@@ -314,6 +313,7 @@ async def test_a_scope_skipped_record_projection_leaves_provider_health_alone(
         _BulkSetResult(memory_key="rec1", version=0),  # the stored value, restated
     ],
 )
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_record_the_write_kept_out_projects_no_typed_record(
     monkeypatch: pytest.MonkeyPatch, result: _BulkSetResult
 ) -> None:
@@ -325,10 +325,7 @@ async def test_a_record_the_write_kept_out_projects_no_typed_record(
     projected: list[object] = []
 
     async def _fake_bulk(bulk_input):
-        class _Out:
-            written = [result]
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[result])
 
     async def _fake_inline(*args, **kwargs):
         projected.append(args)
@@ -342,7 +339,7 @@ async def test_a_record_the_write_kept_out_projects_no_typed_record(
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _fake_inline)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
     out = await mx.handle_memory_set_from_messages(
@@ -365,6 +362,7 @@ async def test_a_record_the_write_kept_out_projects_no_typed_record(
     ("verdict", "linked_keys"),
     [("pinned", []), ("locked", []), ("blacklisted", []), ("rejected", []), ("", ["rec1"])],
 )
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_refused_record_gets_no_evidence_and_no_count(
     monkeypatch: pytest.MonkeyPatch, verdict: str, linked_keys: list[str]
 ) -> None:
@@ -381,10 +379,9 @@ async def test_a_refused_record_gets_no_evidence_and_no_count(
     counted: list[int] = []
 
     async def _fake_bulk(bulk_input):
-        class _Out:
-            written = [_BulkSetResult(memory_key="rec1", version=0, conflict_verdict=verdict)]
-
-        return _Out()
+        return MemoryBulkSetOutput(
+            written=[_BulkSetResult(memory_key="rec1", version=0, conflict_verdict=verdict)]
+        )
 
     async def _link(input, keys, evidence_ids, **kw):
         linked.append(list(keys))
@@ -398,7 +395,7 @@ async def test_a_refused_record_gets_no_evidence_and_no_count(
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", _link)
     monkeypatch.setattr(mx, "_account_build", lambda ti, to, written, m: counted.append(written))
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)

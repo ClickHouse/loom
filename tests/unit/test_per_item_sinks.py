@@ -1,6 +1,8 @@
 """The stores a content read's request writes keep nothing of a request that served a
 per-item item: each store `per_item_sinks` names consults the mirror mark before it writes,
-each op that stores a session's turns is session content, and no export op marks a request."""
+each op that stores a conversation's turns takes the per-item outcome of its reads, each
+other op that stores a session's content is session content, and no export op marks a
+request."""
 
 from __future__ import annotations
 
@@ -95,6 +97,17 @@ def test_each_store_consults_the_mirror_mark(store: per_item_sinks.Store) -> Non
 @pytest.mark.parametrize("op", sorted(per_item_sinks.SESSION_OPS))
 def test_each_session_store_op_is_session_content(op: str) -> None:
     assert OPERATIONS_BY_NAME[op].session_content
+
+
+def test_each_turn_op_takes_its_outcome_through_the_census() -> None:
+    """The ops that store a conversation's turns store each with its per-item outcome
+    (`Operation.stores_turns`), through the store the session census names, and rely on no
+    client's session rule."""
+    turns = {name for name, op in OPERATIONS_BY_NAME.items() if op.stores_turns}
+    assert turns == {"conversation.append", "conversation.import", "conversation.save_message"}
+    assert not turns & set(per_item_sinks.SESSION_OPS)
+    wheres = {store.where for store in per_item_sinks.SESSIONS}
+    assert "server.memory.app.labels:turn_label" in wheres
 
 
 def test_every_export_op_is_in_the_census() -> None:

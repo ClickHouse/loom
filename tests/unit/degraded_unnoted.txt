@@ -317,6 +317,8 @@ server/knowledge/app/move.py::handle_knowledge_move.one::1                      
 server/knowledge/app/org_identity.py::retire_orphaned::1                               logged_only_nonanswer  # the source-retirement worker's retirement of a removed org identity source's evidence; one org's failure is logged and counted, and the other orgs go on
 server/knowledge/app/outbound_screen.py::screen::1                                     fail_closed  # a screen that fails withholds the text as withheld.screen, or content.screen refuses it; no text passes unscreened
 server/knowledge/app/outbound_screen.py::screen::timeout::1                            fail_closed  # a screen past outbound_screen_timeout_ms withholds the text as withheld.screen, or content.screen refuses it
+server/knowledge/app/overlap.py::_learned::1                                           logged_only_nonanswer  # the sync worker's tenant learning after a turn: an unlearned tenant is asked again after the next turn that ends ok
+server/knowledge/app/overlap.py::after_turn::1                                         logged_only_nonanswer  # the sync worker's overlap count after a turn: the sync state keeps the counts it held, which inspect shows
 server/knowledge/app/person_directory.py::member_names::1                              noted_by_caller  # an unanswered users.info: the person preview sets no_display_name on none of the member ids the pass left unnamed, and answers the workspace's chat sources as directory_unreadable
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
@@ -356,6 +358,11 @@ server/knowledge/app/source_access.py::_worker_copy_eligible::1                 
 server/knowledge/app/source_access.py::current_access_admits::1                        fail_closed  # access evidence that cannot be read admits nobody: the fresh read answers unavailable
 server/knowledge/app/source_controls.py::_after_controls_change::1                     write  # the governance row's counts after knowledge.source.set_retention, whose answer carries none; the next governance pass writes them
 server/knowledge/app/source_corpus.py::load::1                                         fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_covering.py::Cover._decide::1                              logged_only_nonanswer  # the sync worker's covering decision: a central copy that does not read covers nothing that pass, so the owner keeps their copy
+server/knowledge/app/source_covering.py::Cover._load::1                                logged_only_nonanswer  # the sync worker's covering decision: an unread tenant or registry covers nothing that pass, so the owner keeps their copies
+server/knowledge/app/source_covering.py::Cover._standing::1                            logged_only_nonanswer  # the sync worker's covering decision: unread spellings or listings drop the per-item copies, which cover nothing that pass
+server/knowledge/app/source_covering.py::_owner_reads::1                               logged_only_nonanswer  # the sync worker's covering decision: an unread role reads no central namespace, so nothing in it covers that pass
+server/knowledge/app/source_covering.py::cover_for::1                                  logged_only_nonanswer  # the sync worker's covering decision: an unread tenant covers nothing that pass, so the owner keeps their copies
 server/knowledge/app/source_documents.py::chunks::1                                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::get::1                                       fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::refresh::1                                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
@@ -647,6 +654,7 @@ server/memory/app/decision_cascade_acts.py::act::1                              
 server/memory/app/decision_cascade_acts.py::act_deletes::1                             logged_only_nonanswer  # the lineage worker's derived purge: the keys keep their mark, the failure is noted on the pass and their derived rows are purged later
 server/memory/app/decision_cascade_acts.py::act_deletes::2                             logged_only_nonanswer  # the lineage worker's purge: the keys keep their mark, the failure is noted on the pass and they are purged later
 server/memory/app/decision_cascade_acts.py::act_versions::1                            logged_only_nonanswer  # the lineage worker's version act: one key's failure is noted on the pass and the key left for the next
+server/memory/app/decision_cascade_acts.py::note_gone_whole::1                         logged_only_nonanswer  # the lineage worker's whole delete: one key's re-derivation rows not ended are noted on the pass, and the purge that follows deletes the ones still pending
 server/memory/app/decision_cascade_acts.py::retire_for_privacy::1                      logged_only_nonanswer  # the lineage worker's privacy retire: one key's failure is noted on the pass and the key left for the next
 server/memory/app/decision_extract.py::_assert_links::gather::1                        logged_only_nonanswer  # the extract run (CLI, source sync): a lineage link set not sent waits for its decision's next lineage event
 server/memory/app/decision_extract.py::_backfill_pr::1                                 write  # the extract run's edge backfill: the run stops with the failure as its error, before any model call
@@ -668,13 +676,15 @@ server/memory/app/decision_purge.py::_downgrade_and_announce::1                 
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
 server/memory/app/decision_purge.py::_send_mutations::1                                logged_only_nonanswer  # the lineage worker's derived purge: the rows' mutations were not sent; it is noted on the pass and the rows, found again by their history, wait for the next
 server/memory/app/decision_purge.py::purge_derived::1                                  logged_only_nonanswer  # the lineage worker's derived purge: one writer's group failed; it is noted on the pass and its rows wait for the next
+server/memory/app/decision_rederive.py::_record_spend::1                               telemetry  # the re-derivation's spend row on its source: the call is on the ledger, and an unwritten row leaves the source's rederive spend short
+server/memory/app/decision_rederive.py::expire::1                                      logged_only_nonanswer  # the decision_rederive worker's deadline purge of one decision: noted on the pass, its rows stay pending and the next pass purges them
+server/memory/app/decision_rederive.py::run_pass::1                                    logged_only_nonanswer  # the decision_rederive worker's try of one version: counted in the pass, its row tried again at the next
 server/memory/app/decision_review.py::_erasure_reaching::1                             fail_closed  # an unread erasure ledger stores no upgrade record, as a running namespace erasure: persist_adopted refuses 503 or stores nothing
 server/memory/app/decision_review.py::_repair_pairs::1                                 logged_only_nonanswer  # the lineage worker's review leg: one decision's failed repair stays pending for the next run
 server/memory/app/decision_trust.py::_guidance_reads::gather::2                        noted_by_caller  # unknown for a failed code read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::3                        noted_by_caller  # unknown for a failed source read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/decision_trust.py::_guidance_reads::gather::4                        noted_by_caller  # no event for a failed event read: the loop above it notes guidance_unread under the op with degradations.partial
 server/memory/app/declassify.py::_lower_summary::1                                     write  # lowers the removal estimates after the audit row and the journal record: the next recount corrects them
-server/memory/app/declassify_places.py::_memory::1                                     write  # relabels a declassified row's vectors: the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/disclosure.py::may_disclose::1                                       fail_closed  # the disclosure rights on the items (their collections, the declassify role, their sources' controls): unread, none is held, so a preview or confirm is refused as the server's and a row offers no Publish
 server/memory/app/disclosure.py::prime_row_facts::1                                    cache_fallback  # a page's disclosure facts read at once: unread, each row's own read decides
@@ -711,6 +721,7 @@ server/memory/app/expiry.py::_after_expiry::1                                   
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
 server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
+server/memory/app/extract/evidence.py::_link_apart::1                                  write
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
 server/memory/app/extract/handler.py::_project_extraction._project_chunks::1           write
@@ -753,6 +764,7 @@ server/memory/app/kind_records.py::record_kind::1                               
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/labels.py::_publishers::1                                            fail_closed  # who could publish a kept row, unread: the write's answer offers no request_publication route, as when no one could; the write stands
 server/memory/app/labels.py::_read_people::1                                           fail_closed  # the target's readers unread count as not all admitted, as readers that cannot all be named do: the write is kept, and one stored labelled answers withheld without kept_in in place of a count
+server/memory/app/labels.py::relabel_in_place::1                                       write  # relabels a row's vectors in place (a declassification, an item re-point): the row's new version stands, and vectors under the old label serve fewer readers
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
@@ -836,7 +848,7 @@ server/memory/app/proposals.py::policy_for::1                                   
 server/memory/app/publish_requests.py::_close_moved_on::2                              write  # the close a requests list writes for the requests whose row moved on, after the read that confirmed it: the list answers what that read found, and a later list closes them
 server/memory/app/publish_requests.py::close_on_disclosure::1                          write  # closes a published row's requests once its disclosure is recorded: the publication stands and answers, and a request left open names a published version
 server/memory/app/publish_requests.py::close_on_removal::1                             write  # closes a removed row's requests once its tombstone landed: the removal stands, and a request left open admits no one to a removed row
-server/memory/app/publish_requests.py::still_holds::1                                  fail_closed  # a holder's check on an open request: a fact that cannot be read admits no read of the requested row, as for a holder who no longer passes
+server/memory/app/publish_requests.py::still_holds::1                                  fail_closed  # a holder's check on an open request: a check that cannot run refuses as for a holder who no longer passes, so the request admits no read of its row and neither the Requests view nor the worklist lists it
 server/memory/app/publish_requests.py::withdraw_on_revision::1                         write  # withdraws a revised row's requests once the new version is stored: the revision stands, and a request left open names a version that is no longer the row's
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
 server/memory/app/read_batch.py::Table.send::1                                         telemetry
@@ -844,7 +856,7 @@ server/memory/app/read_receipts.py::_never_fails.safe::1                        
 server/memory/app/read_receipts.py::_note_items::1                                     fail_closed  # the run record's served namespaces: an answer whose items do not read counts as unknown, so the record refuses a bot that can write; the answer is whole
 server/memory/app/read_receipts.py::_record::1                                         telemetry
 server/memory/app/read_receipts.py::note_window::1                                     fail_closed  # the run record's served rows of a model's window: hits that do not read count as unknown, so the record refuses a bot that can write; the answer is whole
-server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
+server/memory/app/recall_credit.py::_read_closer::1                                    telemetry
 server/memory/app/record_publish.py::send_held::2                                      write  # a job whose release failed is due again once its lease ends
 server/memory/app/record_publish.py::send_held::3                                      write  # the rows are in; a job left undeleted is sent again once its lease ends
 server/memory/app/reextract.py::load_sessions::1                                       fail_closed  # unread classes of the facts extracted from turns stored with none: those turns replay as imported, the strictest class

@@ -231,7 +231,7 @@ def _doctor_ch_reachable(settings: Any, ch_host: str) -> tuple[bool, str]:
 def _doctor_preflight_check() -> tuple[str, str, str]:
     """The `clickhouse_preflight` line: FAIL with the fix where boot would
     refuse this ClickHouse; WARN, with every reason, when boot will create the
-    database (the doctor never does), a telemetry table is unreadable or the
+    database (the doctor never does), a fail-soft system table is unreadable or the
     next migration would refuse; PASS otherwise. A missing Keeper has its own line."""
     from server.core.schema import preflight
     from server.settings import settings

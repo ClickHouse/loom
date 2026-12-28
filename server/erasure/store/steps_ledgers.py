@@ -70,6 +70,7 @@ from server.erasure.store.predicates import (
     REPORT_WRITER,
     RUN_READ_NS_IN,
     RUN_READ_READER,
+    SESSION_THREAD,
     SPEAKER_CREDIT_SQL,
     SPEAKER_EXPOSURE_SQL,
     SPEAKER_FEEDBACK_SQL,
@@ -225,13 +226,10 @@ async def _delete_user_keys_with_older_owner(org: str, user_id: str, ch: _CHClie
 async def delete_conversations_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """One session's turns, thread, embeddings and saved versions."""
+    """One session's turns, thread, embeddings and saved versions, its namespace's derived
+    shadow's too (`SESSION_THREAD`)."""
     return await _delete_many(
-        _conversation_tables(),
-        org,
-        session_pred("thread_id"),
-        {"ns": namespace, "sid": session_id},
-        ch,
+        _conversation_tables(), org, SESSION_THREAD, {"ns": namespace, "sid": session_id}, ch
     )
 
 
@@ -689,6 +687,26 @@ async def delete_decision_mining_by_namespace(
             DECISION_MINING_TABLE,
             org=org,
             scope_where=MINING_NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
+# The decision versions a removal stripped for their remaining sources to state again
+# (`server.memory.store.decision_rederivations.TABLE`).
+DECISION_REDERIVATIONS_TABLE = "loom.decision_rederivations"
+
+
+async def delete_decision_rederivations_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The re-derivation rows of the namespace's decisions: keys, record ids, a removal
+    and the sources' addresses, never a source's words."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_REDERIVATIONS_TABLE,
+            org=org,
+            scope_where=NS_EQ,
             params={"ns": namespace},
             ch=ch,
         )

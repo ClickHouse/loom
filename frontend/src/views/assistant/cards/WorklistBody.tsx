@@ -39,12 +39,17 @@ import {
   ASKED_TO_PUBLISH,
   ASKS_TO_PUBLISH,
   DECLINED,
+  ITEMS_GONE,
+  KEPT_FOR_PEOPLE_WHO_LEFT,
+  keptCount,
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
+  PERSON_LEFT,
   PUBLICATION_DECLINED,
   PUBLICATION_REQUESTS,
+  READS_FOR_NOBODY,
   REST_UNREAD,
   RETRY,
   retryName,
@@ -283,6 +288,22 @@ const KINDS: Record<string, KindSpec> = {
     name: (e) => (e.ref ? `run ${e.ref}` : "no run"),
     fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
     stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // A memory whose label carries an item that left Loom, shown by its id after who it is
+  // kept for (no one for a labelled memory): it reads for nobody, so no drawer opens it,
+  // and the card offers no delete; `loom worklist` prints the command that deletes it.
+  label_item_gone: {
+    label: ITEMS_GONE,
+    stateWords: (state) => sentenceCase(state),
+    fact: () => READS_FOR_NOBODY,
+  },
+  // A memory kept here for a person who left, shown by its id after the person, the
+  // person's first one with the count of the person's memories: as above, nothing opens it
+  // and `loom worklist` prints the command that deletes it.
+  kept_person_inactive: {
+    label: KEPT_FOR_PEOPLE_WHO_LEFT,
+    stateWords: () => PERSON_LEFT,
+    fact: (e) => (e.open_count === undefined ? null : keptCount(e.open_count)),
   },
   learning: {
     label: "Learnings",
