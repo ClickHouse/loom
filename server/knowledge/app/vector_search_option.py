@@ -196,7 +196,7 @@ from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
 from server.observability import degradations
 from server.operations.base import Role
-from server.settings import settings
+from server.settings import VECTOR_PART_BUDGET_SETTING, settings
 
 log = logging.getLogger(__name__)
 
@@ -234,6 +234,12 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
     except Exception as e:  # noqa: BLE001 — an unreadable fact refuses the index, never fails the status
         log.warning("vector search option: %s unreadable: %s", what, error_summary(e))
         return None
+
+
+async def _fact[T](what: str, reading: Awaitable[T], *, strict: bool) -> T | None:
+    """A fact a dry run reads: raised when it cannot be read and `strict`, else None
+    (`_read`)."""
+    return await reading if strict else await _read(what, reading)
 
 
 def _platform() -> bool:
@@ -291,11 +297,13 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rules.Facts:
     """`facts` for the documents class: the part refusal of `chosen`, where the
     namespace's index is or a new placement of it would go, None when it could not be
-    read, and the part budget of the tables it read."""
+    read, the part budget of the tables it read and whether half their
+    max_parts_in_total bounds it (`rules.half_limit_binds`)."""
     if chosen is None:
         return facts._replace(part_refusal=None)
     limit = max(chosen.budgets.values(), default=facts.part_budget)
-    return facts._replace(part_refusal=chosen.limit, part_budget=limit)
+    half = rules.half_limit_binds(chosen.budgets.values(), settings.vector_index_part_budget)
+    return facts._replace(part_refusal=chosen.limit, part_budget=limit, half_limit=half)
 
 
 def _placed(index: vi.IndexState) -> str | None:
@@ -347,11 +355,28 @@ async def _choose(org: str) -> placement.Placement | None:
 
 def _budget_table(placed: str | None, chosen: placement.Placement | None) -> str | None:
     """The index table the namespace's index is in, or the one a new placement would
-    take, the one with the most room when none has; None when neither could be read."""
+    take, the one with the fewest active parts when none has room; None when neither
+    could be read."""
     table = placed or (chosen.table if chosen is not None else None)
     if table is None and chosen is not None and chosen.parts:
         table = min(chosen.parts, key=chosen.parts.__getitem__)
     return table
+
+
+async def _held_at_half_limit(limit: str) -> bool:
+    """Whether a build held behind `limit`, vector_index_part_budget, is held by half the
+    max_parts_in_total of every table a placement offers now, under the setting
+    (`rules.half_limit_binds`); False for another limit, or when a table's part budget
+    could not be read."""
+    if limit != VECTOR_PART_BUDGET_SETTING:
+        return False
+    budgets = []
+    for table in placement.offered(DOCUMENT_INDEX):
+        read = await _read("vector index part budget", budget.table_budget(DOCUMENT_INDEX, table))
+        if read is None:
+            return False
+        budgets.append(read)
+    return rules.half_limit_binds(budgets, settings.vector_index_part_budget)
 
 
 async def _part_budget(
@@ -403,8 +428,7 @@ async def _documents(org: str, namespace: str) -> _Documents:
     days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
     live = await repo.live_chunks(org, namespace, model=model)
     rows = await repo.live_chunks(org, namespace, model=model, days=days) if days else live
-    with own_write_reads():
-        index = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    index = await index_state.fresh_build_state(DOCUMENT_INDEX, org, namespace)
     return _Documents(index, model, embedder.dim, dims, rows, live, days, _placed(index))
 
 
@@ -575,6 +599,7 @@ async def _graph(
         "detail_facts": {
             "limit": limit,
             "recall": built.get("checked_recall"),
+            "half_limit": reason == vi.HELD and await _held_at_half_limit(limit),
         },
         "progress": progress,
         "recall": _recall(built.get("checked_recall")),
@@ -779,26 +804,28 @@ async def _scope(
         checking = (
             move is not None and move.target == state.configured and docs.index.build != vi.READY
         )
+        clustered = state.serving == vi.IVF or (state.configured == vi.IVF and not checking)
         if state.configured == vi.IVF and state.source == "default" and not checking:
             # `method_for` serves the class's scan, since no build reads the class
             # default: a generation or build an earlier `ivf` row left is none of its
-            # own. With every index switched off, no set of `ivf` begins one either.
-            fields["reason"] = (
-                rules.REASON_DISABLED if budget.switched_off() else rules.REASON_DEFAULT_NOT_BUILT
-            )
-        elif state.serving == vi.IVF or (state.configured == vi.IVF and not checking):
+            # own.
+            fields["reason"] = rules.REASON_DEFAULT_NOT_BUILT
+        elif clustered:
             fields.update(await _clusters(org, namespace, docs))
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state, reads))
         if checking:
             fields.update(_move_check(docs.index))
-            if docs.index.serving_graph() is not None:
+            if docs.index.serving_graph() is not None and (table := _parts_table(docs)):
                 # The graph the move keeps serving, in the table its slot names, and to a
                 # platform admin that table's part figures, as for a graph configured.
-                table = DOCUMENT_INDEX.table_of(docs.index.placed)
                 fields["table"] = table.removeprefix("loom.")
                 if reads is not None and _platform():
                     fields["part_budget"] = await _part_budget(reads, table, None)
+        if clustered and budget.switched_off():
+            # With every index turned off no search reads clusters and no build begins
+            # them (`vector_index_read.plan`): the class's scan serves.
+            fields.update(serving=methods.class_scan("documents"), reason=rules.REASON_DISABLED)
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -808,6 +835,7 @@ async def _scope(
         serving=serving,
         configured=state.configured,
         limit=facts.get("limit", ""),
+        half_limit=facts.get("half_limit", False),
         recall=_figure(facts.get("recall")),
         floor=facts.get("floor", vi.RECALL_FLOOR),
         rows=f"{thresholds.scan_rows(cls):,}",
@@ -1166,8 +1194,9 @@ async def _dry_run(
     clusters, or as a graph but those, and a namespace that follows that default with
     none asked for gets its graph from the build's discovery, past the graph minimum. A
     set of the fallback alone (`sets_method` false) meets none of a method's refusals, so
-    a count of the graph table's parts it cannot read leaves the table's other parts out,
-    and a part budget it cannot read is vector_index_part_budget."""
+    a count of the parts of the table it counts, the graph's or the copy's, that it cannot
+    read leaves the table's other parts out, and a part budget it cannot read is
+    vector_index_part_budget."""
     cls, method = change.cls, change.method
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
     if unbuilt:
@@ -1176,6 +1205,7 @@ async def _dry_run(
     rows = docs.rows if docs is not None else 0
     written = own_parts = table_parts = grace_s = 0
     part_table = ""
+    counted: int | None = None
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(
             org, namespace, change.scope, chunks=bool(_rebuilt(change))
@@ -1185,7 +1215,6 @@ async def _dry_run(
     elif method == vi.HNSW and cls in CLASS_INDEXES:
         rows = await class_index_build.graph_rows(cls, org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
-        counted = None
         if docs is not None:
             chosen = await reads.chosen(docs)
             graph = _budget_table(_kept_table(docs), chosen) or graph
@@ -1197,19 +1226,17 @@ async def _dry_run(
             if docs.days:
                 grace_s = await read_ttl_grace_s(graph)
         part_table = graph.removeprefix("loom.")
-        if counted is None and sets_method:
-            counted = await budget.parts_used(part_table)
-        elif counted is None:
-            counted = await _read("vector index parts", budget.parts_used(part_table))
-        table_parts = own_parts if counted is None else counted
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         part_table = copy.removeprefix("loom.")
-        table_parts = await budget.parts_used(part_table)
     part_budget = settings.vector_index_part_budget
     if part_table:
+        if counted is None:
+            reading = budget.parts_used(part_table)
+            counted = await _fact("vector index parts", reading, strict=sets_method)
+        table_parts = own_parts if counted is None else counted
         reading = budget.part_budget(part_table)
-        read = await reading if sets_method else await _read("vector index part budget", reading)
-        part_budget = part_budget if read is None else read
+        limit = await _fact("vector index part budget", reading, strict=sets_method)
+        part_budget = part_budget if limit is None else limit
     memory = cls == "memory"
     scope = reference.Scope(
         cls=cls,

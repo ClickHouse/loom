@@ -7144,11 +7144,12 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The audience a read is served for, which the transport echoes after the handler
-    (`gates.echoed`), and the `include_per_item` entry it adds to `applied`
-    (`gates._with_per_item_entry`) are measured beside the page: an audience of the longest
-    address a person audience takes, in letters the reply writes escaped, beside the
-    per-item entry and a mentor's hint as long as one can be, leaves each page of a
-    meeting with 450 participants its `cut.next` and within the ceiling as sent."""
+    (`gates.echoed`), is measured beside the page: an audience of the longest address a
+    person audience takes, in letters the reply writes escaped, beside a mentor's hint as
+    long as one can be, leaves each page of a meeting with 450 participants its `cut.next`
+    and within the ceiling as sent. A read of the request that counts adds no
+    `include_per_item` entry: `knowledge.get`'s answer carries none
+    (`gates._with_per_item_entry`)."""
     from unittest.mock import AsyncMock
 
     from server.auth import aliases
@@ -7182,7 +7183,7 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
     pages = _pages(call, arguments)
     first = pages[0]["structuredContent"]
     assert first["audience"] == audience and first["hint"] == hint[1]
-    assert [a["field"] for a in first["applied"]] == ["include_per_item"]
+    assert "applied" not in first
     assert len(pages) > 2
     for page in pages[:-1]:
         assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
@@ -7196,9 +7197,10 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
     """Fails when the page's measure (`mcp_outcome.reply_adds`) leaves out something the MCP
     reply adds after the handler (`gates.handled`, `_success_response`), or adds less of it
     than they do. The first page of a copied meeting carries every addition: the clamp of
-    `reply_chars`, the `include_per_item` entry, the audience echoed, `ignored_args` with
-    `did_you_mean`, the request's `degraded` notes, the continuation through `loom_op` and
-    `namespace_defaulted`. Its answer as sent (`ReplyBudget.as_sent`) holds every key
+    `reply_chars`, the audience echoed, `ignored_args` with `did_you_mean`, the request's
+    `degraded` notes, the continuation through `loom_op` and `namespace_defaulted`; a read
+    of the request that counts adds no `include_per_item` entry, which `knowledge.get`'s
+    answer does not carry. Its answer as sent (`ReplyBudget.as_sent`) holds every key
     Claude Code is sent but the mentor's hint, so dropping any addition fails, and its
     measure (`document_reads._sent_chars`), beside a hint as long as one can be, holds at
     least what Claude Code is sent."""
@@ -7259,7 +7261,7 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
         mcp_tools._INSTRUCTED.clear()
 
     sent = page["structuredContent"]
-    assert [a["field"] for a in sent["applied"]] == ["include_per_item", "reply_chars"]
+    assert [a["field"] for a in sent["applied"]] == ["reply_chars"]
     assert sent["audience"] == audience and len(sent["degraded"]) >= 4
     assert {"include_turn", "not_an_argument"} <= set(sent["ignored_args"])
     assert sent["did_you_mean"] and sent["namespace_defaulted"]

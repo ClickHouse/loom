@@ -1258,11 +1258,11 @@ into its index, and each pass checks it again, so the build goes on once there i
 and a build slot is free. An index that has been ready keeps serving past the budget,
 and only new builds are held.
 
-It also fires for 15 minutes of a vector graph table at 80% or more of
-`vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
-`loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
-table with the most room under its part budget and stays there: the setting, or half the
-table's `max_parts_in_total` where that is less. With every table offered
+It also fires for 15 minutes of a vector graph table at 80% or more of its own part
+budget in active parts (`loom.vector_index.parts` against `loom.vector_index.part_budget`,
+matched on `table`): `vector_index_part_budget`, or half the table's `max_parts_in_total`
+where that is less. A new documents graph is placed in the documents graph table with the
+fewest active parts under its part budget and stays there. With every table offered
 (`vector_index_tables_per_class`) at its budget, a new documents build is held before it
 starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
 `vector_index_parts_per_org_max` of the budget in each table is held the same way, under
@@ -1275,7 +1275,8 @@ modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
 otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
 document namespace, with the index table it is in and, to a platform admin, that
-table's active parts. Raise the setting the row names, or the cache on every replica
+table's active parts. Raise the setting the row names, or the table's
+`max_parts_in_total` where the status names that limit, or the cache on every replica
 ([document vector index](deployment.md#document-vector-index)), or set a namespace
 back to `brute_force` to give its graph's room, and its parts, to the others.
 

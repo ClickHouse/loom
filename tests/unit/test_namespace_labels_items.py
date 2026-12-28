@@ -12,15 +12,16 @@ checks only the sets that hold one to serve them, or every set when it cannot te
 do, under a scope that marks no mirror read, as an earlier client's read that serves items
 and its own rows alone checks them, and a copy such a read then serves still marks it; a
 read that serves no item and counts checks every set's items for its count apart, letting
-none in, and names no count when its label sets cannot be read or a set that carries items
-is refused for a grant the gate could not verify; an unverified answer (marked the
-server's), a failed check, no check and a set past the request's item bound admit nothing,
-and a set past the bound is not loaded. The bound counts the item rows a request loaded,
-once a load succeeds, a count's loads within a bound of their own, and a set that does not
-fit refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
-items, the item sets load in parts that each fit a form field, or as bigints from
-Postgres, and the statement that finds the caller's own sets sends its ids in such parts
-too, and asks once per request and writer of a set, also from scopes built at once."""
+none in and checking none of a shadow whose namespace the audience cut, and names no count
+when its label sets cannot be read or a set that carries items is refused for a grant the
+gate could not verify; an unverified answer (marked the server's), a failed check, no
+check and a set past the request's item bound admit nothing, and a set past the bound is
+not loaded. The bound counts the item rows a request loaded, once a load succeeds, a
+count's loads within a bound of their own, and a set that does not fit refuses itself
+alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item
+sets load in parts that each fit a form field, or as bigints from Postgres, and the
+statement that finds the caller's own sets sends its ids in such parts too, and asks once
+per request and writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 
@@ -32,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, context, fail_closed, namespace_labels
+from server.auth import authz, context, fail_closed, namespace_labels, reach
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import (
@@ -125,6 +126,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
+    async def requested(org: str) -> namespace_labels.Requested:
+        """No open publication request names the caller."""
+        return namespace_labels.NONE_REQUESTED
+
     class _Client:
         """The one statement a read that serves its own rows alone sends: which sets hold
         a row its writer wrote (`w.own_sets`)."""
@@ -149,6 +154,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(namespace_labels, "_state", state)
     monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "requested", requested)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: principal)
     monkeypatch.setattr(label_scope, "_item_check", check)
@@ -938,6 +944,23 @@ async def test_a_set_refused_for_an_unverified_grant_names_no_count(
     assert scope.shadows_unread and scope.shadows == {} and scope.left_out == frozenset()
     assert entry is not None and entry.left_out is None
     assert world.unverified == 1 and world.check.asked == []
+
+
+@pytest.mark.parametrize("sent", [False, "own"])
+async def test_a_count_checks_no_set_in_the_shadow_of_a_namespace_the_audience_cut(
+    world: Any, sent: object
+) -> None:
+    """Fails when a read that counts what it leaves out, under an audience that cut the
+    namespace, as a search's count of what the audience withheld reads it, counts the
+    documents of a set that carries items in its shadow, or loads and checks its items for
+    the count: no `include_per_item` serves those rows."""
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        reach.note_withheld("c")
+        scope, entry = await _entry_of_a_get(sent)
+    assert scope.shadows == {SHADOW: (24,)} and scope.left_out == frozenset()
+    assert entry is not None and entry.left_out == 0
+    assert world.check.asked == [] and world.loads == []
 
 
 async def test_an_op_whose_answer_drops_the_count_still_serves_the_callers_own_rows(

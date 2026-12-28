@@ -37,13 +37,13 @@ A namespace's turn, by its `build` row:
   reset, model or width: begin. A build that begins with no partitions to drop (no
   row, `off`, `queued` or held unplaced) is placed first, in one of its class's graph
   tables (`placement.choose`): a namespace placed before keeps its table, any other
-  takes the table with the most room under the part budget, and with every table at
-  it the build writes `held`, unplaced, once for each setting that holds it. A placed
-  build begins only in a free build slot (`budget.Flights`); without one it writes
-  `queued`, once, and the oldest queued build takes the next free slot. Any other
-  begins at once in the table its namespace is in: a `building` row holds its slot
-  already, and the partitions of a held, failed or ready index hold copies that
-  writers made, which the build drops. The build writes `building`, waits in later
+  takes the table with the fewest active parts under its part budget, and with every
+  table at its budget the build writes `held`, unplaced, once for each setting that
+  holds it. A placed build begins only in a free build slot (`budget.Flights`); without
+  one it writes `queued`, once, and the oldest queued build takes the next free slot.
+  Any other begins at once in the table its namespace is in: a `building` row holds
+  its slot already, and the partitions of a held, failed or ready index hold copies
+  that writers made, which the build drops. The build writes `building`, waits in later
   turns until no search still reads the index under the state it held and no earlier
   fill statement can still commit, and drops the namespace's partitions: of the
   staging table and of every graph table, unless the graph of the build it replaces

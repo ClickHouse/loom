@@ -377,8 +377,9 @@ CODED_READS: tuple[Read, ...] = (
         resolved="module constant",
         final=False,
         # the knowledge scan's rows and the keyed read's spare keys, over every namespace
-        # but a derived shadow; through clusters the same statement runs at the
-        # multiplier the `ivf` build checked on the namespace's own vectors
+        # but a derived shadow, at vector_index_memory_budget_bytes 0 too; through
+        # clusters, which no search reads at 0, the same statement runs at the multiplier
+        # the `ivf` build checked on the namespace's own vectors
         limit=55,
         multiplier=_DOCUMENTS,
         read_filter=(

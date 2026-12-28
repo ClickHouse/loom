@@ -125,7 +125,9 @@ class DryRun(BaseModel):
     partitions: int
     parts: int
     # Active parts of the table the scope's index lives in after the build, and the
-    # bound they count toward (vector_index_part_budget).
+    # bound they count toward: that table's part budget. A set of the fallback alone that
+    # cannot read the table's count holds the scope's own parts alone, and one that cannot
+    # read its budget vector_index_part_budget.
     table_parts: int
     part_budget: int
     # Bytes the scope's index takes loaded in ClickHouse memory: the allocator's block
@@ -234,7 +236,8 @@ class VectorPartBudget(BaseModel):
     table: str
     # Its active parts, on the ClickHouse replica that answered.
     parts: int
-    # vector_index_part_budget: the active parts one index table may take.
+    # That table's part budget: the active parts it may take, vector_index_part_budget
+    # or half its max_parts_in_total where that is less.
     budget: int
     # The share, 0 and up, of the org's allowance in that table its partitions' parts
     # take: they over vector_index_parts_per_org_max times the budget.
@@ -318,9 +321,9 @@ class ScopeStatus(BaseModel):
     # null otherwise.
     table: str | None = None
     # The part figures of that table, or for a namespace not placed yet of the table it
-    # would take, or of the one with the most room while its build is held; null for
-    # anyone but a platform admin, for a scope not configured hnsw unless a move off it
-    # keeps its graph serving, and when unread.
+    # would take, or of the one with the fewest active parts while its build is held;
+    # null for anyone but a platform admin, for a scope not configured hnsw unless a move
+    # off it keeps its graph serving, and when unread.
     part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
