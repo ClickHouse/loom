@@ -1178,6 +1178,7 @@ async def test_an_unlabelled_credential_row_never_reaches_the_merge_model(
     [
         {"pinned": True},
         {"status": "conflicted"},
+        {"requires_review": True},
         {"version": 6},
         {"lock_mode": "no_delete"},
         {"content_sha256": "b" * 64},
@@ -1188,6 +1189,7 @@ async def test_an_unlabelled_credential_row_never_reaches_the_merge_model(
     ids=[
         "pinned",
         "conflicted",
+        "pending",
         "later version",
         "locked",
         "rewritten",
@@ -1303,7 +1305,8 @@ async def test_a_canonical_over_a_merged_key_goes_above_it_with_every_merged_row
     assert commit["read"] == [head] and row["version"] >= 7
     assert lineage == {"lineage": [("dog_food", over["memory_id"])]}
     assert commit["sources"] == [(str(r["memory_id"]), 5) for r in cluster]
-    assert commit["live_sources"] and commit["documented"] == [True]
+    assert commit["live_source_matches"](head) and commit["documented"] == [True]
+    assert not commit["live_source_matches"](head.model_copy(update={"requires_review": True}))
     # the vector, written by the commit's `then`, at the row's own version and identity
     [(table, [vector])] = ch.inserts
     assert table == "loom.memory_embeddings"

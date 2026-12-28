@@ -519,6 +519,37 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
     assert run["output_memory_id"] == world.summaries()[0]["memory_id"]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "conflicted", "conflict_with": [_NAME_ID]},
+        {"requires_review": True},
+        {"pinned": True},
+        {"content_sha256": "b" * 64},
+        {"files": ["team.py"]},
+    ],
+    ids=["conflict", "pending", "pin", "rewrite", "scope"],
+)
+@pytest.mark.asyncio
+async def test_a_change_at_the_same_version_during_embedding_skips_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    """Two copies drawn above the same head can tie before the first guard read."""
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    embed = consolidate.document_vector
+
+    async def change_source(*args: Any, **kwargs: Any) -> Any:
+        world.start[_FOOD_ID] = world.start[_FOOD_ID].model_copy(update=change)
+        return await embed(*args, **kwargs)
+
+    monkeypatch.setattr(consolidate, "document_vector", change_source)
+    (answer,) = (await _apply([cluster])).clusters
+    assert world.embedder.calls == 1
+    assert (answer.status, answer.reason) == ("skipped", "changed")
+    assert not world.summaries() and not world.tombstoned() and not world.runs()
+
+
 @pytest.mark.parametrize("advance", [0, 1], ids=["same-version", "newer"])
 @pytest.mark.asyncio
 async def test_a_dispute_at_the_summary_insert_fence_skips_the_cluster(

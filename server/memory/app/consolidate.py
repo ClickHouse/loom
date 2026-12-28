@@ -954,13 +954,14 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
 
 
 def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
-    """A member can change files or repository tags without changing its text hash.
-    A review can change its status and keep the same text too. Keep such changes
-    when choosing a key and when retiring a member."""
+    """The same text can come under review or change scope, and two concurrent
+    copies on ClickHouse can share a version. Check all members before saving
+    the summary and before retiring a member."""
     return (
         hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))
         or _merge_scope({"files": row.files, "tags": row.tags}) != _merge_scope(member)
-        or row.status == "conflicted"
+        or row.status not in ("active", "duplicate")
+        or bool(row.requires_review)
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -1130,6 +1131,7 @@ async def _write_canonical(
             await fence_committed(fence, op="consolidate.merge", ch=ch)
         await _link_lineage(ch, input, cluster, canonical_row)
 
+    members = {str(r["memory_id"]): r for r in cluster}
     keys = [str(row["memory_key"]) for row in cluster]
     try:
         async with (
@@ -1147,8 +1149,8 @@ async def _write_canonical(
                 landed=_landed,
                 documented=[embedding is not None],
                 exact=True,
-                sources=[(str(r["memory_id"]), int(r["version"])) for r in cluster],
-                live_sources=True,  # a merged row deleted or rewritten since refuses it too
+                sources=[(mid, int(r["version"])) for mid, r in members.items()],
+                live_source_matches=lambda row: not _held_since(row, members[str(row.memory_id)]),
                 policy=policy,
                 on_commit=answer.mark_committed,
             )

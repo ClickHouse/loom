@@ -535,6 +535,7 @@ async def _live_source_guards(
     rows: list[dict[str, Any]],
     read: Sequence[MemoryRow | None],
     sources: Sequence[tuple[str, int]],
+    matches: Callable[[MemoryRow], bool],
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     ch: _CHClient | None,
 ) -> dict[IdentityKey, MemoryRow | None]:
@@ -552,8 +553,10 @@ async def _live_source_guards(
         found = await heads_by_ids_for_write(org, name, list(wanted), ch=ch, strong=True)
         for mid, head in found.items():
             key = identity_key(head)
-            if head.version != wanted.pop(mid) or (
-                key in expected and memory_head_state(expected[key]) != memory_head_state(head)
+            if (
+                head.version != wanted.pop(mid)
+                or not matches(head)
+                or (key in expected and memory_head_state(expected[key]) != memory_head_state(head))
             ):
                 raise pg_memory.AdmissionContendedError("a source changed while it was read")
             if key not in expected:
@@ -627,7 +630,7 @@ async def insert_versions_over_heads(
     documented: Sequence[bool] | None = None,
     documents: Sequence[Mapping[str, Any]] = (),
     sources: Sequence[tuple[str, int]] = (),
-    live_sources: bool = False,
+    live_source_matches: Callable[[MemoryRow], bool] | None = None,
     policy: Mapping[tuple[str, str], int] | None = None,
     on_commit: Callable[[], None] | None = None,
     exact: bool = False,
@@ -659,10 +662,12 @@ async def insert_versions_over_heads(
     holds at their row's version are settled, and the lanes send a stub of one it did
     not. `documents`, under Postgres: every documented row's search document, whose
     vectors the commit stages for the lanes, which send it after the rows; no settle read
-    runs. `sources`: the revisions the rows copy (`Admission.sources`), with
-    `live_sources` each still its key's live head. `on_commit` is called once the rows
-    are in, before holder cleanup or publication can fail. A commit whose publication is
-    pending is done. `caused`, under Postgres: the jobs the rows cause, enqueued in their
+    runs. `sources`: the revisions the rows copy (`Admission.sources`). With
+    `live_source_matches` each must still be its key's live head. Postgres checks the
+    revision in the commit. On ClickHouse two heads can tie at one version, so also
+    check the predicate before fencing the exact heads. `on_commit` is called once
+    the rows are in, before holder cleanup or publication can fail. A commit whose
+    publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
     whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
     its old version even over a live head.
@@ -673,8 +678,10 @@ async def insert_versions_over_heads(
     if not pg.enabled() or not rows:
         if caused:
             raise ValueError("only a Postgres commit enqueues the jobs it causes")
-        if live_sources and sources and rows:
-            guard_heads = await _live_source_guards(rows, read, sources, guard_heads, ch)
+        if live_source_matches is not None and sources and rows:
+            guard_heads = await _live_source_guards(
+                rows, read, sources, live_source_matches, guard_heads, ch
+            )
         return await _insert_clickhouse_copies(
             rows,
             read,
@@ -695,7 +702,7 @@ async def insert_versions_over_heads(
         recheck=pg_memory.heads_unchanged(heads),
         head_keys=tuple(heads),
         sources=sources,
-        live_sources=live_sources,
+        live_sources=live_source_matches is not None,
         copies={
             identity_key(r): e
             for r, e in zip(rows, read, strict=True)
