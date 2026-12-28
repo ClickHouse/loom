@@ -82,7 +82,8 @@ def _caller() -> Any:
 @pytest.fixture(autouse=True)
 def _reads_every_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """The caller reads every namespace a parked leg names, in place of the check of
-    each as a read of its own (`readable_subset`)."""
+    each as a read of its own (`readable_subset`). A case of a caller that reads fewer
+    sets its own."""
 
     async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
         return [namespace, *(ns for ns in names if ns != namespace)]
@@ -870,6 +871,76 @@ async def test_a_page_after_one_that_fit_its_budget_restates_the_lists_legs(
         ("conversations", "partial", "fanout_limit", ["ops", "labs"], 0),
     ]
     assert third.coverage.complete is False
+
+
+async def test_a_listings_page_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page of a listing names only namespaces its caller reads when the page is
+    served, as a page of a cut does. Fails when a page ordered by date names a namespace
+    its list holds that the caller does not read then: in the leg of a section it does
+    not read again, in the documents leg of its own search past the cursor, which takes
+    the list's names, or in its summary; when the names are not checked for the first
+    call's org and namespace; when a leg whose names all drop loses its state or its
+    reason; or when the list the page stores for its next page holds a name the page
+    did not list."""
+    reads = {"ops"}
+    checked: list[tuple[str, str, list[str]]] = []
+
+    async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
+        checked.append((org, namespace, sorted(names)))
+        return [namespace, *(ns for ns in names if ns in reads)]
+
+    monkeypatch.setattr(readable, "readable_subset", subset)
+    _Listing(monkeypatch)
+    limited = {"state": "partial", "reason": "fanout_limit"}
+    held = {
+        "knowledge": {**limited, "namespaces": ["ops", "labs"]},
+        "conversations": {**limited, "namespaces": ["labs"]},
+    }
+    page = await parked.search_query_recent_page(
+        _call(), ("page/x", 0, {**_blob([]), "legs": held})
+    )
+    assert page is not None and page.coverage is not None
+    assert [
+        (leg.leg, leg.state, leg.reason, leg.namespaces, leg.hits) for leg in page.coverage.legs
+    ] == [
+        ("knowledge", "partial", "fanout_limit", ["ops"], 1),
+        ("conversations", "partial", "fanout_limit", None, 0),
+    ]
+    assert checked == [(ORG, NS, ["labs", "ops"])]
+    assert page.coverage.complete is False
+    assert REASON_WORDS["fanout_limit"] in page.coverage.summary
+    assert "labs" not in page.coverage.model_dump_json()
+    [row] = blobs
+    assert row["blob"]["legs"] == {
+        "knowledge": {**limited, "namespaces": ["ops"]},
+        "conversations": limited,
+    }
+
+
+async def test_a_page_whose_count_is_whole_is_complete_over_a_list_holding_that_leg_alone(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page of a listing counts its facets over the whole filter set, so the leg of its
+    own count stands in place of the first answer's. Fails when a page whose own count
+    is whole lists the `facet_counts` leg its list holds, reads incomplete when that leg
+    is the one its list holds, answers no counts, or stores the leg in the list of its
+    next page."""
+    _Listing(monkeypatch, counted=facet_reads.Counted(_COUNTS))
+    uncounted = {"facet_counts": {"state": "unavailable", "reason": "sources_unread"}}
+    found = _counting([])
+    page = await parked.search_query_recent_page(
+        _call(), (found[0], found[1], {**found[2], "legs": uncounted})
+    )
+    assert page is not None and page.coverage is not None
+    assert [(leg.leg, leg.state, leg.hits) for leg in page.coverage.legs] == [
+        ("knowledge", "searched", 1)
+    ]
+    assert page.coverage.complete is True
+    assert page.facet_counts == _COUNTS and page.coverage.facet_counts_scope == "filters"
+    [row] = blobs
+    assert "legs" not in row["blob"]
 
 
 async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(
