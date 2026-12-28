@@ -2317,9 +2317,14 @@ the org active again, and its name is never given to another org.
   which ends any pass that took an item of the org before. Where content writers run
   (`LOOM_CONTENT_WRITER_PORT`), D adds how long after such a pass's last write a writer may
   still append to its batch log: its batch's delay, `LOOM_CONTENT_WRITER_IDLE_RELEASE_SECONDS`
-  and its release (`content_writer.last_log_bound_s`). A larger D read when the wait
-  ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
-  writes the deletion's restrictive record to the governance outbox before the org's first
+  and its release (`content_writer.last_log_bound_s`). That leaves out the sends of a batch
+  that first opens its bucket's epoch (its placement row, the close of the epoch before and
+  the epoch) and the client's retries of a send. The count runs at least
+  `LOOM_CH_TIMEOUT_WRITE_S` after the delete, so it finds a row such a batch lands in
+  between, and the next round deletes it. With that setting at 0 the count follows the
+  delete at once, and a row that lands after it leaves with the table's TTL. A larger D read
+  when the wait ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends,
+  the worker writes the deletion's restrictive record to the governance outbox before the org's first
   erase step, so a restore to a point after it erases the org again ([governance
   journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
   A cell whose registry is not required starts no deletion, and says so in a log line each
@@ -2352,7 +2357,9 @@ the org active again, and its name is never given to another org.
   org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket,
   and in the pre-copy while one exists. Rows found send the org back to the erasure, and a
   step that failed for the org, or a delete found still failing, runs again at the next
-  pass; after three such rounds the org stays, named in a log line and the
+  pass. A replica sync or count of the batch logs that does not end in most of a pass is such
+  a failure; one that other work left less time waits for the next pass and counts no round.
+  After three such rounds the org stays, named in a log line and the
   `loom.org_delete.stuck` gauge, and `loom org erase --org <org>` runs it again. A delete
   still failing is found again by every org that reaches its table, so clear it first: fix
   its cause, or end it with `KILL MUTATION` on the table's mutation whose command names

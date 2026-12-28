@@ -427,6 +427,13 @@ operation.
   with the same flags or `--remove-item`; `loom call knowledge.source.add`. Its traversal
   shows in `knowledge.source.inspect`'s `sync.traversal`
   ([a page store's workspace](#a-page-stores-workspace)).
+- A shared `notion` source's permission path (`collection_wide_ack` or `access: observed`
+  on `knowledge.source.add`): in the dashboard, Add a source's **Who reads** after
+  **Check**, with the acknowledgement for Collection-wide;
+  `loom knowledge source add --dry-run`, then the add with
+  `--collection-wide-ack <hash>` or `--access observed`;
+  `loom call knowledge.source.add`. Not served over MCP, as the add is not
+  ([a shared page store's paths](#a-shared-page-stores-paths)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
   `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
   in hours and minutes; `loom knowledge source add` or `update` with
@@ -3483,12 +3490,12 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   audience cut counts one in the reply's `coverage.withheld.audience`, so `asker_note` on
   the reply tells the asker. The leg reads `partial` with reason `audience`, or `skipped`
   with it when no part answered, only when the cut alone kept the call from `ok`: every
-  other part answered whole, was read partly for the audience, was narrowed away, or was
-  skipped `input_unavailable` only because a part it reads from was held back for the
+  other part answered whole, was read partly for the audience alone, was narrowed away, or
+  was skipped `input_unavailable` only because a part it reads from was held back for the
   audience. With a part that failed on its own, such as a search part read partly for a
-  timeout or a part skipped for a column that a part that answered does not have, the leg
-  keeps the call's status, which the summary names under any audience. The call keeps its
-  own status.
+  timeout or for a source that is not current, or a part skipped for a column that a part
+  that answered does not have, the leg keeps the call's status, which the summary names
+  under any audience. The call keeps its own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
   at least 2,000 characters. The entry then fits the call's share: while it is longer,
   the result of the last part that still holds one is left out (`result` null,
@@ -4087,6 +4094,36 @@ read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `di
 and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
 read.
 
+#### A shared page store's paths
+
+A `notion` source that holds its own integration token is read through one of two
+paths, since the page store tells the integration no page's sharing list:
+collection-wide, after a person acknowledges what it exposes
+([acknowledging a collection-wide source](#acknowledging-a-collection-wide-source)), or
+observed, through the people who present their own accounts
+([observed sources](#observed-sources)). Observed is offered only once the kind's
+release proves that it lists per person, and while the deployment serves per-item paths
+and every Loom process runs the build that stores presenters. A dry run of the add
+answers the offers in `paths`. Its `exposure` names the integration's top-level pages
+and data sources, each with the pages under it, beside `reader_count`, and `narrower` is
+`not_reported`: the page store reports no space that fewer people can open than the
+integration. An add that sends neither `collection_wide_ack` nor `access: observed` is
+refused 422 `permission_path_missing` before its probe. The refusal names the offers in
+`paths` and, when observed is not among them, why; a dry run is never refused. An update
+takes no `access`, so it changes no path. A connected `notion` source takes neither: its
+owner alone reads it.
+
+Until the kind proves that it lists per person, a page store whose spaces only some
+people open is read this way: each restricted space goes to a restricted collection as a
+source of its own, each read collection-wide with its own acknowledgement, and people
+read the rest live through their own connected accounts.
+
+In the dashboard, Add a source shows Who reads after **Check** with only the offered
+paths, and the acknowledgement lists the top-level pages and their page counts in a
+table. `loom knowledge source add --kind notion` without a path prints the server's text
+whole and how to name one: `--dry-run` prints the paths and the hash, and the add takes
+`--collection-wide-ack <hash>` or `--access observed`.
+
 ### Acknowledging a collection-wide source
 
 A source whose upstream restricts items per person, such as a shared drive or a page
@@ -4109,19 +4146,24 @@ any offer. A connected or crawl add answers no `paths`, since its account sets i
 and neither does a `recording` add, whose `config.audience` is its pick.
 
 A person's add that stores such a source collection-wide sends `collection_wide_ack`, the
-dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, and
-with another hash 409 `preview_changed`, which a new dry run answers. A source assigned to
-a worker (`knowledge.source.worker_assign`), and a push or table source, declares its
+dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, or
+`permission_path_missing` for a shared `notion` source, and with another hash 409
+`preview_changed`, which a new dry run answers. A source assigned to a worker
+(`knowledge.source.worker_assign`), and a push or table source, declares its
 upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
 too, or `none`. One that reads mail needs it whatever it declares, from the assignment
 that adds the mailboxes. A person's assignment without a declaration is refused 422
 `upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment is
 stored with the acknowledgement due (`applied` names `collection_wide_ack` with
-`acknowledgement_due`, or `upstream_rights` with `declaration_due`). Until every live
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared
+`notion` add from any caller still names its path
+([a shared page store's paths](#a-shared-page-stores-paths)). Until every live
 process runs the build that keeps acknowledgements, an add or assignment without a valid
-hash or declaration is stored due too, and refused for nobody. While the versions the live
-processes run cannot be read, a person's add or assignment without them is refused with a
-retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is written.
+hash or declaration is stored due too, and refused for nobody, except that a shared
+`notion` add that names no path is still refused 422 `permission_path_missing`. While the
+versions the live processes run cannot be read, a person's add or assignment without them
+is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is
+written.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
@@ -4410,7 +4452,8 @@ they name, but its overlaps are counted all the same.
 
 ```bash
 loom knowledge source add --namespace team --name wiki --kind notion \
-  --credential-file token.txt --item workspace --duplicate-reason "read by support only"
+  --credential-file token.txt --item workspace --duplicate-reason "read by support only" \
+  --collection-wide-ack <hash>
 loom knowledge source update --namespace team --name wiki --duplicate-reason ""
 loom knowledge source inspect --namespace team --name wiki
 ```
