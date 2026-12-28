@@ -261,9 +261,10 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
                 pages[who] = await read(functools.partial(lines.events_served, w.org))
     finally:
         set_current_auth(None)
-    # The filter of the cursor reads of task.updates and task.watch: l, whom the outcome's
-    # items admit, is served the task's events; r none of them, not even the claim, which
-    # carries no line, since r's reads answer the task as missing.
+    # The filter of a `task.updates` cursor read, in a request's own work as the op runs it:
+    # l, whom the outcome's items admit, is served the task's events; r none of them, not
+    # even the claim, which carries no line, since r's reads answer the task as missing. A
+    # `task.watch` stream runs the same filter in its route, which the watch case reads.
     assert {"claimed", "done"} <= pages["l"][0][task_id]
     assert task_id not in pages["r"][0] and "progress" in pages["r"][0][kept_id]
     # Each cursor reads on past the events its reader is not served.
