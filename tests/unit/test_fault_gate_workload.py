@@ -115,8 +115,8 @@ async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores
 
 
 def test_the_local_admin_org_is_placed_before_it_creates_an_org(tmp_path: Path) -> None:
-    """A platform admin's request places no org, so a member's comes first; a refusal says
-    what the server said."""
+    """A platform admin's request places no org, so one with the org's own token comes
+    first; a refusal says what the server said."""
     sent: list[str] = []
 
     def answer(request: httpx.Request) -> httpx.Response:

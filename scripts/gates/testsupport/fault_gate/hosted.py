@@ -953,8 +953,9 @@ _FINAL_503 = ("ORG_REGISTRY_UNAVAILABLE", "TENANCY_REFUSED")
 
 
 async def _placed(send: Callable[[], Awaitable[Answer]]) -> Answer:
-    """The answer to a request that places an org, sent up to 60 times while it is a 429 or
-    a 503: a placement rate answers either. The codes of `_FINAL_503` are final."""
+    """The answer to a request that places an org, sent up to 60 times while it is a 503,
+    such as the router's at its placement rate, or a 429, the cell's own request limits. The
+    codes of `_FINAL_503` are final."""
     for _ in range(60):
         a = await send()
         if a.status not in (429, 503) or a.code in _FINAL_503:
@@ -968,7 +969,10 @@ async def create_orgs(wl: Workload, url: str, admin: str) -> None:
     recording the conversations of every namespace its writers write into. The admin org
     has no registry row, so a cell whose org registry is required refuses it and the run
     stops here."""
-    a = await _placed(lambda: wl.client.place(url, admin))
+    # With the org's own token: a platform admin's request places no org, its own included
+    # (server/auth/tenancy.py, `scoped_to`).
+    first = functools.partial(wl.client.call, url, "namespace.list", {"org": admin}, org=admin)
+    a = await _placed(first)
     if a.status != 200:
         raise GateError(f"the first request of {admin} answered {a}")
     for org in wl.orgs:
@@ -984,4 +988,4 @@ async def create_orgs(wl: Workload, url: str, admin: str) -> None:
             a = await wl.client.call(url, "conversation.set_logging", body, org=org)
             if a.status != 200:
                 raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
-    print(f"fault gate: {len(wl.orgs) + 1} orgs created", file=sys.stderr)
+    print(f"fault gate: {admin} placed, {len(wl.orgs)} orgs created", file=sys.stderr)

@@ -588,17 +588,22 @@ def test_a_bounded_ledger_keeps_every_read_a_read_check_faults(tmp_path: Path) -
     assert kept.violations == every.violations
 
 
-def test_the_runs_orgs_wait_out_a_placement_rate(
+def test_the_runs_orgs_wait_out_a_busy_router_and_cell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The router's 503 and the cell's 429 are asked again; any other refusal of the admin
-    org stops the run, with what it said."""
+    """The router's 503 (its placement rate) and the cell's 429 (its request limits) are
+    asked again; any other refusal of the admin org stops the run, with what it said. The
+    admin org's first request is not a platform admin's, which would place nothing."""
     wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"))
     sent: list[tuple[str, str]] = []
+    as_admin: set[tuple[str, bool]] = set()
     refusals = [Answer(503, {}), Answer(200, {}), Answer(429, {})]
 
-    async def call(url: str, op: str, body: dict[str, Any], *, org: str, **_: Any) -> Answer:
+    async def call(
+        url: str, op: str, body: dict[str, Any], *, org: str, admin: bool = False
+    ) -> Answer:
         sent.append((op, str(body.get("name") or org)))
+        as_admin.add((op, admin))
         return refusals.pop(0) if refusals else Answer(200, {})
 
     async def now(_: float) -> None:
@@ -614,6 +619,8 @@ def test_the_runs_orgs_wait_out_a_placement_rate(
         ("org.create", "fg-a"),
         ("org.create", "fg-b"),
     ]
+    assert {("namespace.list", False), ("org.create", True)} <= as_admin
+    assert ("namespace.list", True) not in as_admin
     for final in (Answer(404, {}, code="ORG_NOT_FOUND"), Answer(503, {}, code="TENANCY_REFUSED")):
         sent.clear()
         refusals = [final]

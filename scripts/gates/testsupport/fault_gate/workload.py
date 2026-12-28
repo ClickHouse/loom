@@ -162,12 +162,6 @@ class Client:
             str(detail.get("message") or ""),
         )
 
-    async def place(self, url: str, org: str) -> Answer:
-        """`org`'s first request, by a member of it, which places it on a cell: a platform
-        admin's request places no org, its own included (server/auth/tenancy.py,
-        `scoped_to`), so the admin org needs this before it creates another."""
-        return await self.call(url, "namespace.list", {"org": org}, org=org)
-
     async def close(self) -> None:
         await self.http.aclose()
 
