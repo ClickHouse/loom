@@ -1,8 +1,9 @@
-"""`/v1/whoami?delegation=true`: a bot's own token learns whether the bot may ask for consent
-links (`delegation.consent_link`), from the deployment's setting, its public address and the
-bot's active row, with the row's redirect URIs when it is registered. Any other caller, and a call without
-the flag, gets no `delegation` key. Characterized on a bare app with the auth routes, the
-bot row stubbed (`bot_flags.for_subject`) and whoami's fleet reads answered here."""
+"""`/v1/whoami?delegation=true`: a bot's own token learns whether the bot may ask for
+consent links (`delegation.consent_link`): whether the deployment can issue them (its
+setting and its public address) and whether the bot's active row registers it, with the
+row's redirect URIs when it does. Any other caller, and a call without the flag, gets no
+`delegation` key. Characterized on a bare app with the auth routes, the bot row stubbed
+(`bot_flags.for_subject`) and whoami's fleet reads answered here."""
 
 from __future__ import annotations
 
@@ -85,24 +86,26 @@ def test_a_registered_bot_learns_it_with_its_redirect_uris(row: AsyncMock) -> No
     ],
     ids=["deployment_off", "no_public_address", "no_active_row", "not_consented"],
 )
-def test_a_bot_that_may_not_ask_for_consent_links_is_told_it_is_not_registered(
+def test_a_bot_that_may_not_ask_for_consent_links_is_told_why(
     row: AsyncMock, monkeypatch: pytest.MonkeyPatch, enabled: bool, address: str, flags: BotFlags
 ) -> None:
     """Fails when a bot is answered registered, or told a redirect URI, while the
     deployment turns delegation off or names no address a consent link could open
     (`delegation.consent_link` then refuses `no_public_address`), no active bot holds its
-    name, or its row does not say `delegation: consented`; or when the row is read while
-    the deployment allows no link."""
+    name, or its row does not say `delegation: consented`; when either deployment cause
+    is not answered as the deployment's (`deployment_enabled`), so the operator is sent to
+    register a bot instead; or when the row is read while the deployment allows no link."""
     monkeypatch.setattr(settings, "auth_delegation_enabled", enabled)
     monkeypatch.setattr(settings, "public_base_url", address)
     row.return_value = flags
+    deployment = enabled and bool(address)
     assert _whoami(_bot_token())["delegation"] == {
         "registered": False,
-        "deployment_enabled": enabled,
+        "deployment_enabled": deployment,
         "redirect_uris": [],
         "unread": False,
     }
-    assert row.await_count == int(enabled and bool(address))
+    assert row.await_count == int(deployment)
 
 
 def test_no_caller_but_a_bots_own_token_gets_the_registration(

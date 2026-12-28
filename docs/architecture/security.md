@@ -4085,9 +4085,10 @@ since a group holds grants only on collections. Any other bearer gets no `ceilin
 
 `/v1/whoami?delegation=true` tells a bot on its own token whether it can ask a person for
 consent to read as them ([bots that read as a person](delegation.md#the-consent)): it is
-registered when the deployment turns delegation on, names a public address for the
-consent page and holds the bot's registration for consented delegation; the answer also
-says whether the deployment turns delegation on, and lists the bot's registered redirect
+registered when the deployment can issue consent links, with delegation on and a public
+address for the consent page, and the bot holds its registration for consented
+delegation. The answer says apart whether the deployment can issue them, so a missing
+setting is not taken for a missing registration, and lists the bot's registered redirect
 URIs. An app offers that step only when the bot is registered, and otherwise answers
 acting for the person. A token acting for someone, a person's token and a delegation
 token get no `delegation`.

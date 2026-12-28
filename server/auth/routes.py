@@ -321,22 +321,22 @@ async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
 
 async def _delegation_registration(org: str, bot: str) -> dict[str, object]:
     """Whether bot `bot` of `org` may ask for consent links, as `delegation.consent_link`
-    checks it (`registered`): the deployment turns delegation on (`deployment_enabled`)
-    and names an address for the consent page (`consent.page_origin`), and the bot's
-    active row says `delegation: consented`, with that row's `redirect_uris`, which only
-    the bot's own token is told. The row is read only once the deployment allows a link. A
-    row that cannot be read answers `unread` and not registered, so a caller falls back as
-    for a bot with no registration."""
+    checks it, each cause apart: the deployment can issue them (`deployment_enabled`:
+    delegation on and an address for the consent page, `consent.page_origin`), and the
+    bot's active row says `delegation: consented` (`registered`), with that row's
+    `redirect_uris`, which only the bot's own token is told. The row is read only while
+    the deployment can issue links. A row that cannot be read answers `unread` and not
+    registered, so a caller falls back as for a bot with no registration."""
     from server.auth import consent
 
-    enabled = bool(settings.auth_delegation_enabled)
+    enabled = bool(settings.auth_delegation_enabled) and bool(consent.page_origin(org))
     answer: dict[str, object] = {
         "registered": False,
         "deployment_enabled": enabled,
         "redirect_uris": [],
         "unread": False,
     }
-    if not enabled or not consent.page_origin(org):
+    if not enabled:
         return answer
     try:
         flags = await bot_flags.for_subject(org, bot)

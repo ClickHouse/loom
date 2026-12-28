@@ -157,8 +157,9 @@ _SKIP_OPS = {
     # namespace's daily model cost cap (and, with the assistant disabled, answers its
     # configuration refusal). Its isolation is the caller's `viewer` check before
     # anything runs, the answer set its gate and its delegation admit, under an audience
-    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names
-    # and test_answer_set_audience_reads_no_mirror_or_private_collection probe it here.
+    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names,
+    # test_answer_set_audience_reads_no_private_collection_and_marks_a_mirror and
+    # test_answer_audience_admission probe it here.
     "assistant.ask",
     # Writes: an ask posts a question in the caller's run namespace, an answer records a
     # decision. test_questions_of_another_tenant_answer_as_missing probes both as B.
@@ -28627,8 +28628,12 @@ async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> Non
             await sso_group(w.org, other, w.members[:2])
             grant = {"org": w.org, "namespace": w.docs, "subject": other, "role": "viewer"}
             await post_op(client, "grants.create", grant, w.admin)
-            # The binding holds and admits the copy `all` alone: its list names every
-            # member, the asker among them, and the accountable person.
+            # The binding holds, its group within the member bounds and its evidence
+            # fresh (the explanation names `audience_too_small`, `audience_too_large` or
+            # `audience_stale` otherwise), and admits the copy `all` alone: its list names
+            # every member, the asker among them, and the accountable person. It is
+            # host-enforced: a bound conversation's members are the read plan's check, the
+            # same under an answer's token (tests/unit/test_audience_admission_read.py).
             assert await w.explain(w.bot, "all") == {"reads": True, "codes": ["namespace_grant"]}
             for kind in ("member_left_out", "lead_left_out"):
                 assert (await w.explain(w.bot, kind))["reads"] is False

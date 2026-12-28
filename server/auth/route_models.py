@@ -62,7 +62,8 @@ class NamespaceRole(_Answer):
 
 class DelegationRegistration(_Answer):
     registered: bool
-    # The deployment's `auth_delegation_enabled`.
+    # The deployment can issue consent links: `auth_delegation_enabled` and an address for
+    # the consent page. False also leaves `registered` false, its row unread.
     deployment_enabled: bool
     # Empty unless `registered`.
     redirect_uris: list[str]
