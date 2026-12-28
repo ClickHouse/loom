@@ -111,7 +111,7 @@ def _rejects(steps: list[ast.stmt], *names: str) -> bool:
             if not any(_name(term) in names for term in ast.walk(node.test)):
                 continue
             if isinstance(node, ast.Assert) or any(
-                isinstance(n, ast.Raise) for n in ast.walk(node)
+                isinstance(n, (ast.Raise, ast.Assert)) for n in ast.walk(node)
             ):
                 return True
     return False
@@ -278,17 +278,20 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
             case ast.Compare(ast.Name(name), [ast.In() | ast.NotIn() as op], [values]) if (
                 name == key
             ):
-                if isinstance(values, ast.Dict):
-                    items = values.keys
-                elif isinstance(values, (ast.List, ast.Set, ast.Tuple)):
-                    items = list(values.elts)
+                if isinstance(values, ast.Constant) and isinstance(values.value, str):
+                    # Parentheses around one string do not form a tuple.
+                    literals = {option for option in supplied if option in values.value}
+                elif isinstance(values, (ast.Dict, ast.List, ast.Set, ast.Tuple)):
+                    items = values.keys if isinstance(values, ast.Dict) else values.elts
+                    if not all(isinstance(v, ast.Constant) for v in items):
+                        return True
+                    literals = {
+                        v.value
+                        for v in items
+                        if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                    }
                 else:
                     continue
-                literals = {
-                    v.value
-                    for v in items
-                    if isinstance(v, ast.Constant) and isinstance(v.value, str)
-                }
             case ast.Compare(
                 ast.Name(name), [ast.Eq() | ast.NotEq() as op], [ast.Constant(str() as value)]
             ) | ast.Compare(
@@ -425,6 +428,26 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
     return bool(captured) and _rejects(steps, *captured)
 
 
+def _fallback(steps: list[ast.stmt], source: str, field: str) -> bool:
+    """A literal default cannot turn a missing component into a present value."""
+    for step in steps:
+        name, value = _assigned(step)
+        if name != source:
+            continue
+        if isinstance(value, ast.Dict):
+            matches = [
+                v
+                for k, v in zip(value.keys, value.values, strict=True)
+                if isinstance(k, ast.Constant) and k.value == field
+            ]
+            if len(matches) != 1 or not all(isinstance(k, ast.Constant) for k in value.keys):
+                return False
+            default = matches[0]
+            return not isinstance(default, ast.Constant) or default.value is None
+        return not isinstance(value, (ast.Constant, ast.List, ast.Tuple, ast.Set))
+    return True
+
+
 def _input(
     fn: ast.FunctionDef,
     field: str,
@@ -459,7 +482,7 @@ def _input(
     if positional:
         return True
     # A mapping lookup must distinguish an empty value from a missing one.
-    for step in before:
+    for i, step in enumerate(before):
         name, value = _assigned(step)
         if name != field:
             continue
@@ -474,6 +497,7 @@ def _input(
                     and key == index == field
                     and names[source] == 1
                     and source != options
+                    and _fallback(before[:i], source, field)
                 )
     return False
 

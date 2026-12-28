@@ -397,6 +397,7 @@ def test_other_components_and_a_byte_conversion_can_leave_the_option_intact() ->
         "if not fragment: raise ValueError()",
         "if fragment is None: raise ValueError()",
         "assert fragment",
+        "if not fragment: assert False",
     ],
 )
 def test_the_component_must_reach_the_conversion(reject: str) -> None:
@@ -470,6 +471,7 @@ def test_rejection_after_conversion_can_prevent_the_parser_from_returning(reject
         "if key not in ('path', 'fragment'): raise TypeError(key)",
         "if key in ['path', 'query']: raise TypeError(key)",
         "assert key in {'fragment', 'path'}",
+        "assert key in ('fragment')",
         "if key == 'query': raise TypeError(key)",
         "if key != 'fragment': raise TypeError(key)",
         "if 'query' == key: raise TypeError(key)",
@@ -609,3 +611,18 @@ def test_the_absent_sibling_branch_can_raise(caller: bool, exit_statement: str) 
         body = guard.replace("options", "opts").replace("\n", "\n    ")
         read = read.replace("fragment = opts.", body + "\n    fragment = opts.")
     _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("guard", ["if not end: assert False", "if not end: raise ValueError()"])
+def test_nested_exits_can_block_the_encoded_result(guard: str) -> None:
+    read = _VALUES.replace("return Fields", f"{guard}\n    return Fields")
+    caller_guard = guard.replace("end", "name")
+    writer = _RENDER.replace("self.parts =", f"{caller_guard}\n        self.parts =")
+    _check({**_FILES, _LOADER: read}, _QUERY, (), links=_LINKS)
+    _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("value", ["''", "'default'", "False", "0"])
+def test_missing_means_absent_in_the_literal_fallback(value: str) -> None:
+    read = _FROM_OPTIONS.replace("{'fragment': None}", "{'fragment': " + value + "}")
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
