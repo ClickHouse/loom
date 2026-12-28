@@ -10,11 +10,7 @@
         "name": "issues",
         "kind": "github",
         "kind_options": {
-          "issue_event_fields": [
-            "status",
-            "resolution",
-            "assignee"
-          ]
+          "issue_event_fields": ["status", "resolution", "assignee"]
         },
         "sync": {
           "status": "failed",

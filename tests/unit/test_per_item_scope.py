@@ -270,26 +270,30 @@ def test_the_entry_names_the_callers_own_sections_it_served(unbound: None) -> No
 
 
 @pytest.mark.parametrize(
-    ("scope", "checks_rows"),
+    ("scope", "serves", "checks_rows"),
     [
-        (resolve(RECALL, "own", PACK), True),
-        (resolve(RECALL, False, PACK), True),
-        (resolve(BULK, True, LIST), False),
+        (resolve(RECALL, "own", PACK), True, True),
+        (resolve(RECALL, False, PACK), True, True),
+        (resolve(BULK, True, LIST), True, False),
+        (resolve(BULK, True, LIST), False, True),
     ],
-    ids=["own", "false", "true, clamped"],
+    ids=["own", "false", "true, clamped", "true, a count"],
 )
 def test_a_read_that_checks_its_rows_items_checks_rows_alone_where_none_is_served(
-    scope: PerItemScope, checks_rows: bool, unbound: None
+    scope: PerItemScope, serves: bool, checks_rows: bool, unbound: None
 ) -> None:
     """Every item its check admits and every row it admits, so a label scope render reads
     them whatever rows the request serves (`rows_served`), under no collection limit and
     counting nothing; a request that serves documents still reads as one that serves them,
-    and marks."""
+    and marks, unless the read serves none of the rows it checks (a count), which carries
+    nothing it notes to the request's answer."""
     sets = frozenset({("team~derived", 7)})
     per_item_scope.bind(scope)
-    with per_item_scope.checking_rows(sets):
+    with per_item_scope.checking_rows(sets, serves=serves):
         held = per_item_scope.current()
         assert per_item_scope.rows_served() is Rows.ADMITTED
+        per_item_scope.note_uncounted()
+    assert per_item_scope.uncounted() is serves
     assert (held.items, held.rows, held.clamp, held.counts) == (
         Items.ADMITTED,
         Rows.ADMITTED,

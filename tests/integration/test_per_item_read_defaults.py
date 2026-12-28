@@ -13,11 +13,16 @@ a brief, the brief list, a key's backlinks, the proposals, conflicts or link sug
 sent `own` that serves none. The previous release's SDK and
 its `loom` CLI send the SDK's build, and its plugins send none. x's `memory.get` and
 `memory.search` from the previous release's SDK, or from a request that names no build,
-serve x's kept row and not w's, and each counts `P`. This release's SDKs and a later build
+serve x's kept row and not w's, and each counts `P`. Such a search's later page serves x's
+own rows its first page ranked, x's labelled row labelled by the shadow it is stored in, and
+none of them to r, who sends the page's handle. This release's SDKs and a later build
 are served both by each. r's reads of w's row answer as those of a key,
 or a query, that matches nothing, with the count 0. A pack serves neither the copy nor a
-per-item row unless asked. The previous release's plugin, polling the question its run
-asked and kept for x, gets the question and, once x answers, the answer.
+per-item row unless asked, and so does a pack from an SDK workflow under a consented bot's
+token for x, whose run's write is kept for x only after a pack that asked. The previous
+release's plugin, polling the question its run asked and kept for x, gets the question
+and, once x answers, the answer. This release's memory provider recalls and reads, for x
+and not for r, a row drawn from `P`.
 
 The collection limits bound a read that asks, never one a caller makes on purpose: with
 both at `off`, x's deliberate reads (`memory.search`, `memory.get`, `knowledge.get`,
@@ -28,24 +33,34 @@ release's SDK is served `P` and x's kept row, and not w's. x's agent fetches, ou
 downloads `P` whole, and r's fetch of it answers as one of a missing document. A bot that
 `P`'s list leaves out is served by the bulk reads sent `true` a row whose copy is open to
 anyone, until the bulk limit is `people`, which names itself in the answer. A file's read
-serves x's kept row and w's decision, each drawn from `P`, only when asked.
+serves x's kept row and w's decision, each drawn from `P`, only when asked, and its
+documents never a copy in `P`'s mirror that covers the file, asked or not.
 """
 
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import AsyncIterator
 from functools import partial
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 
 from server.core.client_build import PER_ITEM_RELEASE
+from server.core.datetimes import naive_utc_now
 from server.core.label_scope import ItemRef
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.memory.app import run_reads
 from tests.integration import _mirrored_copy
+from tests.integration._indexed_repo import Registered, registered
+from tests.integration._memory_provider import BASE_URL as PROVIDER_URL
+from tests.integration._memory_provider import ProviderHarness
 from tests.integration._per_item_entry import per_item_entry, without_unset
+from tests.integration._resources import grant_rows
 from tests.integration.fixtures.access import expected_per_item, previous_build, release_build
 from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
     AGENT,
@@ -57,8 +72,10 @@ from tests.integration.per_item_questions import (  # noqa: F401 — fixture reu
     served,
     writes,
 )
-from tests.integration.per_item_world import R1, ROWS, PerItemWorld, set_limits
+from tests.integration.per_item_world import R1, ROWS, SHADOW, PerItemWorld, set_limits
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    PER_ITEM_KEYS,
+    Bulk,
     Writes,
     kept_entries,
     labelled_reads,
@@ -67,10 +84,10 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
 pytestmark = pytest.mark.asyncio
 
 NOTE = "The list price rises four percent next quarter."
+# x's labelled note, which the later page's search asks for.
+LEAD = "The list price holds through the quarter for every supplier."
 # A note long enough that its write stores chunks beside its row.
 LONG = " ".join(f"Supplier {n} holds the list price through the quarter." for n in range(60))
-# The rows the cases read, by key, with the user each is stored under.
-KEYS = {"pricing": "-", "roadmap": "-", "kept-note": "x"}
 # A line of `P`'s text, which any read that serves `P` holds.
 PRICE = "The price list."
 QUESTION = "Do we hold the list price next quarter?"
@@ -88,117 +105,6 @@ def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, An
     return without_unset(expected_per_item(requested, items, rows, left_out))
 
 
-async def _tool(
-    w: PerItemWorld,
-    who: str,
-    name: str,
-    arguments: dict[str, Any],
-    headers: dict[str, str],
-    *,
-    toolset: str = "",
-) -> dict[str, Any]:
-    """The result of `who`'s MCP call of the tool `name` with `arguments`, sent with
-    `headers` on a connection of `toolset`, the deployment's default when ''."""
-    rpc = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": name, "arguments": arguments},
-    }
-    sent = {
-        "Authorization": f"Bearer {w.tokens[who]}",
-        "Mcp-Session-Id": uuid4().hex,
-        "Accept": "application/json, text/event-stream",
-        **headers,
-    }
-    r = await w.http.post(f"/mcp?toolset={toolset}" if toolset else "/mcp", json=rpc, headers=sent)
-    assert r.status_code == 200, r.text[:400]
-    return dict(r.json()["result"])
-
-
-async def _call(
-    w: PerItemWorld,
-    who: str,
-    op: str,
-    body: dict[str, Any],
-    headers: dict[str, str],
-    *,
-    mcp: bool = False,
-) -> dict[str, Any]:
-    """`who`'s call of `op` with `body` and `headers` over HTTP, or with `mcp` as a
-    `loom_op` tool call, which must succeed: its answer, or the tool's structured one."""
-    if not mcp:
-        return dict(await w.ok(who, op, body, **headers))
-    call = {"op": op, "arguments": {"org": w.org, **body}}
-    result = await _tool(w, who, "loom_op", call, headers)
-    assert result.get("isError") is not True, result
-    return dict(result["structuredContent"])
-
-
-class _Bulk:
-    """x's bulk reads of `eng`, each sending `include_per_item` as `asked` (None: left
-    out) with `headers`, over HTTP, or with `mcp` as `loom_op` tool calls, which serve
-    `memory.list` and `memory.export_evidence` alone."""
-
-    def __init__(
-        self, w: PerItemWorld, asked: Any, headers: dict[str, str], *, mcp: bool = False
-    ) -> None:
-        self.w, self.asked, self.headers, self.mcp = w, asked, headers, mcp
-
-    async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        sent = body if self.asked is None else {**body, "include_per_item": self.asked}
-        return await _call(self.w, "xw", op, {"namespace": ENG, **sent}, self.headers, mcp=self.mcp)
-
-    async def listed(self) -> set[str]:
-        """The keys `memory.list` serves with every identity at `*`."""
-        body = {"agent": "*", "user_id": "*", "session_id": "*"}
-        entries = (await self.ok("memory.list", body)).get("entries", [])
-        return {e["memory_key"] for e in entries} & set(KEYS)
-
-    async def keyed(self) -> tuple[set[str], dict[str, Any] | None]:
-        """The keys `memory.keys` names, and its entry."""
-        answer = await self.ok("memory.keys", {})
-        return {k["memory_key"] for k in answer.get("keys", [])} & set(KEYS), _per_item(answer)
-
-    async def bulk(self) -> tuple[set[str], set[str], list[Any]]:
-        """The keys `memory.bulk_get` serves and answers missing, one call for the keys of
-        each user they are stored under, and each answer's entry."""
-        found: set[str] = set()
-        missing: set[str] = set()
-        entries = []
-        for user in sorted(set(KEYS.values())):
-            keys = [k for k, u in KEYS.items() if u == user]
-            body = {"agent": AGENT, "user_id": user, "memory_keys": keys}
-            answer = await self.ok("memory.bulk_get", body)
-            found |= set(answer.get("results", {}))
-            missing |= set(answer.get("missing", []))
-            entries.append(_per_item(answer))
-        return found, missing, entries
-
-    async def edges(self) -> tuple[set[tuple[str, str]], dict[str, Any] | None]:
-        answer = await self.ok("memory.export_evidence", {"kind": "edges"})
-        edges = answer.get("edges", [])
-        return {(e["from_key"], e["to_key"]) for e in edges}, _per_item(answer)
-
-    async def chunked(self) -> tuple[set[str], dict[str, Any] | None]:
-        """The rows the exported chunks were cut from, by key, and the page's entry."""
-        answer = await self.ok("memory.export_evidence", {"kind": "chunks"})
-        return {c["parent_memory_key"] for c in answer.get("chunks", [])}, _per_item(answer)
-
-    async def digested(self) -> dict[str, Any] | None:
-        """The entry of the digest page: a digest stands on no labelled row, so the page
-        holds none of these rows' digests, and counts what its label scope left out."""
-        return _per_item(await self.ok("memory.export_evidence", {"kind": "digests"}))
-
-
-async def _linked(w: PerItemWorld) -> None:
-    """x's typed links from `kept-note` and from `pricing` to `anchor`, a key no row
-    holds: an exported link follows the rows at its ends."""
-    for key in ("kept-note", "pricing"):
-        body = {"namespace": ENG, "from_key": key, "to_key": "anchor", "relation": "related_to"}
-        await w.ok("xw", "memory.link", body)
-
-
 async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_release(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -210,13 +116,13 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
     await writes.read(w.item_p)
     await writes.ok("kept-note", NOTE)
     assert (await writes.ok("kept-long", LONG))["chunks_written"] > 0
-    await _linked(w)
+    await writes.link("kept-note", "pricing")
     for read in (
-        _Bulk(w, None, {}),
-        _Bulk(w, None, {"X-Loom-SDK": previous_build("loom-py")}),
-        _Bulk(w, None, {"X-Loom-SDK": release_build("loom-py")}),
-        _Bulk(w, None, {"X-Loom-SDK": release_build("loom-ts")}),
-        _Bulk(w, None, {}, mcp=True),
+        Bulk(w, None, {}),
+        Bulk(w, None, {"X-Loom-SDK": previous_build("loom-py")}),
+        Bulk(w, None, {"X-Loom-SDK": release_build("loom-py")}),
+        Bulk(w, None, {"X-Loom-SDK": release_build("loom-ts")}),
+        Bulk(w, None, {}, mcp=True),
     ):
         how = (read.headers, read.mcp)
         counted = _entry(None, "none", "own", 1)
@@ -232,23 +138,23 @@ async def test_a_bulk_read_serves_the_callers_own_row_from_a_client_of_any_relea
         # One call per user, each counting the one document of the rows left out.
         assert entries == [counted] * 2, how
 
-    refused = _Bulk(w, False, {})
+    refused = Bulk(w, False, {})
     counted = _entry(False, "none", "none", 1)
     assert await refused.listed() == set()
     assert await refused.keyed() == (set(), counted)
     found, missing, entries = await refused.bulk()
-    assert (found, missing) == (set(), set(KEYS))
+    assert (found, missing) == (set(), set(PER_ITEM_KEYS))
     assert entries == [counted] * 2
     assert await refused.edges() == (set(), counted)
     assert await refused.chunked() == (set(), counted)
     assert await refused.digested() == counted
 
-    asked = _Bulk(w, True, {})
-    assert await asked.listed() == set(KEYS)
+    asked = Bulk(w, True, {})
+    assert await asked.listed() == set(PER_ITEM_KEYS)
     # Nothing is left out, so no read counts.
-    assert await asked.keyed() == (set(KEYS), None)
+    assert await asked.keyed() == (set(PER_ITEM_KEYS), None)
     found, missing, entries = await asked.bulk()
-    assert (found, missing, entries) == (set(KEYS), set(), [None, None])
+    assert (found, missing, entries) == (set(PER_ITEM_KEYS), set(), [None, None])
     assert await asked.edges() == ({("kept-note", "anchor"), ("pricing", "anchor")}, None)
     assert await asked.chunked() == ({"kept-long"}, None)
     assert await asked.digested() is None
@@ -301,7 +207,7 @@ async def test_a_read_that_serves_no_row_leaves_the_next_write_stored(
         "memory.suggestions": ("suggestions",),
     }
     for key, (asked, op, body) in reads.items():
-        answer = await _Bulk(w, asked, {}).ok(op, body)
+        answer = await Bulk(w, asked, {}).ok(op, body)
         assert not any(answer.get(f) for f in holding[op]), answer
         wrote = await writes.ok(key, NOTE)
         (head,) = await writes.heads(key)
@@ -314,8 +220,13 @@ async def _got(
 ) -> dict[str, Any]:
     """`who`'s `memory.get` of `key` under the user it is stored at, sent with `headers`
     over HTTP, or with `mcp` as a `loom_op` tool call."""
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "user_id": KEYS.get(key, "-")}
-    return await _call(w, who, "memory.get", body, headers or {}, mcp=mcp)
+    body = {
+        "namespace": ENG,
+        "agent": AGENT,
+        "memory_key": key,
+        "user_id": PER_ITEM_KEYS.get(key, "-"),
+    }
+    return await w.call(who, "memory.get", body, headers, mcp=mcp)
 
 
 async def _search(
@@ -329,7 +240,7 @@ async def _search(
     """`who`'s `memory.search` of `eng` for `query`, sent with `headers` over HTTP, or with
     `mcp` as a `loom_op` tool call."""
     body = {"namespace": ENG, "query": query, "read_scope": "namespace"}
-    return await _call(w, who, "memory.search", body, headers or {}, mcp=mcp)
+    return await w.call(who, "memory.search", body, headers, mcp=mcp)
 
 
 async def _searched(
@@ -383,6 +294,30 @@ async def test_an_earlier_clients_keyed_read_serves_its_own_row_alone(
     matched, unmatched = [await _search(w, "r", q) for q in (ROWS["pricing"], uuid4().hex)]
     assert matched["results"] == unmatched["results"] == []
     assert _per_item(matched) == _per_item(unmatched) == unseen
+
+
+async def test_an_earlier_clients_later_search_page_serves_its_own_rows(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when the later page of a `memory.search` sent with no build drops x's own rows
+    its first page ranked, labels x's labelled row by `eng` and not by the shadow it is
+    stored in, serves w's rows, or serves x's rows to r, whom `P`'s list leaves out."""
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("kept-note", NOTE)
+    await writes.ok("labelled-note", LEAD, per_item_outcome="labelled")
+    asked = {"namespace": ENG, "query": LEAD, "read_scope": "namespace", "min_similarity": 0}
+    first = await w.ok("xw", "memory.search", {**asked, "top_k": 1, "paging": True})
+    assert len(first["results"]) == 1 and first["next_page"], first
+    # The page is stored by an insert the search does not wait for.
+    await w.store.execute("SYSTEM FLUSH ASYNC INSERT QUEUE loom.context_blobs")
+    page = {**asked, "top_k": 5, "page": first["next_page"]}
+    later = await w.ok("xw", "memory.search", page)
+    hits = {hit["memory_key"]: hit for hit in [*first["results"], *later["results"]]}
+    assert later["results"] and set(hits) == {"kept-note", "labelled-note"}, (first, later)
+    labels = {key: hit.get("audience_label") for key, hit in hits.items()}
+    assert labels == {"kept-note": "personal", "labelled-note": "labelled"}, labels
+    assert (await w.ok("r", "memory.search", page))["results"] == []
 
 
 async def test_a_pack_serves_per_item_content_only_when_asked(
@@ -465,7 +400,7 @@ async def _deliberate(
     per-item entry."""
 
     async def ok(op: str, **body: Any) -> dict[str, Any]:
-        return await _call(w, who, op, {"namespace": ENG, **body}, headers, mcp=mcp)
+        return await w.call(who, op, {"namespace": ENG, **body}, headers, mcp=mcp)
 
     def keys(answer: dict[str, Any]) -> set[str]:
         return {hit["memory_key"] for hit in answer.get("results", [])}
@@ -555,7 +490,7 @@ async def test_an_agent_reads_a_copy_whole_at_any_limit_and_a_non_reader_finds_n
 
     async def fetch(who: str, uri: str) -> dict[str, Any]:
         arguments = {"namespace": ENG, "source_uri": uri}
-        return await _tool(w, who, "loom_fetch", arguments, {}, toolset="context")
+        return await w.tool(who, "loom_fetch", arguments, toolset="context")
 
     fetched = await fetch("x-agent", w.p.public_uri)
     assert fetched.get("isError") is not True, fetched
@@ -596,11 +531,9 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
         access_json=to_json(AccessList(anyone=True)),
         tags=("source-id:" + w.p.source,),
     )
-    sent = await writes.bot_run("bot-open", ItemRef(w.p.mirror, str(copy["source_uri"])))
-    body = {"namespace": ENG, "agent": AGENT, "memory_key": "open-note", "value": NOTE}
-    held = (await w.ok("wr", "memory.set", body, **sent))["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
-    stored = {**KEYS, "open-note": "-"}
+    opened = ItemRef(w.p.mirror, str(copy["source_uri"]))
+    await writes.bot_wrote("bot-open", "open-note", NOTE, item=opened)
+    stored = {**PER_ITEM_KEYS, "open-note": "-"}
     rows = set(stored)
 
     async def bulk() -> tuple[list[set[str]], list[dict[str, Any] | None]]:
@@ -640,6 +573,17 @@ async def test_a_bulk_limit_at_people_refuses_a_bot_the_items_admit(
     assert entries == [clamped] * 4, entries
 
 
+# The decision bot w writes after its run read `P`, which a pack and a file's read serve.
+DECISION = "Quotes keep the list price until the quarter ends."
+
+
+async def _decided(writes: Writes, run: str, **more: Any) -> None:  # noqa: F811
+    """Bot w's decision `quote-decision` in `eng` with `more`, written by its run `run`,
+    which read `P`: labelled with `P`'s item set, as a decision drawn from `P` is."""
+    body = {"tags": ["decision"], "wait_for_verdict": True, **more}
+    await writes.bot_wrote(run, "quote-decision", DECISION, **body)
+
+
 async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -650,17 +594,7 @@ async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
     w = writes.w
     await writes.read(w.item_p)
     await writes.ok("kept-file", NOTE, files=[PATH])
-    sent = await writes.bot_run("bot-decision", w.item_p)
-    decision = {
-        "namespace": ENG,
-        "agent": AGENT,
-        "memory_key": "quote-decision",
-        "value": "Quotes keep the list price until the quarter ends.",
-        "tags": ["decision"],
-        "files": [PATH],
-    }
-    held = (await w.ok("wr", "memory.set", decision, **sent))["withheld"]
-    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
+    await _decided(writes, "bot-decision", files=[PATH])
     rows = {"kept-file", "quote-decision"}
 
     async def read(who: str, **asked: Any) -> set[str]:
@@ -673,3 +607,245 @@ async def test_a_files_rows_drawn_from_a_copy_are_served_only_when_asked(
     assert await read("xw", include_per_item=False) == set()
     assert await read("xw", include_per_item=True) == rows
     assert await read("r", include_per_item=True) == set()
+
+
+async def _consented(w: PerItemWorld, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The token a consented bot holds for x: a bot registered with `delegation:
+    consented`, and the token the exchange mints it under x's consent
+    (`consent.token_claims`), which reads as x within x's grants, a writer of `eng`.
+    Delegation is turned on, as every request on such a token needs (`consent.verify`)."""
+    from server.auth import consent, machines
+    from server.auth.jwt import mint_token
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    name, now = f"desk{uuid4().hex[:6]}", int(time.time())
+    bot = {
+        "name": name,
+        "org": w.org,
+        "ns_roles": [(ENG, "writer"), (R1, "viewer")],
+        "public_keys": "",
+        "issuer": "",
+        "audience": "",
+        "claims": {},
+        "agent_claim": "",
+        "jwks_uri": "",
+        "max_token_s": 3600,
+        "max_agents": 1,
+        "max_access_token_s": machines.TOKEN_TTL,
+        "platform_admin": False,
+        "delegation": "consented",
+        "redirect_uris": ["https://helper.example.com/back"],
+    }
+    await machines.save(bot, by="it", active=True)  # type: ignore[arg-type]
+    roles = {ENG: "writer", R1: "viewer"}
+    claims = consent.token_claims(
+        "x", machines.subject(name), uuid4().hex, roles, since=now, ttl=600
+    )
+    return mint_token(
+        "x",
+        w.org,
+        list(roles),
+        [],
+        jti=f"jti-{name}",
+        credential_kind="registered_bot",
+        consent_exp=now + 3600,
+        **claims,
+    )
+
+
+async def test_a_delegated_workflows_pack_serves_a_copy_and_its_decision_only_when_asked(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A consented bot's token for x, sending the Python SDK's build header, begins a run,
+    packs `eng` with `include_knowledge` and writes into `eng` in that run. Fails when a pack that does not
+    ask serves `P`, w's decision drawn from `P` or x's kept row, or when the run's write
+    then declaring content from outside Loom is refused or not stored in `eng` itself:
+    such a write is refused after a read of anything. Fails too when a pack sent
+    `include_per_item: true` in a later run does not serve `P` and the decision, or when
+    that run's write is not kept in x's own scope, carrying `P`."""
+    w = writes.w
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
+    await writes.read(w.item_p)
+    await writes.ok("kept-note", NOTE)
+    await _decided(writes, "bot-decision")
+    w.tokens["bx"] = await _consented(w, monkeypatch)
+    sdk = {"X-Loom-SDK": release_build("loom-py")}
+
+    async def run() -> dict[str, str]:
+        body = {"namespace": ENG, "agent": AGENT, "goal": "Price the open quotes."}
+        return {**sdk, "X-Loom-Run-Id": str((await w.ok("bx", "run.begin", body, **sdk))["run_id"])}
+
+    async def rendered(sent: dict[str, str], query: str, **more: Any) -> str:
+        body = {
+            "namespace": ENG,
+            "agent": AGENT,
+            "query": query,
+            "only_sections": ["memories", "knowledge"],
+            "include_knowledge": True,
+            **more,
+        }
+        return str((await w.ok("bx", "context.pack", body, **sent))["rendered"])
+
+    async def wrote(sent: dict[str, str], key: str, **more: Any) -> dict[str, Any]:
+        body = {"namespace": ENG, "agent": AGENT, "memory_key": key, "value": NOTE, **more}
+        return dict(await w.ok("bx", "memory.set", {**body, "wait_for_verdict": True}, **sent))
+
+    unasked = await run()
+    for query, text in ((w.p.content, PRICE), (DECISION, DECISION), (NOTE, NOTE)):
+        assert text not in await rendered(unasked, query), query
+    assert (await wrote(unasked, "after-unasked", labels=[])).get("withheld") is None
+    (head,) = await writes.heads("after-unasked")
+    assert (head["namespace"], head["user_id"]) == (ENG, "-"), head
+    assert not kept_entries(head["entries"]) and not head["item_set_id"], head
+
+    asked = await run()
+    assert PRICE in await rendered(asked, w.p.content, include_per_item=True)
+    assert DECISION in await rendered(asked, DECISION, include_per_item=True)
+    held = (await wrote(asked, "after-asked"))["withheld"]
+    assert (held["reason"], held["kept_in"]) == (
+        "derived_from_mirror",
+        {"namespace": ENG, "user_id": "x"},
+    ), held
+    (head,) = await writes.heads("after-asked")
+    assert (head["namespace"], head["user_id"]) == (SHADOW, "x"), head
+    assert kept_entries(head["entries"]), head
+    assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}
+
+
+# A file the repository below holds, the address of the copy in `P`'s mirror that covers it
+# and a line of each covering document's text.
+COVERED = "src/pricing/round.py"
+COVERING_COPY = "gdrive:quote-rounding"
+COPY_LINE = "Quotes round half up to the cent."
+OWN_LINE = "Quotes round to the cent before tax."
+
+
+def _covering(line: str) -> str:
+    """A document whose one section covers `COVERED`."""
+    return f"# Rounding\n\n<!-- loom:covers {COVERED} -->\n\n{line}\n"
+
+
+@pytest_asyncio.fixture
+async def indexed(
+    writes: Writes,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mint_test_token: Any,
+) -> AsyncIterator[Registered]:
+    """acme/quotes-<tag> registered in the world's org with `COVERED` indexed
+    (`registered`); x reads its trunk with the token `xc`."""
+    from server.core import grant_cache
+
+    w = writes.w
+    with registered(w.org, f"quotes-{uuid4().hex[:6]}", tmp_path, monkeypatch) as repo:
+        await repo.commit({COVERED: "def round_quote(price):\n    return round(price, 2)\n"})
+        granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
+        row = {"org": w.org, "namespace": repo.trunk, "subject": "x", "role": "viewer"}
+        await grant_rows(w.store, [{**row, "version": 1, "revoked_at": None, **granted}])
+        grant_cache.clear()
+        w.tokens["xc"] = mint_test_token(
+            org=w.org,
+            namespaces=[ENG, R1, repo.trunk],
+            roles=["viewer"],
+            subject="x",
+            is_service_account=False,
+            session_id=f"s-{uuid4().hex[:8]}",
+            first_party=True,
+        )
+        yield repo
+
+
+async def test_a_files_documents_hold_no_mirrored_passage_even_when_asked(
+    writes: Writes,  # noqa: F811
+    indexed: Registered,
+) -> None:
+    """`eng`'s own document and a copy in `P`'s mirror, whose list names x, each cover
+    `COVERED`, and the copy holds the anchors of `eng`'s document, so a covering read whose
+    scope held the mirror would find it. Fails when x's `memory.for_file` of the file with
+    `include_documents`, sent with `include_per_item: true` or without it, serves the copy's
+    address or text, or does not serve `eng`'s own document: the documents part reads the
+    trunk, the session's namespace and the ones the caller took up, never a mirror."""
+    from server.knowledge.store import document_anchors
+
+    w, tag = writes.w, f"repo:{indexed.rid}"
+    own = f"doc://rounding-{indexed.rid}.md"
+    await indexed.write(ENG, own, _covering(OWN_LINE))
+    copy = f"{COVERING_COPY}#{w.p.source}"
+    await _mirrored_copy.document(
+        w.org,
+        w.p.mirror,
+        copy,
+        _covering(COPY_LINE),
+        title="Quote rounding",
+        access_json=to_json(AccessList(emails=("x@example.com", "l@example.com"))),
+        tags=("source-id:" + w.p.source, tag),
+    )
+    by_uri = await document_anchors.for_documents(
+        w.org, ENG, [own], code_namespaces=[indexed.trunk], with_tombstones=False
+    )
+    anchors = by_uri.get(own)
+    assert anchors, "eng's document anchors nothing"
+    await document_anchors.insert(
+        [{**row, "namespace": w.p.mirror, "source_uri": copy} for row in anchors]
+    )
+    found = await document_anchors.covering_candidates(
+        w.org,
+        indexed.trunk,
+        paths=[COVERED],
+        points=[],
+        files=[COVERED],
+        scope=[w.p.mirror],
+        limit=10,
+    )
+    assert {str(row["source_uri"]) for row in found} == {copy}, found
+
+    for asked in ({}, {"include_per_item": True}):
+        body = {"namespace": ENG, "path": COVERED, "include_documents": True, "tags": [tag]}
+        answer = await w.ok("xc", "memory.for_file", {**body, **asked})
+        assert own in [d["source_uri"] for d in answer.get("documents", [])], (asked, answer)
+        shown = json.dumps(answer)
+        assert COVERING_COPY not in shown and COPY_LINE not in shown, asked
+
+
+# The row bot w writes for x, the user the memory provider reads as, after its run read `P`.
+PROVIDED = "The quote desk answers every request within one working day."
+
+
+async def test_the_memory_providers_recall_and_read_serve_a_row_drawn_from_a_copy(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """This release's memory provider, which names its build and sends no
+    `include_per_item`, configured for x's user in `eng`: it reads the rows of that user
+    alone, so bot w's run that read `P` writes `provider-note` for x, labelled with `P`'s
+    item set. Fails when the provider's `loom_recall` (`memory.search`) or `loom_read`
+    (`memory.get`) on x's token does not serve the row, when either serves it on r's
+    token, whom `P`'s list leaves out, or when either counts what it left out: each is a
+    deliberate read of a client of this release."""
+    w = writes.w
+    await writes.bot_wrote(
+        "bot-provider", "provider-note", PROVIDED, user_id="x", wait_for_verdict=True
+    )
+    for who, served_to in (("x", True), ("r", False)):
+        provider = ProviderHarness(
+            w.http,
+            {
+                "HERMES_LOOM_BASE_URL": PROVIDER_URL,
+                "HERMES_LOOM_API_KEY": w.tokens[who],
+                "HERMES_LOOM_ORG": w.org,
+                "HERMES_LOOM_NAMESPACE": ENG,
+                "HERMES_LOOM_USER_ID": "x",
+                "HERMES_LOOM_AGENT": AGENT,
+            },
+        )
+        recalled = await provider.call("loom_recall", {"query": PROVIDED})
+        read = await provider.call("loom_read", {"memory_key": "provider-note"})
+        assert "error" not in recalled and "error" not in read, (who, recalled, read)
+        keys = {hit["memory_key"] for hit in recalled["results"]}
+        assert ("provider-note" in keys, read.get("found") is True) == (served_to,) * 2, (
+            who,
+            recalled,
+            read,
+        )
+        assert _per_item(recalled) is None and _per_item(read) is None, who

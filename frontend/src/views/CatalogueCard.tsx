@@ -18,13 +18,14 @@ import {
   MIRRORED_SPEND_NOTE,
   probeLines,
   summaryFor,
-  wordLines,
+  wordItems,
 } from "../lib/catalogCard";
 import { fmtDuration } from "../lib/duration";
 import { fmtInt } from "../lib/format";
 import { rateWords } from "../lib/knowledgeSources";
 import { cardRolling } from "../lib/modeAdvice";
 import { ARCHIVED, ARCHIVED_ON_LABEL, archivedText } from "../lib/sourceArchive";
+import { linkPatternLine } from "../lib/sourceContract";
 
 export const DESCRIPTION_WITHHELD = "Description withheld: it fails the card lint (see findings).";
 export const TAGS_PENDING = "Tags are being applied to copies.";
@@ -70,7 +71,7 @@ function ItemRow({ item }: { item: CatalogItem }) {
 /**
  * One catalogue card as the server answered it: its headline (name, kind and type, mode,
  * tier, state, authority grade), its description and tags, its clocks, capability words,
- * archive and items, the summary lines that name it, its probe, how often its examples
+ * link pattern, archive and items, the summary lines that name it, its probe, how often its examples
  * find it first and its mode advice. The spend, rate and lint lines, and the advice's
  * figures, show only when the answer carries them, which is a namespace admin's; the card
  * computes none of them. A move the server marks `applicable` has Apply, and `onApplied`
@@ -104,7 +105,9 @@ export function CatalogueCard({
   const items = all ? card.items : card.items.slice(0, ITEMS_SHOWN);
   const probe = probeLines(card, admin);
   const hitAt1 = hitAt1Line(card.probe);
-  const words = wordLines(card.capabilities);
+  const words = wordItems(card.capabilities);
+  // The contract's link pattern, printed as the Contract section and the Library row do.
+  const linkPattern = card.contract?.link_pattern;
   const rate = card.rate ? rateWords(card.rate) : null;
   // Every source card carries a lifecycle; only an archive date, set or reached, has a row.
   const lifecycle = card.lifecycle?.archived_on ? card.lifecycle : null;
@@ -163,9 +166,16 @@ export function CatalogueCard({
         )}
         {words.length > 0 && (
           <MetaRow label="Capabilities">
-            {words.map((line) => (
-              <div key={line}>{line}</div>
+            {words.map((item) => (
+              <div key={item.word}>
+                <Word worded={item} />
+              </div>
             ))}
+          </MetaRow>
+        )}
+        {linkPattern && (
+          <MetaRow label="Link pattern">
+            <code className="font-mono">{linkPattern.pattern}</code> {linkPatternLine(linkPattern)}
           </MetaRow>
         )}
         {lifecycle && (

@@ -1,0 +1,36 @@
+{
+  "op": "knowledge.source.add",
+  "answer": {
+    "name": "acme-chat",
+    "kind": "slack",
+    "namespace": "bench",
+    "items": [
+      {
+        "type": "follow"
+      }
+    ],
+    "config": {},
+    "dry_run": true,
+    "probe": {
+      "documents": 3,
+      "more": false,
+      "sample": []
+    },
+    "access_rule": {
+      "reader_policy": "collection_wide",
+      "reason": "",
+      "stores_copy": true,
+      "later_matches": true,
+      "limits": []
+    },
+    "channels": [
+      {
+        "id": "C0456PRIV",
+        "name": "priv-support",
+        "status": "ok"
+      }
+    ],
+    "backfill_days": 0,
+    "notice": "Loom reads this channel's threads for its namespace's readers."
+  }
+}

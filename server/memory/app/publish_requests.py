@@ -178,7 +178,11 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
         if entries is None:
             return False
         _, items = await labels.items_of_set(org, request.namespace, request.label_set_id)
-        if not await disclosure.may_disclose(org, items):
+        rights = await disclosure.may_disclose(org, items)
+        if rights is None:
+            # `may_disclose` answers None for a right it could not read: the server's answer.
+            fail_closed.note_answered_unverified()
+        if not rights:
             return False
         others = [e for e in entries if not label_scope.is_kept_entry(e)]
         return await namespace_labels.entries_admitted(org, others)
@@ -557,14 +561,16 @@ async def handle_publish_decline(input: MemoryPublishDeclineInput) -> MemoryPubl
     """`memory.publish_decline`: an open request naming the caller, which it still passes
     the test of, is declined; any other is answered as for a missing request. Any call but
     the holder's own (`_own_call`) is refused 403 before anything is read: the answer is the
-    person's, as the request is."""
+    person's, as the request is. The request is read before the requests naming the caller,
+    which read as none while their store does not answer (`namespace_labels.requested`): a
+    decline of a request that cannot be read fails, and is not answered as for a missing
+    one. Both are read for every id, so what a decline reads does not tell one id from
+    another."""
     if not _own_call():
         raise AuthInsufficientError(DECLINE_OWN_CALL_TEXT, reason="person_only")
-    named = {r.request_id for r in await named_requests(input.org)}
-    if input.request_id not in named:
-        return MemoryPublishDeclineOutput(declined=False)
     request = await store.by_id(input.org, input.request_id)
-    if request is None or request.state != store.OPEN:
+    named = {r.request_id for r in await named_requests(input.org)}
+    if request is None or request.state != store.OPEN or request.request_id not in named:
         return MemoryPublishDeclineOutput(declined=False)
     await _close(input.org, {request.request_id: store.DECLINED})
     return MemoryPublishDeclineOutput(declined=True)

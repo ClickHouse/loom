@@ -14,6 +14,11 @@ in `integrations/codex-plugin/hooks/hooks.json` differs. Hooks and knobs are doc
 [What differs from Claude Code](#what-differs-from-claude-code).
 What the plugin sends, and where, is in [data handling](claude-code.md#data-handling).
 
+**Default setup.** The plugin requests `toolset=coding` and runs both memory and
+code hooks. `LOOM_MODE=memory` and `LOOM_MODE=code` change which hooks run. The
+MCP entry keeps listing the same tools. [Choose a setup](mcp-clients.md#which-settings-do-i-need)
+for shared memory, read-only access or automatic case lookup.
+
 ## Install
 
 ```bash
@@ -27,11 +32,11 @@ runs the `node` on `PATH` and falls back to the launcher. On Windows both run th
 `cmd.exe` and use the `node` on the `PATH` Codex starts with.
 
 The plugin brings its own MCP entry (`.mcp.json`): the server URL with
-`?toolset=coding`, authenticated by the plugin's header helper,
+`?toolset=coding&schema_profile=plugin`, authenticated by the plugin's header helper,
 `bin/loom-mcp-headers.mjs`. Do not add `codex mcp add loom` on top: an entry with the
 same name replaces the plugin's, and one under another name lists every tool twice.
-The entry lists the whole `coding` toolset, `loom_decision_record` included; the
-duplicate check (`tracker.duplicate_check`) is on the `tracker` toolset and runs through
+The plugin lists code and memory tools, including `loom_decision_record`. Its hooks
+cover startup context and working memory. The duplicate check (`tracker.duplicate_check`) is on the `tracker` toolset and runs through
 `loom_op`.
 
 ### Approve the hooks
@@ -98,7 +103,7 @@ override replaces the plugin's entry whole, helper included), and put the same U
 
 ```toml
 [mcp_servers.loom]
-url = "https://loom.example.com/mcp?toolset=coding"
+url = "https://loom.example.com/mcp?toolset=coding&schema_profile=plugin"
 http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(process.versions.node.split('.')[0]<18)process.exit(1);const d=p.join(require('os').homedir(),'.codex','plugins','cache','loom','loom');const k=v=>v.split(/[.-]/).map(x=>x.padStart(9,'0')).join('.');const v=f.readdirSync(d).filter(x=>f.existsSync(p.join(d,x,'bin','loom-node'))).sort((a,b)=>k(a)<k(b)?-1:1).pop();import(require('url').pathToFileURL(p.join(d,v,'bin','loom-mcp-headers.mjs')).href)" || { l="$(ls -d "$HOME"/.codex/plugins/cache/loom/loom/*/bin/loom-node 2>/dev/null | sort -V | tail -1)"; sh "$l" "${l%/*}/loom-mcp-headers.mjs"; }'''
 
 [mcp_servers.loom.tools.loom_code_read]
@@ -131,7 +136,7 @@ header helper ("returned a reserved header") also needs
 `bearer_token_env_var = "LOOM_API_KEY"`, with `LOOM_API_KEY` exported.
 
 `loom install --client codex --server-url https://loom.example.com --token <JWT>` writes
-such an override with `bearer_token_env_var` and `?toolset=coding`, adds the
+an entry without the helper, with `bearer_token_env_var` and `?toolset=coding&schema_profile=compact`, adds the
 `output_token_limit` of the tools whose replies run long, and writes `url` and `token` to
 `~/.loom/config.json` for the hooks ([mcp-clients.md](mcp-clients.md#codex-without-the-plugin)).
 On a terminal it also asks "Keep full session transcripts? [y/N]" and writes the answer as
@@ -148,6 +153,24 @@ needs-attention section's `Tell the user once: …` line, who sees your active r
 ("Maintainers of _owner/name_ see your active Loom runs on it: …"), ending "Turn this off
 with LOOM_RUN_PRESENCE=off. This applies to runs you start from now on."; until then a
 run shares none.
+
+### One case per session
+
+With the plugin installed and its hooks approved, pass the key for one session.
+
+```bash
+LOOM_MODE=memory LOOM_CASE_KEY=cases/OPS-42 codex "Investigate OPS-42. Writes have stopped."
+```
+
+The plugin skips broad startup recall and reads the [matching lead](claude-code.md#one-case-per-session)
+once. The key has no effect in `code` or `both` mode. No change to the MCP URL is
+needed for the lookup.
+
+For only the two read tools, use a viewer token and change the `url` in the
+[server override](#the-server) to `https://loom.example.com/mcp?toolset=recall`.
+Keep the authentication settings and point the hooks at the same server and
+namespace. For a reader without hooks, use [plain MCP](mcp-clients.md#choosing-a-toolset)
+in a client profile without the plugin.
 
 ### The read surface
 
@@ -209,6 +232,16 @@ to stdout, which Codex adds as developer context. Every command in `hooks/hooks.
 names the client as the script's third argument (`… PostToolUse codex`). As under Claude
 Code, every text a hook hands its host shows each character that is not drawn as its escape
 ([recalled content](claude-code.md#recalled-content-and-local-data)).
+
+## Kept memories
+
+As under Claude Code, session start counts the person's [kept
+memories](claude-code.md#kept-memories). Codex shows no hook `systemMessage`, so the line is
+the last one of the hook's output, after the primer, as a `Tell the user once:` line for the
+agent to pass on. A resumed or forked session's run continues the run of the session it came
+from, and a write held for an unreadable record goes again as it was held, never rebuilt
+from the transcript, through the same fallbacks as its first send ([hook writes and
+labels](claude-code.md#hook-writes-and-labels)).
 
 ## Documents that cover a file
 
@@ -311,7 +344,7 @@ To point one run at a server without the plugin's entry:
 
 ```bash
 codex exec --json \
-  -c 'mcp_servers.loom.url="https://loom.example.com/mcp?toolset=coding"' \
+  -c 'mcp_servers.loom.url="https://loom.example.com/mcp?toolset=coding&schema_profile=compact"' \
   -c 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' \
   "summarise what we decided about retries"
 ```
@@ -320,8 +353,7 @@ Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply t
 default output limit unless the run also passes
 `-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
 
-Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
-smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one
+Normal coding work uses `?toolset=coding&schema_profile=compact`. An entry with only `url` and `bearer_token_env_var`, like the one
 above, sends no `X-Loom-Code-Scope` header and keeps every tool of the roster. An entry
 that also keeps the plugin's `http_headers_helper` sends the header for the checkout's
 repository, and with `&schema_profile=compact` on its URL lists the code tools alone

@@ -2665,6 +2665,7 @@ CREATE TABLE IF NOT EXISTS loom.decision_mining
     `mined_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
     `spent_usd` Float64 DEFAULT 0,
     `version` UInt64,
+    `compare_keys` Array(String) DEFAULT [],
     INDEX source_uri_bloom_idx source_uri TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -2700,6 +2701,7 @@ CREATE TABLE IF NOT EXISTS loom.decision_proposals
     `proposal_id` String,
     `base_record_id` String DEFAULT '',
     `record_json` String DEFAULT '{}',
+    `source_class` LowCardinality(String) DEFAULT '',
     `said_at` DateTime64(3, 'UTC'),
     `doc_namespace` String,
     `source_uri` String,

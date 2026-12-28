@@ -151,9 +151,13 @@ class _Repo:
         self.symbols: dict[str, list[dict[str, Any]]] = {}
         self.live: list[str] = []
         self.refused: dict[str, str] = {}
+        self.commits: dict[str, str] = {}  # path -> the commit its live file row is at
 
     async def live_paths_page(self, org, ns, after, limit):
         return sorted(p for p in self.live if p > after)[:limit]
+
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {p: {"indexed_commit": self.commits[p]} for p in paths if p in self.commits}
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
@@ -252,6 +256,10 @@ def _fakes(missing: set[str] | None = None):
     return seen, show_file, ingest_file
 
 
+async def _no_descendant(git_dir: str, ancestor: str, descendant: str) -> bool:
+    return False
+
+
 def _run(repo, delta, **over):
     seen, show_file, ingest_file = _fakes(over.pop("missing", None))
     kw = dict(
@@ -259,6 +267,7 @@ def _run(repo, delta, **over):
         commit_sha=SHA,
         git_dir="/git",
         show_file=show_file,
+        is_ancestor=_no_descendant,
         ingest_file=ingest_file,
         embedding_model="m",
         dependents_enabled=True,
@@ -486,7 +495,7 @@ async def test_a_failed_import_lookup_retries_even_when_the_module_has_no_symbol
             revision,
             owed,
             embedding_model="m",
-            gitrepo=SimpleNamespace(show_file=show_file),
+            gitrepo=SimpleNamespace(show_file=show_file, is_ancestor=_no_descendant),
             ingest_file=ingest_file,
             denylist=Denylist(),
             result=result,
@@ -521,6 +530,92 @@ def test_cap_queues_overflow_merges_and_bounds_the_pending_queue() -> None:
     assert _drain(repo, 4) == detail["paths"]
     assert _drain(repo, 1) == ["src/05.cpp"]
     assert not _drain(repo, 1)
+
+
+def test_a_dependent_a_newer_commit_wrote_is_queued_for_the_drain() -> None:
+    """Its rows are past the commit, so the commit's bytes would re-resolve it against code
+    it no longer holds: the drain re-extracts it at the head instead."""
+    newer, head = "d" * 40, "e" * 40
+
+    async def is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool:
+        return descendant == newer
+
+    repo = _Repo(misses=[_miss("foo", "src/a.cpp"), _miss("foo", "src/b.cpp")], table={})
+    repo.commits = {"src/a.cpp": newer, "src/b.cpp": "b" * 40}
+    delta = d.CommitDelta(touched_paths=set(), names_removed={"foo"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False, is_ancestor=is_ancestor)
+    assert [p for p, _ in seen] == ["src/b.cpp"] and deps.kept_newer == 1
+    assert json.loads(repo.state[d.PENDING_KEY]["detail"])["paths"] == ["src/a.cpp"]
+
+    shown: list[tuple[str, str]] = []
+
+    async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        shown.append((sha, path))
+        return b"int x;"
+
+    _, _, ingest_file = _fakes()
+    asyncio.run(
+        d.drain_pending(
+            repo,
+            "o",
+            "n",
+            head=head,
+            git_dir="/g",
+            budget=5,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert shown == [(head, "src/a.cpp")]
+
+
+def test_at_the_head_no_dependent_is_checked_for_a_newer_commit() -> None:
+    """A heal's step runs at the branch head, past which no row was written: both dependents
+    are re-extracted there, whatever commit their rows are at."""
+    repo = _Repo(misses=[_miss("foo", "src/a.cpp"), _miss("foo", "src/b.cpp")], table={})
+    repo.commits = {"src/a.cpp": "d" * 40, "src/b.cpp": "b" * 40}
+    delta = d.CommitDelta(touched_paths=set(), names_removed={"foo"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False, is_ancestor=None)
+    assert [p for p, _ in seen] == ["src/a.cpp", "src/b.cpp"] and deps.kept_newer == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_head", [True, False])
+async def test_only_a_heal_at_the_head_skips_the_newer_commit_check(
+    monkeypatch: pytest.MonkeyPatch, at_head: bool
+) -> None:
+    """The reconcile's step runs at the head it healed at; a record retried at its own
+    revision may sit behind rows a later heal wrote, so its dependents are checked."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": [{"name": "added", "symbol_id": "idA"}]}
+    owed: dict[str, Any] = {"src/a.cpp": []}
+    got: dict[str, Any] = {}
+
+    async def fake_run(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        got.update(kw)
+        return None, d.DependentsResult()
+
+    async def no_denylist(*a: Any, **k: Any) -> Any:
+        return Denylist(builtin=True, include_contrib=True)
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    with (
+        patch("server.code.app.index.denylist.load_denylist", new=no_denylist),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch(
+            "server.embedding.embedder.get_embedder", new=lambda: SimpleNamespace(model_name="m")
+        ),
+    ):
+        await resolve_owed_dependents(
+            repo, cfg, SHA, owed, result=ingest_budget.CodeIngestResult(), at_head=at_head
+        )
+    assert got["is_ancestor"] is (None if at_head else gitrepo.is_ancestor)
 
 
 def _drain(repo: _Repo, budget: int) -> list[str]:
@@ -1424,6 +1519,7 @@ async def test_worker_skips_dependents_when_both_settings_are_off(monkeypatch) -
 async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> None:
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
+    from server.code.app.index.ingest_pass import pass_outcome
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
@@ -1436,11 +1532,14 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         got.update(kw)
         return (
             d.ClosureRepairResult(resolved=3, ms=4),
-            d.DependentsResult(candidates=9, reingested=7, queued=2, edges_new=5, ms=11),
+            d.DependentsResult(
+                candidates=9, reingested=7, queued=2, edges_new=5, ms=11, kept_newer=1
+            ),
         )
 
     class _Git:
         show_file = object()
+        is_ancestor = object()
 
     with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
         await ingest_commit.resolve_dependents(
@@ -1460,6 +1559,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
     assert got["max_files"] == 7 and got["delta"].names_added == {"x"}
     assert got["denylist"] is rules
     assert got["delta"].touched_paths == {"src/t.cpp"} and got["show_file"] is _Git.show_file
+    assert got["is_ancestor"] is _Git.is_ancestor
     assert (
         result.closure_resolved,
         result.dependents_reingested,
@@ -1467,6 +1567,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         result.edges_new,
     ) == (3, 7, 2, 5)
     assert result.dependents_ms == 11 and result.closure_ms == 4 and result.errors == []
+    assert pass_outcome(result)["kept_newer_dependents"] == 1
 
     async def fail(*a, **k):
         raise RuntimeError("ch down")
@@ -1533,6 +1634,8 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
             kw["changed_paths"].append(e.path)
 
     class _Git:
+        is_ancestor = staticmethod(_no_descendant)
+
         @staticmethod
         async def show_file(git_dir, sha, path, max_bytes=0):
             return b"int x;"
@@ -2153,7 +2256,7 @@ async def test_a_commit_step_whose_record_read_or_settle_fails_is_recorded_not_r
             SHA,
             owed,
             embedding_model="m",
-            gitrepo=SimpleNamespace(show_file=object()),
+            gitrepo=SimpleNamespace(show_file=object(), is_ancestor=_no_descendant),
             ingest_file=object(),
             denylist=Denylist(),
             result=result,
@@ -2202,7 +2305,7 @@ async def test_a_retried_commit_step_reads_past_a_lagging_replica(monkeypatch) -
 
     step = {
         "embedding_model": "m",
-        "gitrepo": SimpleNamespace(show_file=object()),
+        "gitrepo": SimpleNamespace(show_file=object(), is_ancestor=_no_descendant),
         "ingest_file": object(),
         "denylist": Denylist(),
         "result": ingest_budget.CodeIngestResult(),
@@ -2248,6 +2351,8 @@ async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -
     monkeypatch.setattr(ingest_commit, "_prefetch_round_models", stop)
 
     class _Git:
+        is_ancestor = staticmethod(_no_descendant)
+
         @staticmethod
         async def show_file(git_dir, sha, path, max_bytes=0):
             return b"int x;"
@@ -2305,6 +2410,8 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
         return None, None
 
     class _Git:
+        is_ancestor = staticmethod(_no_descendant)
+
         @staticmethod
         async def diff_files(git_dir, base_sha, sha):
             return []

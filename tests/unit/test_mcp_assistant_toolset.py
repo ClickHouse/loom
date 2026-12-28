@@ -62,6 +62,7 @@ def test_the_roster_is_reads_only_and_every_op_exists() -> None:
 
 def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "mcp_code_tools", False)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
@@ -464,11 +465,16 @@ def test_the_assistant_primer_for_a_token_with_no_default_namespace(
     assert all(f"`{ns}`" in primer for ns in defaults["readable"])
 
 
-def test_the_catalogue_reports_the_assistant_roster() -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_the_catalogue_reports_the_assistant_roster(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
     from server.operations.toolsets import op_toolsets
 
+    monkeypatch.setattr(settings, "ch_analysis_enabled", enabled)
     for name in MCP_ASSISTANT_OPS:
-        assert "assistant" in op_toolsets(name), name
+        expected = enabled or name != "insights.query"
+        assert ("assistant" in op_toolsets(name)) is expected, name
     # A hidden op on the roster is listed there only.
     assert op_toolsets("memory.search") == ["assistant"]
     assert "assistant" not in op_toolsets("memory.set")
@@ -1409,6 +1415,7 @@ def test_the_agent_is_told_to_cite_only_what_the_citation_check_can_verify(
     assert "Copy identifiers" in instructions and "during this answer" in instructions
     assert "not evidence for this answer" in instructions
     monkeypatch.setattr(settings, "mcp_code_tools", False)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     by_name = {d["name"]: d for d in asyncio.run(mcp._tools_descriptor(toolset="assistant"))}
     query = by_name[OPERATIONS_BY_NAME["insights.query"].mcp_tool_name]["description"]
     assert "sql_digest" not in query and "fenced sql block" in query

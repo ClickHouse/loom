@@ -1569,7 +1569,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   `hnsw` and `ivf`, with the reason `restore`, in one Postgres statement; the listing, in
   the dry run too, prints how many. The index's state is in Postgres and its partitions and
   an `ivf` index's centroids in ClickHouse, so a restore of one leaves the other out of
-  step; searches scan until each index is built again
+  step; until each index is built again, a search reads each graph's fallback, and each
+  `ivf` namespace's clusters by the generation its state names, or its whole copy where
+  ClickHouse holds none of that generation
   ([the state table](../architecture/clickhouse.md#the-index-row-is-written-first)).
   The reset is written over a user erasure's `drop: pending` reset too, which a Postgres
   restore brings back when its point falls between the erasure's two resets: an `hnsw`

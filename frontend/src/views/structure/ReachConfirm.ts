@@ -8,7 +8,10 @@ import {
   scopeWords,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { toastErrorLine } from "../../components/Toast";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
+import { humanizeError } from "../../lib/errorWords";
+import { refusedAsTheChange } from "../../lib/ontologyRefusals";
 
 /** The reach in the server's words, one sentence a line. */
 const reachMessage = (reach: Reach | null | undefined) =>
@@ -51,10 +54,31 @@ const REACH_LABEL: Record<ReachAction, DocsTextKey> = {
 };
 
 /** What an org-scope confirm says of the change before its reach: what the change does, as
- *  the same change's namespace confirm says it, and `danger` where that confirm has it. */
+ *  the same change's namespace confirm says it, and `danger` where that confirm has it.
+ *  `signal` dismisses the confirm, answered no, as the dialog that asked goes. */
 export interface ReachLead {
   lead?: string;
   danger?: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * An org-scope dry run that failed short of a refusal (a lost connection, a timeout, a
+ * server error): only the dry run was sent, so nothing was saved. Its message is the line
+ * for it, "Could not check where customer reaches. Nothing was saved.", and its `cause` the
+ * dry run's failure, which the caller words after it as a read.
+ */
+export class ReachUnread extends Error {
+  constructor(name: string, cause: unknown) {
+    super(docsText("ui.structure.reach_failed_named", { name }), { cause });
+  }
+}
+
+/** The toast of a dry run that failed short of a refusal: `said` names what could not be
+ *  checked and says nothing was saved, and the failure follows worded as a read, since a
+ *  dry run writes nothing. */
+export function toastDryRunFailed(said: string, err: unknown): void {
+  toastErrorLine(`${said} ${humanizeError(err, { bare: true, read: true })}`, err);
 }
 
 /** What a confirm reads of an org-scope dry run's answer. */
@@ -82,7 +106,7 @@ export function confirmReach(
   { reach, consequence }: DryRun,
   action: ReachAction,
   where: string,
-  { lead, danger }: ReachLead = {},
+  { lead, danger, signal }: ReachLead = {},
 ): Promise<boolean> {
   // A caller's lead goes above the consequence rather than replacing it: a memory-facts
   // confirm without its consequence would not say which spellings change.
@@ -92,17 +116,19 @@ export function confirmReach(
     message: lines.filter(Boolean).join("\n"),
     confirmLabel: docsText(REACH_LABEL[action], { namespace: where }),
     danger,
+    signal,
   });
 }
 
 /**
  * Whether a row action on the term `name`, or its Undo, goes ahead. At the org scope the
  * change reaches every namespace that inherits the term: its dry run (`preview`) says
- * where, and the person confirms that (`confirmReach`), after `lead`. In a namespace it
+ * where, and the person confirms that (`confirmReach`), after `ask.lead`. In a namespace it
  * reaches no other one and goes ahead unasked, with no dry run. A dry run refuses as the
- * change would, so a refusal, like any other failure, throws before anything is asked, for
- * the caller to say as it says the change's own. `checking` is told when the dry run
- * starts and ends, for the opener to say "Checking reach…" meanwhile.
+ * change would, so a refusal throws before anything is asked, for the caller to say as it
+ * says the change's own; any other failure throws as `ReachUnread`, since only the dry run
+ * was sent. `checking` is told when the dry run starts and ends, for the opener to say
+ * "Checking reach…" meanwhile.
  */
 export async function reachConfirmed(
   scope: { org: string; namespace: string },
@@ -110,12 +136,16 @@ export async function reachConfirmed(
   action: ReachAction,
   preview: () => Promise<DryRun>,
   checking: (on: boolean) => void = () => {},
-  { lead, danger }: ReachLead = {},
+  ask: ReachLead = {},
 ): Promise<boolean> {
   if (!isOrgScope(scope)) return true;
   checking(true);
-  const answer = await preview().finally(() => checking(false));
-  return confirmReach(name, answer, action, scopeWords(scope), { lead, danger });
+  const answer = await preview()
+    .catch((err: unknown) => {
+      throw refusedAsTheChange(err) ? err : new ReachUnread(name, err);
+    })
+    .finally(() => checking(false));
+  return confirmReach(name, answer, action, scopeWords(scope), ask);
 }
 
 /** The confirm of an org-scope change of several terms in one apply, from the reach of its

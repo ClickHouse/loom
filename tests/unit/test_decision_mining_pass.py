@@ -237,6 +237,8 @@ class _World:
         self.over_cap: set[tuple[str, str]] = set()
         self.answer: Any = None  # a report, a callable making one, or an exception
         self.mined: list[tuple[str, str, Any]] = []
+        # (address, the decision keys its run was asked to compare again) of each run.
+        self.compared: list[tuple[str, tuple[str, ...]]] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -509,6 +511,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def extract(org: str, ns: str, uri: str, **kw: Any) -> ExtractReport:
         assert kw["notice_checked"] and kw["may_write"]() and not kw["dry_run"]
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
+        w.compared.append((uri, tuple(kw["compare_again"])))
         w.running += 1
         w.most = max(w.most, w.running)
         try:
@@ -746,6 +749,117 @@ def test_a_rewrite_at_the_mined_revision_mines_nothing_again(world: _World) -> N
     world.run()
     assert world.uris_mined() == ["u1", "u1"]
     assert world.table.of("u1").mined_revision == "r2"
+
+
+def _asked(world: _World, uri: str, *keys: str) -> None:
+    """Another link scope's mining asks the document's next mining to compare `keys`
+    again, as `store.ask_compare` writes the row: a mined row turns pending."""
+    row = world.table.of(uri)
+    state = "pending" if row.state == "mined" else row.state
+    keys = tuple(sorted({*row.compare_keys, *keys}))
+    world.table.rows[(ORG, DECKS, NS, uri)] = dataclasses.replace(
+        row, state=state, compare_keys=keys, version=row.version + 1
+    )
+
+
+def test_a_document_asked_to_compare_again_is_mined_again_at_its_revision(
+    world: _World,
+) -> None:
+    """Fails when a row mined at its revision whose decisions another link scope asked to
+    compare again is settled unmined, or its run is not told which decisions, or the keys
+    stay once it is mined: the link that the other scope's later decision needs would
+    never form, or the document would be mined again at every pass."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:b", "decision:a")
+    world.run()
+    assert world.compared == [("u1", ()), ("u1", ("decision:a", "decision:b"))]
+    row = world.table.of("u1")
+    assert (row.state, row.mined_revision, row.compare_keys) == ("mined", "r1", ())
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"]
+
+
+@pytest.mark.parametrize("again", ["decision:b", "decision:a"], ids=["new key", "same key"])
+def test_an_ask_made_while_its_document_is_mined_waits_for_the_next_mining(
+    world: _World, again: str
+) -> None:
+    """Fails when the outcome of a run drops an ask that reached its row while it ran:
+    the run compared only the keys it was chosen with, and the newer one would never be
+    compared; nor would a key the run was comparing, asked again by a decision written
+    after the run compared it."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a")
+    world.answer = lambda uri: _asked(world, uri, again)
+    world.run()
+    keys = tuple(sorted({"decision:a", again}))
+    row = world.table.of("u1")
+    assert (row.state, row.compare_keys) == ("pending", keys)
+    world.answer = None
+    world.run()
+    assert world.compared[-1] == ("u1", keys)
+    assert world.table.of("u1").compare_keys == ()
+
+
+def test_a_decision_its_mining_did_not_compare_stays_asked_for_the_next_mining(
+    world: _World,
+) -> None:
+    """Fails when a run that did not compare a decision it was asked to (the model did not
+    state it again) clears its key, so the restatement the other scope wrote is never
+    linked to it; or when that key alone mines the document again at the same revision,
+    which would repeat the run at every pass."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a", "decision:b")
+    world.answer = lambda uri: ExtractReport(uri, False, asked_left=["decision:b"])
+    world.run()
+    row = world.table.of("u1")
+    assert (row.state, row.compare_keys) == ("mined", ("decision:b",))
+    world.answer = None
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"]
+    world.write("u1", revision="r2")
+    world.run()
+    assert world.compared[-1] == ("u1", ("decision:b",))
+    assert world.table.of("u1").compare_keys == ()
+
+
+def test_an_ask_survives_a_failed_try_and_a_new_revision(world: _World) -> None:
+    """Fails when a failed try or the scan's pending row at a newer revision drops the
+    decisions a row was asked to compare again: no later mining would compare them."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a")
+    world.answer = RuntimeError("model gone")
+    world.run()
+    row = world.table.of("u1")
+    assert (row.state, row.tries, row.compare_keys) == ("pending", 1, ("decision:a",))
+    world.answer = None
+    world.write("u1", revision="r2")
+    world.run()
+    assert world.compared[-1] == ("u1", ("decision:a",))
+    assert world.table.of("u1").mined_revision == "r2"
+
+
+def test_an_ask_rewrites_its_rows_as_every_replica_wrote_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ask's rewrite reads its rows outside `sequential_reads()`: a replica
+    that missed a row's settle writes the earlier row back over it at a newer version, so
+    the outcome is lost, and a document given up or removed is mined again."""
+    sent: list[tuple[str, list[Any], bool]] = []
+
+    async def ask(org: str, ns: str, asks: Any, version: int, **_: Any) -> None:
+        sent.append((ns, list(asks), sequential_reads_active()))
+
+    monkeypatch.setattr(mining_store, "ask_compare", ask)
+    asyncio.run(dm.ask_compare(ORG, NS, [(NS, "u1", "decision:a")]))
+    assert sent == [(NS, [(NS, "u1", "decision:a")], True)]
 
 
 def test_a_native_source_s_mined_map_is_taken_once_and_its_keys_cleared(

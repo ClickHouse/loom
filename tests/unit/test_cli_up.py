@@ -594,7 +594,7 @@ def test_up_auth_on_mints_through_the_container_and_prints_token(root: Path, sta
     assert "EYJ.TOKEN" in out and up.TOKEN_FILE in out
     # `_shell_words` double-quotes the URL (it carries `?`) and the header
     assert (
-        'claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding" '
+        'claude mcp add --transport http loom "http://localhost:7777/mcp?toolset=coding&schema_profile=compact" '
         '-H "Authorization: Bearer EYJ.TOKEN" -s user'
     ) in out
     assert 'api_key=os.environ["LOOM_API_KEY"]' in out

@@ -23,6 +23,7 @@ from server.memory.domain.labels import Refusal
 from server.operations.applied_fields import APPLIED_FIELDS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp_refusals import refusal_body
+from tests.unit.test_label_derivation_census import IN_NAMESPACE
 
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -187,6 +188,7 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "working_memory.append": "handle_working_memory_append_op",
         "working_memory.replace": "handle_working_memory_replace_op",
         "knowledge.source.worker.put": "handle_knowledge_source_worker_put",
+        "memory.record.write": "handle_memory_record_write_op",
     }
     per_entry = {
         op.name
@@ -203,7 +205,8 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "knowledge.source.worker.put_batch",
     }
     marked = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content or op.ingest}
-    assert set(labelled) | per_entry == marked
+    # An op that stores its row in the namespace itself computes the label unmarked.
+    assert set(labelled) | per_entry == marked | set(IN_NAMESPACE)
 
 
 _ENTRY_LABELS = ("derived_from", "derived_from_complete", "derived_from_run", "labels")

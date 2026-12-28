@@ -1,0 +1,73 @@
+{
+  "op": "knowledge.source.worker_assign",
+  "answer": {
+    "name": "acme-handbook",
+    "source_id": "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+    "created": false,
+    "changed": true,
+    "contract": {
+      "version": 2,
+      "engine": "worker",
+      "spec_digest": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "words": {
+        "listing": {
+          "declared": true,
+          "proven": true,
+          "proven_at": "2026-12-02T09:30:00Z",
+          "reason": ""
+        }
+      },
+      "lag_bounds": {
+        "content_s": 900,
+        "permissions_s": 3600,
+        "discoverability_s": 3600,
+        "deletion_s": 86400
+      },
+      "terms": {
+        "storage": "allowed",
+        "bounded_days": null,
+        "note": ""
+      },
+      "credential_mode": "service",
+      "data_sets": [
+        {
+          "name": "documents",
+          "mode": {
+            "computed": {
+              "name": "cache",
+              "days": null,
+              "ttl_s": 900
+            },
+            "capability_ceiling": {
+              "name": "cache",
+              "days": null,
+              "ttl_s": 900
+            },
+            "terms_ceiling": {
+              "name": "cache",
+              "days": null,
+              "ttl_s": 900
+            },
+            "admin_choice": null,
+            "missing": []
+          }
+        }
+      ],
+      "deletion_lag_action": "withhold",
+      "qualification": {
+        "stage": "live",
+        "api_version": "2024-06",
+        "ran_at": "2026-12-02T09:30:00Z",
+        "requalify": false
+      },
+      "qualify_requested_at": null,
+      "link_pattern": {
+        "pattern": "https://handbook.example.com/pages/{id}",
+        "proven": true,
+        "proven_at": "2026-12-02T09:30:00Z",
+        "reason": ""
+      },
+      "revision": null
+    }
+  }
+}

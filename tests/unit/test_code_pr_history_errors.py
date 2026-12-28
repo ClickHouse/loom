@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from dataclasses import replace
 from datetime import UTC
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -241,8 +242,10 @@ async def test_after_a_sync_the_forge_refused_no_description_is_read_again(
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
     real = closing.catch_up
 
-    async def catch_up(cfg: Any, repo: Any, refetch: Any, *, stop: Any) -> int:
-        return await real(CFG, world, refetch, stop=stop)  # the fake ledger's entry
+    async def catch_up(cfg: Any, repo: Any, refetch: Any, *, verify_remote: bool, stop: Any) -> int:
+        return await real(
+            CFG, world, refetch, verify_remote=verify_remote, stop=stop
+        )  # the fake ledger's entry
 
     async def no_items(*_: Any, **__: Any) -> list[Any]:
         return []
@@ -640,8 +643,6 @@ async def test_sync_repo_enqueues_after_trailers() -> None:
 
 @pytest.mark.asyncio
 async def test_sync_repo_reads_the_titles_of_the_issues_of_the_entrys_repository() -> None:
-    from dataclasses import replace
-
     repo, trailers, queue = _synced([])
     body = (
         "Fixes https://github.com/org/repo/issues/5\n"
@@ -711,7 +712,7 @@ async def test_a_failed_closing_catch_up_leaves_the_entry_to_its_history_walk() 
     assert walk.await_args.args[0] == [cfg]
 
 
-# ---- an entry whose name carries a host -------------------------------------------
+# ---- an entry named otherwise than its remote -------------------------------------
 
 _REMOTE = "https://github.com/ClickHouse/loom.git"
 _HOSTED = "git.example.com/team/loom"
@@ -723,10 +724,14 @@ _NAMES = [
     ("[2001:db8::1]/team/loom", _REMOTE, "ClickHouse/loom"),
     ("gitea/team/loom", _REMOTE, "ClickHouse/loom"),
     ("github.com/ClickHouse/loom", _REMOTE, "ClickHouse/loom"),
-    # A plain name is asked about as it stands, whatever the remote names.
-    ("org/loom", _REMOTE, "org/loom"),
+    ("org/loom", _REMOTE, "ClickHouse/loom"),
+    ("org/loom", "ssh://git@github.com/ClickHouse/loom", "ClickHouse/loom"),
+    # The same repository in another letter case keeps the entry's spelling.
     ("clickhouse/Loom", _REMOTE, "clickhouse/Loom"),
+    # A remote that names no repository leaves the entry's name.
     ("Org/Repo", "", "Org/Repo"),
+    ("Org/Repo", "/srv/git/loom.git", "Org/Repo"),
+    ("Org/Repo", "mirrors/loom", "Org/Repo"),
 ]
 
 
@@ -743,7 +748,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
     for name in ("merged_prs_since", "github_items_since", "pr_review_comments"):
         reads(name, [])
-    reads("pr_head_and_base", ("", ""))
+    reads("pr_head_and_base", ("", "", None))
     reads("merged_pr_assignees", {})
     reads("merged_pr", None)
 
@@ -760,7 +765,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
-async def test_github_is_asked_for_the_remotes_repository_when_the_name_carries_a_host(
+async def test_github_is_asked_for_the_repository_the_remote_names(
     monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
 ) -> None:
     cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
@@ -785,6 +790,92 @@ async def test_github_is_asked_for_the_remotes_repository_when_the_name_carries_
     ]
     assert {repo for _, repo in seen} == {asked}
     assert result.errors == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "resumed"),
+    [("org/loom", False), ("ClickHouse/loom", True), ("clickhouse/Loom", True)],
+)
+async def test_each_read_resumes_where_the_same_repository_was_left(
+    monkeypatch: pytest.MonkeyPatch, name: str, resumed: bool
+) -> None:
+    """An entry whose cursors were left by the repository its name gives, read twice from
+    the one its remote names: the first pass reads the configured windows, the second goes
+    on from the first."""
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    from server.core.datetimes import naive_utc_now
+
+    cfg = repo_config(
+        org="o", namespace="code-x", repo=name, git_remote=_REMOTE, github_token="tok"
+    )
+    left = naive_utc_now().replace(microsecond=0) - timedelta(days=1)
+    kept = {
+        "pr_cursor": left.isoformat(),
+        "gh_items_cursor": left.isoformat(),
+        "pr_backfill_date": (left - timedelta(days=9000)).date().isoformat(),
+    }
+    repo = AsyncMock()
+
+    async def get(_org: str, _ns: str, key: str) -> str:
+        return kept.get(key, "")
+
+    async def put(_org: str, _ns: str, key: str, value: str) -> None:
+        kept[key] = value
+
+    repo.get_state.side_effect, repo.set_state.side_effect = get, put
+    repo.pr_heads_by_number.return_value = {}
+    asked: list[datetime] = []
+    days: list[str] = []
+    now = left + timedelta(hours=1)
+    item = SimpleNamespace(
+        number=9, is_pr=False, state="open", state_reason="", author="ana", title="t", labels=[],
+        opened_at=now, closed_at=None, merged_at=None, updated_at=now,
+    )  # fmt: skip
+
+    async def merged(_repo: str, _token: str, since: datetime, **_k: Any) -> list[Any]:
+        asked.append(since)
+        return [replace(pr, updated_at=now) for pr in _two_merged()[:1]]
+
+    async def items(_repo: str, _token: str, since: datetime, **_k: Any) -> list[Any]:
+        asked.append(since)
+        return [item]
+
+    async def window(_repo: str, _token: str, day: str, **_k: Any) -> Any:
+        days.append(day)
+        for pr in ():
+            yield pr
+
+    monkeypatch.setattr("server.clients.github.merged_prs_since", merged)
+    monkeypatch.setattr("server.clients.github.github_items_since", items)
+    monkeypatch.setattr("server.clients.github.items_cursor", lambda _items: now)
+    monkeypatch.setattr("server.clients.github.merged_prs_window", window)
+    monkeypatch.setattr(w.settings, "code_gh_items_enabled", True)
+    monkeypatch.setattr(w, "_SEARCH_GAP_S", 0.0)
+    monkeypatch.setattr(w, "pr_rows", AsyncMock(return_value=([], {})))
+    monkeypatch.setattr(
+        w.run_links, "record_trailers", AsyncMock(return_value=w.run_links.TrailerMarks())
+    )
+    monkeypatch.setattr(
+        w.pr_decision_queue, "enqueue_reads", AsyncMock(return_value=w.pr_decision_queue.Queued())
+    )
+    monkeypatch.setattr(w.closing, "record", AsyncMock())
+    monkeypatch.setattr(w, "_sync_reviews", AsyncMock(return_value=0))
+
+    async def one_pass() -> tuple[list[bool], int]:
+        asked.clear()
+        days.clear()
+        result, keep = w.CodePrHistoryResult(), w.KeepOut(cfg, w.WORKER_ACTOR)
+        assert await w._sync_repo(cfg, repo, result, keep) is True
+        await w._sync_items(cfg, repo, result, keep)
+        await w.walk_window(cfg, repo, months=0, max_prs=1)
+        assert result.errors == []
+        return [since >= left for since in asked], len(days)
+
+    assert await one_pass() == ([resumed, resumed], 0 if resumed else 1)
+    assert await one_pass() == ([True, True], 0)
 
 
 @pytest.mark.asyncio
@@ -838,16 +929,113 @@ def test_a_remote_that_names_no_repository_leaves_the_name() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", [_HOSTED, "org/loom"])
 async def test_a_bare_closing_reference_is_an_issue_of_the_remotes_repository(
-    world: World,
+    world: World, name: str
 ) -> None:
-    """The closing links of an entry whose name carries a host stand at the addresses of
-    the repository its changes come from."""
+    """The closing links of an entry stand at the addresses of the repository its changes
+    come from, whatever the entry is named."""
     from server.code.app import closing
 
-    cfg = repo_config(org="acme", namespace="code-widgets", repo=_HOSTED, git_remote=_REMOTE)
+    cfg = repo_config(org="acme", namespace="code-widgets", repo=name, git_remote=_REMOTE)
     await closing.record(cfg, [ledger_row(12, "Fixes #7")], {12: "Fixes #7"})
     (asserted,) = world.batches[0]
     (link,) = asserted.assertions
     assert link.from_address == "github://clickhouse/loom/pull/12"
     assert link.to_address == "github://clickhouse/loom/issues/7"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "written"),
+    [
+        (b"b" * 40, []),  # another merge commit: another repository's 4
+        (b"a" * 40, [["ann"]]),
+        (b"\x00" * 40, []),  # a row that names no merge commit
+    ],
+)
+async def test_assignees_are_written_only_on_the_row_of_the_pull_request_they_are_of(
+    monkeypatch: pytest.MonkeyPatch, stored: bytes, written: list[list[str]]
+) -> None:
+    from server.cli import code_prs
+
+    async def listed(url: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        merged = {"merged_at": "2026-11-02T10:00:00Z", "merge_commit_sha": "a" * 40}
+        return [{"number": 4, "assignees": [{"login": "ann"}], **merged}]
+
+    cfg = repo_config(org="o", namespace="code-x", repo="org/app", github_token="tok")
+    repo = AsyncMock()
+    repo._ch.query_all.return_value = [
+        {"org": "o", "namespace": "code-x", "pr_number": 4, "merge_commit_sha": stored}
+    ]
+    monkeypatch.setattr("server.clients.github._get_list", listed)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _args: cfg)
+    monkeypatch.setattr(code_prs, "connect_code_plane", AsyncMock())
+    assert await code_prs._backfill_assignees(argparse.Namespace(pages=1)) == 0
+    rows = [r for call in repo.insert_rows.await_args_list for r in call.args[1]]
+    assert [r["assignees"] for r in rows] == written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same", [True, False])
+async def test_a_head_is_written_only_on_the_row_of_its_own_pull_request(
+    monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    """The two head sources must agree on which open PR owns the number."""
+    from datetime import datetime
+
+    cfg = repo_config(org="o", namespace="code-x", repo="org/app", github_token="tok")
+    at, other = datetime(2026, 11, 2, 10), datetime(2026, 10, 1, 9)
+    held = {"number": 7, "opened_at": at if same else other, "updated_at": at}
+
+    async def answered(*_a: Any, **_k: Any) -> dict[str, Any]:
+        head, base = {"sha": "e" * 40}, {"sha": "b" * 40}
+        return {"number": 7, "created_at": "2026-11-02T10:00:00Z", "head": head, "base": base}
+
+    monkeypatch.setattr("server.clients.github._get_object", answered)
+    filled = await w._fill_from_github(cfg, [held], limit=1)
+    assert [r["head_sha"] for r in filled] == (["e" * 40] if same else [])
+
+    mirror, missing, _ = await w._fill_from_mirror(cfg, "/g", [held], {7: "f" * 40}, "", True)
+    assert not mirror and missing == [held]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same", [True, False])
+async def test_a_delayed_mirror_push_is_checked_after_the_issue_cursor_advances(
+    monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    from datetime import datetime
+
+    from server.code.app.index import gitrepo, mirrors
+
+    at = datetime(2026, 11, 2, 10)
+    old, new = "a" * 40, "b" * 40
+    cfg = repo_config(
+        org="o",
+        namespace="code-x",
+        repo="org/app",
+        git_remote="https://github.com/fork/app.git",
+        github_token="tok",
+    )
+    repo = AsyncMock()
+    repo.open_prs_for_head_fill.return_value = [
+        {"number": 7, "opened_at": at, "head_sha": old, "files": ["old.py"], "updated_at": at}
+    ]
+    monkeypatch.setattr(mirrors, "dir_on_disk", AsyncMock(return_value="/g"))
+    monkeypatch.setattr(gitrepo, "local_pull_heads", AsyncMock(side_effect=[{7: old}, {7: new}]))
+    monkeypatch.setattr(gitrepo, "branch_tip", AsyncMock(return_value="c" * 40))
+    get = AsyncMock(return_value=(new, "c" * 40, at if same else at.replace(hour=9)))
+    monkeypatch.setattr("server.clients.github.pr_head_and_base", get)
+    monkeypatch.setattr("server.clients.github.ITEMS_PAGE_PACE_S", 0)
+    result = w.CodePrHistoryResult()
+    await w._fill_pr_heads(cfg, repo, result, True)
+    get.assert_not_awaited()
+    await w._fill_pr_heads(cfg, repo, result, True)
+    get.assert_awaited_once_with("fork/app", "tok", 7)
+    if same:
+        [row] = repo.insert_rows.await_args.args[1]
+        assert (row["head_sha"], row["files"]) == (new, [])
+    else:
+        repo.insert_rows.assert_not_awaited()
