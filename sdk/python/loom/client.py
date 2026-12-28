@@ -5919,11 +5919,20 @@ class WorkingMemoryOps:
 
     async def append(
         self, body: _ops.WorkingMemoryAppendBody | None = None, /, **options: Any
-    ) -> _ops.WorkingMemoryMutationOutput:
+    ) -> _ops.WorkingMemoryAppendOutput:
         """`working_memory.append`."""
         return cast(
-            "_ops.WorkingMemoryMutationOutput",
+            "_ops.WorkingMemoryAppendOutput",
             await self._agent.call("working_memory.append", body, **options),
+        )
+
+    async def compact(
+        self, body: _ops.WorkingMemoryCompactBody | None = None, /, **options: Any
+    ) -> _ops.WorkingMemoryCompactOutput:
+        """`working_memory.compact`."""
+        return cast(
+            "_ops.WorkingMemoryCompactOutput",
+            await self._agent.call("working_memory.compact", body, **options),
         )
 
     async def delete(

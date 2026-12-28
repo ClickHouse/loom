@@ -1,9 +1,11 @@
 """What a person preview lists beyond meetings and chats: a written thread's documents with
 the person's role in each, an edit the source credits to another author, the items an
-account id given finds, a source whose items name authors by an account id the request
-gives none of or by display name alone, a repository's change-history
+account id given or a source's user directory holds under the email finds, a source whose
+items name authors by an account id the request gives and its directory holds none of, or
+by display name alone, or whose directory could not be read, a repository's change-history
 rows by the person's login, counted under the org bound, a history read elsewhere answered
-as not searched, and suggestions that never name a bot. CH-free."""
+as not searched, and suggestions that carry their account id and never name a bot.
+CH-free."""
 
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ from server.core.errors import ValidationError
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.knowledge.app import person_directory
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import Participant
@@ -268,6 +271,119 @@ async def test_a_user_id_copied_in_another_form_is_matched_and_answered_as_store
     [block] = out.namespaces
     assert [d.source_uri for d in block.documents] == ["item://1"]
     assert [(m.kind, m.id, m.step) for m in block.matched_ids] == [(kind, ANA_UID, "supplied")]
+
+
+def _listed(kind: str, ident: str) -> person_directory.Directory:
+    """The `Work` source's user directory, holding `ident` of `kind` under the email."""
+    account = person_directory.Account(kind, ident, "ana-r")
+    return person_directory.Directory({("eng", "Work"): (account,)})
+
+
+def _authored(kind: str, ident: str) -> list[Doc]:
+    """An item whose map keys Ana by `ident` of `kind`, with no email, and one of Ben's."""
+    ana = Participant("Ana Ruiz", "", ident, store_kind=kind)
+    ben = Participant("Ben", "", BEN_UID, store_kind=kind)
+    return [
+        _issue("item://1", (ana, ben), [("Ana Ruiz", 0, "export drops rows")]),
+        _issue("item://2", (ben,), [("Ben", 0, "ship it")]),
+    ]
+
+
+@pytest.mark.parametrize("kind", sorted(ITEM_IDS))
+async def test_an_account_the_directory_holds_under_the_email_finds_its_items(
+    world: World, kind: str
+) -> None:
+    """Fails when an email finds no item of a source whose user directory holds the
+    person's account under it: the admin would look the id up by hand, and a request built
+    from the answer would not carry it. The id is answered with step `directory` and the
+    login or name the directory holds, and the source is no line."""
+    _keyed_world(world, kind)
+    _, _, ident = ITEM_IDS[kind].partition(":")
+    world.docs = _authored(kind, ident)
+    world.accounts = _listed(kind, ident)
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert [d.source_uri for d in block.documents] == ["item://1"]
+    matched = [(m.kind, m.id, m.step, m.current_name) for m in block.matched_ids]
+    assert matched == [(kind, ident, "directory", "ana-r")]
+    assert block.unchecked == []
+    given = _ids(emails=["ana@acme.com"])
+    assert built_uid_hashes(given, out) == [person_hash(ORG, "uid", ITEM_IDS[kind])]
+    [(asked, emails, _)] = world.accounts_asked
+    assert (asked, emails) == (["Work"], ["ana@acme.com"])
+
+
+async def test_an_id_given_that_the_directory_also_holds_stays_supplied(world: World) -> None:
+    """Fails when the directory's answer turns an id the admin gave into one it found, or
+    answers it twice; the id is answered as its kind's maps store it, whatever form the
+    directory holds it in."""
+    _keyed_world(world, "linear")
+    world.docs = _authored("linear", ANA_UID)
+    world.accounts = _listed("linear", ANA_UID.upper())
+    given = _ids(emails=["ana@acme.com"], upstream_ids=[ITEM_IDS["linear"]])
+    out = await _preview(world, identifiers=given)
+    matched = [(m.kind, m.id, m.step, m.current_name) for m in out.namespaces[0].matched_ids]
+    assert matched == [("linear", ANA_UID, "supplied", "ana-r")]
+
+
+@pytest.mark.parametrize("kind", sorted(ITEM_IDS))
+async def test_a_source_whose_directory_was_not_read_says_so_in_place_of_no_author_ids(
+    world: World, kind: str
+) -> None:
+    """Fails when a refused or failed directory read reads as "no account": the source
+    would be answered `no_author_ids` as though the email held none there, or no line at
+    all once an id of its kind was given, though another account of the person's there
+    may be missed."""
+    _keyed_world(world, kind)
+    world.accounts = person_directory.Directory(unread=frozenset({("eng", "Work")}))
+    out = await _preview(world)
+    [line] = out.namespaces[0].unchecked
+    assert (line.reason, line.source_name, line.documents) == ("directory_unreadable", "Work", None)
+    spec = source_kinds.spec(kind)
+    assert spec is not None
+    assert "user directory" in line.hint and f"give the id as {spec.author_id_form}" in line.hint
+    given = _ids(emails=["ana@acme.com"], upstream_ids=[ITEM_IDS[kind]])
+    out = await _preview(world, identifiers=given)
+    assert [u.reason for u in out.namespaces[0].unchecked] == ["directory_unreadable"]
+
+
+async def test_a_source_whose_items_name_authors_by_name_alone_stays_no_author_ids(
+    world: World,
+) -> None:
+    """A directory's account finds no item a display name alone names, so a source of such
+    items keeps its `no_author_ids` line whether or not its directory was read."""
+    src = dataclasses.replace(
+        _source("Work", "linear"), items=[{"type": "workspace", "include": ["projects"]}]
+    )
+    world.sources = docs.SpeakerSources(
+        ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(src,)
+    )
+    world.accounts = person_directory.Directory(unread=frozenset({("eng", "Work")}))
+    out = await _preview(world)
+    assert [u.reason for u in out.namespaces[0].unchecked] == ["no_author_ids"]
+
+
+async def test_a_suggestion_carries_the_user_id_its_sampled_participant_holds(
+    world: World,
+) -> None:
+    """Fails when a source whose directory was not read is left out of the suggestions, or
+    a suggestion names its label alone: the account id it holds is what finds its items
+    once given. A participant with no user id suggests none."""
+    _keyed_world(world, "linear")
+    world.accounts = person_directory.Directory(unread=frozenset({("eng", "Work")}))
+    keyed = Participant("Ana Ruiz", "", ANA_UID.upper(), store_kind="linear")
+    named = Participant("Ana R.", "", "")
+    world.docs = [
+        _issue("issue://9", (keyed,), [("Ana Ruiz", 0, "export drops rows")]),
+        _issue("issue://8", (named,), [("Ana R.", 0, "retry the export")]),
+    ]
+    world.labels = [
+        docs.LabelCount("source:Work", "name:ana ruiz", 4, "issue://9"),
+        docs.LabelCount("source:Work", "name:ana r.", 2, "issue://8"),
+    ]
+    out = await _preview(world)
+    suggested = [(s.label, s.upstream_id) for s in out.namespaces[0].name_suggestions]
+    assert suggested == [("Ana Ruiz", f"linear:{ANA_UID}"), ("Ana R.", "")]
 
 
 async def test_an_id_keys_a_namespace_that_holds_no_source_of_its_kind(world: World) -> None:

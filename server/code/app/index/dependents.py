@@ -54,6 +54,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from server.code.app.index.dependent_pages import PAGE_PATHS, PYTHON_EXTS, Page, Scan, first_pages
+from server.code.app.index.newer_content import newer_paths
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
@@ -172,6 +173,7 @@ class DependentsResult:
     misses_new: int = 0
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
+    kept_newer: int = 0  # paths a newer commit wrote, queued for the drain (`newer_content`)
     errors: int = 0
     deferred_paths: list[str] = field(default_factory=list)
     failed_paths: list[str] = field(default_factory=list)
@@ -736,6 +738,7 @@ async def run_for_commit(
     commit_sha: str,
     git_dir: str,
     show_file: Any,
+    is_ancestor: Any | None,
     ingest_file: Any,
     embedding_model: str,
     dependents_enabled: bool,
@@ -747,10 +750,10 @@ async def run_for_commit(
     stop_after: float | None = None,
     denylist: Denylist | None = None,
 ) -> tuple[ClosureRepairResult | None, DependentsResult | None]:
-    """Closure repair first (it retires miss rows the dependents set would
-    otherwise re-extract), then the bounded dependents re-extraction. Every
-    read is a key read: misses by callee_name, edges by to_symbol_id,
-    definitions by name."""
+    """Closure repair first (it retires miss rows the dependents set would otherwise
+    re-extract), then the bounded dependents re-extraction. Every read is a key read: misses
+    by callee_name, edges by to_symbol_id, definitions by name. `is_ancestor` is None at the
+    branch head, past which no row was written."""
     modules = delta.binding_paths if dependents_enabled else []
     if (delta.empty and not modules) or not (dependents_enabled or closure_enabled):
         return None, None
@@ -863,6 +866,15 @@ async def run_for_commit(
         ambiguous_edge_paths=source("ambiguous"),
     )
     now, overflow = split_by_cap(paths, max_files)
+    # A path a newer commit wrote is re-resolved at the head by the drain: its rows are past
+    # `commit_sha`, so this commit's bytes are not the ones they were built from.
+    newer = (
+        await newer_paths(repo, org, ns, git_dir, commit_sha, now, is_ancestor=is_ancestor)
+        if is_ancestor is not None
+        else set()
+    )
+    now = [p for p in now if p not in newer]
+    overflow.extend(sorted(newer))
     deps = await reextract_paths(
         repo,
         org,
@@ -878,6 +890,7 @@ async def run_for_commit(
     )
     deps.candidates = len(paths)
     deps.by_source = by_source
+    deps.kept_newer = len(newer)
     overflow.extend(deps.retry_paths)
     if overflow or any(page.more for page in pages):
         deps.enqueued = True

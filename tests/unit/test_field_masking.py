@@ -1382,6 +1382,7 @@ async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
 ) -> None:
     """Refused before any read of the items' text or rows, none of which the test stubs.
     Each is called as a person over HTTP, which a sample of the links audit needs."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
@@ -1452,6 +1453,7 @@ async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_no
     """Where the class is hidden in a namespace whose classes were read while a role they
     rest on could not be, each read that refuses answers 503 `field_classes_unavailable`
     with its retry hint, in words that name neither the namespace nor the class."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     world.unverified.add("support")
@@ -1640,7 +1642,7 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
     async def run(input: InsightsQueryInput) -> Any:
         ran.append(input.sql)
 
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(analysis, "_ready", True)
     monkeypatch.setattr(analysis, "_running", {})
     monkeypatch.setattr(analysis, "_run", run)

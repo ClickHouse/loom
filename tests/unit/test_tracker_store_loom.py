@@ -6,6 +6,7 @@ parameter and fails closed on a table it does not project."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 
 import pytest
@@ -42,6 +43,40 @@ RELEASES = _spec(
         }
     }
 )
+
+
+BOARD = "github://acme/projects/7"
+# release membership as a code host's boards hold it: a board for each release, the status
+# and a fix version on each item's `member_of` link to the board
+BOARD_COLUMNS = {
+    "release_version": "target",
+    "issue_number": "item:number",
+    "issue_repo": "item:container",
+    "status": "link:status",
+    "issue_state": "facet:state|upper",
+    "fix_version": "link:field.F_fix",
+}
+BOARDS = _spec(
+    tables={
+        "release_items": {
+            "family": "issue",
+            "explode_links": "member_of",
+            "targets": {BOARD: "1.2", "github://acme/projects/8": "1.3"},
+            "columns": BOARD_COLUMNS,
+        }
+    }
+)
+
+
+def _links_table(**over: object) -> dict[str, object]:
+    """The `tables` of a spec whose `release_items` reads board links, with `over`."""
+    table = {
+        "family": "issue",
+        "explode_links": "member_of",
+        "targets": {BOARD: "1.2"},
+        "columns": BOARD_COLUMNS,
+    }
+    return {"release_items": {**table, **over}}
 
 
 def _scope(spec: StoreSpec, repos: tuple[str, ...] = ("acme/widgets",)) -> ReadScope:
@@ -163,6 +198,67 @@ def test_a_spec_outside_the_form_is_refused(raw: dict[str, object]) -> None:
         StoreSpec.model_validate(raw)
 
 
+def test_a_link_table_stores_each_target_as_a_link_stores_it() -> None:
+    """A board names its owner lower-cased, and an entity address takes its canonical
+    form: what a link to it stores and the projection compares with."""
+    spec = _spec(
+        tables=_links_table(targets={"github://Acme/projects/7": "1.2", "entity:Release/1.3": "x"})
+    )
+    table = spec.tables["release_items"]
+    assert table.targets == {BOARD: "1.2", "entity:release/1.3": "x"}
+    assert store_loom.parse_spec(spec.stored) == spec
+    assert store_loom.reads_links(spec) and not store_loom.reads_links(RELEASES)
+    assert store_loom.link_attributes(table) == ("field.F_fix", "status")
+
+
+def test_a_spec_with_no_link_table_stores_no_link_field() -> None:
+    """A table that sets neither `explode_links` nor `targets` is stored as before both
+    existed, so a build that reads no link table reads it, and its digest stays."""
+    stored = json.loads(RELEASES.stored)["tables"]["release_items"]
+    assert set(stored) == {"family", "explode", "columns"}
+    assert "explode_links" in json.loads(BOARDS.stored)["tables"]["release_items"]
+
+
+@pytest.mark.parametrize(
+    ("over", "says"),
+    [
+        # a link to an item is an edge, and the address of a page names an item too
+        ({"targets": {"github://acme/widgets/issues/7": "1.2"}}, "not the address of a board"),
+        ({"targets": {"https://example.com/board": "1.2"}}, "not the address of a board"),
+        ({"targets": {BOARD: "1.2", "github://ACME/projects/7": "1.3"}}, "named before it"),
+        ({"targets": {BOARD: " "}}, "a value of 1 to"),
+        ({"targets": {BOARD: "v" * (store_loom.TARGET_VALUE_CHARS + 1)}}, "a value of 1 to"),
+        ({"targets": {}}, "explode_links needs targets"),
+        ({"explode_links": None}, "explode_links needs a target or link source"),
+        (
+            {"columns": {"issue_number": "item:number"}},
+            "explode_links needs a target or link source",
+        ),
+        (
+            {"explode": "release", "columns": {**BOARD_COLUMNS, "status": "explode"}},
+            "not both",
+        ),
+        ({"columns": {"status": "link:Status"}}, "is not a source"),
+        ({"columns": {"status": "link:field."}}, "is not a source"),
+        ({"explode_links": "Member Of"}, "String should match pattern"),
+    ],
+)
+def test_a_link_table_outside_the_form_is_refused(over: dict[str, object], says: str) -> None:
+    with pytest.raises(ValidationError, match=re.escape(says)):
+        _spec(tables=_links_table(**over))
+
+
+def test_targets_without_explode_links_are_refused() -> None:
+    raw = {
+        "family": "issue",
+        "explode": "release",
+        "targets": {BOARD: "1.2"},
+        "columns": {"release_version": "explode"},
+    }
+    with pytest.raises(ValidationError, match="explode_links needs targets and vice versa"):
+        _spec(tables={"release_items": raw})
+
+
 def test_two_edge_types_of_one_relation_are_refused() -> None:
     """A link reads back as one edge type, so the second type would get no edges."""
     raw = {"read_namespaces": ["team"], "relations": {"fixes": "relates", "caused_by": "relates"}}
@@ -247,6 +343,7 @@ def test_the_report_provides_the_projected_tables_and_holds_only_their_real_colu
     assert not report.has_column("github_issues", "labels")  # no facet holds it
     assert report.has_column("release_items", "status")
     assert not report.has_column("release_items", "fix_version")
+    assert store_loom.report(BOARDS).has_column("release_items", "fix_version")
     without_state = store_loom.report(_spec(columns={}))
     assert not without_state.has_column("github_prs", "is_merged")
     assert not without_state.provides("release_items")
@@ -297,7 +394,13 @@ def test_every_value_is_a_bound_parameter() -> None:
                 "family": "issue",
                 "explode": "zzrelease",
                 "columns": {"release_version": "explode", "status": "facet:zzstatus"},
-            }
+            },
+            "release_health_snapshot": {
+                "family": "issue",
+                "explode_links": "zzmember",
+                "targets": {"github://zzowner/projects/7": "zzversion"},
+                "columns": {"release_version": "target", "computed_at": "link:zzat"},
+            },
         },
     )
     scope = _scope(spec, ("zzorg/zzrepo",))
@@ -306,6 +409,7 @@ def test_every_value_is_a_bound_parameter() -> None:
         (f"SELECT * FROM {DB}.github_prs FINAL", None),
         (f"SELECT * FROM {DB}.edges", None),
         (f"SELECT * FROM {DB}.release_items", ItemBound(facet=("release_version", ("zz9",)))),
+        (f"SELECT * FROM {DB}.release_health_snapshot", None),
     ]
     for sql, bound in reads:
         out, extra = store_loom.rewrite(sql, spec, scope, bound)
@@ -380,6 +484,58 @@ def test_a_projection_reads_its_facets_once_and_a_bound_one_by_item() -> None:
     )
     assert by_value.count("FROM loom.document_facets FINAL") == by_value.count(driving) == 2
     assert by_value.count("FROM loom.document_facet_items FINAL") == 1
+
+
+def test_a_link_table_joins_its_items_to_their_live_links_to_its_targets() -> None:
+    """One row per strong link of the relation from an item the caller reads to a
+    target, read under the edges' rule for the link and its owner; the items are read by
+    key, only those a link of the relation to a target starts from."""
+    scope = _scope(BOARDS)
+    assert {k: v for k, v in scope.params.items() if k.startswith(("lg_release", "lg_a"))} == {
+        "lg_release_items_rel": "member_of",
+        "lg_release_items_tk": [BOARD, "github://acme/projects/8"],
+        "lg_release_items_tv": ["1.2", "1.3"],
+        "lg_a0": "field.F_fix",
+        "lg_a1": "status",
+    }
+    sql = (
+        "SELECT release_version, issue_number, status, issue_state, fix_version"
+        f" FROM {DB}.release_items WHERE release_version = {{v:String}}"
+    )
+    out, extra = store_loom.rewrite(
+        sql, BOARDS, scope, ItemBound(facet=("release_version", ("1.2",)))
+    )
+    assert extra == {}  # no facet holds the version: the links bound the read
+    assert "transform(lk.to_address, {lg_release_items_tk:Array(String)}," in out
+    assert "lk.attributes[{lg_a1:String}] AS String) AS `status`" in out
+    assert "lk.attributes[{lg_a0:String}] AS String) AS `fix_version`" in out
+    linked = (
+        " AND (namespace, source_uri) IN (SELECT namespace, from_address FROM loom.item_links"
+        " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
+        " AND relation = {lg_release_items_rel:String}"
+        " AND to_address IN {lg_release_items_tk:Array(String)})"
+    )
+    # the documents and the one facet read, by item
+    assert out.count(linked) == 2
+    assert out.count("FROM loom.document_facet_items FINAL") == 1
+    assert "FROM loom.document_facets FINAL" not in out
+    links = re.search(r"INNER JOIN \((SELECT namespace, from_address, to_address, .*)\) AS lk", out)
+    assert links is not None
+    for rule in (
+        "argMin(attributes, asserter) AS attributes",
+        "FROM loom.item_links FINAL",
+        "authority = 'strong' AND removed = 0",
+        "relation NOT IN {lg_rule_names:Array(String)}",
+        "NOT (startsWith(asserter, 'extractor:')",
+        "valid_to > now64(3)",
+        "(namespace, owner_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL",
+        "GROUP BY namespace, from_address, to_address",
+    ):
+        assert rule in links[1], rule
+    assert out.endswith(
+        "AS lk ON lk.namespace = it.k_ns AND lk.from_address = it.k_uri)"
+        " WHERE release_version = {v:String}"
+    )
 
 
 def test_a_projection_is_rendered_once_per_shape() -> None:

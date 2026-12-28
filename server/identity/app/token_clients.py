@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from urllib.parse import parse_qs, urlsplit
 
 from server.code.domain.units import LARGE_REPLY_TOOLS
 
@@ -13,10 +14,26 @@ from server.code.domain.units import LARGE_REPLY_TOOLS
 # claude-code / vscode). When a client gains native HTTP support, drop it from here.
 _STDIO_VIA_NPX = {"claude-desktop", "cline"}
 
-# Coding agents mount the `coding` toolset, on the URL, as the dashboard's snippets do
-# (frontend/src/lib/clients.ts CODING_TOOLSET_CLIENTS) and `loom install` does.
-CODING_CLIENTS = frozenset({"claude-code", "codex", "cursor", "gemini", "opencode"})
+# Coding agents mount the `coding` toolset and the compact schema profile, on the
+# URL, as the dashboard's snippets do (frontend/src/lib/clients.ts
+# CODING_TOOLSET_CLIENTS) and `loom install` does. VS Code, Windsurf and Devin
+# Desktop are coding clients too: a bare `/mcp` would list `core` and drop the
+# code tools. The Claude Code and Codex plugins keep `schema_profile=plugin`
+# on their own endpoint.
+CODING_CLIENTS = frozenset(
+    {
+        "claude-code",
+        "codex",
+        "cursor",
+        "gemini",
+        "opencode",
+        "vscode",
+        "windsurf",
+        "devin",
+    }
+)
 CODING_TOOLSET = "coding"
+COMPACT_SCHEMA_PROFILE = "compact"
 
 
 # Where each client keeps its MCP config, per platform. `loom install` writes the same
@@ -141,12 +158,16 @@ def codex_config_toml(*, name: str, url: str) -> str:
     return server + codex_tool_tables(name)
 
 
-def _coding_url(mcp_url: str) -> str:
-    # The dashboard's withToolset, kept alike for the fixture: a URL that already names a
-    # toolset keeps it; otherwise toolset=coding is appended.
-    if re.search(r"[?&]toolset=", mcp_url):
-        return mcp_url
-    return f"{mcp_url}{'&' if '?' in mcp_url else '?'}toolset={CODING_TOOLSET}"
+def coding_client_url(mcp_url: str) -> str:
+    # The dashboard's withToolset plus withSchemaProfile, kept alike for the fixture:
+    # a URL that already names a toolset or a schema profile keeps it; otherwise
+    # toolset=coding and schema_profile=compact are appended.
+    url = mcp_url
+    if not re.search(r"[?&]toolset=", url):
+        url = f"{url}{'&' if '?' in url else '?'}toolset={CODING_TOOLSET}"
+    if not re.search(r"[?&]schema_profile=", url):
+        url = f"{url}&schema_profile={COMPACT_SCHEMA_PROFILE}"
+    return url
 
 
 def mcp_entry(client: str, url: str, minted: str) -> dict[str, object]:
@@ -177,7 +198,9 @@ def client_config(client: str, mcp_url: str, minted: str) -> dict[str, object]:
     on the `coding` toolset, or on the toolset `mcp_url` names), the file's own text when
     it is not JSON, the one-line registration command, the variables to export before the
     client starts, and the file's path per platform."""
-    url = _coding_url(mcp_url) if client in CODING_CLIENTS else mcp_url
+    toolset = parse_qs(urlsplit(mcp_url).query).get("toolset", [""])[0]
+    coding = client in CODING_CLIENTS or CODING_TOOLSET in re.split(r"[+, ]", toolset.lower())
+    url = coding_client_url(mcp_url) if coding else mcp_url
     toml, command, env = "", "", {}
     if client == "codex":
         toml = codex_config_toml(name="loom", url=url)

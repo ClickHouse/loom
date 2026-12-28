@@ -15,6 +15,7 @@ from uuid import UUID
 
 from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
+from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
@@ -2047,7 +2048,6 @@ async def session_writers(
     by `version`, which every write stamps (an update keeps `created_at`). A pipeline's
     own actor names no principal and is passed over; a session whose memories record
     none is absent."""
-    from server.core.ch_params import chunks
     from server.memory.domain.provenance import CLI_ACTOR_PREFIX, PIPELINE_ACTORS
 
     if not keys:
@@ -3714,6 +3714,48 @@ async def kept_row_count(org: str, shadow: str, *, ch: _CHClient | None = None) 
         },
     )
     return int((row or {}).get("n") or 0)
+
+
+async def set_row_counts(
+    org: str,
+    sets: Mapping[str, Collection[int]],
+    *,
+    label: LabelScope,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """How many served memory rows (`SERVED_ROWS`) each derived shadow of `sets` holds under
+    one of its label sets there, less the rows the removal entries of `label` leave out
+    (`label_scope.shadow_removals_and`), at most `cap` in all; a shadow with none is left
+    out. One statement reads every shadow on the sort key's prefix and stops at its cap,
+    cut in more only where the (shadow, set) pairs pass what one parameter carries. Under
+    the Postgres memory authority, its heads (`pg_memory.set_head_counts`)."""
+    pairs = sorted((shadow, i) for shadow, ids in sets.items() for i in ids)
+    if not pairs or cap <= 0:
+        return {}
+    if pg.enabled():
+        return await pg_memory.set_head_counts(org, pairs, label, cap=cap)
+    ch = ch or _default_client()
+    counted: dict[str, int] = {}
+    for part in chunks(pairs):
+        shadows = sorted({s for s, _ in part})
+        params: dict[str, Any] = {"org": org, "shadows": shadows, "sets": part, "cap": cap}
+        removals = label_scope.shadow_removals_and(label, shadows, params)
+        with query_step_tag("set_row_counts"):
+            rows = await ch.query_all(
+                "SELECT namespace, count() AS n FROM (SELECT namespace FROM loom.memory FINAL "
+                "WHERE org = {org:String} AND namespace IN {shadows:Array(String)} "
+                "AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))} "
+                f"AND {SERVED_ROWS}{removals} LIMIT {{cap:UInt32}}) GROUP BY namespace",
+                params,
+            )
+        for r in rows:
+            shadow, n = str(r["namespace"]), int(r["n"])
+            counted[shadow] = counted.get(shadow, 0) + n
+            cap -= n
+        if cap <= 0:
+            break
+    return counted
 
 
 async def live_row_counts_by_writer(

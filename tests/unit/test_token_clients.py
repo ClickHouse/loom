@@ -30,3 +30,10 @@ def test_a_url_that_names_a_toolset_keeps_it_in_every_setup() -> None:
         for client in token_clients.MCP_CLIENTS:
             text = json.dumps(token_clients.client_config(client, url, "T"))
             assert text.count("toolset=") == text.count(url) > 0, (url, client)
+
+
+def test_explicit_schema_profile_survives_a_coding_setup() -> None:
+    url = "https://loom.example/mcp?schema_profile=standard"
+    assert token_clients.coding_client_url(url) == url + "&toolset=coding"
+    named = url + "&toolset=coding+context"
+    assert token_clients.coding_client_url(named) == named

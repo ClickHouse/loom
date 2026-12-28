@@ -260,7 +260,7 @@ async def _heal_owing(
         # only a step that failed outright stops the run.
         try:
             deps = await resolve_owed_dependents(
-                repo, cfg, head, owed, result=outcome, reraise=True
+                repo, cfg, head, owed, result=outcome, reraise=True, at_head=True
             )
         except Exception:  # noqa: BLE001 — a failed read or clear of the record included
             stopped = True

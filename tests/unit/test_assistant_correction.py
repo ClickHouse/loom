@@ -344,7 +344,7 @@ def test_a_correction_turn_the_answer_would_refuse_ends_on_the_first_text(monkey
 
 def test_a_correction_turn_that_declares_a_chart_ends_on_the_first_text(monkeypatch):
     # A query op in the roster offers the chart tool.
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     declared = {"receipt": "sha256:" + "ab" * 32 + "/40", "mark": "bar", "x": "a", "y": "n"}
     chart = Turn(calls=[(CHART_TOOL, {**declared, "title": "Refunds"})])
     answer, events, model = _answer(monkeypatch, [BAD, chart])

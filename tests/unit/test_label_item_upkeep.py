@@ -9,7 +9,7 @@ walked. No pass checks a set until every live replica runs the table's migration
 stores a set as gone when an item of it left, as back when each item is there again, and
 writes nothing for a set whose state held, nor for one of a shadow an unfinished erasure
 may reach; the sets stored as gone that are no longer live are stored as back, a page at a
-time. The worklist lists a
+time. A stored state carries every column the table does not fill. The worklist lists a
 row kept for the caller to the caller and, to an admin, the labelled rows, the rows kept
 for a writer identity and those kept for a person who left, the longest gone first and
 kept so past its bound; each row kept for a person who left is listed to an admin, the
@@ -46,6 +46,8 @@ from server.memory.store.label_item_upkeep import CarriedSet, HeadRow
 from server.memory.workers import label_item_upkeep as worker
 from server.observability import degradations
 from server.workers import pass_context
+from tests.unit import schema_ddl
+from tests.unit.ch_fake import RecordingCH
 
 pytestmark = pytest.mark.asyncio
 
@@ -562,6 +564,30 @@ async def test_a_stored_set_no_longer_live_is_stored_as_back(
     erasures["unfinished"] = [{"scope_type": "namespace", "scope_value": "eng"}]
     assert await items_gone.clear_stale("acme", (SHADOW, 0)) == (0, (SHADOW, 3))
     assert written == []
+
+
+async def test_a_stored_state_carries_every_column_the_table_does_not_fill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a set's row of `loom.label_items_gone` is stored without a column the
+    table does not fill: under FINAL the new version would serve that column's DEFAULT.
+    The table fills `version`, and `found_at` with the time of the write: a pass stores a
+    set again only when its state differs from the one the pass read, so a set stored as
+    gone was found then, and the one read of `found_at` takes the sets stored as gone
+    alone."""
+    recorded = RecordingCH().install(monkeypatch)
+    await store.write_states("acme", [(SHADOW, 1, True), (SHADOW, 2, False)])
+    gone, back = recorded.inserted(store.GONE)
+    schema = schema_ddl.columns("label_items_gone", materialized=False)
+    assert set(gone) == set(back) == set(schema) - {"found_at", "version"}
+    assert (gone["label_set_id"], gone["removed"]) == (1, 0)
+    assert (back["label_set_id"], back["removed"]) == (2, 1)
+    assert schema["found_at"] == "DateTime64(3) DEFAULT now64(3)"
+    assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+    reads = [
+        sql for name, sql in vars(store).items() if name.endswith("_SQL") and "found_at" in sql
+    ]
+    assert reads == [store._GONE_IN_SQL] and "AND removed = 0" in store._GONE_IN_SQL
 
 
 # --- The worklist ---------------------------------------------------------------------------

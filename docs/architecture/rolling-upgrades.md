@@ -25111,7 +25111,103 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1009. **A publication request and its decline keep no stored answer** (no migration;
+1009. **A tracker binding on Loom's store reads link tables**
+      (`500_tracker_link_tables_gate.sql`, no statement;
+      `store_loom.LINK_TABLES_MIGRATION`; wire change: `explode_links` and `targets` on a
+      table of a `store_spec`, and the `target` and `link:<attribute>` column sources, on
+      `tracker.source.add` and `tracker.source.set_mapping`). N-1's spec takes no unknown
+      key, so it reads a stored spec that holds a link table as one that does not parse,
+      and serves nothing of the binding: its tracker reads answer `tracker_unavailable`.
+      So N stores such a spec, by an add, a switch to Loom's store or a spec change, only
+      once `machines.require_fleet` says every live process runs migration 500 (503
+      `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no
+      N-1 process is live when the first one exists. N leaves both fields out of the
+      stored text of a table that does not set them, so a spec with no link table is
+      stored as N-1 stores it, with the same digest, and N-1 reads it. N-1 refuses a
+      request that sends either field or either source with 422 `VALIDATION_FAILED`.
+      Rollback: a binding whose spec holds a link table serves nothing on N-1, so set a
+      spec without one with `tracker.source.set_mapping` on N before rolling back
+      ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
+      `tests/unit/test_tracker_source_add.py` checks N's gate and
+      `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
+      not check this rule.
+
+1010. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
+      no setting, no wire field added or removed). N reads a shadow's method from the
+      `method/<class>/derived` row under its target, which only a set of N writes, for
+      documents and conversations alone, and ranks the shadow's rows by it, or with no row
+      by the scan that ranks them, whatever the target's method: a document search scans
+      a shadow's chunks at full precision where its method is `exact` or the request asks
+      for brute force, and a conversation search reads its statement at full precision
+      where the target's or the shadow's method is `exact`. N-1 reads no such row and
+      scans a shadow at the precision its target is scanned at, so the two builds can rank
+      one shadow at different precisions while both run; each serves the same rows, which
+      the label predicate admits. N-1 answers `invalid_scope` to a set of the scope. Its
+      `knowledge.vector_search_status` lists every documents and conversations scope that
+      holds a `method` row, so once N wrote one, N-1 lists a `derived` row too and reports
+      it by its own reading of the slot: a stored `default` as the class default, which
+      can be `hnsw`, and a stored scan as that scan. The difference is in that answer
+      alone: N-1 neither searches nor builds by the row, which names a scan or `default`.
+      Memory's scope takes no set, so N writes no memory row of it. A set of it waits, as
+      a write of any scoped slot does, for every live process to run
+      `METHOD_SLOTS_MIGRATION` (rule 480). A rollback needs no step: the older build's
+      searches and builds ignore the row, and its status lists it as N-1's does.
+      `tests/unit/test_vector_search_derived_scope.py` checks N's side, and that a
+      `derived` row lists the scope after the whole namespace, as N-1 lists it; the
+      mixed-version gate does not check this rule.
+
+1011. **A person preview reads the sources' user directories and answers the step
+      `directory`** (no migration; no wire field removed; the preview record's rows keep
+      their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
+      `notion` source, with the source's own credential, which accounts its user directory
+      holds under the person's emails ([speaker erasure](speaker-erasure.md#the-sources-user-directories)),
+      answers each user id found in `matched_ids` with step `directory` and the login or
+      name the directory holds as `current_name`, answers a source whose directory could
+      not be read `directory_unreadable` in place of `no_author_ids`, and answers each name
+      suggestion's `upstream_id`. N-1 reads no directory, so while both builds serve the
+      same preview finds fewer accounts on N-1, which answers `no_author_ids` there. N's
+      record holds the step as text in its ids row, which N-1's receipt and person export
+      read as text, and a request built from N's answer names each id found as an upstream
+      id, which N-1 takes as one given. N-1's dashboard has no words for the step
+      `directory`, so its line of such an account names no step, and it shows no
+      suggestion's `upstream_id`. N-1's Rust crate's `SpeakerMatchedIdStep` is closed and
+      fails to parse an N answer that carries the step, so upgrade Rust clients together
+      with the server; the Python, TypeScript, Go and Ruby clients read the step as a
+      string. No operator step is needed, and a rollback needs none.
+      `tests/unit/test_speaker_preview_added_kinds.py` and
+      `tests/unit/test_person_directory.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1012. **A failed call's `error` text reads a word's apostrophe as part of the word and
+      ends a line whose quote marks do not pair at its first mark** (no migration, no
+      statement; the stored forms are `error` and `partial_error` in the `args` map of a
+      failed call's row and of a worker pass's row of `loom.agent_events`, the error of
+      a worker's status row and `error_text` of a code trace row). The bounded text of
+      an error (`bounded_error`) replaces each quoted span of the error's first line
+      with `'…'`. N-1 pairs the line's marks of one kind in order. N reads the
+      apostrophe of a contraction or possessive (`can't`, `namespace's`) as part of its
+      word where two word characters, a digit or the word `I` stand before it and a
+      lower-case `s`, `t`, `d`, `m`, `re`, `ve` or `ll` that no word character follows
+      stands after it, and opens a span at a single mark only where no word character
+      stands before it. Where that leaves a mark outside the spans, where a span's
+      closing mark stands directly before a word character (`'it's …'`), or where an odd
+      number of backslashes stands before a mark, N writes one `'…'` in place of
+      everything from the line's first `'` or `"`, a word's apostrophe included, to the
+      line's end; a line whose only mark is a `'` after two word characters, or a mark
+      of either kind after a digit, with no word character after it, stays as it is. For
+      a line whose marks pair in order with none left over, no odd number of backslashes
+      before a mark, no single mark opening a span after a word character and no span
+      closing directly before a word character, both builds write the same text; for any
+      other line the two texts can differ. `error_class`, `error_code` and the row's
+      `status_class` are the same on both builds. Each build writes the rows of the
+      calls and passes it serves and no build rewrites one, so the rows of a rollout
+      hold both texts for one error. No server, dashboard, CLI or SDK reader parses the
+      text; a history rule whose leaf names `error` in `args_equal` compares the text of
+      the build that wrote the row. No operator step is needed and a rollback needs no
+      step. `tests/unit/test_ledger_invariants.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1013. **A publication request and its decline keep no stored answer** (no migration;
       wire change: `replays` of `memory.publish_request` and `memory.publish_decline` in
       `GET /v1/operations` and `ops.capabilities`). N declares both `replays=False`, as
       rule 763 does for its two ops: it neither stores the answer of a keyed call nor

@@ -280,6 +280,11 @@ def answer_request() -> None:
     _answering.set(True)
 
 
+def answering() -> bool:
+    """Whether the current context answers a request (`answer_request`)."""
+    return _answering.get()
+
+
 def leave_request(ctx: contextvars.Context) -> contextvars.Context:
     """`ctx` for a task that outlives its request: background waits, no reservation, and
     no place of a latch proof or the heartbeat, so a task started inside one takes a

@@ -263,7 +263,7 @@ const RUN_UNKNOWN = { cause: "run_unknown" };
  * and labelled for no other reader, however the run's reads (a concurrent hook can add to
  * them) settle by the resend. A refusal for want of a run is noted (noteDerivationRefused).
  * `noRun` ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
- * {res, refused}.
+ * {res, refused, sent}, `sent` the body as the last request carried it.
  */
 export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmpdir() } = {}) {
   const run = body?.derived_from_run;
@@ -285,7 +285,7 @@ export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmp
   }
   const refused = derivationRefused(res);
   if (refused) noteDerivationRefused(sessionId, op, sent, noRunNow, { tmp });
-  return { res, refused };
+  return { res, refused, sent };
 }
 
 /** A flusher job's `derivation` (lib/flush-job.mjs) for this session's writes that cite

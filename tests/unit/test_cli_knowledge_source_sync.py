@@ -221,6 +221,16 @@ def test_qualify_reads_within_the_time_left(
     assert "did not finish within 1 min 45 s" in capsys.readouterr().err
 
 
+def test_a_qualify_read_waits_at_most_as_long_as_any_other_op_call() -> None:
+    """`QUALIFY_READ_MAX_S` says it is `post_op`'s own timeout. Fails when one of the two
+    changes alone, which would leave the constant's reason untrue."""
+    import inspect
+
+    assert (
+        sync.QUALIFY_READ_MAX_S == inspect.signature(_client.post_op).parameters["timeout"].default
+    )
+
+
 def test_qualify_ctrl_c_stops_waiting_with_exit_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
