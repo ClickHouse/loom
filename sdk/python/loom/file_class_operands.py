@@ -19,6 +19,7 @@ from loom.file_scoped_pairs import (
     supports_class_operands,
 )
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_subjects import _scope
 from loom.file_validators import _attr, _bindings, _digest, _name
 
 if TYPE_CHECKING:
@@ -472,6 +473,11 @@ def sites(
             continue
         tree = trees[path]
         names = _bindings(tree, namespace_only=True)
+        paired = (
+            "zip" in text
+            and file_paired_columns.BUILTINS.isdisjoint(names)
+            and file_paired_columns.BUILTINS.isdisjoint(_scope(tree).redirected)
+        )
         for cls in tree.body:
             if (
                 not isinstance(cls, ast.ClassDef)
@@ -508,8 +514,9 @@ def sites(
                 )
                 found.update((owner.qualified, key) for key in keys)
                 if (
-                    "zip" in text
-                    and not file_paired_columns.BUILTINS.intersection(names)
+                    paired
+                    and not getattr(cls, "type_params", ())
+                    and not getattr(fn, "type_params", ())
                     and (padding := file_paired_columns.padding(fn))
                 ):
                     found.add((owner.qualified, padding))

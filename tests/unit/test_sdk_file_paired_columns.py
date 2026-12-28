@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -163,3 +164,13 @@ def test_a_named_context_field_does_not_supply_padding() -> None:
         assert eager and lazy
         assert eager.shortlist(query, expected_commit=_COMMIT) == expected
         assert lazy.shortlist(query, expected_commit=_COMMIT) == expected
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax")
+@pytest.mark.parametrize("owner", ["class RowSet", "def contents"])
+def test_a_type_parameter_can_replace_a_builtin(owner: str) -> None:
+    _check(_QUERY, _DATA.replace(owner, owner + "[zip]"), ())
+
+
+def test_a_module_binding_can_come_from_a_nested_class() -> None:
+    _check(_QUERY, _DATA + "\nclass Other:\n    global len\n    len = count\n", ())
