@@ -516,8 +516,9 @@ async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     """Every collection of `org` the request may read, sorted; none (but the
     user's own) when the tree or a grant cannot be read. Under a request's narrowed
-    audience (`reach`) only those the audience reads too, and never a personal one: the
-    rest are noted as withheld. A collection whose default label the request does not hold
+    audience (`reach`) only those the audience reads too, or that are working collections
+    of the bot whose own read it is, and never a personal one: the rest are noted as
+    withheld. A collection whose default label the request does not hold
     is left out, as the gate reads it as missing (`namespace_labels.hidden_names`). Raises
     `LabelStateUnavailable` when the label state cannot be read."""
     from server.auth import namespace_labels, reach
@@ -550,23 +551,26 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
         )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
-    kept = await _for_audience(org, found | shared)
+    kept = await _for_audience(auth, org, found | shared)
     return sorted(kept.difference(await namespace_labels.hidden_names(auth, org, kept)))
 
 
-async def _for_audience(org: str, names: set[str]) -> set[str]:
+async def _for_audience(auth: AuthorizationClaims, org: str, names: set[str]) -> set[str]:
     """`names` cut to what the bound request's narrowed audience reads, each one cut noted
-    as withheld; `names` as they are under no audience."""
-    from server.auth import reach
+    as withheld; a working collection of the bot whose own read the request is stays, for
+    the label step to decide, as the gate's audience step leaves it
+    (`working.own_working`). `names` as they are under no audience."""
+    from server.auth import reach, working
 
     bound = reach.current()
     if bound is None or not bound.narrowed:
         return names
     shared = {n for n in names if not is_personal(n)}
-    kept = await reach.audience_allows(org, shared, bound.audience)
+    kept = set(await reach.audience_allows(org, shared, bound.audience))
+    kept.update(await working.own_working(auth, org, sorted(shared - kept)))
     for ns in sorted(names - kept):
         reach.note_withheld(ns)
-    return set(kept)
+    return kept
 
 
 def claim_cap(

@@ -333,7 +333,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `grounding` | `Literal['', 'memory', 'mixed']` | "memory": every sentence came from the memories; "mixed": the answer bridged with general knowledge under world_knowledge="allow" and marked those sentences; "": no synthesis ran. |
 | `deep_reason` | `str` | Why the raw read ran: "requested" (depth="raw") or "temporal"; empty when it did not. |
 | `deep_keys` | `list[str]` | The memory keys whose source turns the raw read opened. |
-| `deep_chars` | `int` | Characters of source text the raw read handed the synthesizer. |
+| `deep_chars` | `int` | Characters of the source-turn block the raw read handed the synthesizer: each turn's text with its date, keys, role and fence markers. |
 | `code_hits` | `int` | Code-plane grounding rows the synthesizer saw. |
 | `pool_facts` | `int` | Fact rows and verbatim chunk rows the synthesizer saw. |
 | `pool_chunks` | `int` | Verbatim chunk rows the synthesizer saw. |

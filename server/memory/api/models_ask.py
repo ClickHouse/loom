@@ -498,7 +498,8 @@ class MemoryAskOutput(AudienceEcho):
     deep_reason: str = ""
     # The memory keys whose source turns the raw read opened.
     deep_keys: list[str] = Field(default_factory=list)
-    # Characters of source text the raw read handed the synthesizer.
+    # Characters of the source-turn block the raw read handed the synthesizer: each turn's
+    # text with its date, keys, role and fence markers.
     deep_chars: int = 0
     # Code-plane grounding rows the synthesizer saw.
     code_hits: int = 0

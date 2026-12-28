@@ -3215,7 +3215,8 @@ async def copy_titles(
         "SELECT JSONExtractString(metadata, 'ingested_from') AS item_id, any(title) AS title "
         f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names} "
         "AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS NULL "
-        "AND item_id IN {ids:Array(String)} GROUP BY item_id",
+        "AND JSONExtractString(metadata, 'ingested_from') IN {ids:Array(String)} "
+        "GROUP BY item_id",
         params=params,
     )
     return {str(r["item_id"]): str(r["title"] or "") for r in rows}

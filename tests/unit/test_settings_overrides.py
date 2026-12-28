@@ -1247,3 +1247,13 @@ async def test_a_live_knowledge_rerank_default_names_a_configured_endpoint(
     for value in ("acme", "none", "builtin:openai"):
         await so.change(name, value)
         assert settings.knowledge_search_rerank_default == value
+
+
+def test_the_capacity_class_takes_a_built_class_alone() -> None:
+    # 1b and larger are not built: the field's type refuses them, which settings.set
+    # answers with 422.
+    assert so.check_field("capacity_class", "10m") == "10m"
+    assert so.check_field("capacity_class", "") == ""
+    for unbuilt in ("1b", "10b", "100b", "10M"):
+        with pytest.raises(ValidationError, match="capacity_class"):
+            so.check_field("capacity_class", unbuilt)

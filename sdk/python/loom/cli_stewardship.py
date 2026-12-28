@@ -63,16 +63,25 @@ review binds the hash served with the content: `show` and `review` without `--ap
 print it with the text, the command computes no hash, and content that changed since is
 refused. `review --apply` needs `--sha256` and sends one request.
 
-`--result` says what you found. `confirmed` records that the content is still right and
-attests a memory as `memory.verify` does. `correction-requested` records that it needs a
-correction and `needs-evidence` that it needs a source; each removes a live attestation
-of a memory. A document has no attestation. A review holds no text: what is wrong is
+`--result` says what you found. `confirmed` verifies the content and attests a memory
+as `memory.verify` does. If the start is at or after the end, only the stored text
+remains to review. Check memory history for earlier dates. If the end is before the
+start, request a correction.
+`correction-requested` records that the content needs a correction. `needs-evidence`
+records that it needs a source. Both remove a live attestation of a memory.
+A document has no attestation. A review holds no text: what is wrong is
 said in a report filed first with `loom reports file`, and `review --result
 correction-requested` without `--apply` prints that command.
 
 `show` and `review` without `--apply` read the content with `memory.get` or
-`knowledge.get`, a read like any other. `loom worklist --kind review` lists the items
-whose review waits and `loom curator status` counts them.
+`knowledge.get`, a read like any other. For a memory, check when it stops applying.
+Confirmation leaves that end date in place. After that date, current searches skip the
+memory. The review schedule continues until an admin stops it.
+If the guidance still applies, request a correction to the end date.
+If the dates change, read the period again before confirming. The content hash
+checks the text alone.
+`loom worklist --kind review` lists the items whose review waits and
+`loom curator status` counts them.
 
 `--json` prints the operation's answer: of `stewardship.list` for `list`, of
 `stewardship.get` for `show`, of the dry run of `stewardship.assign` for `assign` without
@@ -95,12 +104,14 @@ import argparse
 import asyncio
 import json
 import sys
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from loom import cli_fields, cli_output
 from loom.cli_apply import add_apply_flags
-from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options
+from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options, _time
 from loom.cli_proposals import _age
 from loom.cli_reports import _agent_word, _given, _scope, _table
 from loom.cli_skill import _refusal_status, _text
@@ -407,6 +418,14 @@ def render_list(answer: Mapping[str, Any], namespace: str, *, filtered: bool) ->
     return "\n".join(lines)
 
 
+def _review_target(item: Mapping[str, Any], review: Mapping[str, Any]) -> str:
+    if (revision := review.get("target_revision")) is not None:
+        return f"document revision {revision}"
+    if version := review.get("target_version_text"):
+        return f"{item.get('target_kind')} version {version}"
+    return ""
+
+
 def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> list[str]:
     """The reviews of an item: each one the read served, newest first, or without a list
     the item's last one."""
@@ -417,6 +436,8 @@ def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> lis
         said = (
             f"{last.get('result')} by {last.get('reviewed_by')} at {_when(last.get('reviewed_at'))}"
         )
+        if target := _review_target(item, last):
+            said += f"  {target}"
         return [_fact("last review", said)]
     if not reviews:
         return [_fact("reviews", "none recorded")]
@@ -427,6 +448,8 @@ def _review_lines(item: Mapping[str, Any], reviews: Sequence[Any] | None) -> lis
             f"by {review.get('reviewed_by')}",
             _when(review.get("reviewed_at")),
         ]
+        if target := _review_target(item, review):
+            cells.append(target)
         if review.get("of_current_content") is False:
             cells.append("of earlier content")
         lines.append(f"    {_line('  '.join(cells))}")
@@ -503,6 +526,51 @@ def _verified(read: Mapping[str, Any]) -> str:
     return "no: edited since it was verified" if verification == "stale" else "no"
 
 
+def _review_time(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _period_lines(read: Mapping[str, Any]) -> list[str]:
+    start = _time(read.get("valid_at"))
+    end = _time(read.get("valid_to"))
+    lines = [_fact("valid from", _review_time(start))] if start else []
+    if not end:
+        return [*lines, "  No end date is set."] if start else []
+
+    ended = end.timestamp() <= time.time()
+    schedule = "  Scheduled reviews continue until an admin stops them."
+    # A correction through the end can leave a stored copy that covers no dates.
+    if start and start >= end:
+        if start == end:
+            lines = [
+                _fact("both dates", _review_time(end)),
+                "  This version has no remaining period. Check memory history for earlier dates.",
+            ]
+        else:
+            lines = [
+                _fact("start", _review_time(start)),
+                _fact("end", _review_time(end)),
+                "  The end is before the start. Request a correction to the dates.",
+            ]
+        return [
+            *lines,
+            "  Current searches skip this memory."
+            if ended
+            else "  Current searches may still show this memory.",
+            "  Confirm only the stored text.",
+            schedule,
+        ]
+    lines.append(_fact("ended" if ended else "valid until", _review_time(end)))
+    if ended:
+        return [
+            *lines,
+            "  Current searches skip this memory. Confirm only for the period it covered.",
+            schedule,
+            "  If the guidance still applies, request a correction to the end date.",
+        ]
+    return [*lines, "  Confirming the memory keeps that end date."]
+
+
 def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     """The content under review: its hash and what names the write, then the text."""
     lines = ["content", _fact("sha256", read.get("content_sha256"))]
@@ -510,6 +578,7 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
         if read.get("version_text"):
             lines.append(_fact("version", read["version_text"]))
         lines.append(_fact("verified", _verified(read)))
+        lines.extend(_period_lines(read))
         value = read.get("value")
         text = (
             value
@@ -620,13 +689,20 @@ async def _show(args: argparse.Namespace, agent: Any) -> int:
 
 
 def _reviewable(args: argparse.Namespace, read: Mapping[str, Any]) -> list[str]:
-    """The content `show` read, and the command that records that it is still right."""
+    """The content `show` read, and the command that confirms it."""
+    prompt = "To record that this content is still right, run:"
+    if args.kind == "memory" and (end := _time(read.get("valid_to"))):
+        prompt = (
+            "To confirm the stored text only, run:"
+            if (start := _time(read.get("valid_at"))) and start >= end
+            else "To confirm the content for the period it covers, run:"
+        )
     confirm = ("--result", "confirmed", "--sha256", str(read["content_sha256"]), "--apply")
     return [
         "",
         *_content_lines(args.kind, read),
         "",
-        "To record that this content is still right, run:",
+        prompt,
         _command(args, "review", *confirm),
         "For another result, write correction-requested or needs-evidence in place of confirmed.",
     ]

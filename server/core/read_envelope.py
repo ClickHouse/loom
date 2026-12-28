@@ -527,7 +527,8 @@ class Coverage(BaseModel):
     sources: list[SourceCoverage] = Field(default_factory=list)
     # How many sources the summary view left out because they are current.
     sources_current: int | None = None
-    # How many more sources that are not current the summary view left out.
+    # How many more sources that are not current the summary view left out, or a page
+    # counts for the answer it continues.
     sources_more: int | None = None
     withheld: dict[WithheldReason, int] = Field(default_factory=dict)
     trimmed: dict[TrimmedReason, int] = Field(default_factory=dict)
@@ -542,7 +543,8 @@ class Coverage(BaseModel):
     rechecked: int | None = None
     # The refs of served hits whose access could not be rechecked live; no view cuts it.
     recheck_unavailable: list[str] = Field(default_factory=list)
-    # How many entries of `connect_to_read` and `source_withheld` the summary view left out.
+    # How many entries of `connect_to_read` and `source_withheld` the summary view left
+    # out, or a page counts for the answer it continues.
     source_notes_more: int | None = None
     # The block in words.
     summary: str

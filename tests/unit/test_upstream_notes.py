@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -644,3 +645,116 @@ async def test_a_read_for_another_time_carries_no_note(store: Store) -> None:
     past = MemorySearchInput(org="o", namespace=NS, query="q", as_of="2026-03-01T00:00:00Z")
     await output.flag_upstream(past, hits, move=True)
     assert hits[0].upstream_changed is None and hits[0]._upstream_flag == "not_applicable"
+
+
+def _window_ctx() -> Any:
+    return SimpleNamespace(input=_search(), demoted_names=set(), named_replacements=set())
+
+
+async def _read_until_cancelled(stopped: list[bool]) -> None:
+    try:
+        await asyncio.Event().wait()
+    except asyncio.CancelledError:
+        stopped.append(True)
+        raise
+
+
+async def test_the_upstream_read_runs_beside_the_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import output
+
+    guiding = asyncio.Event()
+    moves: list[bool] = []
+
+    async def flag(input: Any, hits: list[Any], *, move: bool) -> None:
+        await guiding.wait()
+        moves.append(move)
+
+    async def guide(input: Any, hits: list[Any], *, upstream: Any, **_: Any) -> Any:
+        guiding.set()
+        await upstream
+        return hits
+
+    monkeypatch.setattr(output, "flag_upstream", flag)
+    monkeypatch.setattr(output, "attach_search_guidance", guide)
+    hits = [_hit("decisions/db", 0.05)]
+    assert await asyncio.wait_for(output._current_hits(_window_ctx(), hits, None), 5) == hits
+    assert moves == [True]
+
+
+async def test_a_failed_guidance_stops_the_upstream_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import output
+
+    stopped: list[bool] = []
+
+    async def flag(input: Any, hits: list[Any], *, move: bool) -> None:
+        await _read_until_cancelled(stopped)
+
+    async def guide(input: Any, hits: list[Any], *, upstream: Any, **_: Any) -> Any:
+        await asyncio.sleep(0)  # let the upstream read start
+        raise RuntimeError("guidance failed")
+
+    monkeypatch.setattr(output, "flag_upstream", flag)
+    monkeypatch.setattr(output, "attach_search_guidance", guide)
+    with pytest.raises(RuntimeError, match="guidance failed"):
+        await asyncio.wait_for(
+            output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None), 5
+        )
+    assert stopped == [True]
+
+
+async def test_a_cancelled_pass_stops_the_upstream_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import output
+
+    stopped: list[bool] = []
+
+    async def flag(input: Any, hits: list[Any], *, move: bool) -> None:
+        await _read_until_cancelled(stopped)
+
+    async def guide(input: Any, hits: list[Any], *, upstream: Any, **_: Any) -> Any:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(output, "flag_upstream", flag)
+    monkeypatch.setattr(output, "attach_search_guidance", guide)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None), 0.05
+        )
+    assert stopped == [True]
+
+
+async def test_an_error_in_flag_upstream_fails_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import output
+
+    async def flag(input: Any, hits: list[Any], *, move: bool) -> None:
+        raise ValueError("flag_upstream failed")
+
+    async def guide(input: Any, hits: list[Any], *, upstream: Any, **_: Any) -> Any:
+        await upstream
+        return hits
+
+    monkeypatch.setattr(output, "flag_upstream", flag)
+    monkeypatch.setattr(output, "attach_search_guidance", guide)
+    with pytest.raises(ValueError, match="flag_upstream failed"):
+        await output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None)
+
+
+async def test_the_notes_of_the_upstream_read_reach_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read runs in a copy of the request's context, so what it notes lands in the
+    request's `degraded`. Fails when the read is started in a context of its own."""
+    from server.memory.app.search import output
+    from server.observability import degradations
+
+    async def flag(input: Any, hits: list[Any], *, move: bool) -> None:
+        degradations.partial("memory.search", "upstream_unavailable", "TimeoutError")
+
+    async def guide(input: Any, hits: list[Any], *, upstream: Any, **_: Any) -> Any:
+        await upstream
+        return hits
+
+    monkeypatch.setattr(output, "flag_upstream", flag)
+    monkeypatch.setattr(output, "attach_search_guidance", guide)
+    with degradations.scoped() as noted:
+        await output._current_hits(_window_ctx(), [_hit("decisions/db", 0.05)], None)
+    assert noted == ["memory.search: upstream_unavailable (TimeoutError)"]

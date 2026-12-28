@@ -892,7 +892,7 @@ async def test_a_removal_goes_on_when_its_jobs_cannot_be_ended(
 async def test_removing_a_source_of_another_kind_reads_no_job(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    w.src = replace(w.src, kind="gdrive")
+    w.src = replace(w.src, kind="notion")
     _seed(w, "running")
     w.jobs.unreadable = True  # a read would raise and log
 

@@ -1135,7 +1135,7 @@ Fields for every `ops` op: [operations/ops.md](operations/ops.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`ops.capabilities`](operations/ops.md#opscapabilities) | Identity is optional: a client discovers the surface with whatever token it holds (role check only; no namespace is addressed). | viewer | read | yes |  |
-| [`ops.health`](operations/ops.md#opshealth) | Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, op mix, procedure plane, workers) and report each as ok, warn or fail. | org_admin | idempotent | hidden |  |
+| [`ops.health`](operations/ops.md#opshealth) | Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail. | org_admin | idempotent | hidden |  |
 | [`ops.incidents`](operations/ops.md#opsincidents) | Whether Loom is degraded now, from its checks, providers, workers and calls. | viewer | read | no |  |
 | [`ops.projection_failures.list`](operations/ops.md#opsprojection_failureslist) | List recorded projection failures: derived rows (embeddings, graph edges, summaries) a write could not produce. | org_admin | idempotent | hidden |  |
 | [`ops.projection_failures.resolve`](operations/ops.md#opsprojection_failuresresolve) | Mark projection failures resolved by id without retrying them. | org_admin | idempotent | hidden | yes |

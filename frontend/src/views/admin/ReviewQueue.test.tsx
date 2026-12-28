@@ -4167,6 +4167,11 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     expect(await screen.findByText("No review owners yet", {}, WAIT)).toBeVisible();
     selected(/Owners & review dates/);
+    const roles = screen.getByText(/An admin sets the schedule/);
+    expect(roles).toBeVisible();
+    expect(roles).toHaveTextContent("The owner follows up");
+    expect(roles).toHaveTextContent("Any signed-in writer or admin can review it.");
+    expect(roles).toHaveTextContent("Review history shows who checked each version.");
     expect(listStewardship).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listStewardship).mock.calls[0][0]).toEqual({ org: ORG, namespace: "ns-a" });
     // The address keeps the tab, so a reload opens it again.

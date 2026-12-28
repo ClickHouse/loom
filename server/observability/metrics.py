@@ -3185,8 +3185,10 @@ def record_coverage(op: str, cov: Coverage) -> None:
     `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched
     (`leg_not_ready` for one not ready yet), `source_<state>` for a source not current,
     `connect_to_read` and `source_withheld` for a source that served the caller nothing,
-    `withheld_<reason>` for copies left out. Labels are bounded: the op is one of the
-    search ops, the reasons come from the coverage vocabularies. Never raises."""
+    `sources_more` and `source_notes_more` for such sources the block counts and does
+    not list, `withheld_<reason>` for copies left out. Labels are bounded: the op is one
+    of the search ops, the reasons come from the coverage vocabularies and the block's
+    two count fields. Never raises."""
     if _search_coverage_incomplete is None or cov.complete:
         return
     try:
@@ -3226,11 +3228,18 @@ def record_search_collapsed(folded: Mapping[str, int]) -> None:
 
 
 def coverage_reasons(cov: Coverage) -> list[str]:
-    """Why `cov` is not complete, each reason once, in the block's order."""
+    """Why `cov` is not complete, each reason once, in the block's order. A block that
+    counts sources it does not list (`sources_more` above zero, `source_notes_more`
+    above zero) counts under the field's name, since a count holds neither a source's
+    state nor the kind of its note. A first answer whose summary view cut its sources
+    or its source notes to a count counts under the same two names as a page that
+    restates them for the answer it continues."""
+    counts = ("sources_more", "source_notes_more")
     reasons = [
         *(_leg_reason(leg) for leg in selected_legs(cov.legs) if leg.state != "searched"),
         *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
         *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
+        *(count for count in counts if (getattr(cov, count) or 0) > 0),
         *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
     ]
     return list(dict.fromkeys(reasons))

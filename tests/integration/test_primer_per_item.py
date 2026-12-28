@@ -45,7 +45,6 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     ENG,
     SHADOW,
     Writes,
-    labelled_reads,
     per_item,
     served,
     writes,

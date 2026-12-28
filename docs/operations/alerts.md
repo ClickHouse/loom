@@ -1490,6 +1490,22 @@ budget or the org's share of it beside the graphs already held. The method is
 recommended again once the refusal clears. A scope with no recommendation otherwise
 needs fewer rows.
 
+## LoomCapacityClassNearBound
+
+The deployment has been past 0.8 of the bound of its admitted capacity class for 30
+minutes: the largest of its vectors, documents and namespaces against the class's bounds
+(`loom.capacity.class_share`, [capacity class](monitoring.md#capacity-class)). The class's
+published SLOs still read `admitted` up to the bound and `not_admitted` past it. A
+deployment with no class admitted reports no share and never fires.
+
+First step: `loom doctor --capacity` names the class, the bound used and the class run
+the next class needs. Run that class run on the reference shape
+([class run](../benchmarks/running.md#documents-class-run)), and set `capacity_class` to
+the next class only after its report reads admissible. A class that is not built, `1b`
+or larger, has no class run yet. No class admits more namespaces than `10m`: when the
+doctor says none is defined, or that the next class does not raise the namespaces bound,
+keep the namespaces under that bound.
+
 ## LoomVectorMethodNotHelping
 
 A scope that holds a built graph has had it not helping for an hour: at least 100 of its
