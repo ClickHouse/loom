@@ -27594,13 +27594,15 @@ async def _lapsed_finding(
     finding = (await space.write(found.ISSUE_3))["finding"]
     removed = f"r-{uuid.uuid4().hex[:6]}"
     found.carry_removal(ch_client, space.org, finding, _ENTRY.format(removed=removed))
-    _removals(ch_client, space.org, corpus.ENG, removed)
+    removed_at = _removals(ch_client, space.org, corpus.ENG, removed)
 
     async def hidden() -> bool:
         return not found.findings(await space.graph(space.admin, found.ISSUE_3))
 
     # Each process holds the org's removals for one cache life.
     await eventually(hidden, max_wait=_REMOVALS_ADOPTED_S, interval=1.0, description="lapsed")
+    # The read that hid it shows only that the process it reached read them.
+    await asyncio.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
     holder = space.token(
         f"lee-{removed}@example.com",
         ["admin"],
@@ -28374,7 +28376,9 @@ async def test_a_stateless_call_naming_another_orgs_run_reads_under_no_run(
 
     theirs, mine = begun(tok_a, org_a), begun(tok_b, org_b)
     note = {"org": org_b, "namespace": ns, "agent": "a", "memory_key": "desk_hours"}
-    r = _post(control_plane_url, tok_b, "memory.set", {**note, "value": "Opens at nine."})
+    r = _post(
+        control_plane_url, tok_b, "memory.set", {"labels": [], **note, "value": "Opens at nine."}
+    )
     assert r.status_code == 200, r.text[:300]
     del note["org"]
     read = {"name": "loom_memory_get", "arguments": note}
@@ -28582,14 +28586,14 @@ def test_a_public_clients_token_reads_only_what_its_bot_and_its_person_both_read
     kim = _password_person(org, "kim")
     for ns in (both, person_only):
         _grant(org, ns, kim.email, "viewer", by="owner@example.com")
-    writer = mint_test_token(
-        org=org, namespaces=[both, bot_only, person_only], roles=["writer"], subject="sa:writer"
-    )
     nonces = {ns: _canary() for ns in (both, bot_only, person_only)}
     ids = {}
     for ns, nonce in nonces.items():
         body = {"org": org, "namespace": ns, "agent": "a", "memory_key": f"rota_{tag}"}
-        r = _post(base, writer, "memory.set", {**body, "value": f"The rota code is {nonce}."})
+        fact = {**body, "value": f"The rota code is {nonce}.", "labels": []}
+        # One writer for each namespace: an answer to a write is a read of its namespace.
+        writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"sa:{ns}")
+        r = _post(base, writer, "memory.set", fact)
         assert r.status_code == 200, r.text[:300]
         ids[ns] = str(r.json()["memory_id"])
     bot, url = f"pcr{tag}", host.publish(f"rota-{tag}")

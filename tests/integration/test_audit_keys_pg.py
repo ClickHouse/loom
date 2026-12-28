@@ -59,6 +59,7 @@ async def admin(monkeypatch: pytest.MonkeyPatch, ch: Any) -> AsyncIterator[Any]:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(pg, "_expected", None)
+        monkeypatch.setattr(mode_steps, "_passed", set())  # another database's steps
         audit_keys._reset_for_tests()
         secrets_at_rest._reset_for_tests()
         conn = await asyncpg.connect(dsn)

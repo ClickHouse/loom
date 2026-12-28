@@ -82,6 +82,7 @@ import {
   projectIds,
   removedForGoodMessage,
   retiredMessage,
+  revalidatedLine,
   revocationLine,
   revokedSourceLines,
   rpsOf,
@@ -755,6 +756,61 @@ describe("a source's containers", () => {
   it("a table that lists every container says nothing of the rest", () => {
     expect(containersShownLine(50, 73)).toBe("Showing 50 of 73 containers; failing and behind first");
     expect(containersShownLine(3, 3)).toBe("");
+  });
+});
+
+describe("revalidatedLine", () => {
+  const started = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const pass = {
+    rotation_started_at: started,
+    previous_rotation_ended_at: "",
+    last_pass: "complete",
+    last_checked: 40,
+    last_retired: 2,
+    last_moved: 1,
+    last_held: 0,
+  };
+
+  it("says what the last pass read again and retired, and when its rotation started", () => {
+    expect(revalidatedLine(pass)).toBe("Rechecked 40 copies: 2 retired, 1 moved (rotation started 3d ago)");
+    expect(
+      revalidatedLine({ ...pass, rotation_started_at: "", previous_rotation_ended_at: started, last_checked: 1 }),
+    ).toBe("Rechecked 1 copy: 2 retired, 1 moved (last rotation ended 3d ago)");
+  });
+
+  // Fails when a copy whose retirement waits on the legal holds, still live, reads as retired,
+  // or as kept by a hold when the holds could only not be read.
+  it("counts the copies waiting on the legal holds apart from the retired ones", () => {
+    expect(revalidatedLine({ ...pass, last_retired: 1, last_held: 1 })).toBe(
+      "Rechecked 40 copies: 1 retired, 1 moved, 1 deferred until legal holds allow retirement (rotation started 3d ago)",
+    );
+    const held = { ...pass, last_pass: "partial", last_retired: 0, last_moved: 0, last_held: 1 };
+    expect(revalidatedLine(held)).toMatch(
+      /0 moved, 1 deferred until legal holds allow retirement \(.*\); last pass partial$/,
+    );
+  });
+
+  // Fails when a partial pass, which applies no removal or move it was not through with,
+  // reads as one that found nothing gone.
+  it("says a partial pass retired nothing when it did not", () => {
+    expect(revalidatedLine({ ...pass, last_pass: "partial", last_retired: 0, last_moved: 0 })).toBe(
+      "Rechecked 40 copies: 0 retired, 0 moved (rotation started 3d ago); last pass partial: nothing retired",
+    );
+    expect(revalidatedLine({ ...pass, last_pass: "partial" })).toMatch(/1 moved \(.*\); last pass partial$/);
+  });
+
+  // Fails when a failed pass that retired copies on its earlier pages reads as one that
+  // retired nothing.
+  it("says a failed pass is tried again, with what it retired first, and nothing before a first pass", () => {
+    expect(revalidatedLine({ ...pass, last_pass: "error", last_retired: 0, last_moved: 0 })).toBe(
+      "The last recheck failed; the next sync pass tries again (rotation started 3d ago)",
+    );
+    expect(revalidatedLine({ ...pass, last_pass: "error" })).toBe(
+      "The last recheck failed after 2 retired, 1 moved; the next sync pass tries again (rotation started 3d ago)",
+    );
+    expect(revalidatedLine({ ...pass, last_pass: "" })).toBe("");
+    expect(revalidatedLine(null)).toBe("");
+    expect(revalidatedLine(undefined)).toBe("");
   });
 });
 

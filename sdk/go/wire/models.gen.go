@@ -15622,6 +15622,17 @@ type KnowledgeSourceRepositoryState struct {
 	BackfillStamp *string `json:"backfill_stamp,omitempty"`
 }
 
+// KnowledgeSourceRevalidation is a model used by Loom operations.
+type KnowledgeSourceRevalidation struct {
+	RotationStartedAt       *string `json:"rotation_started_at,omitempty"`
+	PreviousRotationEndedAt *string `json:"previous_rotation_ended_at,omitempty"`
+	LastPass                *string `json:"last_pass,omitempty"`
+	LastChecked             *int64  `json:"last_checked,omitempty"`
+	LastRetired             *int64  `json:"last_retired,omitempty"`
+	LastMoved               *int64  `json:"last_moved,omitempty"`
+	LastHeld                *int64  `json:"last_held,omitempty"`
+}
+
 // KnowledgeSourceRevocation is a model used by Loom operations.
 type KnowledgeSourceRevocation struct {
 	State     string             `json:"state"`
@@ -15846,6 +15857,7 @@ type KnowledgeSourceSync struct {
 	Containers                    *[]KnowledgeSourceContainer             `json:"containers,omitempty"`
 	ContainersTotal               *int64                                  `json:"containers_total,omitempty"`
 	LaggingContainer              *string                                 `json:"lagging_container,omitempty"`
+	Revalidated                   Optional[KnowledgeSourceRevalidation]   `json:"revalidated,omitempty"`
 }
 
 // KnowledgeSourceSyncFields is a model used by Loom operations.

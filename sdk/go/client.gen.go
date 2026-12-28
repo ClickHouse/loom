@@ -3569,6 +3569,9 @@ type KnowledgeSourceRepository = wire.KnowledgeSourceRepository
 // KnowledgeSourceRepositoryState is a model used by Loom operations.
 type KnowledgeSourceRepositoryState = wire.KnowledgeSourceRepositoryState
 
+// KnowledgeSourceRevalidation is a model used by Loom operations.
+type KnowledgeSourceRevalidation = wire.KnowledgeSourceRevalidation
+
 // KnowledgeSourceRevocation is a model used by Loom operations.
 type KnowledgeSourceRevocation = wire.KnowledgeSourceRevocation
 

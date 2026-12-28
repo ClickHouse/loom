@@ -339,6 +339,7 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
     expiry, so the statement reads the `active` row as the head of some and the
     `rejected` row as the head of others. A merge may fold two rows into one: the test
     asserts on the rows the history held at the call."""
+    from server.core import label_scope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import ScopeQuery
     from server.memory.store.past_time_search import SearchSet, as_of_set
@@ -378,7 +379,8 @@ async def test_the_as_of_set_holds_a_key_whose_head_rows_differ(store_client, ch
         served=("active", "conflicted"),
         excluded_types=("episodic",),
     )
-    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, **_fence())
+    label = label_scope.every_row("twin")
+    as_of = as_of_set(search, version + 999, scope=WHOLE_NAMESPACE, label=label, **_fence())
     for _ in range(5):
         before = held()
         rows = await store_client.query_all(as_of.by_version(), as_of.params)

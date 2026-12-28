@@ -108,6 +108,9 @@ MAX_KEY_CHARS = 16 * 1024  # not a setting: a PEM private key, with room to spar
 # takes (a login holds no `:`), so the upstream id `github:id:<n>` is never a login's
 # `github:<login>`, as the code plane's change history keys the same kind.
 USER_ID_PREFIX = "id:"
+# What the REST API ends a bot account's login with (`dependabot[bot]`) and GraphQL
+# leaves off (`dependabot`); a person's login never holds `[`.
+BOT_SUFFIX: Final = "[bot]"
 # The user's number after it, written plainly as the API answers it.
 _USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # Both forms the App's settings page shows, its numeric id and its client id, sign its
@@ -330,12 +333,23 @@ def non_human(user: Mapping[str, Any] | None) -> bool:
     if not isinstance(user, Mapping):
         return False
     kind = str(user.get("type") or user.get("__typename") or "")
-    return kind == "Bot" or str(user.get("login") or "").endswith("[bot]")
+    return kind == "Bot" or str(user.get("login") or "").endswith(BOT_SUFFIX)
 
 
 def login_of(user: Any) -> str:
     """A user's login; '' without one."""
     return str(user.get("login") or "") if isinstance(user, Mapping) else ""
+
+
+def listed_login(ignore: Collection[str], login: str, bot: bool) -> bool:
+    """Whether an ignore list (lower-cased) names the account `login` in any case: a bot
+    by its login with or without BOT_SUFFIX, since REST and GraphQL spell it apart, and
+    a person by its login alone, so `name[bot]` never names the person `name`."""
+    name = login.lower()
+    if not bot:
+        return name in ignore
+    name = name.removesuffix(BOT_SUFFIX)
+    return name in ignore or name + BOT_SUFFIX in ignore
 
 
 def _labels(entry: Mapping[str, Any]) -> tuple[str, ...]:
@@ -352,10 +366,12 @@ def ignored_label(entry: Mapping[str, Any], item: Mapping[str, Any]) -> str:
 
 def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
     """Why the repository item's ignore lists keep a listed issue out: `label` for one of
-    its labels, `issue_author` for its author; '' when neither does."""
+    its labels, `issue_author` for its author (`listed_login`); '' when neither does."""
     if ignored_label(entry, item):
         return "label"
-    if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
+    user = entry.get("user")
+    authors = set(item.get("ignore_issue_authors") or ())
+    if listed_login(authors, login_of(user), non_human(user)):
         return "issue_author"
     return ""
 
@@ -537,19 +553,21 @@ def history_of(
 def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
     """The composer's ignore lists for a record: the item's ignored labels, issue authors
     and commenters, each in the record's own spellings (the item holds them lower-cased,
-    and the composer matches whole and in case). A listed issue's labels and author were
-    checked before its comments were read (`ignored`); a pull request read again by
-    itself is checked here, where the composer drops it."""
+    and the composer matches whole and in case), a login matched as `listed_login` does.
+    A listed issue's labels and author were checked before its comments were read
+    (`ignored`); a pull request read again by itself is checked here, where the composer
+    drops it."""
     labels, authors = (
         set(item.get("ignore_labels") or ()),
         set(item.get("ignore_issue_authors") or ()),
     )
     commenters = set(item.get("ignore_comment_authors") or ())
+    author_listed = listed_login(authors, record.author, record.author_non_human)
     return IgnoreLists(
         labels=frozenset(lb for lb in record.labels if lb.lower() in labels),
-        issue_authors=frozenset({record.author} if record.author.lower() in authors else ()),
+        issue_authors=frozenset({record.author} if author_listed else ()),
         comment_authors=frozenset(
-            c.author for c in record.comments if c.author.lower() in commenters
+            c.author for c in record.comments if listed_login(commenters, c.author, c.non_human)
         ),
     )
 
@@ -1091,6 +1109,7 @@ __all__ = [
     "BOARD_RULES_FORM",
     "BOARD_RULES_MAX",
     "BOARD_RULE_CHARS",
+    "BOT_SUFFIX",
     "CHANGE_STATE_KEY",
     "CLOSED_BY_KEY",
     "CLOSED_UNMERGED",
@@ -1143,6 +1162,7 @@ __all__ = [
     "is_pull",
     "issue_facts",
     "link_addresses",
+    "listed_login",
     "login_of",
     "node_metadata",
     "nodes_of",

@@ -1073,10 +1073,14 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "conversations.tombstone",
+        "class_vectors.drop_conversations",
         "raw_evidence.delete",
         "link_suggestions.delete",
         "change_requests.delete",
         "run_ledger.delete",
+        "run_reads.delete",
+        "pg_run_reads.delete",
+        "pg_run_read_items.delete",
         "instance_transfers.drop",
     )
     ran = [name for name, _ in saga_steps.authority_steps(tuple((n, None) for n in named))]

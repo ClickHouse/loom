@@ -149,6 +149,13 @@ def lookup_request(catalog: FileCatalog, query: str) -> Lookup | None:
     return None
 
 
+def _assigned(node: ast.stmt) -> tuple[str, ast.expr | None]:
+    match node:
+        case ast.AnnAssign(ast.Name(key), _, expr) | ast.Assign([ast.Name(key)], expr):
+            return key, expr
+    return "", None
+
+
 def _body(fn: ast.FunctionDef) -> list[ast.stmt]:
     return fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
 

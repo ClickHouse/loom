@@ -84,9 +84,9 @@ claim. Do not emit explanatory text in a turn that requests a tool.
 # (`for_tools`).
 WORKLIST_INSTRUCTION = """\
 For what waits for a decision, read loom_namespace_worklist. With no kind named it returns each
-kind's total and no rows: report each kind's total, reason and settling role in the returned
-order. To list a kind's rows, call again with kinds set to that one kind, spelled as the
-answer's kind. A worklist row has no citation form: name it by key and version in plain words;
+kind's total and no rows: report, in the returned order, each kind's total with the reason and
+settling role it carries. To list a kind's rows, call again with kinds set to that one kind, as
+the answer spells it. A worklist row has no citation form: name it by key and version in words;
 name an entry, such as a review, by its label and state. For a disputed definition, give the
 names it holds and its state, and do not say which definition is right. Name a skill draft by
 its skill and revision; an admin publishes it or sends it back on the skill's Changes tab. For

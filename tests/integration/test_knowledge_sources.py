@@ -138,6 +138,7 @@ def test_a_listed_source_states_who_reads_its_copies(
         "later_matches": True,
         "limits": [],
         "permission_lag_bound_s": None,
+        "recheck_after_s": None,
         "capped": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
@@ -203,7 +204,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     answer = asked.json()
     starts = datetime.fromisoformat(answer.pop("starts_after"))
     assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
-    assert answer == {"name": name, "enabled": False, "copies": ""}
+    assert answer == {"name": name, "enabled": False, "copies": "", "requeued": None}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -220,9 +221,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
-    # No pass has run: every field but the request is its empty value.
-    assert entry["sync"] == {
-        "requested_at": detail["requested_at"],
+    # No pass has run: every field but the request, and the source's standing under its lag
+    # bound, is its empty value.
+    empty = {
         "last_synced_at": "",
         "status": "",
         "reason": "",
@@ -272,6 +273,13 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "revoked_since": "",
         "revoked_purge_at": "",
         "repositories": [],
+    }
+    sync = entry["sync"]
+    assert sync.pop("requested_at") == detail["requested_at"]
+    assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert {field: value for field, value in sync.items() if value} == {
+        "health": "behind",
+        "lag_bound_s": 2700,
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}

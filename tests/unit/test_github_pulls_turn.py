@@ -373,7 +373,7 @@ def test_an_open_pull_request_is_read_again_for_a_review_its_listing_does_not_sh
     assert _detail(world)["revalidate"]["last"]["checked"] == 1
 
 
-def test_a_pull_request_github_no_longer_answers_for_is_reported_gone_and_kept(
+def test_a_pull_request_github_no_longer_answers_for_is_retired_by_its_complete_pass(
     world: _World, hub: FakeGitHub
 ) -> None:
     _items(world, pulls=True)
@@ -383,8 +383,9 @@ def test_a_pull_request_github_no_longer_answers_for_is_reported_gone_and_kept(
     del hub.pulls[(API, 2)]
     _revalidation_due(world, PULL)
     _sync()
-    assert _detail(world)["revalidate"]["last"]["gone"] == 1
-    assert PULL in world.docs and _removals(world) == {}
+    last = _detail(world)["revalidate"]["last"]
+    assert (last["pass"], last["gone"], last["retired"]) == ("complete", 1, 1)
+    assert PULL not in world.docs and _removals(world) == {PULL: "lookup"}
 
 
 def test_an_installation_that_no_longer_reads_pull_requests_revalidates_none(

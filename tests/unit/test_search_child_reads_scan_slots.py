@@ -205,6 +205,7 @@ async def test_the_other_reads_a_search_spawns_count_on_it(
     monkeypatch.setattr(audience_count.reach, "narrowed", lambda: True)
     monkeypatch.setattr(audience_count, "pool_has_room", lambda _n: True)
     monkeypatch.setattr(audience_count, "_reads", seen.read("audience count"))
+    monkeypatch.setattr(audience_count, "_labelled", seen.read("label count"))
     governed = _MemorySearchHit(
         memory_key="glossary/acme",
         memory_type="semantic",
@@ -226,7 +227,7 @@ async def test_the_other_reads_a_search_spawns_count_on_it(
                 taken_up.launch_take_up_read(_input(namespace_scope="taken_up")),
             ),
             private.launch(_ctx(), private.launch_reach(private_input)),
-            audience_count.launch(_ctx(), [HOME], AudienceCut(("cut",))),
+            *audience_count.launch(_ctx(), [HOME], AudienceCut(("cut",))),
         ]
         await asyncio.gather(*(t for t in tasks if t is not None))
         # A parked page's governed hits are read again by the term leg's read.
@@ -241,6 +242,7 @@ async def test_the_other_reads_a_search_spawns_count_on_it(
         "private reach",
         "private notes",
         "audience count",
+        "label count",
     ]
     assert seen.by == dict.fromkeys(reads, _expected(authority, account))
 

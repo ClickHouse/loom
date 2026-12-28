@@ -11072,10 +11072,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
        lease.
      - N-1 does not know the two settings; `loom settings` lists them on N alone.
 
-     The pass retires nothing and writes no alias, so a rollback leaves `revalidate`
-     unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
-     without the key starts a rotation, and an unknown key in it stays) checks N's side;
-     the mixed-version gate does not check this rule.
+     N's pass retires nothing and writes no alias (rule 1030 adds what a complete pass
+     applies), so a rollback leaves `revalidate` unread and nothing else behind.
+     `tests/unit/test_revalidation_core.py` (a state without the key starts a rotation,
+     and an unknown key in it stays) checks N's side; the mixed-version gate does not
+     check this rule.
 
 517. **A keyed write applies once, and a keyed call fails closed** (migration
      `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
@@ -25554,7 +25555,86 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1027. **A read for an audience that narrows it reads session turns only where every
+1027. **An assistant connection's worklist answer that lists no rows leaves out each kind's
+      null counts on N, and over the tool result bound carries kinds as their counts** (no
+      migration, no stored form changed; `?toolset=assistant` alone): where the
+      `namespace.worklist` op lists no rows, N's result leaves out each of
+      `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is null. It
+      keeps every kind's `reason`, `settle_op`, `settle_role` and `listing_role` where the
+      answer then fits the tool result bound; where it does not, N carries kinds without
+      those four fields, as an answer that lists rows carries the kinds it lists no row of,
+      until the answer fits: the kinds with nothing waiting from the last, then the others
+      from the last. N-1 sends each null count and every kind's text, which puts the answer
+      to a caller counted in every kind over the bound; N-1's built-in assistant then ends
+      that answer with `result_bound`, where N's reads every kind's total. An answer that
+      lists rows is the same on both builds, and so is the op over HTTP and on every other
+      toolset. The reader is a model, which reads an absent count as it reads a null one,
+      and a kind without its text as it reads one beside listed rows. On
+      `?schema_profile=full` both builds declare a kind with no required field, so a client
+      that checks `structuredContent` against either build's listing accepts either answer.
+      The built-in assistant calls the tools of the replica that runs the answer, in process
+      (rule 654), so one answer reads one build's shape. The op is read-only; an idempotent
+      replay stores the op's full output, which is the same on both builds, and each build
+      shapes the answer it replays as it shapes one it serves. A rollback leaves nothing
+      behind. `tests/unit/test_native_assistant.py` and
+      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1028. **A claim handed back with no insert out leaves no sender to wait for**
+      (Postgres migration `196_memory_deliveries_quiet_token.sql` adds a column with a
+      default; no wire change). N's `pg_memory.hold_back` records in `quiet_token` the
+      claim that handed a delivery back with none of its inserts out, when no claim
+      before it can have one out, and N's completion deletes a delivery whose claims
+      before its own were all such, unless a refused send of it was sent again. N-1
+      neither reads nor writes the column: a claim it hands back reads on N as one that
+      may still send, so N keeps that delivery settled for the insert bound, and N-1
+      keeps every delivery claimed more than once. A row kept longer only makes an
+      erasure wait longer, so no gate holds the rollout, and a rollback needs no step.
+      `tests/integration/test_pg_lanes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1029. **A `memory.ask` for an audience that narrows the read serves no stored answer and
+      stores none** (no migration; no wire change; `LOOM_MEMORY_ASK_PRECEDENTS`, off by
+      default, or a request's `precedents: true`). N computes no precedent key for such
+      an ask, so it reads no row of `loom.memory_ask_precedents` for it and writes none.
+      N-1 computes one from the question and the request's shape, which holds an
+      audience only where the body names it, so with either on N-1 serves and stores an
+      answer for an audience that the `X-Loom-Audience` header or the token names under
+      the key of the same ask made for the caller alone. Where content reads are made
+      for an audience, keep the setting off and send no `precedents: true` on such an
+      ask until every server is on N. The rows N-1 stored need no change: N serves one
+      only to an ask no audience narrows, whose caller reads every row an answer made
+      for an audience was written from. It serves one before retrieval until a write to
+      a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it,
+      and after retrieval only over the same rows. A rollback needs no step.
+      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1030. **A complete revalidation pass retires the copies it confirmed gone or moved** (no
+      migration): once the revalidator has gone through every copy it was handed, N's
+      pass gives each moved copy's new address its `moved` aliases
+      (`item_links_write.record_move`), then retires each copy reported gone and the
+      address each moved copy left, and keeps in the `revalidate` entry of the source's
+      sync state `take`, the most copies the next pass hands, and the pass's
+      `last.retired`, `last.relocated` and `last.held`
+      ([revalidation](document-sources.md#revalidation)). N-1 is rule 516's N, whose pass
+      applies nothing. While both builds serve:
+      - N-1's pass moves its cursor past the copies reported gone or moved, so they come
+        back in the next rotation, when N's pass applies them.
+      - Before the link writers' gate (`links_open`), `record_move` writes nothing, as
+        for a sync's own move check, and N's pass retires the old address all the same.
+      - N-1 hands the setting's count whatever `take` holds, and writes the entry over
+        the one it read, so `take` stays. Its `last` holds no `retired`, `relocated` or
+        `held`, which N's status block reads as 0.
+      - A pass of either build and a turn of the other never overlap: both take the
+        source's turn lease.
+
+      A rollback leaves `take` unread, the `moved` aliases live, and the retirements as
+      they are, each with the removal record and audit row of any sync retirement.
+      `tests/unit/test_revalidation_pass.py` and `tests/unit/test_revalidation_rotation.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1031. **A read for an audience that narrows it reads session turns only where every
       reader of the namespace reads every session, and no kept turn stored for one
       user** (no migration; no wire field added or removed). Under an audience that
       narrows the read, N builds the session reach with no writer list and no own

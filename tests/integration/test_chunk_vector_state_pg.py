@@ -549,7 +549,7 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
     # The loaded bytes of the ready hnsw indexes: "a" and "f"; "g" has no method row.
     graphs = budget.ready_graphs(DOCUMENT_INDEX, [s for s in pg_all if s.org == org])
     assert graphs == budget.ready_graphs(DOCUMENT_INDEX, ch_all)
-    assert sorted(ns for _, _, ns in graphs) == ["a", "f"] and sum(graphs.values()) == 1012
+    assert sorted(ns for _, _, ns, _ in graphs) == ["a", "f"] and sum(graphs.values()) == 1012
     # The same graphs as the budget's refusal sums them, of the org and of "f".
     with _clickhouse_authority():
         ch_held = await index_state.graph_bytes_held(DOCUMENT_INDEX, org, "f")
@@ -674,7 +674,11 @@ async def test_the_build_slot_reads_walk_no_postings_row(dsn: str) -> None:
     )
     state = await pg_state.read_state(org)
     assert len(state) == 1004
-    assert set(state[0]) == {"namespace", "slot", "value", "reason", "model", "total"}
+    assert set(state[0]) == {
+        *("namespace", "slot", "value", "reason", "model", "total", "target", "serving"),
+        *("keeps_old_graph", "by_upgrade", "dropped", "graph_build", "graph_kept"),
+        *("waiting", "over_budget"),
+    }
     [copy] = [r for r in state if r["slot"] == methods.COPY_SLOT]
     assert (copy["model"], copy["total"]) == ("m", 12)
 

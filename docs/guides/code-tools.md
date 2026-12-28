@@ -454,6 +454,24 @@ from a named input before a constructor passes it to an encoder, or a
 callback that replaces a value before the caller reads its collection.
 These checks use Python source and a cataloged call between files.
 
+A named parameter can also connect a lookup to an encoder. For example,
+“Our shipment must reuse the label supplied in Parcel-Info. Where is the
+label parameter extracted from the field bytes, and where does parcel
+initialization pass that result as a keyword argument for body encoding?”
+The catalog matches the full key, the collection, the byte conversion and
+the parameter returned by the helper. The constructor must pass that
+result directly to the matching keyword. The encoder name and arguments
+identify its role. Check the encoder to verify what it writes.
+
+For a length calculation, describe both the saved position and the sum.
+For example, “I attach a binary stream as an image. Which helper measures
+its total length and restores the position, and where is that length
+added to the rendered labels to size the image entry?” The catalog
+checks a Python helper that saves the position, seeks to the end and
+restores it. A fast path can read the same stream’s size from a file
+descriptor. The caller must add that result to the length of the rendered
+value. Read both files to check the stream behavior at runtime.
+
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a
 detector that checks a byte prefix and returns an explicit UTF-16 or

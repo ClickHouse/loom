@@ -66,7 +66,7 @@ import { NotAppliedError } from "../lib/notApplied";
 import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
-import { toast, toastError } from "../components/Toast";
+import { type Retry, toast, toastError } from "../components/Toast";
 import { PastTimeControl, timeChosen, usePastTime } from "../components/PastTimeControl";
 import { NO_STATED_DATE, NOT_ANSWERED, pastCoverage, RECORDED, SINCE } from "../lib/pastTimeWords";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -90,7 +90,6 @@ import {
   confirmPlanReach,
   type DryRun,
   ReachUnread,
-  type Retry,
   reachConfirmed,
   toastDryRunFailed,
 } from "./structure/ReachConfirm";

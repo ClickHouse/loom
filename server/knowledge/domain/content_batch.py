@@ -6,25 +6,29 @@ content version, a head change that keeps its content (a narrowing, `hidden_visi
 label), a deletion, a restore, a take-back or an erasure. Each entry names the head it was
 built on (`over`) and the versions it carries columns from (`built_from`), and the batch
 checks both against the heads it reads before it writes anything (`check`), as main's
-commit checks its writer's read. Its rows are inserted in a fixed order (`INSERT_ORDER`): the
-batch log first, every row a version needs, then the heads, its commit point, then the sync
-entries. A head row's `head_version` is the writer's epoch above its batch number within
-the epoch (`head_version`), so every holder's rows sort above the one before it.
+commit checks its writer's read. It also inserts the vectors the embedder returned for the
+bucket's documents (`Embedded`), each only while its version's head is `live` (`landing`).
+Its rows are inserted in a fixed order (`INSERT_ORDER`): the batch log first, every row a
+version needs, then the heads, its commit point, then the sync entries. A head row's
+`head_version` is the writer's epoch above its batch number within the epoch
+(`head_version`), so every holder's rows sort above the one before it.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import math
 import time
 from collections.abc import Container, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
 from uuid import UUID
 
+from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.domain.access_groups import Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM
 from server.knowledge.domain.content_seal import DIRECT, doc_address
@@ -327,6 +331,56 @@ class Refusal(StrEnum):
     ABSENT = "absent"  # it acts on a version the shard holds no head of
 
 
+@dataclass(frozen=True)
+class Embedded:
+    """A vector the embedder returned for one chunk of one version, with what its `vectors`
+    row holds: its int8 values and scale, the digest of its embedding input and its chunk's
+    `hidden` flag and passage. The bucket's writer inserts it in its next batch while the
+    version's head is `live`. ValueError for values that are not int8 or not as many as the
+    dimensions of the model's `prefix:<dims>:` label, or a scale that is negative or not
+    finite: a bad vector fails where it is made, never the batch that would insert it."""
+
+    doc_key: bytes
+    content_version: int
+    chunk: int
+    model: str
+    values: tuple[int, ...]
+    scale: float
+    input_hmac: bytes
+    hidden: bool
+    hidden_passage: int
+
+    def __post_init__(self) -> None:
+        parsed = parse_prefix_label(self.model)
+        if parsed is None or parsed[0] != len(self.values):
+            raise ValueError(f"{len(self.values)} values are not a vector of {self.model!r}")
+        if min(self.values) < -128 or max(self.values) > 127:
+            raise ValueError("a vector of record holds int8 values")
+        if not (math.isfinite(self.scale) and self.scale >= 0):
+            raise ValueError("a vector of record's scale is finite and not negative")
+
+    @property
+    def version(self) -> tuple[bytes, int]:
+        return (self.doc_key, self.content_version)
+
+
+def landing(
+    vectors: Sequence[Embedded],
+    heads: Iterable[StoredHead],
+    models: Sequence[str],
+    written: Iterable[Mapping[str, Any]] = (),
+) -> list[bool]:
+    """Which of `vectors` a batch inserts: those of one of the namespace's `models` whose
+    version's newest head, as step 1 read it, is `live`, unless a head row the batch writes
+    (`written`) ends that version. A vector of a version that ended after it was queued, or
+    of a model a switch retired, is dropped."""
+    live = {(h.doc_key, h.content_version) for h in heads if h.state == "live"}
+    ended = {
+        (bytes(h["doc_key"]), int(h["content_version"])) for h in written if h["state"] != "live"
+    }
+    return [v.model in models and v.version in live and v.version not in ended for v in vectors]
+
+
 def by_document(heads: Iterable[StoredHead]) -> dict[bytes, list[StoredHead]]:
     out: dict[bytes, list[StoredHead]] = {}
     for h in heads:
@@ -585,6 +639,28 @@ def entry_to_wire(e: Entry) -> Any:
             "rows": {t: [dict(r) for r in found] for t, found in e.rows.items()},
             "erasure": e.erasure,
         }
+    )
+
+
+def vector_to_wire(v: Embedded) -> Any:
+    """`v` as JSON values, for vectors forwarded to their bucket's holder."""
+    return _plain(asdict(v))
+
+
+def vector_from_wire(value: Any) -> Embedded:
+    """A vector `vector_to_wire` wrote; ValueError, KeyError or TypeError for one that is
+    not."""
+    d = _value(value)
+    return Embedded(
+        doc_key=bytes(d["doc_key"]),
+        content_version=int(d["content_version"]),
+        chunk=int(d["chunk"]),
+        model=str(d["model"]),
+        values=tuple(int(x) for x in d["values"]),
+        scale=float(d["scale"]),
+        input_hmac=bytes(d["input_hmac"]),
+        hidden=bool(d["hidden"]),
+        hidden_passage=int(d["hidden_passage"]),
     )
 
 
