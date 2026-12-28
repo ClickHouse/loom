@@ -1,0 +1,26 @@
+{
+ "instrument": {
+  "dataset": "scidocs",
+  "corpus": "7e84e31fbc4e",
+  "queries": "5d24d4720467",
+  "embedding_model": "text-embedding-3-large",
+  "embedding_dim": 3072,
+  "chunks": 30737,
+  "questions": 1000
+ },
+ "params": {
+  "dims": 1024,
+  "candidates": 1000,
+  "narrow": 200
+ },
+ "gate": {
+  "int8_floor": 0.986,
+  "codes_floor": 0.995
+ },
+ "metrics": {
+  "int8_recall_at_10": 0.996,
+  "codes_1000_recall_at_10": 1.0,
+  "codes_200_recall_at_10": 0.9999
+ },
+ "passed": true
+}

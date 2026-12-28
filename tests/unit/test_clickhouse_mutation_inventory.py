@@ -1137,6 +1137,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # A content namespace's space under one model on a content shard, module constants
+        # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
+        # shard's database, none of which carries a projection.
+        ("server/knowledge/store/content_vectors.py", ""): 4,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.

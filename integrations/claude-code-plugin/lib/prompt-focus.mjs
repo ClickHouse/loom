@@ -16,6 +16,7 @@ import {
   redactSecrets,
   resolveServerUrl,
   resolveToken,
+  tokenId,
 } from "./loom-client.mjs";
 import { bareEdit, requestsRecheck } from "./prompt-pack.mjs";
 import { CACHE_TTL_MS } from "./repo-due.mjs";
@@ -84,7 +85,8 @@ function identity(root, repo, token, sessionId, deadline) {
     origin,
     head,
     resolveServerUrl(),
-    token,
+    // The token itself only when it has no jti, as in askedStatePath.
+    tokenId(token) || token,
     repo.org,
     repo.namespace,
     repo.asOf,

@@ -1294,6 +1294,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
 | `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
 
+### Content shards (Postgres authority)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_CONTENT_MODEL_SWITCHES` | `int` | `4` |  | Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends. |
+
 ### Outbound screen (answers bound for an audience wider than the asker)
 
 | Variable | Type | Default | Live | Meaning |
@@ -2180,6 +2186,7 @@ Models: which model does each job.
 | `LOOM_ASSISTANT_PROVIDER` | `'' \| 'anthropic' \| 'openai' \| 'bedrock' \| 'vertex' \| 'local' \| 'fake'` | `''` | live | Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission. |
 | `LOOM_LLM_FALLBACK_MODEL` | `str` | `''` |  | Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. A model that has its key gets no fallback whose provider has no key, or a fake one. "" = fail the op. |
 | `LOOM_EMBEDDING_MODEL` | `str` | `'fake-ngram-3072'` |  | Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key and ranks by character overlap; the stack's env files name local (bge-small on CPU), and text-embedding-3-* needs OPENAI_API_KEY, without which the server refuses to start. Change it together with `embedding_dim`; a new embedding space needs a full re-embed. |
+| `LOOM_CONTENT_EMBEDDING_MODEL` | `str` | `''` |  | Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): "" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and renormalised, or its own width when narrower, where `<served>` is the label it stores vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another width, at most the model's. A change switches each content namespace to it from the next boot. |
 | `LOOM_LOCAL_EMBEDDING_MODEL_DIR` | `str` | `'var/models'` |  | Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env. |
 | `LOOM_LOCAL_RERANKERS` | `str` | `'jina-v1-tiny'` |  | The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny, jina-v1-turbo); a name outside it is refused, and "" turns builtin:local off. |
 | `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` | `int` | `16` |  | Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. A model with a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it. `loom code backfill --embed` embeds one text per inference whatever this says, except with such a model. |

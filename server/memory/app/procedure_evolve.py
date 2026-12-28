@@ -873,12 +873,9 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     tags = [
         t for t in served_strings(source.get("tags")) if t not in ("template", "mined", "forked")
     ]
-    # What the copy stores of its lineage. Not the original's org, namespace or key: a
-    # memory's value is served to every reader of its namespace, and only the fork's
-    # caller had to read the original's. The fork's audit and ledger rows keep the three:
-    # they answer the org and the namespace to a reader of that namespace
-    # (`audit_naming.FORK_EVENT`, `copy_rules.LEDGER_SOURCE_EVENTS`) and the key to every
-    # reader of the row, as a copy's rows answer the key of their source.
+    # The fork's audit and ledger rows keep the original's org, namespace and key: they
+    # answer the first two to a reader of that namespace (`audit_naming.FORK_EVENT`,
+    # `copy_rules.LEDGER_SOURCE_EVENTS`) and the key to every reader of the row.
     lineage = {
         "revision": served_revision(source),
         "digest": graph_digest(src_graph),

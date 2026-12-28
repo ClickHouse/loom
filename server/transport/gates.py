@@ -808,13 +808,13 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
 async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
-    """The handler's answer, with the per-item scope's `applied` entry when a read of the
-    request counted and the answer has `applied` (`per_item_scope.applied_entry`), and the
-    audience a content read was served for. Once the handler has answered or failed, the
-    call leaves what its handler's own admission leaves (`_row_admitted`). A call a
-    history rule refuses in its handler, after the handler's check
-    (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses has left what
-    `admitted` wrote.
+    """The handler's answer, with the per-item scope's `applied` entry when the op answers
+    it (`per_item_scope.answers_entry`), a read of the request counted and the answer has
+    `applied` (`per_item_scope.applied_entry`), and the audience a content read was served
+    for. Once the handler has answered or failed, the call leaves what its handler's own
+    admission leaves (`_row_admitted`). A call a history rule refuses in its handler,
+    after the handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy`
+    refuses has left what `admitted` wrote.
 
     A content reply leaves only once the namespaces it serves from are recorded as its
     run's reads (`run_reads.record_reply`). Whether and where it records is decided before

@@ -417,6 +417,15 @@ settings:
   # needs a full re-embed. [restart]
   # embedding_model: "fake-ngram-3072"
 
+  # Content namespaces' embedding model under the Postgres authority
+  # (docs/architecture/content-shards.md#vectors-of-record): "" is
+  # `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and
+  # renormalised, or its own width when narrower, where `<served>` is the label it
+  # stores vectors under (`embedding_model` for a provider's model);
+  # `prefix:<dims>:<served>` names another width, at most the model's. A change switches
+  # each content namespace to it from the next boot. [restart]
+  # content_embedding_model: ""
+
   # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
   # (relative: under the working directory), one directory per alias and revision; a
   # missing file is fetched there. The image sets it by env. [restart]
@@ -4389,6 +4398,13 @@ settings:
   # source sets no secret policy: redact masks it, hold seals it apart and leaves a
   # placeholder that agent reads never serve, refuse stores no such document. [live]
   # knowledge_secret_policy_default: "redact"
+
+  # --- content shards (Postgres authority) ---
+
+  # Content namespaces of the cell that change embedding model at once
+  # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
+  # vectors and codes on its shards until its switch ends. [restart]
+  # content_model_switches: 4
 
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 

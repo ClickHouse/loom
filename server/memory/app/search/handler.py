@@ -534,7 +534,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         run.side_tasks += [
             taken_up.launch(ctx, run.taken_up_namespaces_task),
             private.launch(ctx, run.private_reach_task),
-            audience_count.launch(ctx, run.namespaces, run.audience_cut),
+            *audience_count.launch(ctx, run.namespaces, run.audience_cut),
         ]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)

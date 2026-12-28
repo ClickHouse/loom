@@ -489,8 +489,8 @@ class LiveOpService:
                 raise ReadFailure("denied")
             record = await self._store.get(connection)
             token = _service_token(record, profile, self._worker_id, org)
-            # A profile with service headers names a bearer audience, which an
-            # `anonymous` record is refused for.
+            # Never None: the profile names a bearer audience, for which `_service_token`
+            # refuses an `anonymous` record.
             if token is None:
                 raise ReadFailure("denied")
             headers[name] = token

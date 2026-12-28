@@ -229,14 +229,14 @@ def _wait(
             sent = _send(args, INSPECT, {"name": args.name}, timeout=_read_timeout(deadline))
             if isinstance(sent, int):
                 return _gave_up(args, asked, last, stopped)
-            status, got, token = sent
+            status, got, had_token = sent
             if status != 200:
                 if not _passes(status):
                     # A retry cannot pass it; the request is recorded all the same.
-                    _refuse(args, INSPECT, status, got, token)
+                    _refuse(args, INSPECT, status, got, had_token)
                     return _gave_up(args, asked, last, stopped)
                 if not told:
-                    _refuse(args, INSPECT, status, got, token)
+                    _refuse(args, INSPECT, status, got, had_token)
                     print(READ_AGAIN, file=sys.stderr)
                     told = True
                 continue
