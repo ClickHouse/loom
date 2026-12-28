@@ -1716,7 +1716,8 @@ subject, in no order. Sign-up and sign-in tie a subject to an account or two, an
 in the store holds the count under eight, so a read that returns eight is taken as cut.
 The rule's standing then answers `unverified`, and the connected account is refused with
 `CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
-loss that stops the account.
+loss that stops the account. No retry changes either answer: each stands until fewer than
+eight accounts name the subject.
 
 ### Restricted namespaces
 
@@ -1904,7 +1905,7 @@ exist:
   on a collection above, can make a person one of them, and `grants.list` names the
   group, or nothing, to a member. `audit.list` and `erasure.export` name them only to a
   caller who administers the row's namespace, with one admin check for each namespace of
-  an answer whose rows name one (`restricted_access.administered_namespaces`). Any other
+  a read whose rows name one (`restricted_access.administered_namespaces`). Any other
   caller gets the list empty beside `admins_losing_total`, which counts them, and a
   snapshot's audit tail names them to no caller. A check that fails withholds the names
   and marks the request.

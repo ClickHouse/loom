@@ -408,8 +408,8 @@ dry run's too: the dashboard's Governance tab and `loom namespace set` carry the
 `audit.list`, `erasure.export` and a snapshot's audit tail answer that audit row as the
 settings are read back: each `default_label` list, before and after, holds the namespaces
 the caller reads, in stored order, and `default_label_hidden` beside it counts the others
-(`label_settings_audit.scoped_label_subject`, with one viewer check for each name of an
-answer). The preview hash covers every name of the label, so a row that leaves a name out
+(`label_settings_audit.scoped_label_subject`, with one viewer check for each name of a
+read). The preview hash covers every name of the label, so a row that leaves a name out
 carries it as its length alone, `{"chars": 64}`, the form an op's audit row keeps a field
 named for a SHA-256 in, and `audit.list` answers the row's `row_hash`, which covers the
 stored subject, as `''`. A caller who reads every name gets the row as stored, with its
@@ -417,17 +417,17 @@ hash. The call's own audit row (`namespace.register`, `collection.settings_set`)
 `default_label` as how many namespaces it names, and its ledger row and that row's digest
 are built without it ([ledger arguments](security.md#secrets)).
 
-The counts of that audit row name the admins who lose the namespace (`admins_losing`, at
-most 20), as the dry run named them to the org admin who made the change. A group's
-grant, or for a collection a grant on a collection above, can make a person one of them,
-and `grants.list` names the group, or nothing, to a member. So `audit.list` and
-`erasure.export` name them only to a caller who administers the row's namespace
-(`restricted_access.administered_namespaces`, one admin check for each namespace of an
-answer whose rows name an admin). Any other caller gets `admins_losing` as `[]` beside
-`admins_losing_total`, which still counts them, and no `row_hash` from `audit.list`. A
-snapshot's audit tail names them to no caller, the namespace's admin included: the tail
-leaves the server in a file. The preview hash covers no count, so it stays whole beside
-the empty list.
+The counts of the `namespace.label_settings` row name the admins who lose the namespace
+(`admins_losing`, at most 20), as the dry run named them to the org admin who made the
+change. A group's grant, or for a collection a grant on a collection above, can make a
+person one of them, and `grants.list` names the group, or nothing, to a member. So
+`audit.list` and `erasure.export` name them only to a caller who administers the row's
+namespace (`restricted_access.administered_namespaces`, one admin check for each
+namespace of a read whose rows name an admin). Any other caller gets `admins_losing` as
+`[]` beside `admins_losing_total`, which still counts them, and no `row_hash` from
+`audit.list`. A snapshot's audit tail names them to no caller, the namespace's admin
+included: the tail leaves the server in a file. The preview hash covers no count, so it
+stays whole beside the empty list.
 
 ### Reading a labelled namespace
 

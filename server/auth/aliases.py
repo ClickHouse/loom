@@ -244,13 +244,15 @@ class TieCut(Exception):
 
 @contextmanager
 def whole_ties() -> Iterator[None]:
-    """Every tie read in this block raises `TieCut` when it returns `TIE_ROWS` accounts,
-    for a reader that checks a revocation under each spelling it reads: the statement
-    takes any `TIE_ROWS` of the accounts that name the subject, so past the bound a
-    spelling is left out and its key goes unchecked. A read that returns exactly the
-    bound raises too, since it cannot tell a subject of that many accounts from one of
-    more. Sign-up and sign-in tie a subject to an account or two, and nothing in the
-    store holds the count under the bound."""
+    """Every tie read this block sends to the store raises `TieCut` when it returns
+    `TIE_ROWS` accounts, for a reader that checks a revocation under each spelling it
+    reads: the statement takes any `TIE_ROWS` of the accounts that name the subject, so
+    past the bound a spelling is left out and its key goes unchecked. A read that returns
+    exactly the bound raises too, since it cannot tell a subject of that many accounts
+    from one of more. A caller reads with `fresh=True` (`account_spellings`): a cached
+    answer (`aliases_of`) raises nothing, and `subject_aliases` takes a raise for a
+    failed read. Sign-up and sign-in tie a subject to an account or two, and nothing in
+    the store holds the count under the bound."""
     token = _WHOLE_TIES.set(True)
     try:
         yield
