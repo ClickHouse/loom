@@ -369,8 +369,13 @@ class Due:
 
 async def due_versions(org: str, namespace: str) -> list[Due]:
     """The current extractor versions of the namespace's sources that serve leads, by
-    source and extractor. Raises when the serving index cannot be read."""
-    index = await read_index(org)
+    source and extractor, read with every label this replica took: a read of the index a
+    label started (`_relabelled`) is waited for, where a links read takes the held one.
+    Raises when the serving index cannot be read."""
+    if _serving_reads.running(org) is not None:
+        index = await _serving_reads.run(org, partial(_read_index, org))
+    else:
+        index = await read_index(org)
     due = sorted(
         (
             a
