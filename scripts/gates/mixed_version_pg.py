@@ -16,7 +16,13 @@ process sends. Then it checks:
   one in flight included. Run twice, so each build takes over from the other;
 - an erasure through each build, of a user and of a namespace whose memories both builds
   wrote and revised, completes, and the census of each build (`residue_census`) finds no row
-  left in scope in Postgres or ClickHouse; a memory outside the scope stays in both.
+  left in scope in Postgres or ClickHouse; a memory outside the scope stays in both;
+- a redaction through each build of a version each build wrote records its
+  `loom.memory_redactions` row and leaves no ClickHouse row holding the text. Then the
+  namespace's ClickHouse rows go back to a copy taken before the redactions, as a restore
+  to that point leaves them, and the redaction step of `loom reconcile --restored
+  clickhouse`, run in each build's tree, reads what both builds redacted and scrubs it
+  again.
 
 `scripts/gates/mixed_version.py` checks two builds on one ClickHouse alone.
 
@@ -38,6 +44,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator, Set
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -84,8 +91,13 @@ SETTLE_S = 180.0
 # how long the gate waits for the lane's pass to start such an insert.
 HOLD_S = 2
 SEND_WAIT_S = 30.0
-# How long an erasure may take to answer: it waits out its publishers and the insert bound.
+# How long an erasure or a redaction may take to answer: it waits out its publishers and
+# the insert bound.
 ERASE_S = 600.0
+# What each redacted version's text starts with, so ClickHouse is searched for it alone.
+SECRET = "the vault code is"
+# The ClickHouse tables whose rows hold a version's text: what the gate's restore puts back.
+RESTORED = ("memory", "memory_versions")
 # Runs in each build's tree with its stores: the build's census of an erasure's scope,
 # printed as the counts above zero. Arguments: org, scope type, scope value.
 CENSUS = """
@@ -107,6 +119,37 @@ async def main():
             contact_keys=await census_contact_keys(org, scope_type, scope_value),
         )
     print(json.dumps({table: n for table, n in counts.items() if n}))
+
+
+asyncio.run(main())
+"""
+# Runs in each build's tree with its stores: the redaction step of `loom reconcile
+# --restored clickhouse` (`server.cli.restore`), which reads the code registry a redaction
+# checks, then runs again each redaction Postgres records after the restore point less the
+# write margin. Prints [memory_id, version, outcome] for each. Argument: the point, in ISO
+# 8601.
+REPLAY = """
+import asyncio, json, sys
+from datetime import datetime
+from server.code.app.index import repo_registry
+from server.core import pg
+from server.memory.app import restore_reconcile
+from tests.integration._stores import stores
+
+point = datetime.fromisoformat(sys.argv[1])
+
+
+async def main():
+    async with stores() as ch:
+        if not await repo_registry.read_registry(ch):
+            sys.exit(repo_registry.REGISTRY_UNREAD_MESSAGE)
+        lost = await restore_reconcile.redactions_lost_by("clickhouse", point - pg.write_margin())
+        done = [
+            [str(e["memory_id"]), int(e["version"]),
+             await restore_reconcile.replay_redaction(e, "clickhouse")]
+            for e in lost
+        ]
+    print(json.dumps(done))
 
 
 asyncio.run(main())
@@ -232,10 +275,11 @@ class PgServer(Server):
             self.proc.wait()
         self.proc = None
 
-    def census(self, org: str, scope_type: str, scope_value: str) -> dict[str, int]:
-        """This build's residue census of the scope (`CENSUS`)."""
+    def run(self, script: str, *args: str) -> Any:
+        """The last line `script` prints, read as JSON: run in this build's tree with its
+        stores."""
         done = subprocess.run(
-            [sys.executable, "-c", CENSUS, org, scope_type, scope_value],
+            [sys.executable, "-c", script, *args],
             cwd=self.tree,
             env=self.env(),
             capture_output=True,
@@ -243,8 +287,19 @@ class PgServer(Server):
             timeout=300,
         )
         if done.returncode != 0:
-            raise AssertionError(f"{self.name} census: {done.stderr[-4000:]}")
-        return dict(json.loads(done.stdout.strip().splitlines()[-1]))
+            raise AssertionError(f"{self.name}: {done.stderr[-4000:]}")
+        return json.loads(done.stdout.strip().splitlines()[-1])
+
+    def census(self, org: str, scope_type: str, scope_value: str) -> dict[str, int]:
+        """This build's residue census of the scope (`CENSUS`)."""
+        return dict(self.run(CENSUS, org, scope_type, scope_value))
+
+    def replay(self, point: datetime) -> dict[tuple[str, int], str]:
+        """This build's replay of the redactions a ClickHouse restore to `point` lost
+        (`REPLAY`): the outcome of each (memory_id, version) it read."""
+        return {
+            (mid, version): state for mid, version, state in self.run(REPLAY, point.isoformat())
+        }
 
 
 class Scenario:
@@ -270,12 +325,15 @@ class Scenario:
         self.kill_lane_holder()
         self.kill_lane_holder()
         self.erasures_across()
+        self.redactions_across()
         return self.failures
 
     def other(self, build: PgServer) -> PgServer:
         return self.builds[1] if build is self.builds[0] else self.builds[0]
 
-    def write(self, build: PgServer, ns: str, key: str, user: str = "gate") -> tuple[str, str, str]:
+    def write(
+        self, build: PgServer, ns: str, key: str, user: str = "gate", value: str = ""
+    ) -> tuple[str, str, str]:
         """The revision the build acknowledged: key, memory id, version."""
         body = {
             "org": self.org,
@@ -284,7 +342,7 @@ class Scenario:
             "user_id": user,
             "memory_key": key,
             "memory_type": "semantic",
-            "value": f"{key} as {build.name} wrote it, {uuid.uuid4().hex}",
+            "value": value or f"{key} as {build.name} wrote it, {uuid.uuid4().hex}",
             "labels": [],  # content from outside Loom: a bot's write declares where it came from
         }
         # A writer of its own for each namespace: a bot's write that declares content from
@@ -484,6 +542,95 @@ class Scenario:
             for table in ("memory", "memory_embeddings")
         )
         return int(head), row, document
+
+    def redactions_across(self) -> None:
+        """Each build redacts a version each build wrote, below a head the other build
+        wrote. Then the namespace's ClickHouse rows go back to a copy taken before the
+        redactions, and the replay of a restore, run in each build's tree, reads both
+        builds' redactions and scrubs again."""
+        ns = "redact"
+        print("each build redacts what both builds wrote; each build's replay after a restore")
+        redactions: list[tuple[PgServer, str, int]] = []
+        for writer in self.builds:
+            for redactor in self.builds:
+                key = f"{writer.name}-for-{redactor.name}"
+                leaked = f"{SECRET} {uuid.uuid4().int % 10**6:06d}"
+                _, memory_id, version = self.write(writer, ns, key, value=leaked)
+                self.write(self.other(writer), ns, key)  # the live head, which is not redacted
+                redactions.append((redactor, memory_id, int(version)))
+        self.check(self.settled(), "every delivery settles before the redactions")
+        with self.backup(ns) as restore:
+            point = datetime.now(UTC)
+            for redactor, memory_id, version in redactions:
+                body = {
+                    "org": self.org,
+                    "memory_id": memory_id,
+                    "version": str(version),
+                    "reason": "leak",
+                }
+                answer = redactor.call(mint(self.org, ns), "memory.redact", body, timeout_s=ERASE_S)
+                self.check(bool(answer.get("redacted")), f"{redactor.name} redacts v{version}")
+            redacted = {(mid, version) for _, mid, version in redactions}
+            recorded = pg_rows(
+                self.pg_dsn,
+                "SELECT memory_id::text, version FROM loom.memory_redactions "
+                "WHERE org = $1 AND namespace = $2",
+                self.org,
+                ns,
+            )
+            unrecorded = sorted(redacted - set(recorded))
+            self.check(not unrecorded, f"each redaction is recorded {unrecorded}")
+            left = self.leaked_rows(ns)
+            self.check(left == 0, f"no ClickHouse row holds a redacted text ({left})")
+            for replayer in self.builds:
+                restore()
+                back = self.leaked_rows(ns)
+                self.check(back > 0, f"the restore brings back {back} rows of redacted text")
+                outcomes = replayer.replay(point)
+                missed = sorted(r for r in redacted if outcomes.get(r) != "redacted")
+                self.check(not missed, f"{replayer.name}'s replay redacts each again {missed}")
+                left = self.leaked_rows(ns)
+                self.check(left == 0, f"after {replayer.name}'s replay no row holds it ({left})")
+
+    @contextlib.contextmanager
+    def backup(self, ns: str) -> Iterator[Callable[[], None]]:
+        """A copy of the namespace's rows of the RESTORED tables in a database of the
+        gate's own; yields the restore, which puts the copy back in place of those rows."""
+        params = {"org": self.org, "ns": ns}
+        where = "org = {org:String} AND namespace = {ns:String}"
+        sql(self.ch_port, "CREATE DATABASE IF NOT EXISTS mixed_gate")
+
+        def restore() -> None:
+            for table in RESTORED:
+                sql(self.ch_port, f"DELETE FROM loom.{table} WHERE {where}", params)
+                sql(self.ch_port, f"INSERT INTO loom.{table} SELECT * FROM mixed_gate.{table}")
+
+        try:
+            for table in RESTORED:
+                sql(
+                    self.ch_port,
+                    f"CREATE TABLE mixed_gate.{table} ENGINE = MergeTree ORDER BY tuple() "
+                    f"AS SELECT * FROM loom.{table} WHERE {where}",
+                    params,
+                )
+            yield restore
+        finally:
+            sql(self.ch_port, "DROP DATABASE mixed_gate SYNC")
+
+    def leaked_rows(self, ns: str) -> int:
+        """The namespace's rows of the RESTORED tables whose value holds a redacted text."""
+        params = {"org": self.org, "ns": ns, "secret": SECRET}
+        return sum(
+            int(
+                sql(
+                    self.ch_port,
+                    f"SELECT count() FROM loom.{table} WHERE org = {{org:String}} "
+                    "AND namespace = {ns:String} AND position(value, {secret:String}) > 0",
+                    params,
+                )
+            )
+            for table in RESTORED
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

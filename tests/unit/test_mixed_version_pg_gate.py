@@ -8,6 +8,7 @@ import contextlib
 import os
 import subprocess
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -183,3 +184,48 @@ def test_a_journal_revision_or_head_clickhouse_lacks_is_lost() -> None:
 
 def test_an_audit_row_held_twice_is_named() -> None:
     assert gate.twice({"a" * 64: 1, "b" * 64: 2}) == ["b" * 64]
+
+
+def test_a_build_replays_the_redactions_in_its_own_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((cmd, kwargs))
+        out = 'a log line\n[["id-1", 7, "redacted"], ["id-2", 9, "gone"]]\n'
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    server = gate.PgServer("base", tmp_path, 18123, tmp_path, "postgres://loom@127.0.0.1/loom")
+    point = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    assert server.replay(point) == {("id-1", 7): "redacted", ("id-2", 9): "gone"}
+    [(cmd, kwargs)] = calls
+    assert cmd[2:] == [gate.REPLAY, point.isoformat()]
+    assert kwargs["cwd"] == tmp_path
+    env = kwargs["env"]
+    assert isinstance(env, dict) and env["LOOM_STORAGE_AUTHORITY"] == "postgres"
+
+
+def test_the_backup_restores_in_place_and_goes_however_the_check_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    statements: list[str] = []
+    monkeypatch.setattr(gate, "sql", lambda _port, query, _params=None: statements.append(query))
+    monkeypatch.setattr(gate, "mint", lambda *_args, **_kwargs: "token")
+    server = gate.PgServer("base", tmp_path, 18123, tmp_path, "postgres://loom@127.0.0.1/loom")
+    scenario = gate.Scenario(server, server, 18123, server.pg_dsn)
+    with pytest.raises(RuntimeError), scenario.backup("ns") as restore:
+        restore()
+        raise RuntimeError("a check raised")
+    verbs = [" ".join(s.split()[:3]) for s in statements]
+    assert verbs == [
+        "CREATE DATABASE IF",
+        "CREATE TABLE mixed_gate.memory",
+        "CREATE TABLE mixed_gate.memory_versions",
+        "DELETE FROM loom.memory",
+        "INSERT INTO loom.memory",
+        "DELETE FROM loom.memory_versions",
+        "INSERT INTO loom.memory_versions",
+        "DROP DATABASE mixed_gate",
+    ]
