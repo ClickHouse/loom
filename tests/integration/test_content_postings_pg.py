@@ -3,12 +3,12 @@ under the Postgres authority (docs/architecture/content-shards.md#postings-and-t
 a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
 in one term range or several and with heavy terms read in document slices, finds nothing in
 exact counts, and repeats a pass killed before it clears the mark; a pass whose lease went
-stale after its reads writes nothing; a pass's reads end within the pass, not at the read
-class's deadline; a batch in flight at a read holds back only the keys its document holds;
-the statistics leave out what a reader of the namespace may not see; and the lexical leg,
-planned from the cell's term statistics, reads a bounded range of a term at any number of
-parts, a stale posting count changes only what it reads, and a narrow reader's leg finds its
-best rows."""
+stale after its reads writes nothing; a pass's reads are bounded by half of its time, not
+the read class's deadline; a batch in flight at a read holds back only the keys its document
+holds; the statistics leave out what a reader of the namespace may not see; and the lexical
+leg, planned from the cell's term statistics, reads a bounded range of a term at any number
+of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
+its best rows."""
 
 from __future__ import annotations
 
@@ -285,13 +285,13 @@ _RECOUNT_READS = {
 }
 
 
-async def test_the_recounts_reads_end_within_its_pass_not_at_the_read_deadline(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
+async def test_the_recounts_reads_get_half_the_pass_not_the_read_deadline(
+    shards: Shards, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In a pass with an hour left, the plan, the shard's clock, the range read and the
-    check's reads reach the shard bounded by the pass's time, not by the read class's 30 s:
-    a head lands after the read, so the check also asks which keys a written document
-    holds."""
+    check's reads reach the shard bounded by at most half of the pass's time, not by the
+    read class's 30 s: a head lands after the read, so the check also asks which keys a
+    written document holds."""
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
     shard = shards.pooled[0]
     c, ns = await _namespace(shard, "tp-bounds")
@@ -316,9 +316,8 @@ async def test_the_recounts_reads_end_within_its_pass_not_at_the_read_deadline(
     finally:
         pass_context.clear()
     assert result.held_steps == 1
-    client = ch_client_from_env()
-    client.command("SYSTEM FLUSH LOGS query_log")
-    sent = client.query(
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    sent = ch_client.query(
         "SELECT query, Settings['max_execution_time'] FROM system.query_log "
         "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
         "AND startsWith(log_comment, {tag:String})",
@@ -329,7 +328,7 @@ async def test_the_recounts_reads_end_within_its_pass_not_at_the_read_deadline(
         for read, marker in _RECOUNT_READS.items()
     }
     assert all(bounds.values()), bounds
-    assert all(30 < b <= 3600 for found in bounds.values() for b in found), bounds
+    assert all(30 < b <= 1800 for found in bounds.values() for b in found), bounds
 
 
 async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_holds(
