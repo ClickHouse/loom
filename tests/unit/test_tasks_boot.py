@@ -5,10 +5,11 @@ its cursor, a duplicate key stays on the first task, a key past what Postgres in
 copied blank, unstorable text is replaced or its inbox skipped, ended and escalated times
 come from the row, a question's `q_` columns from its brief, the retention and the
 unfinished erasures leave tasks out, a user's spellings are read from the heads of the
-registry, the links and the aliases, which a page requires copied, a failed read of them
-stops the copy, and the finish truncates the lease KeeperMap and moves the task stamps past
-ClickHouse's before the pass, after which a boot reads nothing. The 16 chunks of a large
-inbox split random uuid4 ids in ClickHouse's own order (clickhouse-local)."""
+registry and the links, in no read of an alias row, behind the copies of the registry, the
+links and the aliases, which a page requires passed, a failed read of them stops the copy,
+and the finish truncates the lease KeeperMap and moves the task stamps past ClickHouse's
+before the pass, after which a boot reads nothing. The 16 chunks of a large inbox split
+random uuid4 ids in ClickHouse's own order (clickhouse-local)."""
 
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import pg_alias_rows, pg_sso_links
+from server.auth import alias_rows, pg_alias_rows, pg_sso_links
 from server.core import mode_steps, pg
 from server.erasure.app import saga_steps
 from server.erasure.domain.scopes import Unfinished, unfinished
@@ -651,7 +652,7 @@ async def test_the_copy_carries_the_tasks_that_name_an_address_another_account_h
     (`folded_spellings`): the id and an address their account alone holds. It carries those
     that name an address another account holds, unless that account's user has an
     unfinished erasure too. A user's list is one tie read and one holders read of the heads,
-    with no alias read where an account holds each kept spelling."""
+    with no alias read."""
     db.accounts = _ORG_A
     tasks = _org_a_tasks()
     _source(monkeypatch, _ClickHouse([task for group in tasks.values() for task in group]))
@@ -661,15 +662,40 @@ async def test_the_copy_carries_the_tasks_that_name_an_address_another_account_h
     assert db.directory_reads == reads
 
 
+@pytest.mark.parametrize("proved_by", [None, "u2"])
+@pytest.mark.asyncio
+async def test_the_copy_carries_the_tasks_that_name_an_email_the_users_account_stores_unverified(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch, proved_by: str | None
+) -> None:
+    """For an unfinished erasure of a user whose account stores an email unverified that no
+    account holds, the copy leaves out the reminders and questions that name the user under
+    the id or the address their account holds, and carries those that name the stored
+    email, with or without a verified alias of another user at it: the user's list
+    (`folded_spellings`) is one tie read and one holders read of the heads, and reads no
+    alias row."""
+    # u1's two rows alone: u2 has no account, so no account holds u2@example.com.
+    db.accounts = _ORG_A[:2]
+    if proved_by:
+        alias = {"org": "org-a", "person": proved_by, "address": "u2@example.com"}
+        alias |= {"origin": alias_rows.ADMIN, "state": alias_rows.VERIFIED}
+        db.aliases = [alias | {"entered_by": "ci", "proved_at": None, "version": 1}]
+    tasks = _org_a_tasks()
+    _source(monkeypatch, _ClickHouse([task for group in tasks.values() for task in group]))
+    kept = _ids(tasks["u2"], tasks["nobody"])
+    assert await _boot(_erasures_of("u1")) == len(kept)
+    assert set(db.tasks) == kept
+    assert db.directory_reads == ["tie", "holders"]
+
+
 @pytest.mark.parametrize("open_step", [pg_sso_links.STEP, pg_alias_rows.STEP])
 @pytest.mark.asyncio
 async def test_a_page_copies_nothing_until_the_links_and_the_aliases_are_copied(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch, open_step: str
 ) -> None:
     """Where the directory ties an address to the user id, the spellings need the holders,
-    read from the heads of the registry with the links and of the aliases: a page raises
-    after the tie read, naming the copy that has not passed, before it reads the holders or
-    a page of tasks."""
+    whose read of the heads of the registry and the links requires the links' and the
+    aliases' copies: a page raises after the tie read, naming the copy that has not
+    passed, before it reads the holders or a page of tasks."""
     db.passed.discard(open_step)
     db.accounts = _ORG_A
     tasks = _org_a_tasks()

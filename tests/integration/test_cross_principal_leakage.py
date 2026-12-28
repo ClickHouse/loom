@@ -129,6 +129,7 @@ from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
 from tests.integration.test_private_reads import _noted as _private_note_landed
 from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
+from tests.integration.test_search_fanout_limit import lowered as lowered  # the fixture
 from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22412,6 +22413,101 @@ async def test_a_parked_page_names_only_the_namespaces_its_caller_reads_when_it_
     assert kept and staged._keys(page) == kept
 
 
+# The `memory_search_fanout_max_namespaces` the case below runs under.
+_FANOUT_NAMESPACES = 2
+
+
+@pytest.fixture
+def fanout_limit(lowered: Any) -> int:
+    """`memory_search_fanout_max_namespaces` at `_FANOUT_NAMESPACES` for the length of the
+    test, set for the whole deployment and cleared afterwards (`lowered`), each change
+    waited out for one override refresh before the test runs on. A case that sizes its
+    namespaces by this value does not depend on the limit the deployment was started
+    with."""
+    lowered("memory_search_fanout_max_namespaces", _FANOUT_NAMESPACES)
+    return _FANOUT_NAMESPACES
+
+
+async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    control_plane_url: str, mint_test_token: Any, fanout_limit: int
+) -> None:
+    """A page of a search ordered by date names only namespaces its caller reads when the
+    page is served. The first answer's conversations leg names the namespaces its limit
+    left unread, and the caller's grant on one of them is revoked before the page of the
+    next documents is read. Fails when that page names the namespace, in a leg or in its
+    summary; or when it lists the leg with another state or reason, drops a name the
+    caller still reads, reads complete, or lists no document."""
+    from tests.integration import test_parked_pages as pages
+    from tests.integration import test_search_page_coverage as staged
+
+    org, tag = unique_org("leak-listed-names"), uuid.uuid4().hex[:6]
+    first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
+    # As many names as the conversations leg reads beside the first under the limit the
+    # deployment holds for the test, so that limit leaves the last one unread.
+    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit)]
+    admin = mint_test_token(
+        org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
+    )
+    # The documents' writer has a token of its own: a write is a read of its namespace.
+    author = mint_test_token(org=org, namespaces=[first], roles=["writer"], subject="sa:first")
+    grant = {"org": org, "namespace": later, "subject": reader}
+    token = staged._scoped_token(org, first, *between, later, subject=reader)
+    asked = {
+        "org": org,
+        "namespace": first,
+        "query": pages.QUERY,
+        "order": "recent",
+        "namespace_scope": "all_mine",
+        "top_k": 1,
+        "coverage": "full",
+    }
+
+    def unread(out: dict[str, Any]) -> tuple[str, str | None, list[str] | None]:
+        """What the conversations leg of `out` says it left unread: its state, why, and
+        where."""
+        leg = next(leg for leg in out["coverage"]["legs"] if leg["leg"] == "conversations")
+        return leg["state"], leg.get("reason"), leg.get("namespaces")
+
+    async with (
+        pages._client(control_plane_url, admin) as owner,
+        pages._client(control_plane_url, author) as writer,
+        pages._client(control_plane_url, token) as http,
+    ):
+        # The token's claim on a namespace lasts as long as its subject's grant there.
+        await pages._post(owner, "grants.create", {**grant, "role": "viewer"})
+        await pages._documents(writer, org, first, 3)
+
+        async def listed() -> dict[str, Any] | None:
+            out = await pages._post(http, "search.query", asked)
+            follows = (out["knowledge"].get("cut") or {}).get("next")
+            # The lowered limit binds once the server has read its overrides again.
+            bound = unread(out)[0] == "partial"
+            return out if out["knowledge"]["results"] and follows and bound else None
+
+        answer = await eventually(listed, max_wait=30, description="a page of next documents")
+        state, reason, names = unread(answer)
+        assert (state, reason) == ("partial", "fanout_limit") and names, answer["coverage"]
+        assert later in names
+        # In the view that names every namespace, as the first answer was asked.
+        follow = {**answer["knowledge"]["cut"]["next"]["arguments"], "coverage": "full"}
+        before = await pages._page(http, "search.query", follow)
+        assert unread(before) == (state, reason, names), before["coverage"]
+
+        async def refused() -> bool:
+            alone = {**asked, "namespace": later, "namespace_scope": "this"}
+            return (await http.post("/v1/search.query", json=alone)).status_code == 403
+
+        await pages._post(owner, "grants.revoke", grant)
+        await eventually(refused, max_wait=30, description="the revoke is read")
+        page = await pages._page(http, "search.query", follow)
+    assert "abstain_code" not in page
+    still = [name for name in names if name != later] or None
+    assert unread(page) == (state, reason, still), page["coverage"]
+    assert page["coverage"]["complete"] is False
+    assert later not in json.dumps(page)
+    assert page["knowledge"]["results"]
+
+
 async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller_reads(
     control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -29081,7 +29177,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
 
 
 async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
-    content_shards: _content_shards.Shards | None,
+    content_shards: _content_shards.Shards | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A term that only another org's documents on the same pooled shard, documents under
     an access list, labelled documents or hidden passages of the namespace hold changes no
@@ -29090,6 +29186,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     if content_shards is None:
         return
     from server.core import content_directory
+    from server.core.ch import get_client
     from server.knowledge.app import content_bm25
     from server.knowledge.domain import content_postings as postings
     from server.knowledge.domain.content_postings import Chunk
@@ -29097,6 +29194,8 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     from server.knowledge.store import content_postings as store
     from tests.integration import _content_documents as documents
 
+    # The refresh writes, and the planner reads, the cell's term statistics.
+    await get_client().connect()
     shard = content_shards.pooled[0]
     c = await content_directory.writer_client(shard)
     spaces = []
@@ -29111,11 +29210,10 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     terms = content_bm25.query_terms("alpha unseenword")
 
     async def summed() -> postings.Summed:
+        await _content_shards.refresh_term_stats([shard])
         content_bm25.reset_cache()
-        found = await content_bm25.namespace_stats(
-            c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
-        )
-        return postings.summed(found.values(), terms)
+        scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+        return postings.summed(scope, terms)
 
     before = await summed()
     await documents.write(c, b, "theirs", ["unseenword alpha", "unseenword"])
@@ -29128,12 +29226,13 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     await documents.write(c, a, "hidden", [Chunk(0, "unseenword alpha", "", hidden)])
     after = await summed()
     assert after == before
-    found = await content_bm25.namespace_stats(
-        c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
-    )
-    ranges = content_bm25.leg_ranges(found, terms, {a.ns_id: 1.0})
+    # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
+    monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
+    scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+    plan = content_bm25.lexical_plan(scope, terms, 1.0)
+    assert plan.summed == after
     sql, params = content_bm25.leg_statement(
-        a.org_id, ranges, after, store.readable_groups({a.ns_id: [0]})
+        a.org_id, [a.ns_id], plan, store.readable_groups({a.ns_id: [0]})
     )
     hits = await store.leg(c, sql, params)
     assert {h.group_index for h in hits} == {0}
@@ -29263,7 +29362,6 @@ async def test_shadow_label_ranges(
     carries its text; a reader of both is served it through those ranges (the positive
     control)."""
     from server.core import ch
-    from server.core.retention_stamps import STAMP_COLUMNS
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import methods
     from server.core.vectors.index import state as index_state
@@ -29292,13 +29390,12 @@ async def test_shadow_label_ranges(
     [label] = [int(r["set_id"]) for r in labels]
     assert label != 0
     # A second copy row of each chunk in set 0, as an older writer leaves one.
-    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
-    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
-    await ch.get_client().execute(
-        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+    copied = await ch.get_client().query_all(
+        f"SELECT {', '.join(COPY_COLUMNS)} FROM loom.chunk_ivf"
         " WHERE org = {org:String} AND namespace = {ns:String}",
         params=scope,
     )
+    await ch.get_client().insert("loom.chunk_ivf", [{**row, "set_id": 0} for row in copied])
     # The shadow marked filled with its walk's start, which a search needs to read it.
     await index_state.write_slot(
         DOCUMENT_INDEX,

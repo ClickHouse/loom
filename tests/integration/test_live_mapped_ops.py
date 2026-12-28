@@ -617,7 +617,7 @@ async def test_an_engine_without_an_adapter_reads_registration_refused(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.live.app import engines
-    from server.live.store import sources
+    from server.live.store import sources, specs
     from server.live.workers import checks as check_pass
 
     scene.worker.http["/v1/status"] = {"components": [{"name": "api", "state": "operational"}]}
@@ -637,8 +637,20 @@ async def test_an_engine_without_an_adapter_reads_registration_refused(
         read.append(1)
         return [before]
 
+    due_probes = specs.probes_due
+
+    async def own_probes(*args: Any, **kw: Any) -> list[Any]:
+        return [op for op in await due_probes(*args, **kw) if op.org == scene.org]
+
     monkeypatch.setattr(sources, "due_for_check", due_now)
-    assert await check_pass.run_pass() == {"checked": 0, "refused": 0}
+    monkeypatch.setattr(specs, "probes_due", own_probes)  # another test's sources stay out
+    assert await check_pass.run_pass() == {
+        "checked": 0,
+        "refused": 0,
+        "probed": 0,
+        "probe_failing": 0,
+        "probes_left": 0,
+    }
     after = await head(scene.org, NS, NAME)
     assert read and after is not None
     assert [after[k] for k in ("version", "check_items", "checked_at")] == [

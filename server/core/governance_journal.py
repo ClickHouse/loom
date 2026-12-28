@@ -1144,6 +1144,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.idempotency",
                 "loom.instance_transfers",
                 "loom.erasure_hold_waits",
+                "content.term_changes",
                 "pg:loom.idempotency",
                 "pg:loom.jobs",
                 "pg:loom.task_outbox",
@@ -1161,6 +1162,16 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.content_term_stats": PathRule(
+        "housekeeping",
+        frozenset({"loom.content_term_stats"}),
+        "worker",
+        reason=(
+            "takes back the term statistics a refresh wrote for a content slice whose "
+            "namespace left `active` meanwhile, so none outlives the step that deletes them; "
+            "term ids and counts, no text"
         ),
     ),
     "knowledge.decision_mining": PathRule(

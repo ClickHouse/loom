@@ -31,6 +31,7 @@ from __future__ import annotations
 import math
 from typing import Final, NamedTuple
 
+from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import Method, VectorClass
@@ -38,7 +39,6 @@ from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
     WarningCode,
     duration_text,
-    percent,
     words,
 )
 from server.settings import (

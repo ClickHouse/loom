@@ -375,7 +375,6 @@ async def test_a_name_two_writers_derived_rows_held_goes_with_both(org: str) -> 
             )
     await lineage.projected(org, ns)
     await lineage.reached(org, ns, "zephyr")
-    await _settle_jobs(org)
     left = set(await decision_purge.derived_identities(org, ns, ["note:z"]))
     assert {row[2] for row in left} == {"agent-x", "agent-y"}
     await decision_purge.purge_derived(
@@ -726,18 +725,6 @@ async def _chunk_left(org: str, content: str) -> int:
     )
 
 
-async def _settle_jobs(org: str) -> None:
-    """Under the Postgres authority, the org's finished jobs as if they ended longer ago
-    than a send of them can land, so a purge has no lease of them to wait out inside its
-    fence: what a later pass of the cascade meets."""
-    if pg.enabled():
-        await pg.execute(
-            "UPDATE loom.jobs SET lease_until = now() - interval '1 hour',"
-            " finished_at = now() - interval '1 hour' WHERE org = $1 AND state = 'done'",
-            org,
-        )
-
-
 async def _purge_derived_rows(org: str) -> str:
     """Every identity at the derived keys is found, the promoted row's included, and
     purged until each reads clean; nothing of them is left in ClickHouse, with the
@@ -752,8 +739,6 @@ async def _purge_derived_rows(org: str) -> str:
     await _write_derived(org, ns)
     derived_print, kept_print = await _write_key_rows(org, ns)
     chunk = await _conversation_chunk(org, ns, "note:p")
-    # The cascade reaches a derived row a pass after its promotion.
-    await _settle_jobs(org)
     found = await decision_purge.derived_identities(org, ns, DERIVED_KEYS)
     assert set(found) == {
         (org, ns, "agent-x", "u1", "s1", "note:p"),
@@ -889,7 +874,6 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(decision_purge, "purge_derived", checked)
 
     async def cascade() -> Counter[str]:
-        await _settle_jobs(org)
         await lineage.projected(org, ns)
         counts: Counter[str] = Counter()
         await decision_cascade.cascade_namespace(org, ns, [ns], counts)

@@ -554,9 +554,11 @@ def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
     """The composer's ignore lists for a record: the item's ignored labels, issue authors
     and commenters, each in the record's own spellings (the item holds them lower-cased,
     and the composer matches whole and in case), a login matched as `listed_login` does.
-    A listed issue's labels and author were checked before its comments were read
-    (`ignored`); a pull request read again by itself is checked here, where the composer
-    drops it."""
+    A commenter is held with whether it is a bot, since GraphQL gives the bot `name[bot]`
+    the login `name`, the person `name`'s own: a list naming the bot keeps the person's
+    comments. A listed issue's labels and author were checked before its comments were
+    read (`ignored`); a pull request read again by itself is checked here, where the
+    composer drops it."""
     labels, authors = (
         set(item.get("ignore_labels") or ()),
         set(item.get("ignore_issue_authors") or ()),
@@ -567,7 +569,9 @@ def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
         labels=frozenset(lb for lb in record.labels if lb.lower() in labels),
         issue_authors=frozenset({record.author} if author_listed else ()),
         comment_authors=frozenset(
-            c.author for c in record.comments if listed_login(commenters, c.author, c.non_human)
+            (c.author, c.non_human)
+            for c in record.comments
+            if listed_login(commenters, c.author, c.non_human)
         ),
     )
 

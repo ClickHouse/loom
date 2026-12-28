@@ -3,20 +3,20 @@ database the test makes and drops (docs/architecture/content-shards.md): the run
 the set once per database under that database's ledger and leaves the cell's tables alone,
 refuses a self-managed database on two hosts before it makes any table, and sets each
 table's merge figure again on every run; the files applied from empty leave each table as
-the generated schema has it, each erasure census row's predicates read its table, and a
-shard made before the lexical layout takes it while `postings` and `term_df` are empty and
-refuses it, dropping nothing, while either holds a row; a shard made before `postings` took
-granularity 2,048 refuses it, dropping nothing, while `postings` holds a row, and takes it
-with its rows once they are set aside and moved back; every statement on a shard runs with
-the condition cache off and under sequential consistency; `heads`, `vectors` and
-`chunk_terms` write compact parts whose forced lightweight deletes write patch parts; a pass
-run's `pass_sets` partition drops with no mutation and a done `hold_waits` row is deleted by
-key; an original is kept in parts of at most 64 MiB and streams back whole; a moved table
-whose key puts other columns ahead of `doc_key` reads a document's rows through its skip
-index on `doc_key`; and a namespace's reads open only its partition, a keyed `vectors` read
-reads one range of its granule, and over a stream of merged batches a key of an old version
-falls in at most two parts of `segments` or `vectors`. Under the ClickHouse-only authority
-no content database exists."""
+the generated schema has it and each view writing to its target, each erasure census row's
+predicates read its table, and a shard made before the lexical layout takes it while
+`postings` and `term_df` are empty and refuses it, dropping nothing, while either holds a
+row; a shard made before `postings` took granularity 2,048 refuses it, dropping nothing,
+while `postings` holds a row, and takes it with its rows once they are set aside and moved
+back; every statement on a shard runs with the condition cache off and under sequential
+consistency; `heads`, `vectors` and `chunk_terms` write compact parts whose forced
+lightweight deletes write patch parts; a pass run's `pass_sets` partition drops with no
+mutation and a done `hold_waits` row is deleted by key; an original is kept in parts of at
+most 64 MiB and streams back whole; a moved table whose key puts other columns ahead of
+`doc_key` reads a document's rows through its skip index on `doc_key`; and a namespace's
+reads open only its partition, a keyed `vectors` read reads one range of its granule, and
+over a stream of merged batches a key of an old version falls in at most two parts of
+`segments` or `vectors`. Under the ClickHouse-only authority no content database exists."""
 
 from __future__ import annotations
 
@@ -81,8 +81,10 @@ async def shard(ch_client: Any) -> AsyncIterator[str]:
 
 
 def _tables(ch_client: Any, database: str) -> set[str]:
+    """The database's tables, its views left out."""
     rows = ch_client.query(
-        "SELECT name FROM system.tables WHERE database = {db:String}", parameters={"db": database}
+        "SELECT name FROM system.tables WHERE database = {db:String} AND engine NOT LIKE '%View'",
+        parameters={"db": database},
     ).result_rows
     return {r[0] for r in rows}
 
@@ -178,15 +180,29 @@ def _type(definition: str) -> str:
 
 async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) -> None:
     """Applied from empty, the files leave each table as `schemas/content_schema.sql` has it:
-    its columns in order with their types, its sort key, partition key and engine."""
+    its columns in order with their types, its sort key, partition key and engine, and each
+    materialized view writing to its target table."""
     found = {
         table: (str(engine), str(key), str(partition))
         for table, engine, key, partition in ch_client.query(
             "SELECT name, engine, sorting_key, partition_key FROM system.tables "
-            "WHERE database = {db:String} AND name != '_migrations'",
+            "WHERE database = {db:String} AND name != '_migrations' "
+            "AND engine NOT LIKE '%View'",
             parameters={"db": shard},
         ).result_rows
     }
+    views = dict(
+        ch_client.query(
+            "SELECT name, create_table_query FROM system.tables "
+            "WHERE database = {db:String} AND engine = 'MaterializedView'",
+            parameters={"db": shard},
+        ).result_rows
+    )
+    made = content_schema.views()
+    assert set(views) == set(made)
+    for view, statement in made.items():
+        target = re.search(r" TO (\w+)\n", statement)
+        assert target and f" TO {shard}.{target[1]}" in views[view], view
     want = content_schema.tables()
     assert set(found) == set(want)
     for table, definition in want.items():
@@ -332,7 +348,7 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
     database = f"cs_{uuid.uuid4().hex[:12]}"
     try:
         before = [f for f in files if f.name < step]
-        await content_migrate.apply(settings.ch_host, int(settings.ch_port), database, before)
+        await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database, before)
         assert "index_granularity = 1024," in _create_query(ch_client, database, "postings")
         ch_client.command(_POSTINGS.format(db=database))
         rows = _postings(ch_client, database)

@@ -6694,6 +6694,7 @@ def test_a_waiting_row_that_cannot_be_written_fails_the_run(
     err = capsys.readouterr().err
     assert code == 1
     assert "failed: ConnectionError" in err
+    assert "no waiting row written" not in err
     assert "held back for a legal hold were not all written; run again" in err
     assert world.completed == [False]
     assert ("publish", "") not in world.order
@@ -6955,10 +6956,10 @@ def test_a_waiting_row_that_cannot_be_inserted_fails_the_run(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """The insert of the waiting row of `_HELD`, which the restored ledger holds no row
-    of, raises: the applied run prints the failure and `run again`, exits 1, records that
-    it did not complete and leaves the ledger empty. Run again with the insert working,
-    it exits 3 and writes the row, and a third run finds the row and writes no second
-    one."""
+    of, raises: the applied run prints the failure, the erasure it left no waiting row of
+    and `run again`, exits 1, records that it did not complete and leaves the ledger
+    empty. Run again with the insert working, it exits 3 and writes the row, and a third
+    run finds the row and writes no second one."""
     from server.erasure.store import ledger
 
     world = _held_back(monkeypatch, "open")
@@ -6973,6 +6974,7 @@ def test_a_waiting_row_that_cannot_be_inserted_fails_the_run(
     err = capsys.readouterr().err
     assert code == 1
     assert "failed: ConnectionError" in err
+    assert f"erasure {_HELD}: no waiting row written" in err
     assert "held back for a legal hold were not all written; run again" in err
     assert world.completed == [False]
     assert _ledger_versions(kept) == {}
@@ -6988,8 +6990,9 @@ def test_an_erasure_held_back_whose_entry_cannot_be_read_leaves_the_others_their
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """Of two erasures held back that the ledger holds no row of, the entry of the first
-    holds no request time: the write prints that failure and `run again` and answers 1,
-    and the ledger holds the waiting row of the second."""
+    holds no request time: the write prints that failure, the id of the first erasure
+    alone, and `run again`, and answers 1, and the ledger holds the waiting row of the
+    second."""
     from types import SimpleNamespace
 
     from server.erasure.store import ledger
@@ -7004,9 +7007,12 @@ def test_an_erasure_held_back_whose_entry_cannot_be_read_leaves_the_others_their
         report=SimpleNamespace(started_at=started),
     )
     assert asyncio.run(cli_restore._leave_held_back(journal)) == 1  # type: ignore[arg-type]
-    err = capsys.readouterr().err
-    assert "failed: KeyError" in err
-    assert "held back for a legal hold were not all written; run again" in err
+    assert capsys.readouterr().err.splitlines() == [
+        "  failed: KeyError",
+        f"  erasure {_HELD}: no waiting row written",
+        "loom reconcile: the ledger rows of the erasures held back for a legal hold were "
+        "not all written; run again",
+    ]
     assert _ledger_versions(kept) == {_OTHER: 1}
 
 
