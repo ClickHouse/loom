@@ -3039,14 +3039,21 @@ def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
     return cb
 
 
+def _lost_workers_lease() -> bool:
+    """True on a process that runs under the workers' lease without holding it: it no
+    longer runs the workers' passes, so their last readings here are not the deployment's,
+    and the holder's are the ones that count."""
+    from server.workers import leader
+
+    lease = leader.current()
+    return lease is not None and not lease.held
+
+
 def _capture_inbox_readings() -> list[tuple[int, float | None, float]]:
     """The capture sweep's last reading, (entries, oldest age, when), while fresh; none once
     this process lost the workers' lease: the holder's sweep reads the inbox now, and a
     former holder's age, counting on, would hold the alert."""
-    from server.workers import leader
-
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if _lost_workers_lease():
         return []
     with _worker_failure_lock:
         items = list(_capture_inbox)
@@ -3189,16 +3196,6 @@ def _lineage_lag(gauge: str) -> Any:
     return observe
 
 
-def _lost_workers_lease() -> bool:
-    """True on a process that runs under the workers' lease without holding it: it no
-    longer runs the workers' passes, so their last readings here are not the deployment's,
-    and the holder's are the ones that count."""
-    from server.workers import leader
-
-    lease = leader.current()
-    return lease is not None and not lease.held
-
-
 def set_erasure_sagas(states: Iterable[tuple[str, str, int, float]]) -> None:
     """Publish the live sagas failed or in progress: (scope type, state, count, seconds
     since the oldest one's request). A pair absent reads 0. Never raises."""
@@ -3220,10 +3217,7 @@ def _erasure_saga_readings() -> (
     the pass read) and how long ago it read them; None once stale, or once this process
     lost the workers' lease: the holder's pass reads the sagas now, and a former holder's
     last reading (a saga failed then, or one in flight aging on) would hold the alert."""
-    from server.workers import leader
-
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if _lost_workers_lease():
         return None
     with _worker_failure_lock:
         readings, at = dict(_erasure_sagas), _erasure_sagas_at
@@ -3278,11 +3272,7 @@ def _compaction_overdue(_options: Any) -> Any:
 def _live_probe_failing_reading(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
-    from server.workers import leader
-
-    # A process that lost the workers' lease no longer runs the pass.
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if _lost_workers_lease():
         return []
     with _worker_failure_lock:
         if time.monotonic() >= _live_probe_failing_until:

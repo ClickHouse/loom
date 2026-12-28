@@ -1506,6 +1506,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "knowledge_derived_share",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.derived_share:run_pass"
@@ -3301,6 +3302,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "knowledge_derived_share",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.derived_share:run_pass"
@@ -5685,6 +5687,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "knowledge_derived_share",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.derived_share:run_pass"
@@ -7615,6 +7618,7 @@
    "max_pass_live": null,
    "max_pass_seconds": null,
    "name": "knowledge_derived_share",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.derived_share:run_pass"
