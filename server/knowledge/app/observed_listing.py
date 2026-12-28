@@ -118,7 +118,7 @@ STANDINGS_FROM: Final = "standings_from"
 
 # A source's in-process listing record is published while a pass recorded it within
 # this many sync intervals; a removed source drops out after it.
-_RECORD_INTERVALS: Final = 3
+_RECORD_INTERVALS: Final = 3  # not a setting: how long a removed source's gauges linger
 
 
 def _due(row: store.PresenterRow, cadence_s: int, now: datetime) -> bool:
