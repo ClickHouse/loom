@@ -1188,7 +1188,7 @@ async def _maybe_reconcile(
                     # its own, whatever the tree listing said (`tree_ok`).
                     "blob_missing": len(
                         {
-                            *(healed.no_source_paths if healed else ()),
+                            *(healed.no_source_paths if healed is not None else ()),
                             *(backfilled.no_source_paths if backfilled is not None else ()),
                         }
                     ),

@@ -794,7 +794,13 @@ async def test_reconcile_backfills_missing_paths_before_the_stale_heal_and_recor
     async def do_heal(repo, cfg, head, paths, **k):
         heals.append(list(paths))
         skipped = [p for p in paths if p.endswith(".bin")]
-        return HealResult(files=len(paths), attempted=len(paths), skipped_paths=skipped)
+        return HealResult(
+            files=len(paths),
+            attempted=len(paths),
+            skipped_paths=skipped,
+            read_hits=1,
+            read_misses=2,
+        )
 
     repo = _Repo([])
     repo.refused = {"old": "b0", "gone.bin": "b9"}
@@ -812,6 +818,7 @@ async def test_reconcile_backfills_missing_paths_before_the_stale_heal_and_recor
     assert find_kw["in_scope"]("dev/x.py")
     assert heals == [["dev/x.py", "logo.bin"], ["src/a.cpp"]], "missing first"
     assert (result.files_planned, result.files_done) == (3, 3)
+    assert (result.read_hits, result.read_misses) == (2, 4)  # both heals' resolution reads
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert (detail["missing"], detail["backfilled"], detail["healed"]) == (0, 1, 1)
     assert repo.state["reconcile"]["value"] == "2"  # the stale paths left
