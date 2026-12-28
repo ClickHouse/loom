@@ -1289,11 +1289,13 @@ def _current_readings(text: str, peer: str) -> str:
     for i in range(first, len(sentences)):
         sentence = sentences[i]
         counterpart = counterparts[i] if i < len(counterparts) else ""
-        # The first pass can reach a shared change on only one side.
-        # Read it on both, even if it describes a different property.
-        if not _CHANGE_WORD.search(sentence) or (
-            sentence != counterpart and not _LIMIT_TERM.search(sentence)
-        ):
+        # A shared statement may be the first change on just one side.
+        # Read it on both, with or without a full stop on the final claim.
+        if not _CHANGE_WORD.search(sentence):
+            continue
+        if not _LIMIT_TERM.search(sentence) and sentence.rstrip().removesuffix(
+            "."
+        ) != counterpart.rstrip().removesuffix("."):
             continue
         current, prior = _stated_values(sentence, counterpart)
         if prior:

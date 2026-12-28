@@ -2801,13 +2801,15 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             ]
         ],
         *[
-            (f"The delay is 2ms. {tail}", f"The delay {change}. {tail}")
+            (f"The delay is 2ms. {tail}{left}", f"The delay {change}. {tail}{right}")
             for tail in [
-                "The deadline changed from March 9 to March 12.",
-                "The retry count changed from 20 to 40. The gate is open.",
-                "The response time changed from 5ms to 6ms.",
+                "The deadline changed from March 9 to March 12",
+                "The retry count changed from 20 to 40",
+                "The retry count changed from 20 to 40. The gate is open",
+                "The response time changed from 5ms to 6ms",
             ]
             for change in ["is 2ms, up from 1ms", "changed from 1ms to 2ms"]
+            for left, right in [(".", "."), (".", ""), ("", ".")]
         ],
     ],
 )
@@ -3987,6 +3989,7 @@ async def test_a_shared_change_stays_intact_when_the_deadline_quotes_an_old_date
     [
         "The limit changed from 20 to 40. The gate is open.",
         "The deadline changed from March 9 to March 12.",
+        "The retry count changed from 20 to 40.",
         "The retry count changed from 20 to 40. The gate is open.",
     ],
 )
