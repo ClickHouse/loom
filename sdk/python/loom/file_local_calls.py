@@ -133,8 +133,6 @@ def _key(node: ast.expr) -> str:
 def _mutations(tree: ast.Module) -> Iterator[tuple[ast.expr | None, str]]:
     for node in ast.walk(tree):
         match node:
-            case ast.Attribute(receiver, "__dict__", ast.Store() | ast.Del()):
-                yield receiver, "*"
             case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
                 yield receiver, name
             case ast.Call(
@@ -159,8 +157,11 @@ def _mutations(tree: ast.Module) -> Iterator[tuple[ast.expr | None, str]]:
                     | "__setitem__"
                     | "__delitem__"
                     | "__ior__",
-                )
+                ),
+                args,
             ):
+                if isinstance(mapping, ast.Name) and mapping.id == "dict" and args:
+                    mapping = args[0]
                 yield from _mapping_writes(mapping, "*")
 
 
@@ -193,6 +194,10 @@ def _writes(tree: ast.Module) -> set[str]:
         and names[n.name] == 1
     }
     for receiver, name in _mutations(tree):
+        if name in ("__class__", "__dict__"):
+            name = "*"
+        if isinstance(receiver, ast.Attribute) and receiver.attr == "__class__":
+            receiver = receiver.value
         if isinstance(receiver, ast.Name) and receiver in instances:
             fields.add(instances[receiver] + "::" + name)
         elif isinstance(receiver, ast.Name) and receiver.id in classes:
@@ -256,7 +261,9 @@ def _calls(fn: ast.FunctionDef) -> Iterator[tuple[str, str]]:
         pending.extend(ast.iter_child_nodes(node))
 
 
-def _bases(tree: ast.Module, parents: dict[str, set[str]]) -> None:
+def _bases(
+    tree: ast.Module, root: str, parents: dict[str, set[str]], providers: dict[str, set[str]]
+) -> None:
     """Keep possible base names, including direct aliases, only to disqualify calls."""
 
     def remember(name: str, value: ast.expr) -> None:
@@ -272,6 +279,7 @@ def _bases(tree: ast.Module, parents: dict[str, set[str]]) -> None:
     for node in _visible_items(tree):
         match node:
             case ast.ClassDef(name, bases):
+                providers.setdefault(name, set()).add(root)
                 for base in bases:
                     remember(name, base)
             case ast.ImportFrom(_, aliases):
@@ -286,21 +294,33 @@ def _bases(tree: ast.Module, parents: dict[str, set[str]]) -> None:
                 remember(name, value)
 
 
-def _hidden(caller: _Declaration, parents: Mapping[str, set[str]], writes: set[str]) -> bool:
+def _hidden(
+    caller: _Declaration,
+    parents: Mapping[str, set[str]],
+    providers: Mapping[str, set[str]],
+    packages: Mapping[str, set[str]],
+) -> bool:
     """An inherited initializer can hide a method on the new instance."""
     parts = caller.qualified.split("::")
     pending = [parts[1]] if len(parts) == 3 else []
     seen = set()
+    budget = 128
     while pending:
         name = pending.pop()
         if name in seen:
             continue
-        if name == "*" or name + "::*" in writes or name + "::" + caller.name in writes:
-            return True
         seen.add(name)
-        pending.extend(parents.get(name, ()))
-        if len(seen) + len(pending) > 128:
+        roots = providers.get(name, ())
+        bases = parents.get(name, ())
+        budget -= 1 + len(roots) + len(bases)
+        if name == "*" or budget < 0:
             return True
+        # A decorated initializer or alias may hide the receiver. Check unresolved
+        # writes in the packages defining the bases as well as class-specific ones.
+        possible = {"*", caller.name, name + "::*", name + "::" + caller.name}
+        if any(not possible.isdisjoint(packages[root]) for root in roots):
+            return True
+        pending.extend(bases)
     return False
 
 
@@ -314,20 +334,17 @@ def candidates(
     targets = {}
     paths = {r.path for r in rows.values()}
     roots = {_package(p) for p in paths}
-    packages: dict[str, set[str]] = {root: set() for root in roots}
+    packages: dict[str, set[str]] = {}
     parents: dict[str, set[str]] = {}
-    instance_writes: set[str] = set()
+    providers: dict[str, set[str]] = {}
     try:
         # An imported sibling can patch a helper without declaring any symbols.
         for path in sorted(sources):
             if path not in trees:
                 trees[path] = ast.parse(sources[path])
-            writes = _writes(trees[path])
-            if _package(path) in packages:
-                packages[_package(path)].update(writes)
-            # Base classes can live outside the package containing the call.
-            instance_writes.update(attr for attr in writes if "::" in attr)
-            _bases(trees[path], parents)
+            root = _package(path)
+            packages.setdefault(root, set()).update(_writes(trees[path]))
+            _bases(trees[path], root, parents, providers)
         for root in roots:
             packages[root].update(_scope(trees[root]).redirected)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
@@ -346,7 +363,7 @@ def candidates(
     result = []
     for caller, body in functions.items():
         root = _package(caller.path)
-        if _hidden(caller, parents, instance_writes):
+        if _hidden(caller, parents, providers, packages):
             continue
         for module, name in _calls(body):
             target = targets.get((root, module, name))

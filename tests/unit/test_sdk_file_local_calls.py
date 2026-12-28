@@ -312,6 +312,10 @@ def test_an_impossible_result_never_needs_a_read(files: dict[str, str], query: s
         "self.__dict__[key] = other",
         "self.__dict__ = {key: other}",
         "self.__dict__ |= {key: other}",
+        "dict.update(vars(self), {key: other})",
+        "object.__setattr__(self, '__dict__', {key: other})",
+        "setattr(self.__class__, key, other)",
+        "self.__class__ = other",
     ],
 )
 def test_constructor_writes_can_hide_the_invoked_operation(write: str) -> None:
@@ -447,5 +451,22 @@ def test_a_nested_base_can_select_a_metaclass() -> None:
     files[results._RENDER] = files[results._RENDER].replace(
         "class Thumbnail:",
         "class Traits:\n    class Parent(metaclass=Meta): pass\nclass Thumbnail(Traits.Parent):",
+    )
+    _declines(files, results._QUERY)
+
+
+@pytest.mark.parametrize(
+    "initializer",
+    [
+        "    @trace\n    def __init__(self):\n        key = 'show'\n        setattr(self, key, None)",
+        "    def __init__(self):\n        alias = self\n        alias.show = None",
+        "    def __init__(*args):\n        args[0].show = None",
+    ],
+)
+def test_unknown_receiver_writes_in_a_base_package_can_hide_a_method(initializer: str) -> None:
+    files = _package(results._FILES)
+    files["shared/base.py"] = "def trace(fn): return fn\nclass Base:\n" + initializer + "\n"
+    files[results._RENDER] = files[results._RENDER].replace(
+        "class Thumbnail:", "from shared.base import Base\nclass Thumbnail(Base):"
     )
     _declines(files, results._QUERY)
