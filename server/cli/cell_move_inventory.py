@@ -316,6 +316,7 @@ _CH_FENCED = (
     "knowledge_source_kept_items",
     "knowledge_source_listings",
     "knowledge_source_passes",
+    "knowledge_source_presenters",
     "knowledge_source_push",
     "knowledge_source_rules",
     "knowledge_source_stats",
