@@ -2,12 +2,15 @@
 removal only once the claim names the word that proves it, `removal_evidence` for a
 tombstone or the mapped not-found answer and `complete_enumeration` for a copy a complete
 listing leaves unnamed; a turn that qualifies the spec itself needs its own report to
-prove the word too. The conformance harness proves both words on such a mapping's
-recording, fails `removal_evidence` for one that reads a transient fault as gone, and
-reads no listed tombstone as a misread of a listing."""
+prove the word too, and says so on its last commit when a live check ends it. The
+conformance harness proves both words on such a mapping's recording, fails
+`removal_evidence` for one that reads a transient fault as gone, and reads no listed
+tombstone as a misread of a listing."""
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -15,10 +18,11 @@ from typing import Any
 
 import pytest
 from conformance_fakes import outcome, qualified, subject
+from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.sync import COMPLETE_ENUMERATION, CONTRACT_V2, REMOVAL_EVIDENCE
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import SourceReader
+from loom_source_worker.sync_types import ReaderError, SourceReader
 from mapped_fakes import (
     Caller,
     PageTools,
@@ -29,7 +33,7 @@ from mapped_fakes import (
     tool_mapping,
     tool_reader,
 )
-from test_sync_engine import _Backend, _Server, _turn
+from test_sync_engine import _Backend, _Clock, _Server, _turn
 
 # The claim's `proven`: a server one release behind names none.
 _PROOFS = [
@@ -336,14 +340,23 @@ async def test_a_listed_tombstone_is_no_misread_of_a_listing(
 
 
 class _Qualifying(_Backend):
-    """A backend whose bound spec the harness qualifies over the recording under `pair`."""
+    """A backend that binds the mapping `raw` over `tools`, and whose bound spec the
+    harness qualifies over the recording under `pair`; a live check reads `tools`, the
+    upstream the turn reads."""
 
-    def __init__(self, reader: SourceReader, pair: Path) -> None:
-        super().__init__(reader)
-        self.pair = pair
+    def __init__(self, raw: dict[str, Any], tools: Caller, pair: Path) -> None:
+        super().__init__(tool_reader(tools, raw))
+        self.raw, self.tools, self.pair = raw, tools, pair
 
-    def qualification_plan(self, binding: SyncBinding) -> Subject:  # type: ignore[override]
-        return subject(self.pair)
+    def qualification_plan(self, binding: SyncBinding) -> Subject:
+        recorded = subject(self.pair)
+
+        async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+            if upstream is None:
+                return tool_reader(self.tools, self.raw)
+            return await recorded.make_reader(upstream, faults)
+
+        return dataclasses.replace(recorded, make_reader=make_reader)
 
 
 def _unlisting(pair: Path) -> None:
@@ -362,40 +375,111 @@ _TOMBSTONED = [{"id": "d1", "rev": "r1", "state": "deleted"}, {"id": "d2", "rev"
 _UNNAMED = [{"id": "d2", "rev": "r1"}]
 
 
-@pytest.mark.parametrize(
-    ("word", "record", "listed"),
-    [
-        pytest.param(
-            REMOVAL_EVIDENCE,
-            lambda pair: _recorded(pair, _not_found("Error")),
-            _TOMBSTONED,
-            id="removal-evidence",
-        ),
-        pytest.param(COMPLETE_ENUMERATION, _unlisting, _UNNAMED, id="complete-enumeration"),
-    ],
-)
-async def test_a_word_the_turns_own_qualification_fails_retires_nothing_in_it(
-    tmp_path: Path,
-    word: str,
-    record: Callable[[Path], None],
-    listed: list[dict[str, Any]],
-) -> None:
-    """Fails when a turn retires a copy on what its reader reports of a removal while the
-    qualification the turn ran itself failed the word that proves it: a claim proven
-    before, of a spec whose not-found answer an upstream's outage now matches, would
-    retire copies on that answer until a later claim dropped the word."""
-    record(tmp_path)
+def _rate_limited(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The upstream's answer to `list`: its rate limit."""
+    raise ReaderError("rate_limited")
+
+
+async def _qualifying_turn(
+    pair: Path, word: str, listing: Callable[[dict[str, Any]], dict[str, Any]]
+) -> _Server:
+    """The server after a turn that qualifies the spec recorded under `pair` before it
+    lists, with the claim naming `word` proven and the upstream answering `list` with
+    `listing`. The turn binds a mapping whose listing marks a removed item, and the
+    server holds `d1` at a revision no listing names and `d2` at the one it names."""
     raw = tool_mapping()
     raw["list"]["tombstone"] = {"path": "$.state", "equals": ["deleted"]}
     pages = PageTools([])
-    pages.answers["list"] = lambda arguments: structured({"data": listed, "next_token": None})
+    pages.answers["list"] = listing
     server = _Server()
     server.proven = ["listing", word]
     server.features = [CONTRACT_V2]
     server.qualify = {"reason": "request"}
     server.hold("d1", "r0", "Text d1.")
     server.hold("d2", "r1", "Text d2.")
-    await _turn(server, _Qualifying(tool_reader(Caller(pages), raw), tmp_path))
-    judged = {r["word"]: r["outcome"] for r in server.commits[-1]["qualification"]["results"]}
-    assert judged[word] == "failed"
-    assert server.observed() == [] and set(server.copies) == {"d1", "d2"}
+    # The harness reads the turn's deadline on the event loop's clock: the turn's clock
+    # starts at the loop's time.
+    clock = _Clock()
+    clock.t = asyncio.get_running_loop().time()
+    await _turn(server, _Qualifying(raw, Caller(pages), pair), clock=clock)
+    return server
+
+
+def _judged(commit: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """Each word of the report `commit` carries, with its outcome and reason."""
+    return {r["word"]: (r["outcome"], r["reason"]) for r in commit["qualification"]["results"]}
+
+
+@pytest.mark.parametrize(
+    ("word", "record", "listed", "judged", "retired"),
+    [
+        pytest.param(
+            REMOVAL_EVIDENCE,
+            lambda pair: _recorded(pair, _not_found("Error")),
+            _TOMBSTONED,
+            ("failed", "transient_gone:server_error"),
+            [],
+            id="removal-evidence-failed",
+        ),
+        pytest.param(
+            COMPLETE_ENUMERATION,
+            _unlisting,
+            _UNNAMED,
+            ("failed", "not_complete"),
+            [],
+            id="complete-enumeration-failed",
+        ),
+        pytest.param(
+            REMOVAL_EVIDENCE,
+            lambda pair: _recorded(pair, _listed_tombstone),
+            _TOMBSTONED,
+            ("proven", ""),
+            [("d1", "gone")],
+            id="removal-evidence-proven",
+        ),
+        pytest.param(
+            COMPLETE_ENUMERATION,
+            lambda pair: _recorded(pair, _listed_tombstone),
+            _UNNAMED,
+            ("proven", ""),
+            [("d1", "absent")],
+            id="complete-enumeration-proven",
+        ),
+    ],
+)
+async def test_a_turn_that_qualifies_its_spec_retires_only_on_a_word_its_own_report_proves(
+    tmp_path: Path,
+    word: str,
+    record: Callable[[Path], None],
+    listed: list[dict[str, Any]],
+    judged: tuple[str, str],
+    retired: list[tuple[str, str]],
+) -> None:
+    """Fails when a turn whose reader lists `d1` marked removed, or leaves it unnamed,
+    retires that copy while the qualification the turn ran itself failed the word that
+    proves the removal, or keeps it while that report proves the word: a claim proven
+    before, of a spec whose upstream now answers an outage as a removal, would retire
+    copies on that answer until a later claim dropped the word."""
+    record(tmp_path)
+    server = await _qualifying_turn(
+        tmp_path, word, lambda arguments: structured({"data": listed, "next_token": None})
+    )
+    assert _judged(server.commits[-1])[word] == judged
+    assert server.observed() == retired
+
+
+async def test_the_last_commit_of_a_turn_a_live_check_ended_gates_absence_on_its_report(
+    tmp_path: Path,
+) -> None:
+    """Fails when the last commit of a turn that a live check ended, at the upstream's
+    rate limit, carries a report that fails `complete_enumeration`, which the claim named
+    proven, without `absence_retires: false`: a retirement the share guard held for the
+    source would stay held until the next turn."""
+    _unlisting(tmp_path)
+    server = await _qualifying_turn(tmp_path, COMPLETE_ENUMERATION, _rate_limited)
+    last = server.commits[-1]
+    judged = _judged(last)
+    assert judged[REMOVAL_EVIDENCE] == ("failed", "live:reader:rate_limited")
+    assert judged[COMPLETE_ENUMERATION] == ("failed", "not_complete")
+    assert (last["error"], last.get("absence_retires")) == ("rate_limited", False)
+    assert server.observed() == []

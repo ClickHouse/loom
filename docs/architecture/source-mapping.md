@@ -1357,11 +1357,11 @@ A turn, in order:
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                                                                                                                                                      |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` or `not_found` and `removed` answered so, or its fetch answered the document under another id that the source now holds                                                                                                                   |
-| `denied`    | Its fetch, not a follow-up call of it, failed with `denied`                                                                                                                                                                                                                                                   |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, the claim's `proven` names `complete_enumeration` for a reader that says `removal_needs_proof`, and a `ConfirmsAbsence` reader's `still_held` did not name it either |
+| Observation | Evidence                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` or `not_found` and `removed` answered so, or its fetch answered the document under another id that the source now holds                                                                                                                                                                              |
+| `denied`    | Its fetch, not a follow-up call of it, failed with `denied`                                                                                                                                                                                                                                                                                                              |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, the reader's `absence_retires` is true, `complete_enumeration` is proven for a reader that says `removal_needs_proof` (the claim's `proven` names it and no qualification the turn ran failed it), and a `ConfirmsAbsence` reader's `still_held` did not name it either |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -1397,14 +1397,15 @@ observation is refused on), and on a turn that reported a copy `absent`.
 
 A reader whose upstream marks each document it deletes, a `column` table, sets
 `absence_retires` false, and the turn reads a version 2 mapping's reader the same way
-until the claim names `complete_enumeration` proven (`removal_needs_proof`): the engine
-sends no `absent` observation for it, and a copy its listing no longer names stays. Its
-check still reads every copy after a listing read whole, and the last commit carries
-`absence_checked` only when the listing named each one, so a changed field profile's
-mark stays while the copy of a dropped row is left. That commit also carries
-`absence_retires: false`, which clears a retirement the share guard held for the source,
-as one held while the profile was `snapshot`: no listing of the reader reports those
-copies absent again. Every other reader sets it true.
+until the claim names `complete_enumeration` proven (`removal_needs_proof`), and in a
+turn whose own qualification fails the word: the engine sends no `absent` observation
+for it, and a copy its listing no longer names stays. Its check still reads every copy
+after a listing read whole, and the last commit carries `absence_checked` only when the
+listing named each one, so a changed field profile's mark stays while the copy of a
+dropped row is left. That commit also carries `absence_retires: false`, which clears a
+retirement the share guard held for the source, as one held while the profile was
+`snapshot`: no listing of the reader reports those copies absent again. Every other
+reader sets it true.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
