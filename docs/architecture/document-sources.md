@@ -4988,8 +4988,9 @@ row of them names a person while one could run.
    completes or fails, then a cadence after their last listing, complete or failed. Before a due
    presenter's listing the pass reads the person's own standing
    (`presenters.still_presents`): provisioning must not refuse them
-   (`scim.refuses_subject`), and their own grants must give them viewer on the collection
-   (`sharing.person_role`), read for the person, never for a caller. A person who fails
+   (`scim.refuses_subject`, asked of their name and their verified addresses), and their
+   own grants must give them viewer on the collection (`sharing.person_role`), read for
+   the person, never for a caller. A person who fails
    the check is set `stopped` and their account sends no request. A read that fails skips
    them for the pass and leaves their row, so their last listing ages past the bound.
    Once the listings of step 3 end and their pointers are written, every other presenter

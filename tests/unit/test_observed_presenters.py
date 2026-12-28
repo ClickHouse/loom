@@ -650,13 +650,15 @@ def test_a_presenter_named_without_an_address_stops_when_theirs_is_deactivated(
     assert _standing(monkeypatch, decides=decides, person="ada", emails=other)[0] is True
 
 
-def test_a_presenter_whose_addresses_do_not_resolve_is_skipped(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("emails", [None, frozenset()], ids=["unresolved", "none verified"])
+def test_a_presenter_with_no_address_read_is_asked_by_name(
+    monkeypatch: pytest.MonkeyPatch, emails: frozenset[str] | None
 ) -> None:
-    """None, not True: a deactivation may name an address that was not read. One with no
-    role is stopped all the same."""
-    assert _standing(monkeypatch, emails=None)[0] is None
-    assert _standing(monkeypatch, emails=None, role=None)[0] is False
+    """The name and the role decide; the account of an unresolved person is refused when the
+    pass opens it (`connected_accounts._standing`)."""
+    assert _standing(monkeypatch, emails=emails)[0] is True
+    assert _standing(monkeypatch, emails=emails, refused=True)[0] is False
+    assert _standing(monkeypatch, emails=emails, role=None)[0] is False
 
 
 def test_a_presenter_whose_grant_was_revoked_no_longer_presents(

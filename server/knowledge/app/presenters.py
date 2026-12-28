@@ -119,8 +119,9 @@ async def still_presents(src: KnowledgeSource, row: store.PresenterRow) -> bool 
     too: a deactivation names an address, and a person's name can hold none) and their own
     grants give them at least viewer on the source's collection (`sharing.person_role`).
     False: the pass sets them `stopped` and their account makes no request. None when a
-    read failed or their addresses did not resolve: the pass skips them and leaves their
-    row, so their last listing ages past the bound."""
+    read failed: the pass skips them and leaves their row, so their last listing ages past
+    the bound. A person whose addresses do not resolve is asked by name alone; opening
+    their account then refuses them, which the pass records as a failed listing."""
     try:
         identity = await resolve_reader(src.org, row.person)
         emails = tuple(sorted(identity.emails)) if identity is not None else ()
@@ -130,9 +131,7 @@ async def still_presents(src: KnowledgeSource, row: store.PresenterRow) -> bool 
     except Exception as e:  # noqa: BLE001 — an unread standing skips the presenter, closed
         log.info("observed listing: a presenter's standing did not read: %s", error_summary(e))
         return None
-    if role is None or role < Role.VIEWER:
-        return False
-    return True if identity is not None else None
+    return role is not None and role >= Role.VIEWER
 
 
 async def _connection(org: str, person: str, kind: str) -> str:
