@@ -16362,7 +16362,7 @@ export interface KnowledgeSourcePresentable {
   notice_version: number;
   /** While you present, your first listing since you presented: `in_progress` until it completes, `complete`, or `failed` (the next one runs at the source's cadence) */
   first_listing_state?: "in_progress" | "complete" | "failed" | "";
-  /** When your last complete listing started (UTC): the source stores the items it held under your presenter set while it is within the source's bound. An observed s */
+  /** When your last complete listing started (UTC): you read the items it held that the source stores, under your presenter set, while it is within the source's boun */
   readable_from?: string | null;
   /** Items your last complete listing holds that the source stores, under your presenter set. */
   readable_count?: number;

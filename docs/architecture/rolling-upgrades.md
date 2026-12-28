@@ -25979,9 +25979,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       person while N-1 serves. A copy's access list names its presenter set
       (`{"presenters": "<set id>", "unread": false}`), a key N-1's parser does not know:
       N-1 reads the list as unread and admits nobody to the copy, the closed side, and
-      N-1's sync pass skips an observed source. N's access check admits nobody by a
-      presenter set either, so the copies of an observed source answer no read on any
-      build. N-1 ignores both new tables and the three counts, which default to 0. A
+      N-1's sync pass skips an observed source. Only N reads observed copies: it admits a
+      copy to a reader its presenter set names while that reader's own presenter row is
+      fresh (`source_access.ReadPlan`) and adds `connect_to_read` notes, and N-1 does
+      neither. N-1 ignores both new tables and the three counts, which default to 0. A
       present N-1 answers writes its row without the counts, which read 0 until the next
       pass counts them, and starts it `presenting` without the rate check, so the next
       pass lists that person as any other presenter. The `listing_cadence_s` and
@@ -25995,10 +25996,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no step for them, and nothing N-1 runs deletes a set row: once N serves again, file
       each such erasure again, which deletes them. Removing each observed source while N
       still serves deletes its listing rows, but not the sets, which are the mirror's.
-      `tests/unit/test_observed_domain.py` checks that the constant names the migration,
-      `tests/unit/test_observed_listing.py` that a turn lists nothing until every live
-      process runs it, and `tests/unit/test_access_list.py` that a list naming a set and
-      anything else reads unread; the mixed-version gate does not check this rule.
+      N's connected turn also leaves to an observed copy an item whose presenter set names
+      the source's owner while the owner's own presenter row there is fresh, and retires
+      the owner's connected copy of it (`source_covering._presented`). N-1's connected
+      turn counts no observed copy, so it fetches and stores the item again: while both
+      serve, their turns alternate between retiring and fetching the item, which spends
+      upstream requests through the owner's connection, and after an N turn the owner
+      reads the item only on N until an N-1 turn stores it again. An N-1 that runs the
+      listing pass covers nothing in it, so it stores the items a collection-wide source
+      holds in the observed source's own collection, fetching them through presenters'
+      accounts, and N's next pass retires those copies (`observed_listing._uncovered`).
+      N-1's `item_check.gone` reads no observed source, so N-1's label item upkeep stores
+      as gone a label set that holds an item a write noted from an observed copy on N, and
+      the worklist lists its rows as `label_item_gone` until N's walk finds the set back.
+      A `memory.delete_unreadable` of such a row that N-1 serves deletes it, at its
+      caller's request; one N serves answers `deleted: false`. No gate holds the rollout:
+      the cost is those requests and listings, and it ends once no N-1 replica serves.
+      After a rollback, a connected copy N retired stays missing until the source's next
+      connected turn stores it again, and the rows of such label sets are listed as gone
+      again. `tests/unit/test_observed_domain.py`
+      checks that the constant names the migration, `tests/unit/test_observed_listing.py`
+      that a turn lists nothing until every live process runs it,
+      `tests/unit/test_access_list.py` that a list naming a set and anything else reads
+      unread, and `tests/unit/test_source_covering.py` which observed copies a connected
+      turn leaves its items to; the mixed-version gate does not check this rule.
 
 1042. **An ingest pass of N-1 under ClickHouse alone writes without the entry's refresh
       lease** (`code_refresh:<org>/<namespace>`; no migration). N's `code_ingest` pass holds
@@ -26182,7 +26203,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       board's entry and a deselected board's entry is dropped; the mixed-version gate does
       not check this rule.
 
-1048. **A request ledger row copies an argument under the name of a measurement, a
+1048. **A promotion pass of N-1 counts a proven query for the writer of its newest version**
+      (no migration). N's `live_promotion` pass counts each record of a statement shape
+      for the person whose answer kept it: the writer of the record's earliest version
+      under the `live.proven:` trace in `loom.memory_versions`, and the writer of its
+      newest version when the history holds no such version. N-1's pass counts the writer
+      of the newest version, which a `memory.pin` that restates the record, or a
+      `memory.update_by_id` that keeps its text, writes under the name of whoever sent it.
+      A code-only release leaves the workers with N-1's leader until it stops (rule 6):
+      until then a shape whose records another person pinned or revised can be proposed
+      with more people than ran it, and a shape whose records one person pinned or revised
+      can go without its draft. A draft N-1 wrote keeps the runs and people N-1 counted,
+      since a shape is proposed once, and an operation approved from it carries them in
+      its description until an admin edits the spec. N's first pass proposes a shape N-1
+      left. No stored row changes, so a rollback needs no step: N-1's pass counts the
+      newest versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's side,
+      and the mixed-version gate does not check this rule.
+
+1049. **A request ledger row copies an argument under the name of a measurement, a
       count, a flag, a mode or a fixed word only where its op declares the field and the
       field takes the value sent, and its `source_id` is the source the request proved**
       (no migration, no stored form or wire field changes): nothing is gated. Each build

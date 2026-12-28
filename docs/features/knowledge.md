@@ -969,7 +969,10 @@ policy, one line per limit and how a token that is no person reads where the pro
 permissions decide; **Overview** shows every reader whether Loom keeps a copy and imports
 later matches, each only when the answer carries it, and the verified owner of a connected
 source that is served also reads there that their own searches get live results from the
-provider. The source list's **Who reads** column gives the policy in a few words. In Add a source, the Account choice says that everyone who can see the place
+provider. The source list's **Who reads** column gives the policy in a few words
+(Collection-wide, Per item, Own account, Observed, Nobody for now), and
+`loom knowledge source inspect` leads its `access_rule` block with the same label as
+`who_reads`. In Add a source, the Account choice says that everyone who can see the place
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
@@ -4004,6 +4007,11 @@ states it in `access_rule`, as codes:
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
+- `limits`, on a `presenters_listed` source: `single_presenter_items_held` (an item only
+  one presenter lists, or one the kind reports private to one person, is stored only once
+  that presenter opts in), and `enumeration_incomplete` unless the kind's release proves
+  that a person's listing names every item they open (an item then leaves a presenter's
+  list only once a lookup through their account refuses it).
 - A `recording` source's `config.audience` decides who reads its copies, and an add's
   `access` only echoes it: none or `namespace` for a `namespace` audience, none or
   `mirrored` for `participants`. Another is refused 422 `BAD_CONFIG`,
@@ -4337,6 +4345,41 @@ deletes the listings no presenter row names any more, so the listing rows hold a
 listing per presenter. The [architecture
 page](../architecture/document-sources.md#the-listing-pass) describes the pass.
 
+Every read of the source's copies applies one check, judged when the read runs:
+`knowledge.search` in every mode, `knowledge.list`, `knowledge.get`, answers, counts and
+facets admit a copy to a reader its presenter set names while their own presenter row is
+presenting with a complete listing that started within
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, 604,800 s at most. A read takes the reader's
+own row once per request and asks only whether the sets of the copies it found name
+them, an answer that holds no member of a set (ClickHouse still scans the members of
+each set it matches, so the work grows with the sets' sizes); a set that does not read
+admits nobody. A
+presenter whose listing aged past the bound reads nothing of the source until their next
+complete listing, and a search counts what it left out for them under `acl_stale`. No
+other reader of the collection reads the copies, nor a service token; a bot reads them
+only under a person's delegation, as that person. The copies are served only while
+mirror readiness is green.
+
+A search tells a person who reads the collection and does not present to the source to
+connect and present: `coverage.connect_to_read` names the source, its collection and the
+Connected accounts page for its kind, never an item of it or a count
+([source notes](../reference/read-envelope.md#source-notes-and-rechecks)); a search
+that names sources gets the notes of those alone. Only a
+person's own sign-in session, or a token that reads as the person who minted it, gets the
+note; a bot, a service token, a delegated call and one acting for someone else get none.
+In Settings → Connected accounts, **Present to** offers each source with the opt-in for
+items only the person can open, where the source offers it; for a kind not connected
+yet, **Connect and present** connects the account and then presents under the notice the
+person confirmed.
+
+An observed source stores no copy of an item that a source of the same workspace holds
+in the same collection with a shared credential, read by every reader of the
+collection: each presenter reads that collection, so they read the item there. The pass
+counts such items, retires a copy it stored before, and `knowledge.source.inspect`
+answers the count as `covered`, and the source's `overlaps`, to a platform admin alone, as
+for any source whose copies are read per item: both come from the presenters' own
+listings.
+
 `knowledge.source.inspect` answers `observed` to an administrator of the source's
 namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
 the bound), `waiting`, `in_progress` (first listing not complete), `cadence_s`,
@@ -4411,16 +4454,18 @@ copies. Then a source added with a shared credential whose copies every reader o
 namespace reads covers the item while reads serve its copies, which a source set to
 withhold stops while its deletion clock is past its bound or unknown; one whose copies
 are read per item covers it when the copy's access list names the owner by one of their
-verified emails and its last listing is current. A share to a group, a domain or anyone
-with the link does not count, so such an item stays in the owner's source. The owner
-reads a covered item through the shared source; its copy in the connected source is
-retired, and stored again at the next pass once the shared source stops holding it or
-stops admitting the owner. The retirement's removal record names cause `store_retired`
-with mechanism `scope_change`, as a chat channel dropped from a source does, so
-`knowledge.restore` brings the copy back and the next pass retires it again while the
-shared source still covers the item. `knowledge.source.inspect` answers the count to the owner as
-`covered` once a pass that handled every item counted it, which the source's Coverage
-section and Settings → Connected accounts show as Covered when it is above 0.
+verified emails and its last listing is current; an observed source's copy covers it when
+its presenter set names the owner and the owner's own listing of that source is complete
+within the bound. A share to a group, a domain or anyone with the link does not count,
+so such an item stays in the owner's source. The owner reads a covered item through the
+shared source; its copy in the connected source is retired, and stored again at the next
+pass once the shared source stops holding it or stops admitting the owner. The
+retirement's removal record names cause `store_retired` with mechanism `scope_change`, as
+a chat channel dropped from a source does, so `knowledge.restore` brings the copy back and
+the next pass retires it again while the shared source still covers the item.
+`knowledge.source.inspect` answers the count to the owner as `covered` once a pass that
+handled every item counted it, which the source's Coverage section and Settings →
+Connected accounts show as Covered when it is above 0.
 
 Adding a shared page store or tracker source of a workspace another active shared source
 already reads stores the source and answers a warning, a dry run's too:
@@ -8554,7 +8599,9 @@ never rechecked.
   list, read under the source's credential; only the `gdrive` reader reads that list, so
   a shared source's copy of any other kind is not asked about. A connected source's copy
   is re-read through its owner's account: the owner may read it unless that account is
-  refused the item, and anyone else gets no answer.
+  refused the item, and anyone else gets no answer. An observed source's copy gets no
+  answer: no credential of the source reads as its presenters, whose own listing within
+  the permission bound admitted the copy.
 - **Revoked.** A hit whose item's current access list leaves the caller out is left out
   with every other hit of its item on the page, counted nowhere (not in `coverage`,
   `applied`, `dedupe_collapsed`, the ledger or a receipt), and so is any later hit of
@@ -8574,9 +8621,9 @@ never rechecked.
 - **No answer.** An upstream rate limit, a source credential the upstream refused (for
   every item or for this one), the deadline, an item the source reports gone or moved, a
   list the source withheld, access evidence that could not be read, a shared source's
-  copy of a kind other than `gdrive` and a connected source's copy for anyone but its
-  owner serve the hit as last synced, within its stored list, and name its `ref` in
-  `coverage.recheck_unavailable`; no coverage view cuts that list, and
+  copy of a kind other than `gdrive`, a connected source's copy for anyone but its owner
+  and an observed source's copy serve the hit as last synced, within its stored list, and
+  name its `ref` in `coverage.recheck_unavailable`; no coverage view cuts that list, and
   `coverage.complete` does not change.
 - **Copies.** The other copies in a hit's `alternates` are served as last synced: they
   are not rechecked and not named.

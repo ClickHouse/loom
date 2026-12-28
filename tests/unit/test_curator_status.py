@@ -263,7 +263,7 @@ def _gates(
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
     monkeypatch.setattr(gates.document_reads, "has_shared_document", answering(shared))
-    monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", answering(mirrored))
+    monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", answering(mirrored))
 
     async def waiting_drafts(org: str, ns: str, kind: str, *, limit: int) -> int:
         # One more than the cap: the read stops where the answer is known.

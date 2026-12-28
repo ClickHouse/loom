@@ -678,7 +678,8 @@ class TurnResult:
     disabled: dict[str, str] | None = None
     # When the turn started, ISO UTC: a first full listing's start (`changes_from`).
     started_at: str = ""
-    # The request worker ran the turn (`Pass.prompt`), which mines nothing.
+    # The request worker ran the turn (`Pass.prompt`), a reduced turn that the next pass
+    # follows with its own (`_turned_lately`).
     prompt: bool = False
     # The kind's open session with its upstream (github: the installation its listing
     # read through), which the turn's revalidation pass reads through too: in memory
@@ -965,9 +966,11 @@ class Pass:
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
     # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
-    # The request worker's pass (`source_requests`), whose turns a hint or a sync request
-    # starts as soon as a request gap after the source's last turn: a github turn lists
-    # in it only the boards a sync interval old (`github_boards.step`).
+    # The request worker's pass (`source_requests`): its turns start from a request marker
+    # (`_prompt_start`), run as REQUEST_WORKER and are reduced turns, so the next pass still
+    # turns the source (`prompt_synced_at`, `_turned_lately`): together they handle one
+    # turn's documents a sync interval, their archive legs share ARCHIVE_PROMPT_LEG_MAX_S,
+    # and a github turn lists only the boards a sync interval old (`github_boards.step`).
     prompt: bool = False
 
     def cut_by(self) -> str:
@@ -1546,14 +1549,14 @@ async def _turn_start(
     the namespace's sources lease once the turn's own lease is held, or a prompt turn's
     (`_prompt_start`) in the request worker's pass (`run.prompt`). The pass read both
     earlier, to order the turns: another copy's turn, a request or an update may have
-    written since, and a turn run on the older copy would write its waits and
-    bookkeeping back over them. SourceGone when the source was removed or replaced since the pass
-    read it; NotDue when its admin paused it since, or when a namespace source was
-    turned within half the interval (`_turned_lately`) or its upstream is held
+    written since, and a turn run on the older copy would write its waits and bookkeeping
+    back over them. SourceGone when the source was removed or replaced since the pass read
+    it; NotDue when its admin paused it since, or when a namespace source was turned
+    within half the interval (`_turned_lately`) or its upstream is held
     (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
-    stays busy past its wait. A pass's
-    turn of a source the request worker serves clears the source's pending marker: the
-    turn serves the request, which then starts no second one."""
+    stays busy past its wait. A pass's turn of a source the request worker serves clears
+    the source's pending marker: the turn serves the request, which then starts no second
+    one."""
     async with contextlib.AsyncExitStack() as held:
         try:
             await held.enter_async_context(
@@ -5279,9 +5282,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         detail["disabled"] = turn.disabled
     else:
         detail.pop("disabled", None)
-    # While it equals `last_synced_at`, the last turn was a prompt turn, which mined nothing,
-    # so a pass's turn is due (`_turned_lately`). A pass's turn drops it; one of a build
-    # that does not know it moves `last_synced_at` past it.
+    # While it equals `last_synced_at`, the last turn was a prompt turn, a reduced turn
+    # (`Pass.prompt`), so a pass's turn is due (`_turned_lately`). A pass's turn drops it;
+    # one of a build that does not know it moves `last_synced_at` past it.
     if turn.prompt:
         detail["prompt_synced_at"] = now
     else:

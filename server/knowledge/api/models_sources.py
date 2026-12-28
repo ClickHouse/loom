@@ -2676,7 +2676,11 @@ class KnowledgeSourceAccessRule(BaseModel):
     # The provider's shares the permission check does not follow: `groups_not_expanded`
     # (a share to a group admits nobody), `selected_groups_only` (a share to a group
     # admits its members only when the crawl selects the group), `link_shares_not_read`
-    # (a share to anyone with the link admits nobody); [] when none.
+    # (a share to anyone with the link admits nobody); of a `presenters_listed` source,
+    # `single_presenter_items_held` (an item one presenter alone lists is stored only once
+    # they opt in) and `enumeration_incomplete` (a presenter's listing may not name every
+    # item they open, so an item leaves their list only once a lookup refuses it); []
+    # when none.
     limits: list[str] = Field(default_factory=list)
     # For a source assigned to a worker with mirrored access, the seconds a copy's access
     # list is trusted after the worker read it, as every read applies it now: the source's
@@ -5245,8 +5249,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     access_rule: KnowledgeSourceAccessRule | None = None
     # Of a connected page store or tracker source, to its owner whose standing holds: the
     # items its last complete pass did not store because a central copy of the same
-    # upstream holds them and admits the owner, who reads them there. None before such a
-    # pass counted them, to anyone else and for any other source.
+    # upstream holds them and admits the owner, who reads them there. Of an observed
+    # source, to a platform admin: the items its last pass did not store because a
+    # collection-wide source of the same upstream holds them in its collection. None
+    # before such a pass counted them, to anyone else and for any other source.
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a

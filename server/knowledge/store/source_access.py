@@ -123,12 +123,15 @@ async def active_sources(
     *,
     workers: bool = False,
     mappings: bool = False,
+    observed: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The active mirrored registrations: the native ones and those assigned to a worker
     subject (a row with a `worker_subject`), and with `workers` the worker rows whose
     stored registration names an owner-only copy mode too, each worker row decoded by the
-    caller before it trusts one. A live worker row has no copy, so it is left out here.
+    caller before it trusts one; with `observed`, the observed ones too, whose copies the
+    mirror also holds. A live worker row has no copy, so it is left out here. Each row's
+    `access` says which of the two it is.
     Each row's `discover_org_wide` is whether its stored options set the switch to true,
     as `sources.discovers_org_wide` reads it, its `recheck_after_s` the recheck age they
     hold, 0 for none or for a value not written as a whole number, as
@@ -140,12 +143,10 @@ async def active_sources(
     if not namespaces:
         return []
     if pg.enabled():
-        return [
-            {k: v for k, v in r.items() if k != "config_json"}
-            for r in await _pg_active(org, namespaces, workers, mappings=mappings)
-        ]
+        found = await _pg_active(org, namespaces, workers, mappings=mappings, observed=observed)
+        return [{k: v for k, v in r.items() if k != "config_json"} for r in found]
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, name, kind, source_kind, credential_mode, "
+        "SELECT namespace, name, kind, source_kind, credential_mode, access, "
         "toString(source_id) AS source_id, owner_subject, worker_subject, "
         "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide, "
         # `JSONExtractInt` alone reads 60.5 and "60" as 60.
@@ -153,29 +154,34 @@ async def active_sources(
         "JSONExtractInt(options_json, 'recheck_after_s'), 0) AS recheck_after_s, "
         "JSONExtractRaw(options_json, 'group_evidence') AS group_evidence"
         f"{', options_json' if mappings else ''} FROM loom.knowledge_sources FINAL "
-        f"WHERE {_active_where(workers)} ORDER BY namespace, name",
+        f"WHERE {_active_where(workers, observed)} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},
     )
 
 
 async def holds_active_sources(
-    org: str, namespaces: list[str], *, workers: bool = False, ch: _CHClient | None = None
+    org: str,
+    namespaces: list[str],
+    *,
+    workers: bool = False,
+    observed: bool = False,
+    ch: _CHClient | None = None,
 ) -> bool:
     """Whether `namespaces` hold a registration `active_sources` returns, read by one
     statement that stops at the first row."""
     if not namespaces:
         return False
     if pg.enabled():
-        return bool(await _pg_active(org, namespaces, workers))
+        return bool(await _pg_active(org, namespaces, workers, observed=observed))
     row = await (ch or _default_client()).query_one(
-        f"SELECT 1 AS held FROM loom.knowledge_sources FINAL WHERE {_active_where(workers)} "
-        "LIMIT 1",
+        "SELECT 1 AS held FROM loom.knowledge_sources FINAL "
+        f"WHERE {_active_where(workers, observed)} LIMIT 1",
         {"org": org, "names": sorted(set(namespaces))},
     )
     return row is not None
 
 
-def _active_where(workers: bool) -> str:
+def _active_where(workers: bool, observed: bool) -> str:
     """The WHERE of `active_sources` over loom.knowledge_sources, binding `org` and
     `names`."""
     native = f"NOT {WORKER_HISTORY}"
@@ -184,19 +190,28 @@ def _active_where(workers: bool) -> str:
         if workers
         else f"({native} OR {_ASSIGNED_MIRRORED})"
     )
+    access = "access IN ('mirrored', 'observed')" if observed else "access = 'mirrored'"
     return (
         "org = {org:String} AND namespace IN {names:Array(String)} "
-        f"AND active AND access = 'mirrored' AND {rows}"
+        f"AND active AND {access} AND {rows}"
     )
 
 
 async def _pg_active(
-    org: str, namespaces: list[str], workers: bool, *, mappings: bool = False
+    org: str,
+    namespaces: list[str],
+    workers: bool,
+    *,
+    mappings: bool = False,
+    observed: bool = False,
 ) -> list[dict[str, Any]]:
     """The Postgres rows `active_sources` returns, each with its `config_json`."""
+    found = await pg_sources.mirrored_registrations(
+        org, namespaces, mappings=mappings, observed=observed
+    )
     return [
         r
-        for r in await pg_sources.mirrored_registrations(org, namespaces, mappings=mappings)
+        for r in found
         if r["credential_mode"] != "worker"
         or _assigned(r)
         or (workers and _copied_worker(str(r["config_json"])))

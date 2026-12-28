@@ -248,6 +248,8 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
         discovery_sources={(MIRRORS[ns], SIDS[ns]): ns for ns in MIRRORS},
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         current=lambda _item: True,
         discoverable=lambda _item: True,
     )
@@ -266,7 +268,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> Any:
         ]
 
     @asynccontextmanager
-    async def discovery(org: str, selected: Any, coarse: Any) -> Any:
+    async def discovery(org: str, selected: Any, coarse: Any, observed_tags: Any = ()) -> Any:
         async def rows() -> Any:
             for ns, stored in sorted(docs, key=lambda key: (public[key[0]], key[1])):
                 yield {

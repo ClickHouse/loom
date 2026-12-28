@@ -127,6 +127,8 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         discovery_sources=sources,
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         current=lambda _item: True,
         discoverable=lambda _item: True,
     )
@@ -160,7 +162,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
         ]
 
     @asynccontextmanager
-    async def discovery(org: str, selected: Any, coarse: Any) -> Any:
+    async def discovery(org: str, selected: Any, coarse: Any, observed_tags: Any = ()) -> Any:
         async def rows() -> Any:
             for ns, stored in sorted(docs):
                 yield {
