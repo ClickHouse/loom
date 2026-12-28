@@ -1073,6 +1073,22 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The retry delay is 40 ms, up from 12 ms on server 1.",
             "The retry delay is 40 ms on server 1.",
         ),
+        (
+            "The meeting is at 10:00 on Tuesday.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is at 09:00 on Tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 18, 2025.",
+            "The meeting is on March 18, 2025 at 09:00 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on March 12 at 10 am.",
+            "The meeting is at 10 am on March 12 instead of 9 am.",
+        ),
         ("The latency went from 800 ms to 1100 ms.", "The latency went from 900 ms to 1100 ms."),
     ],
 )

@@ -1321,7 +1321,11 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
             )
         return _THOUSANDS.sub("", re.sub(r"(?<!\s)\s+again$", "", value, flags=re.I))
 
-    return present(left), present(right)
+    left, right = present(left), present(right)
+    # A quoted change can restate the same meeting in the other order.
+    if left != right and (meeting := _schedule_fields(left)) and meeting == _schedule_fields(right):
+        return left, left
+    return left, right
 
 
 def restates_current(a: str, b: str) -> bool:

@@ -2595,6 +2595,22 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The meeting is on March 18 at 09:00 instead of March 12.",
         ),
         (
+            "The meeting is at 10:00 on Tuesday.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is at 09:00 on Tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 18, 2025.",
+            "The meeting is on March 18, 2025 at 09:00 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on March 12 at 10 am.",
+            "The meeting is at 10 am on March 12 instead of 9 am.",
+        ),
+        (
             "The meeting is on Tuesday at 10:00.",
             "The meeting is on Tuesday at 10:00 instead of 09:00.",
         ),
