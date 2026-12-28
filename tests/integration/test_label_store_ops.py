@@ -264,6 +264,7 @@ async def test_an_unreadable_run_record_refuses_the_whole_call(
 
 async def test_an_import_answers_how_many_entries_labels_it_applied(
     world: World,  # noqa: F811
+    mint_test_token: Any,
 ) -> None:
     w = world
     declared, external, undeclared = "Seen in r1.", "Seen outside Loom.", "Seen somewhere."
@@ -292,5 +293,12 @@ async def test_an_import_answers_how_many_entries_labels_it_applied(
     assert [(r["outcome"], r["reason"]) for r in dry["results"]] == outcomes, dry
     assert out["results"][0]["input_namespaces"] == [R1]
     assert await _heads(w, "loom.memory", "memory_key", import_key(declared)) == [(SHADOW, [R1])]
+    # A re-run skips an entry against the version its writer is served. x does not read
+    # `r1`, so x is not served the first entry's version and writes it again, under the
+    # same label; a token of x's that reads `r1` skips both.
     again = await w.ok(w.x, "memory.import", body)
-    assert [r["outcome"] for r in again["results"][:2]] == ["skipped", "skipped"], again
+    assert [r["outcome"] for r in again["results"][:2]] == ["written", "skipped"], again
+    assert await _heads(w, "loom.memory", "memory_key", import_key(declared)) == [(SHADOW, [R1])]
+    reader = mint_test_token(org=w.org, namespaces=[NS, R1], roles=["writer"], subject=X.subject)
+    served_both = await w.ok(reader, "memory.import", body)
+    assert [r["outcome"] for r in served_both["results"][:2]] == ["skipped", "skipped"]
