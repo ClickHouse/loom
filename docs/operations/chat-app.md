@@ -302,16 +302,19 @@ present to it, so an answer under a person's token reads its items only once the
 present. After a direct-message answer that read under the asker's token, the app lists
 the observed sources the asker could present to (`knowledge.source.list` with
 `presentable: true`, under that token and declaring session protection) and sends one
-line for each source on a collection the answer read that they do not present to: "You
-can let Loom read _source_ as you, so answers here include what you can open there:
-_link_". The link is the dashboard's Settings → Connected accounts page for the source's
-kind, under `ui.dashboard_url`; without it, or with an address that is not https, the
-line says "Open Settings → Connected accounts in Loom." instead. Each line is a normal
-message in the asker's direct conversation and goes at most once per source per
+line for each source on a collection the answer read that they have not presented to:
+"You can let Loom read _source_ as you, so answers here include what you can open there:
+_link_". A person who presented and waits for the source to list them gets none. The
+link is the dashboard's Settings → Connected accounts page for the source's kind, under
+`ui.dashboard_url`; without it, or with an address that is not https, the line says
+"Open Settings → Connected accounts in Loom." instead. Each line is a normal message in
+the asker's direct conversation and goes at most once per source per
 `delegation.prompt_interval_days`. At most two go after one answer, in name order; the
-rest wait, unclaimed, for a later answer. An asker without consent gets none, since
-presenting changes nothing the app reads for them, and a channel's answer gets none. A
-line names the source only, never what it holds. A listing that fails logs a
+rest wait, unclaimed, for a later answer, as they do after a line the platform refused.
+An asker without consent gets none, since presenting changes nothing the app reads for
+them, and a channel's answer gets none. A line names the source only, never what it
+holds. The listing goes once, with no retry, and waits at most 5 seconds, since the
+asker already has the answer. A listing that fails or answers late logs a
 `presentable_unavailable` warning with the error class and sends nothing, and a Loom that
 does not list by presenter sends none.
 
@@ -656,15 +659,16 @@ the reason.
   when the wait began; a channel whose membership the platform does not answer is left
   out until it does. A person Loom does not let read the home namespace has no source
   to list. A second message then lists, under "Sources you can connect", the observed
-  sources the person could present their own account to, each "connected" or "not
-  connected" with the dashboard's Connected accounts page, then whether the app may read
-  as them: until when their consent lasts, or a fresh consent link, or why it cannot
-  read as them in this deployment, or that their permission could not be checked. With
-  their consent the list reads under their token; without it, acting for them, which
-  lists the sources on collections both the app and they read and tells no presenter
-  state, so each shows as not connected. A list Loom did not answer says so, and a Loom
-  that does not list by presenter leaves the message out. Each person's list is kept
-  for 10 minutes, as their sources are.
+  sources the person could present their own account to, each with the dashboard's
+  Connected accounts page, then whether the app may read as them: until when their
+  consent lasts, or a fresh consent link, or why it cannot read as them in this
+  deployment, or that their permission could not be checked. With their consent the
+  list reads under their token, and each source shows "connected", once they presented,
+  or "not connected". Without it the list reads acting for them, which lists the sources
+  on collections both the app and they read and tells no presenter state, so each source
+  shows its name and kind alone. A list Loom did not answer says so, and a Loom that
+  does not list by presenter leaves the message out. Each person's list is kept for 10
+  minutes, as their sources are.
 - `status` says "Answering normally.", "Answers are slow right now." while a question
   has waited for a slot over half of `limits.queue_wait_s` or Loom refused a request of
   the replica for want of room in the last 5 minutes, or "Answers are unavailable right

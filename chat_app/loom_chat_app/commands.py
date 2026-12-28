@@ -6,8 +6,11 @@ the same order as the asker's questions. Help reads the configured welcome text 
 words; sources reads the asker's catalogue, acting for them (`catalog`), then the observed
 sources they could connect and whether the app may read as them (`observed_section`);
 status reads the replica's state and the namespaces the asker's catalogue lists. An asker
-Loom refuses to act for gets the refusal a question of theirs gets. None of them writes,
-and each reads only read-only ops, stable ones but for the observed sources' listing.
+Loom refuses to act for gets the refusal a question of theirs gets. Each reads only
+read-only ops, stable ones but for the observed sources' listing. The one write is the
+sources command's under consented delegation: for a person with no grant it asks Loom
+for a fresh consent link (`delegation.consent_link`, which Loom records), and the store
+keeps the link's verifier, as after an answer.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from loom_chat_app.sources import utc_time
 from loom_chat_app.store.base import Turn
 
 CommandName = Literal["help", "sources", "status"]
-# Every command, in the order the help line names them; none writes.
+# Every command, in the order the help line names them.
 COMMANDS: Final[tuple[CommandName, ...]] = get_args(CommandName)
 Status = Literal["normal", "slow", "unavailable"]
 # A request Loom refused for want of room this recently makes the status slow.
@@ -113,16 +116,19 @@ def consent_date(consent_expires_at: str) -> str:
     return when.date().isoformat() if when is not None else consent_expires_at
 
 
-def observed_line(cfg: ChatAppConfig, source: observed.ObservedSource) -> str:
-    """A source's line in the sources command: connected while the asker presents, else
-    not connected, with the dashboard's page where they connect it when it may be
-    linked."""
+def observed_line(cfg: ChatAppConfig, source: observed.ObservedSource, *, known: bool) -> str:
+    """A source's line in the sources command, with the dashboard's page where the asker
+    connects it when it may be linked. With their state `known`, as under their token:
+    connected while they present or wait to be listed, else not connected. Acting for
+    them Loom tells no state, so the line shows none."""
     vars = {"name": source.name, "kind": source.kind}
-    if source.presenting:
+    if known and source.presented:
         return inventory.text("sources_observed_connected", vars)
     if link := observed.connect_link(cfg, source):
-        return inventory.text("sources_observed_unconnected", vars | {"link": link})
-    return inventory.text("sources_observed_unconnected_nolink", vars)
+        entry = "sources_observed_unconnected" if known else "sources_observed_unknown"
+        return inventory.text(entry, vars | {"link": link})
+    entry = "sources_observed_unconnected_nolink" if known else "sources_observed_unknown_nolink"
+    return inventory.text(entry, vars)
 
 
 async def observed_section(
@@ -135,13 +141,13 @@ async def observed_section(
     listings: observed.Listings,
 ) -> tuple[str, dict[str, str]] | None:
     """The sources command's second message for a person: the observed sources they
-    could present to, each with whether they do, and whether the app may read as them.
-    With their consent the listing reads under their token; without it, acting for them,
-    which lists only the sources on collections both the app and they read, beside a
-    fresh consent link, asked for even when the consent line went out within the
-    interval, since they asked. A listing that failed is said in its place, never as no
-    source; a Loom that does not list by presenter leaves the message out (None), as it
-    does for anyone but a person."""
+    could present to and whether the app may read as them. With their consent the
+    listing reads under their token, and each source says whether they present; without
+    it, acting for them, which lists only the sources on collections both the app and
+    they read and tells no state, beside a fresh consent link, asked for even when the
+    consent line went out within the interval, since they asked. A listing that failed
+    is said in its place, never as no source; a Loom that does not list by presenter
+    leaves the message out (None), as it does for anyone but a person."""
     if asker.kind != "person":
         return None
     member = (turn.platform, turn.workspace, turn.requester)
@@ -170,7 +176,8 @@ async def observed_section(
         return "sources_unavailable_line", {}
     if found is None:
         return None
-    lines = [observed_line(cfg, s) for s in found.sources] or [
+    known = bearer is not None
+    lines = [observed_line(cfg, s, known=known) for s in found.sources] or [
         inventory.text("sources_observed_none", {})
     ]
     return "sources_observed_heading", {

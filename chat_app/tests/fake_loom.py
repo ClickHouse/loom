@@ -27,7 +27,9 @@ instead. `/v1/stewardship.get` answers `stewards[target_kind]`, or not found, af
 its headers in `stewardship_asked`. `/v1/knowledge.catalog` answers `catalogs[person]`, by
 the person the request acts for ('' for the app itself), or no source, with the sources of
 the namespaces the request names, and `catalog_error` refusing instead, recording each
-body and its headers in `catalog_asked`.
+body and its headers in `catalog_asked`. `/v1/knowledge.source.list` with `presentable`
+answers the rows of `presentable` after `presentable_delay_s`, or `presentable_error`
+instead, recording each body in `presentable_asked`.
 
 `charts` are sent as `loom.chart` events before the citations event, and `completion`
 replaces fields of the stream's completion (`ABSENT` drops one).
@@ -201,6 +203,7 @@ class FakeLoom:
         # None answers as a Loom that does not know the field, naming it in ignored_args.
         self.presentable: list[dict[str, Any]] | None = []
         self.presentable_error: tuple[int, dict[str, Any]] | None = None
+        self.presentable_delay_s = 0.0
         self.presentable_mirrored = False  # the listing carries `"mirrored": true`
         self.presentable_asked: list[dict[str, Any]] = []  # each listing's body
         self.ops: list[str] = []  # every op called, in order
@@ -435,6 +438,8 @@ class FakeLoom:
         with self._lock:
             self.ops.append("knowledge.source.list")
             self.presentable_asked.append(body)
+        if self.presentable_delay_s:
+            await asyncio.sleep(self.presentable_delay_s)
         if self.presentable_error is not None:
             status, detail = self.presentable_error
             return JSONResponse({"detail": detail}, status)

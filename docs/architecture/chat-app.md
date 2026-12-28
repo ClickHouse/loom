@@ -687,20 +687,27 @@ posted and sends no line, so the asker's next answer sends it. A post the platfo
 refused as retryable, such as at a rate limit, gives its claim back too. A link that is
 not https with a host and no user name is neither claimed nor sent.
 
-After an answer that read under the asker's token, the runner lists the observed sources
-they could present to under that token (`observed.Listings.delegated`, on a declaring
-agent) and offers a connect line, kind `connect` with the source's id as its target, for
-each source on a collection the answer read that they do not present to, in name order.
-Only lines `offer` posted count toward `observed.CONNECT_LINES_PER_ANSWER` (2), and the
-loop stops at the cap without claiming the rest, so a later answer reaches them. Loom
-answers a person's presenter state only to a call that reads observed copies as them (a
-token under their consent among them), and every state reads '' to an acting-for call,
-so no connect line goes without consent. A listing that failed, or a Loom that names
-`presentable` in `ignored_args`, sends none. The sources command's second message reads
-the same listing, under the token while the asker's consent is live and acting for them
-otherwise (`commands.observed_section`), with the consent state: the token's
-`consent_expires_at`, a fresh consent link (`token_for_turn(..., fresh_link=True)`, asked
-even while the consent line's claim stands), or why there is none.
+The runner lists the observed sources an asker could present to, and sends connect
+lines, only after an answer read under the asker's token, so no line goes without their
+consent. It lists under that token (`observed.Listings.delegated`, on a declaring
+agent), once and within `observed.CONNECT_LISTING_TIMEOUT_S` (5 s), since the asker
+already has the answer and the turn holds its slot until the lines are done. It offers a
+connect line, kind `connect` with the source's id as its target, for each source on a
+collection the answer read that they have not presented to, in name order; a `waiting`
+state counts as presented. Only lines `offer` posted count toward
+`observed.CONNECT_LINES_PER_ANSWER` (2), and the loop stops at the cap, or at the first
+post the platform refused (`offer` answers `refused`), without claiming the rest, so a
+later answer reaches them. Loom answers a person's presenter state only to a call that
+reads observed copies as them, a token under their consent among them, and reads every
+state as '' to an acting-for call. A listing that failed, or a Loom that names
+`presentable` in `ignored_args`, sends none. A refusal of the home namespace
+(`AUTH_INSUFFICIENT` without `subject_refused`) lists no source and is kept, as the
+catalogue keeps it. The sources command's second message reads the same listing
+(`commands.observed_section`): under the token while the asker's consent is live, each
+source connected or not, and acting for them otherwise, each source with no state. It
+shows the consent state: the token's `consent_expires_at`, a fresh consent link
+(`token_for_turn(..., fresh_link=True)`, asked even while the consent line's claim
+stands), or why there is none.
 
 Every answer request declares session protection. `LoomClient.declared` gives each the
 app's declaring agent, on the app's credential as it is then (a token file read again
@@ -1242,10 +1249,14 @@ within an hour on a replica, with no Loom call. A redelivery that reaches anothe
 replica may post a second welcome: no row is stored for a message that holds no
 question.
 
-**Only stable ops that read.** `knowledge.catalog` is the only op these call, besides
-the `/v1/whoami` confirmation every question makes.
-`chat_app/tests/test_ops_contract.py` holds each op they call to the `stable` maturity
-and `read_only`, never the assistant, and the command set to these three reads.
+**Ops that read, and one write.** `knowledge.catalog`, and for the sources command's
+observed sources `knowledge.source.list`, are the ops these call, besides the
+`/v1/whoami` confirmation every question makes. Under consented delegation the sources
+command also asks for the person's token, and for a person with no grant a fresh consent
+link (`delegation.consent_link`), which Loom records: the one write.
+`chat_app/tests/test_ops_contract.py` holds each op they call to the `stable` maturity,
+but for the experimental ops `EXPERIMENTAL_ALLOWED` names, and to `read_only`, but for
+`delegation.consent_link`; never the assistant; and the command set to these three.
 
 The welcome text, `ui.home_markdown_file` or the inventory's `welcome_default`, is the
 one text outside an answer the app reads as Markdown: an inventory `markdown` node fills

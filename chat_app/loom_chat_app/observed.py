@@ -6,10 +6,11 @@ it, so an item reaches a reader only while they present. `knowledge.source.list`
 `presentable: true` lists the observed sources on the collections the caller reads,
 each with the caller's presenter state. The app reads it under the asker's delegated
 token, on a declaring agent, or acting for them; a person's own state comes only with
-their token, and acting for them every state reads ''. A Loom that does not list by
-presenter names the field in `ignored_args`, or refuses it, and is read as listing
+their token, and acting for them every state reads '', which tells nothing. A Loom that
+does not list by presenter names the field in `ignored_args` and is read as listing
 nothing: a namespace's sources in its place would offer sources the asker cannot present
-to.
+to. A person Loom refuses the home namespace to has no source to list, which asking
+again does not change, as the catalogue reads it (`catalog`).
 
 A listing is kept per member and way of reading for `PRESENTABLE_CACHE_S` in this
 process, never shared between people, as the catalogue is. A failed read is not kept.
@@ -18,6 +19,7 @@ No line names or counts what a source holds: the listing names sources only.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -36,11 +38,20 @@ from loom_chat_app.ttl_cache import TtlCache
 # The most connect lines one answer sends: each is its own notification in the asker's
 # direct conversation, and the rest wait for a later answer.
 CONNECT_LINES_PER_ANSWER: Final = 2
+# The longest the connect lines wait for a listing, which goes once: the asker already
+# has the answer, and its turn holds its slot until they are done.
+CONNECT_LISTING_TIMEOUT_S: Final = 5.0
 # How long a member's listing is shown before it is read again.
 PRESENTABLE_CACHE_S: Final = 600.0
 CACHE_MAX_ENTRIES: Final = 10_000
 OP: Final = "knowledge.source.list"
 _FIELD: Final = "presentable"
+# The states of a person who chose to present: listed, or waiting for the source's
+# cadence to list them.
+_PRESENTED: Final = frozenset({"presenting", "waiting"})
+# The code Loom refuses a read with when whom it reads for may not read the home
+# namespace, or, with reason `subject_refused`, refuses to act for the person.
+_REFUSED: Final = "AUTH_INSUFFICIENT"
 # How the listing was read: under the asker's delegated token, or acting for them.
 Mode = Literal["delegated", "acting_for"]
 # Whose listing is kept: the platform, workspace and member, and the way it was read.
@@ -53,7 +64,7 @@ class ObservedSource:
     name: str
     kind: str
     namespace: str  # the collection the source is registered in
-    presenting: bool  # whether the asker presents to it
+    presented: bool  # whether the asker presents to it, or waits to be listed
 
 
 @dataclass(frozen=True)
@@ -64,14 +75,6 @@ class Presentable:
 class ListingUnavailable(Exception):
     """The listing failed: the connect lines send nothing, and the sources command says
     the listing could not be read."""
-
-
-def _refuses_field(e: Exception) -> bool:
-    """Whether Loom refused the request for the `presentable` field itself, as a build
-    that does not know it may."""
-    if not isinstance(e, LoomError | LoomFailure):
-        return False
-    return 400 <= e.status < 500 and e.detail.get("field") == _FIELD
 
 
 def parsed(answer: Mapping[str, Any]) -> Presentable | None:
@@ -89,7 +92,7 @@ def parsed(answer: Mapping[str, Any]) -> Presentable | None:
             str(row.get("name") or row["id"]),
             str(row.get("kind") or ""),
             str(row.get("namespace") or ""),
-            row.get("presenter_state") == "presenting",
+            row.get("presenter_state") in _PRESENTED,
         )
         for row in rows
         if isinstance(row, Mapping) and row.get("id")
@@ -100,24 +103,28 @@ def parsed(answer: Mapping[str, Any]) -> Presentable | None:
 
 
 async def presentable(read: Callable[[], Awaitable[Mapping[str, Any]]]) -> Presentable | None:
-    """The listing `read` answers: None when Loom refuses the field or names it in
-    `ignored_args`. Any other refusal or failure, and `SessionProtectionUnavailable`,
-    which a declaring agent raises and which is no `LoomError`, is logged at warning by
-    its class alone and raised as `ListingUnavailable`."""
+    """The listing `read` answers: None when Loom names the field in `ignored_args`; no
+    source when Loom refuses the home namespace to whom it reads for. Any other refusal
+    or failure, a wait past the read's bound, and `SessionProtectionUnavailable`, which a
+    declaring agent raises and which is no `LoomError`, is logged at warning by its class
+    alone and raised as `ListingUnavailable`."""
     try:
         answer = await read()
-    except (LoomError, LoomFailure, SessionProtectionUnavailable) as e:
-        if _refuses_field(e):
-            return None
+    except (LoomError, LoomFailure) as e:
+        if e.code == _REFUSED and e.reason != "subject_refused":
+            return Presentable(())  # whom it reads for may not read the home namespace
+        logs.warning("presentable_unavailable", error=type(e).__name__)
+        raise ListingUnavailable(type(e).__name__) from e
+    except (SessionProtectionUnavailable, TimeoutError) as e:
         logs.warning("presentable_unavailable", error=type(e).__name__)
         raise ListingUnavailable(type(e).__name__) from e
     return parsed(answer)
 
 
 def connect_targets(p: Presentable, namespaces_read: Collection[str]) -> list[ObservedSource]:
-    """The sources the asker does not present to, on a collection the answer read, by
+    """The sources the asker has not presented to, on a collection the answer read, by
     name."""
-    return [s for s in p.sources if not s.presenting and s.namespace in namespaces_read]
+    return [s for s in p.sources if not s.presented and s.namespace in namespaces_read]
 
 
 def connect_link(cfg: ChatAppConfig, source: ObservedSource) -> str:
@@ -163,15 +170,26 @@ class Listings:
         return found
 
     async def delegated(
-        self, member: tuple[str, str, str], bearer: str, *, request_id: str
+        self,
+        member: tuple[str, str, str],
+        bearer: str,
+        *,
+        request_id: str,
+        bound_s: float | None = None,
     ) -> Presentable | None:
         """The listing under the person's delegated token `bearer`, on an agent built for
-        the read, which declares session protection as every read under that token does."""
+        the read, which declares session protection as every read under that token does.
+        With `bound_s` the read goes once, with no retry, and one that takes longer fails
+        as any failed read does."""
+        retry = None if bound_s is None else {"max_attempts": 1}
 
         async def read() -> Mapping[str, Any]:
-            async with self._loom.declared(bearer, request_id=request_id) as agent:
+            async with (
+                asyncio.timeout(bound_s),
+                self._loom.declared(bearer, request_id=request_id) as agent,
+            ):
                 result = await agent.transport.post_with_meta(
-                    f"/v1/{OP}", self._body(), request_id=request_id
+                    f"/v1/{OP}", self._body(), request_id=request_id, retry=retry
                 )
             return result.data
 

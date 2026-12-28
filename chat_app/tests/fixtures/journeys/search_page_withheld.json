@@ -21,7 +21,7 @@
         {
           "name": "team-spaces",
           "namespace": "handbook",
-          "link": "https://loom.example.com/settings/connected-accounts?kind=wiki"
+          "link": "https://loom.example.com/settings/connected-accounts?kind=notion"
         }
       ]
     }

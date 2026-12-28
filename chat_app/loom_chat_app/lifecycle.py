@@ -347,7 +347,10 @@ class Runner:
                 listings=self.observed,
             )
         target = self.answer_target(turn)
-        for entry, vars in (reply, section) if section is not None else (reply,):
+        entry, vars = reply
+        await self.post(turn, target, entry, vars, part="answer", kind=ctx.kind)
+        if section is not None:
+            entry, vars = section
             await self.post(turn, target, entry, vars, part="answer", kind=ctx.kind)
         await self.finish(turn, "posted", "command", cmd)
 
@@ -740,17 +743,22 @@ class Runner:
     ) -> None:
         """After an answer read under the asker's delegated token, a line to them alone
         for each observed source on a collection the answer read that they could present
-        to and do not, in name order, each at most once per interval and at most
+        to and have not, in name order, each at most once per interval and at most
         `observed.CONNECT_LINES_PER_ANSWER` for the answer: only a line `offer` posted
-        counts, and the sources past the cap stay unclaimed for a later answer. An asker
-        without consent gets none, since presenting changes nothing the app reads for
-        them. A listing that failed or that Loom could not answer sends none."""
+        counts, and the sources past the cap stay unclaimed for a later answer, as do
+        those after a post the platform refused. An asker without consent gets none,
+        since presenting changes nothing the app reads for them. The listing goes once,
+        within `observed.CONNECT_LISTING_TIMEOUT_S`, since the asker already has the
+        answer; one that failed or that Loom could not answer sends none."""
         if not isinstance(delegated, Token) or not answer.namespaces_read:
             return
         member = (turn.platform, turn.workspace, turn.requester)
         try:
             found = await self.observed.delegated(
-                member, delegated.access_token, request_id=turn.request_id
+                member,
+                delegated.access_token,
+                request_id=turn.request_id,
+                bound_s=observed.CONNECT_LISTING_TIMEOUT_S,
             )
         except observed.ListingUnavailable:
             return
@@ -766,8 +774,11 @@ class Runner:
                 if link
                 else ("connect_line_nolink", {"source": source.name})
             )
-            if await private_lines.offer(self, turn, "connect", source.source_id, entry, vars):
-                sent += 1
+            match await private_lines.offer(self, turn, "connect", source.source_id, entry, vars):
+                case "posted":
+                    sent += 1
+                case "refused":
+                    break
 
     async def _compose(
         self, turn: Turn, ctx: TurnContext, answer: AnswerResult

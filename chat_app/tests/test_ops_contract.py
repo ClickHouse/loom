@@ -1,7 +1,8 @@
 """The commands, the Home and the welcome call Loom only through ops that read, stable
-ones but for those `EXPERIMENTAL_ALLOWED` names: none asks a model, and none writes. A
-direct message under consented delegation calls the same ops besides its answer, and
-writes only through the ops `WRITES_ALLOWED` names."""
+ones but for those `EXPERIMENTAL_ALLOWED` names: none asks a model, and none writes but
+the sources command under consented delegation, which asks Loom for a fresh consent link
+for a person with no grant. A direct message under consented delegation calls the same
+ops besides its answer, and either writes only through the ops `WRITES_ALLOWED` names."""
 
 from __future__ import annotations
 
@@ -97,6 +98,35 @@ async def test_a_delegated_direct_message_calls_stable_ops_and_writes_only_where
     for op in set(fake_loom.ops) - {"assistant.ask"}:
         assert allowed(op), op
         assert spec(op).read_only or op in WRITES_ALLOWED, op
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_under_consented_delegation_the_commands_write_only_the_consent_link(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_delegating: Callable[..., Runner],
+) -> None:
+    platform.people["member-1"] = member("member-1")
+    runner = make_delegating()
+    # An asker with no consent, for whom the sources command asks for a fresh link.
+    for n, word in enumerate(commands.COMMANDS):
+        await put(store, platform, f"m{n}", text=word, conversation=f"dm-{n}")
+        await both_passes(store, runner)
+    assert [p.payload.entry for p in platform.posts] == [
+        "command_help",
+        "command_sources_none",
+        "sources_observed_heading",
+        "command_status",
+    ]
+    assert fake_loom.ops == [
+        "knowledge.catalog",
+        "delegation.consent_link",
+        "knowledge.source.list",
+    ]
+    for op in set(fake_loom.ops):
+        assert allowed(op), op
+    assert {op for op in fake_loom.ops if not spec(op).read_only} == {"delegation.consent_link"}
 
 
 def test_the_commands_are_the_three_reads_and_match_only_a_whole_message() -> None:

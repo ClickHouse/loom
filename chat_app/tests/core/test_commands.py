@@ -26,7 +26,7 @@ from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import State
 from loom_chat_app.store.base import Store
 
-from core.catalogs import answer, card, lines, replies
+from core.catalogs import answer, card, lines, observed, replies
 from core.turns import PERSON, both_passes, consented, in_channel, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -337,19 +337,6 @@ UNAVAILABLE = "The app cannot read as you in this deployment."
 LISTING_FAILED = "Sources you can connect could not be listed right now; try again in a minute."
 
 
-def observed(
-    sid: str, name: str, *, kind: str = "wiki", namespace: str = "handbook", state: str = ""
-) -> dict[str, Any]:
-    return {
-        "id": sid,
-        "name": name,
-        "kind": kind,
-        "namespace": namespace,
-        "presenter_state": state,
-        "notice_version": 1,
-    }
-
-
 def section(platform: MemoryPlatform) -> list[str]:
     """The text of each of the sources command's observed-source messages."""
     return [lines(p.text) for p in platform.posts if p.payload.entry in SECTION]
@@ -394,12 +381,15 @@ async def test_with_live_consent_the_section_lists_each_source_under_the_token(
     fake_loom.presentable = [
         observed("src-t", "Team spaces", state="presenting"),
         observed("src-d", "Design docs", kind="drive", namespace="design"),
+        # Presented, while the source's cadence cannot list one more presenter yet.
+        observed("src-r", "Runbooks", state="waiting"),
     ]
     await sources(store, platform, delegating_runner())
     link = f"{DASHBOARD}/settings/connected-accounts?kind=drive"
     assert section(platform) == [
         "Sources you can connect\n"
         f"Design docs (drive): not connected — {link}\n"
+        "Runbooks (wiki): connected\n"
         "Team spaces (wiki): connected\n"
         f"{LIVE}"
     ]
@@ -430,10 +420,11 @@ async def test_without_consent_the_section_reads_acting_for_and_shows_a_fresh_li
     )
     fake_loom.presentable = [observed("src-t", "Team spaces", state="presenting")]
     await sources(store, platform, delegating_runner(dashboard=""))
-    # Acting for the asker Loom tells no presenter state, and the line has no link to give.
+    # Acting for the asker Loom tells no presenter state, so the line shows none, and it
+    # has no link to give.
     assert section(platform) == [
         "Sources you can connect\n"
-        "Team spaces (wiki): not connected. Open Settings → Connected accounts in Loom.\n"
+        "Team spaces (wiki). Open Settings → Connected accounts in Loom.\n"
         f"The app cannot read as you yet: {CONSENT_PAGE}1"
     ]
     assert len(fake_loom.consent_asked) == 1
@@ -481,26 +472,41 @@ async def test_a_failed_exchange_says_the_permission_could_not_be_checked(
 async def test_with_delegation_off_the_section_reads_acting_for(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    fake_loom.presentable = [observed("src-t", "Team spaces")]
+    fake_loom.presentable = [observed("src-t", "Team spaces", state="presenting")]
     await sources(store, platform, make_runner(ui={"dashboard_url": DASHBOARD}))
     link = f"{DASHBOARD}/settings/connected-accounts?kind=wiki"
     assert section(platform) == [
-        f"Sources you can connect\nTeam spaces (wiki): not connected — {link}\n{UNAVAILABLE}"
+        f"Sources you can connect\nTeam spaces (wiki) — {link}\n{UNAVAILABLE}"
     ]
 
 
 async def test_a_failed_listing_is_said_in_place_of_the_section(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    fake_loom.presentable_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+    fake_loom.presentable_error = (503, {"code": "BACKEND_UNAVAILABLE", "message": "no"})
     runner = make_runner()
     await sources(store, platform, runner, "m1")
     assert section(platform) == [LISTING_FAILED]
     # A failure is not kept: the next command lists again.
+    failed = len(fake_loom.presentable_asked)
     fake_loom.presentable_error = None
     await sources(store, platform, runner, "m2")
-    assert len(fake_loom.presentable_asked) == 2
+    assert len(fake_loom.presentable_asked) == failed + 1
     assert section(platform)[1].startswith("Sources you can connect\nNo sources to connect.")
+
+
+async def test_a_person_refused_the_home_namespace_has_no_source_to_connect_and_it_is_kept(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    fake_loom.presentable_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+    runner = make_runner()
+    for key in ("m1", "m2"):
+        await sources(store, platform, runner, key)
+    assert (
+        section(platform) == [f"Sources you can connect\nNo sources to connect.\n{UNAVAILABLE}"] * 2
+    )
+    # Asking again cannot change a refusal of the person's reach.
+    assert len(fake_loom.presentable_asked) == 1
 
 
 async def test_a_capsule_that_refuses_the_listing_under_the_token_is_said_and_logged(

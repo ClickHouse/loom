@@ -462,6 +462,12 @@ CONNECT_TO = "Open Settings → Connected accounts in Loom."
             TEAM_SPACES,
             f"Team spaces (wiki): not connected. {CONNECT_TO}",
         ),
+        (
+            "sources_observed_unknown",
+            TEAM_SPACES | {"link": CONNECT},
+            f"Team spaces (wiki) — {CONNECT}",
+        ),
+        ("sources_observed_unknown_nolink", TEAM_SPACES, f"Team spaces (wiki). {CONNECT_TO}"),
         ("sources_observed_none", {}, "No sources to connect."),
         (
             "sources_consent_live",

@@ -50,6 +50,8 @@ X, Y = PERSON, "member-2@example.com"
 P_URI = "drive://platform-team/launch-plan"
 TEAM_PREFIX = "drive://platform-team/"
 UNSHARED = "drive://platform-team/oncall"
+# Where a reader connects their account for the observed team spaces.
+CONNECT_LINK = f"{DASHBOARD}/settings/connected-accounts?kind=notion"
 
 
 def journey(name: str) -> dict[str, Any]:
@@ -158,6 +160,18 @@ async def test_one_central_source_serves_each_reader_only_what_their_upstream_ri
         }
         [handbook] = [s for s in central if s["name"] == "handbook"]
         assert handbook["access_rule"]["acknowledgement"] == "ok"
+        # The drive's group entries find their members through the org identity source.
+        evidence = answer_of("drive_group_evidence")["group_evidence"]
+        assert (evidence["mode"], evidence["identity_source"]) == (
+            "org",
+            ["handbook", "org-directory"],
+        )
+        # The observed team spaces are kept beside the handbook on purpose.
+        spaces = answer_of("team_spaces_duplicate")
+        assert (spaces["access"], spaces["duplicate_reason"]) == (
+            "observed",
+            "second permission path",
+        )
         # A second registration of the wiki, and a team admin's, are told where it is.
         added = answer_of("source_add_already_registered")
         [warning] = added["warnings"]
@@ -184,7 +198,7 @@ async def test_one_central_source_serves_each_reader_only_what_their_upstream_ri
         withheld = answer_of("search_page_withheld")
         assert P_URI not in uris(withheld)
         [note] = withheld["coverage"]["connect_to_read"]
-        assert note["name"] == "team-spaces" and note["link"].startswith(f"{DASHBOARD}/")
+        assert (note["name"], note["link"]) == ("team-spaces", CONNECT_LINK)
         assert uris(answer_of("search_page_cited")) == [P_URI]
         page = answer_of("fetch_page")
         assert (page["found"], page["source_uri"], page["complete"]) == (True, P_URI, True)
@@ -283,12 +297,14 @@ async def test_one_central_source_serves_each_reader_only_what_their_upstream_ri
         assert PRIVATE_TITLE in x_answer.text
         assert not any(p.payload.entry.startswith("connect_line") for p in platform.posts)
 
-        # Y's sources command lists the observed source, with no state Loom keeps for X.
+        # Y's sources command lists the observed source acting for Y, which tells no
+        # presenter state, X's least of all.
         start = len(platform.posts)
         await asked("y1", "member-2", conversation="dm-2", text="sources")
         y_posts = platform.posts[start:]
         [y_section] = [p for p in y_posts if p.payload.entry == "sources_observed_heading"]
-        assert "team-spaces (notion): not connected" in y_section.text
+        assert f"team-spaces (notion) — {CONNECT_LINK}" in y_section.text
+        assert ": connected" not in y_section.text
 
         # The team bot's narrowed reads hold only the team's pages.
         assert all(u.startswith(TEAM_PREFIX) for u in uris(answer_of("search_link_prefix")))
