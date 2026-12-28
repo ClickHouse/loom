@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_module
-from server.core import instances
 from server.core.errors import CodedWidthMismatchError
 from server.core.schema import status as schema_status
 from server.core.vectors import codes_state
@@ -44,10 +43,9 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _Untouched:
     monkeypatch.setattr(
         codes_state._state, "widths", {"loom.chunks.embedding": FixedEmbedder.dim * 2}
     )
-    # The process caches start cold: a read ahead of the width check is made in every
+    # The schema status starts cold: a read ahead of the width check is made in every
     # case, where an answer an earlier case left cached would spare it.
     schema_status.reset_cache()
-    instances._fleet.clear()
     return client
 
 

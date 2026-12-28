@@ -1451,7 +1451,8 @@ class CommitResult:
 
 async def chunk_embedder() -> Embedder:
     """The served embedder, once the coded `chunks` column takes its width
-    (`codes_state.refuse_width`, 503 otherwise); a write asks before its first read."""
+    (`codes_state.refuse_width`, 503 otherwise); a write asks before the reads that
+    prepare its text: its screen and its links."""
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     return embedder
