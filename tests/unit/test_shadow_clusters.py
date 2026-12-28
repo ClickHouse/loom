@@ -981,7 +981,8 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
 ) -> None:
     """A rollback waits for the retire, so a budget of 0 stops the builds and not it: a
     target set back to a scan has its clustered rows moved back and its centroids
-    deleted, and one whose method is `ivf` takes no turn."""
+    deleted, and one whose method is `ivf` takes no turn. A retire takes no build slot,
+    so the pass reads no builds in flight, whose failed read would end it."""
     world = _World(
         monkeypatch,
         **{
@@ -1003,7 +1004,7 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     monkeypatch.setattr(instances, "read_below", none_below)
 
     async def flights() -> budget.Flights:
-        return budget.Flights()
+        raise ConnectionError("the builds in flight could not be read")
 
     after = build.AfterPass([], time.monotonic(), [], flights)
     assert await app.run_once(after) == {"shadow_ivf.retiring": 1}
