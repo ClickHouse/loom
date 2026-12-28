@@ -84,6 +84,7 @@ def _write(*, kind: str = "episodic", high: bool = False, dry_run: bool = False)
         "memory_key": input.memory_key,
         "memory_id": w.memory_id,
         "version": 7,
+        "memory_type": input.memory_type,
         "sensitivity": "high" if high else "low",
     }
     return w

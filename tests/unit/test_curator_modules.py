@@ -78,10 +78,18 @@ CORRECTION_CALLS = {
 VALUES = {"Caller", "CorrectionLink"}
 
 
+def _function(handler: Any, name: str) -> Any:
+    """The function `name` in the handler's module, or in a module that one imports
+    whole and calls it through; None when neither holds it."""
+    scope = inspect.unwrap(handler).__globals__
+    modules = [m for m in scope.values() if inspect.ismodule(m)]
+    return scope.get(name) or next((getattr(m, name) for m in modules if hasattr(m, name)), None)
+
+
 def _handlers(operations: Iterable[Any]) -> set[str]:
     """The name of every operation's handler function, and of the function a handler
     named `<function>_op` hands its call to: the function of that name in the
-    handler's module."""
+    handler's module, or in a module it imports."""
     names: set[str] = set()
     for op in operations:
         name = op.handler.__name__
@@ -89,8 +97,8 @@ def _handlers(operations: Iterable[Any]) -> set[str]:
         if name.endswith("_op"):
             behind = name.removesuffix("_op")
             # A renamed function would leave a name here that no module can import.
-            assert callable(inspect.unwrap(op.handler).__globals__.get(behind)), (
-                f"{name}: no function {behind} in its module"
+            assert callable(_function(op.handler, behind)), (
+                f"{name}: no function {behind} in its module or one it imports"
             )
             names.add(behind)
     return names
@@ -645,9 +653,16 @@ async def _paired_op() -> None:
     await _paired()
 
 
+async def parse_op() -> None:
+    """A handler whose function, `parse`, is in a module this one imports whole."""
+    ast.parse("")
+
+
 def test_a_handler_whose_function_is_gone_fails_the_census() -> None:
     """Fails when a handler named `<function>_op` passes with no function of that name
-    in its module: the census would then guard a name no module can import."""
+    in its module or one it imports: the census would then guard a name no module can
+    import."""
     with pytest.raises(AssertionError, match="_lonely_op: no function _lonely in its module"):
         _handlers([SimpleNamespace(handler=_lonely_op)])
     assert _handlers([SimpleNamespace(handler=_paired_op)]) == {"_paired_op", "_paired"}
+    assert _handlers([SimpleNamespace(handler=parse_op)]) == {"parse_op", "parse"}
