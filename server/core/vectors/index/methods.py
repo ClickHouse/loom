@@ -902,13 +902,14 @@ def _present_sql(tables: Iterable[tuple[VectorClass, str, bool]]) -> str:
     the namespace, or with `shadow` in its derived shadow (`{shadow:String}`), tagged with
     the class and `shadow`, each table read on its `(org, namespace)` key prefix with
     `LIMIT 1`. Table names come from `CLASS_TABLES`, never from a request."""
-    return " UNION ALL ".join(
-        f"SELECT '{cls}' AS c, {int(shadow)} AS shadow FROM (SELECT 1 FROM {table} "
-        "WHERE org = {org:String} AND namespace = "
-        + ("{shadow:String}" if shadow else "{ns:String}")
-        + " LIMIT 1)"
-        for cls, table, shadow in tables
-    )
+    branches = []
+    for cls, table, shadow in tables:
+        param = "{shadow:String}" if shadow else "{ns:String}"
+        branches.append(
+            f"SELECT '{cls}' AS c, {int(shadow)} AS shadow FROM (SELECT 1 FROM {table} "
+            f"WHERE org = {{org:String}} AND namespace = {param} LIMIT 1)"
+        )
+    return " UNION ALL ".join(branches)
 
 
 _SHADOWED: Final = tuple((cls, table, True) for cls, table in SHADOWED_TABLES)

@@ -782,14 +782,14 @@ async def _shadow_parts(q: HybridSearchQuery) -> list[tuple[HybridSearchQuery, b
     if not readable:
         return []
     values = None if q.brute_force else await index_state.slot_values(DOCUMENT_INDEX, q.org)
-    exact = {
+    full_precision = {
         naming.target_of(shadow): q.brute_force
         or methods.method_from(values, shadow, "documents").serving == "exact"
         for shadow in readable
     }
     parts = []
     for full in (False, True):
-        kept = {ns for ns, e in exact.items() if e == full}
+        kept = {ns for ns, at_full in full_precision.items() if at_full == full}
         if kept:
             part = dataclasses.replace(
                 q,

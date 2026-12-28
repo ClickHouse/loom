@@ -11,11 +11,13 @@ a slot written under the shadow's reserved name, or a build queued for a scan; a
 fallback set or shown for a shadow, which takes no graph; a shadow that reads the
 namespace-wide row or the class default, either of which can name a graph; a status that
 leaves out the scope of a class the shadow holds rows of, reads the shadow's tables in a
-statement of their own beside the namespace's, or shows a viewer its rows or refusals.
+statement of their own beside the namespace's, shows a viewer its rows or refusals, or
+leaves a memory count running once another has failed.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -40,6 +42,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_search_option as rules
+from server.memory.app import vector_index_build as memory_build
 from server.settings import settings
 from tests.unit.vector_search_world import NS, ORG, World, install
 
@@ -348,6 +351,37 @@ async def test_the_status_lists_the_derived_scope_of_each_class_the_shadow_holds
             vi.HNSW: rules.LABEL_PREDICATE,
             vi.IVF: rules.DERIVED_UNCLUSTERED,
         }
+
+
+async def test_a_failed_memory_shadow_count_stops_the_others_before_it_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The private, shared and chunk counts run at once: the one that fails cancels the
+    others, so no statement outlives the status that read them."""
+    stopped: list[str] = []
+
+    async def held(what: str) -> int:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(what)
+            raise
+        return 0
+
+    async def graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
+        if scope == "shared":
+            raise RuntimeError("unreachable")
+        return await held(scope)
+
+    async def chunk_graph_rows(org: str, namespace: str) -> int:
+        return await held("chunks")
+
+    monkeypatch.setattr(memory_build, "graph_rows", graph_rows)
+    monkeypatch.setattr(memory_build, "chunk_graph_rows", chunk_graph_rows)
+
+    with pytest.raises(RuntimeError):
+        await option._shadow_rows(ORG, NS, "memory")
+    assert sorted(stopped) == ["chunks", "private"]
 
 
 async def test_a_documents_shadow_counts_its_own_chunks(world: World) -> None:

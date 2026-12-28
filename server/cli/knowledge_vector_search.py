@@ -100,8 +100,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         choices=_METHODS,
         help="exact: a full-precision scan. codes_first: a scan of compressed codes, "
         "rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered "
-        "codes. brute_force: the class's scan. default: clear the override, so the scope "
-        "follows the class default. Left out, the method stays as it is",
+        "codes. brute_force: the scope's scan. default: clear the override, so the scope "
+        "follows its default, the class default or, for derived, the shadow's scan. Left "
+        "out, the method stays as it is",
     )
     p_set.add_argument(
         "--fallback",

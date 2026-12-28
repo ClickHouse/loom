@@ -3,10 +3,11 @@ search method per vector class and scope, and what a change of it costs.
 
 A set names a class, a scope of it and a method, what a documents scope reads while
 its graph cannot serve (`fallback`: `copy` or `exact`, `methods.fallback_of`), or both.
-`brute_force` is the class's scan method and `default` the class default, each named in
-`applied`; `default` writes the word `default`, which clears the scope's override so it
-follows a later change of the default too. Every refusal comes before any write, and a
-dry run meets the same ones:
+`brute_force` is the scope's scan method and `default` the scope's default, each named
+in `applied`: the class's, or on the scope `derived` the shadow's scan for both
+(`methods.scope_scan`, `methods.scope_default`); `default` writes the word `default`,
+which clears the scope's override so it follows a later change of the default too.
+Every refusal comes before any write, and a dry run meets the same ones:
 
 - 422 `nothing_to_set` for a set that names neither, `fallback_not_offered` for a
   fallback on any class but documents, whose scopes take the exact path, and on the
@@ -133,7 +134,6 @@ name both ops take for it (`server/transport/namespace_resolve.py`).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import hmac
 import logging
@@ -147,6 +147,7 @@ from server.auth import authz, machines
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.code.domain.index.repos import RegistryUnread, repo_for_namespace
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
@@ -1005,12 +1006,13 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
     """The vectors of the class the namespace's derived shadow holds at the serving
     model, which a scan of it ranks: its live chunks; for memory, a value vector of each
     live memory, a key vector beside it of the same width and its chunks, each scope's
-    and the chunks' counted at once; its conversation turns."""
+    and the chunks' counted at once, none outliving another's failure; its conversation
+    turns."""
     shadow = shadow_of(namespace)
     if cls == "documents":
         return await repo.live_chunks(org, shadow, model=get_embedder().model_name)
     if cls == "memory":
-        counts = await asyncio.gather(
+        counts = await gather_or_cancel(
             *(
                 memory_vector_index_build.graph_rows(org, shadow, scope, chunks=False)
                 for scope in MEMORY_SCOPES
