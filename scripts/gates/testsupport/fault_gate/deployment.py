@@ -88,9 +88,10 @@ _OWED = (
 
 def owed_sql(orgs: str, stopped: float | None) -> str:
     """The rows of `_OWED` of the orgs in the SQL list `orgs`. A settled memory delivery is
-    published, and stays until no earlier insert of it can still land. Once the writers have
-    `stopped` (a Unix time), the settled ones of later commits are left out: the workers go
-    on rewriting memories (the entity extractor each minute), so some are always there."""
+    published, and stays until no earlier insert of it can still land. The settled ones
+    committed after `stopped`, the Unix time from which no request of the workload can still
+    commit, are left out: the workers go on rewriting memories (the entity extractor each
+    minute), so some are always there."""
     late = (
         "" if stopped is None else f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
     )
@@ -490,8 +491,8 @@ class Deployment:
         return ""
 
     def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
-        """What the stores still owe each other for `orgs`; `stopped` is when the writers
-        did, for a quiesce."""
+        """What the stores still owe each other for `orgs`; `stopped`, for a quiesce, as
+        `owed_sql` takes it."""
         return 0
 
     def retirements_owed(self) -> int:

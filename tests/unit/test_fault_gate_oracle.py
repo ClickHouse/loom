@@ -580,6 +580,31 @@ def test_a_vector_row_of_a_covered_write_fails() -> None:
     _fails(world, "I2", "request 1")
 
 
+@pytest.mark.parametrize(
+    ("version", "rewritten", "left"),
+    [
+        (100, False, True),
+        (101, False, True),  # the extractor's copy of the document
+        (900, True, False),  # a write after the erasure
+        (99, False, False),  # older than any write of the workload
+    ],
+)
+def test_a_search_document_left_of_a_covered_write_fails(
+    version: int, rewritten: bool, left: bool
+) -> None:
+    """It names its key, not its write."""
+    world = _world()
+    _erased(world)
+    if rewritten:
+        world.writes.append(_set(30, "k-1", at=900.0, version=900))
+    world.snapshot.census["user_id"].append("loom.memory_embeddings")
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    row = dict(zip(names, world.writes[0].ident(), strict=True))
+    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
+    found = [v.ref for v in world.judge().violations if "vector row" in v.detail]
+    assert found == (["erasure 50 request 1 (memory.set fg-a/ns-1/k-1)"] if left else [])
+
+
 def test_an_unreadable_sealed_row_in_a_plain_table_fails() -> None:
     world = _world()
     world.snapshot.unreadable.append("pg:loom.jobs fg-a/7")

@@ -311,9 +311,14 @@ def place(store: str, table: str) -> str:
 class VectorRow:
     store: str
     table: str
-    row: dict[str, str]
+    row: dict[str, str]  # its scope columns, and its memory_key where it has no memory_id
     memory_id: str
     version: int
+
+    def ident(self) -> Ident:
+        r = self.row
+        scope = (r["org"], r["namespace"], r["agent"], r["user_id"], r["session_id"])
+        return (*scope, r["memory_key"])
 
 
 @dataclass
@@ -759,8 +764,10 @@ def invariant_2(
     the quiet scopes and org D, and every saga's end."""
     by_sentinel = {w.sentinel: w for w in writes if w.sentinel}
     by_version = {(w.memory_id, w.version): w for w in writes if w.memory_id and w.version}
-    # A ClickHouse search document has no memory_id: its version, a nanosecond, names it.
-    by_version.update({("", w.version): w for w in writes if w.version})
+    by_key: dict[Ident, list[Write]] = defaultdict(list)
+    for w in sorted(writes, key=lambda w: w.version):
+        if w.version:
+            by_key[w.ident(w.merged_into or None)].append(w)
     for e in erasures:
         if e.state == "failed":
             report.add("I2", f"erasure {e.id} ({e.scope_type})", f"failed: {e.failure_reason}")
@@ -787,6 +794,11 @@ def invariant_2(
                 report.derived[name] = report.derived.get(name, 0) + 1
     for v in snapshot.vectors:
         w = by_version.get((v.memory_id, v.version))
+        if not v.memory_id:
+            # A ClickHouse search document names its key: it holds the newest write of the
+            # key up to its version, which a copy with new entities puts above the write's.
+            held = [w for w in by_key.get(v.ident(), ()) if w.version <= v.version]
+            w = held[-1] if held else None
         if w is None:
             continue
         for e in erasures:
