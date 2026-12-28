@@ -7074,7 +7074,8 @@ settings:
   # marked. [live]
   # memory_ask_recent_turn_max_chars: 1500
 
-  # Characters of the whole recent-turns block; the oldest turns go first. [live]
+  # Characters of the turns in the recent-turns block, each turn counted with its head
+  # and fence markers; the oldest turns go first. [live]
   # memory_ask_recent_block_max_chars: 12000
 
   # ===== memory.search: legs, fusion, ranking and gates =====

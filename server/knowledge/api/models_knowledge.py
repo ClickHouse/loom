@@ -1913,8 +1913,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
     # What to do with the documents and datasets: a question to answer or a summary to write.
     task: str = Field(min_length=1, max_length=4000)
-    # Characters of document text per map call; the reduce folds notes into batches of the
-    # same size, and a calculation's note is at most half of it.
+    # Characters of document text per map call, each chunk counted with the markers it is
+    # read between; the reduce folds notes into batches of the same size, counted the same
+    # way, and a calculation's note is at most half of it.
     window_chars: int = Field(default=24000, ge=2000, le=120000)
     # Cap on the answer's length in characters; a longer answer is cut and ends with `…`.
     max_answer_chars: int = Field(default=8000, ge=200, le=40000)
@@ -1970,7 +1971,10 @@ class _CitedChunk(BaseModel):
 
 class KnowledgeSynthesizeOutput(AudienceEcho):
     # The task's answer, citing chunks as `[source#idx]` and the calculation as
-    # `[knowledge.query#1]`; empty when it abstained.
+    # `[knowledge.query#1]`; empty when it abstained. `source` is the document's address as
+    # the model read it: a character other than a letter, a digit or one of `_ . : / # @ + -`
+    # reads `_`, and an address is cut at 190 characters. `cited_chunks` names each chunk
+    # by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -1982,13 +1986,15 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     reduce_rounds: int
     # Distinct `source#idx` (or `source#a-b`, or a list of them for a window spanning
     # documents) citations in the answer, and `knowledge.query#1`, in the order found; each
-    # names chunks the passes read or the calculation run.
+    # names chunks the passes read or the calculation run. A source is the address as
+    # `answer` prints it.
     citations: list[str] = Field(default_factory=list)
-    # Each chunk the kept `citations` name, once, in the order first cited: its revision
-    # and its locator, so a caller can open the passage the answer came from.
+    # Each chunk the kept `citations` name, once, in the order first cited: its address as
+    # stored, its revision and its locator, so a caller can open the passage the answer
+    # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
-    # Citations the model wrote naming a chunk the passes did not read, or a calculation not
-    # run; removed from `answer`.
+    # Citations the model wrote naming a chunk the passes did not read, an address that two
+    # of the documents read print alike, or a calculation not run; removed from `answer`.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False

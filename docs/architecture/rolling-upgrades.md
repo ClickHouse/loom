@@ -25925,6 +25925,79 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pr_record_note.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1041. **`knowledge.synthesize` fences each chunk and each note its prompts quote, a
+      fence rewrites every text shaped like a marker, and `memory.ask` fences the
+      request's recent turns and the answer its consistency check audits** (no
+      migration; no wire field added or removed; no stored row changes shape). In a map
+      prompt of `knowledge.synthesize` N prints each chunk between a memory's markers
+      under its label (its document's address by the fence's label rule, cut at 190
+      characters, then `#` and its index), every chunk of a window under one code, and
+      its instructions say what the markers mean; N-1 prints the address as stored and
+      the index in brackets before the chunk's text. In a reduce prompt N prints each
+      notes block in a `data` block and says what those markers mean, where N-1 prints
+      the notes under a numbered line; in the plan prompt of a calculation N prints the
+      datasets' lines, a refused reply and its reason in `data` blocks, where N-1 prints
+      them as lines. `window_chars` counts each chunk with its markers and the break
+      between two chunks on N, and the notes of a fold the same way, so over the same
+      documents N can read more windows and fold in more rounds than N-1 (`windows`,
+      `reduce_rounds`), and where `max_windows` cuts the read N reads fewer chunks. An
+      answer on N cites a chunk by its address as the prompt printed it, and `citations`
+      and `unsupported_citations` hold that form; N-1 cites the address as stored. The
+      two differ only for an address that holds a character the label rule rewrites or
+      is longer than 190 characters, and `cited_chunks` names the address as stored on
+      both builds, so a client that opens what an answer cites reads `cited_chunks`, as
+      `loom demo` does to mark the chunks an answer cited. A citation of an address that
+      holds a blank, a comma, a semicolon or a bracket is prose on N-1, which grounds
+      none, and is grounded by its printed form on N. Two documents of one call whose
+      addresses print alike reach the model under one label on N, so N removes a
+      citation of that form and lists it in `unsupported_citations`, where N-1 cites
+      each by its stored address. Wherever a text is fenced (`prompt_fence.fence_block`:
+      a prompt, and a field an MCP reply fences), N writes `_` for the code of every
+      text in the body shaped like a fence marker, an opening or a closing one of any
+      kind under any code; N-1 rewrites only the closing marker of the body's own block.
+      A body that holds no such text prints the same bytes on both builds. A text
+      printed on one line with its markers (a copied hit's line in an MCP text, a copied
+      row's line and a document's title and path in a file hook's block, a copied hit's
+      type in a reader block) has its line breaks written as blanks before it is fenced
+      on N; N-1 joins the line after the fence, so there a link or text shaped like a
+      marker that a line break split stands whole on the line. N refuses a merge of
+      `memory.consolidate` whose reply holds text shaped like a fence marker, as both
+      builds refuse one that quotes a marker of its prompt, so the summary N serves in a
+      fence is the one `memory.consolidate_apply` verifies; N-1 stores such a summary,
+      and a preview N-1 served verifies on N. In the synthesis prompt of `memory.ask` N
+      fences each turn of the request's `recent_messages` under the label `recent_turn`,
+      names its role from the closed set a source turn's is named from, and prints its
+      speaker's name and its time by the label rule; N-1 prints the role, the name, the
+      time and the words as sent on one line. N counts each turn with its head and
+      markers in the block's bound (`LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS`), so over
+      the same turns N's block can hold fewer of them. N labels a working-memory block
+      `run:` and then its key, in its heading and in its marker, where N-1 labels it by
+      the key alone. N writes `read from the code index` in the label of each pull
+      request's or GitHub item's record the code leg read, and its note on authoritative
+      pull request rows names rows by those words; N-1 writes no such label and its note
+      names rows by how their text starts. The consistency check quotes the answer under
+      audit in a `data` block on N, under the code of its memories, and its instructions
+      add the sentence on those markers; N-1 prints the answer as written. The deep pass
+      reads at most 400 linked turns of each memory on N; N-1 reads 400 rows over all
+      the memories it opens, in key order, so there a memory with that many links leaves
+      the memories after it no turn. The heading over the namespace guides in the
+      assistant's system block gains on N the sentence that says where a block ends
+      (`prompt_fence.BLOCK_END_NOTE`), within the guides' bound, so the cached prompt
+      prefix of an answer that shows a guide differs between the builds. So while both
+      builds serve, the same request sends one of two prompts, by the replica that
+      serves it. The response cache (`loom.llm_response_cache`) is keyed by the whole
+      prompt, so a prompt that differs between the builds is cached once by each, and
+      neither build is served the other's reply. An answer stored for reuse keeps the
+      text of the build that stored it. Nothing else is stored, so a rollback needs no
+      step. `tests/unit/test_prompt_fence.py`, `tests/unit/test_corpus_synthesis.py`,
+      `tests/unit/test_synthesize_datasets.py`, `tests/unit/test_ask_context_blocks.py`,
+      `tests/unit/test_answer_consistency.py`, `tests/unit/test_pr_record_note.py`,
+      `tests/unit/test_ask_run_scratchpad.py`,
+      `tests/unit/test_ask_holds_out_external_turns.py`,
+      `tests/unit/test_memory_consolidate_handler.py` and
+      `tests/unit/test_assistant_corpus_context.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -6277,7 +6277,8 @@ class MemoryAskSettings(BaseModel):
     # Characters of one turn in memory.ask's recent-turns block; longer ones are cut and
     # marked.
     memory_ask_recent_turn_max_chars: Annotated[int, LIVE] = Field(default=1500, ge=100)
-    # Characters of the whole recent-turns block; the oldest turns go first.
+    # Characters of the turns in the recent-turns block, each turn counted with its head and
+    # fence markers; the oldest turns go first.
     memory_ask_recent_block_max_chars: Annotated[int, LIVE] = Field(default=12000, ge=100)
 
 

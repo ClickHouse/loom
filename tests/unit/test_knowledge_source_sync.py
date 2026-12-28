@@ -1442,9 +1442,10 @@ def test_a_source_replaced_before_its_turn_starts_is_not_synced(
 def test_a_synced_document_s_address_grounds_as_a_citation() -> None:
     uri = source_sync.source_uri_of(_file("deck1", SLIDES, "2026-01-01T00:00:00.000Z"))
     assert uri == "https://docs.example.com/presentation/d/deck1/edit"
-    answer, kept, removed = ground_citations(f"The pass moves [{uri}#2].", {(uri, 2)})
+    read = {(uri, 2): (uri, 2)}  # the address prints as stored
+    answer, kept, removed = ground_citations(f"The pass moves [{uri}#2].", read)
     assert (answer, kept, removed) == (f"The pass moves [{uri}#2].", [f"{uri}#2"], [])
-    answer, kept, removed = ground_citations(f"The pass moves [{uri}#3].", {(uri, 2)})
+    answer, kept, removed = ground_citations(f"The pass moves [{uri}#3].", read)
     assert kept == [] and removed == [f"{uri}#3"]
 
 

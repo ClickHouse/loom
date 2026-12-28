@@ -9238,31 +9238,44 @@ Search finds a passage; three other reads cover the rest of the work with a long
   citation of anything else (a chunk past `max_windows`, an index that does not exist,
   another document) is removed from `answer` and listed in `unsupported_citations`,
   since following it would read something the answer did not come from.
-  `cited_chunks` lists each chunk the kept citations name, with the document
-  `revision` the chunk was written as and, for an ingested file, its `locator`. A bracket
-  holding anything else, or naming a source with a blank, comma or semicolon, is prose
-  and stays as written (of nested brackets, the innermost is read). An answer that is
-  empty (no letter or digit) as written or once those citations are removed abstains
+  A chunk's text is data in its window's prompt: it stands between markers that carry
+  the chunk's label, and each note is data in the prompt that folds it
+  ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
+  each chunk with its markers, and the notes of one fold the same way. The label is the
+  document's address as the model reads it, then `#` and the chunk's index: a character
+  of the address other than a letter, a digit or one of `_ . : / # @ + -` reads `_`, and
+  an address is cut at 190 characters. A citation in `answer` and in `citations` names
+  that form, so a chunk of `wiki/Refunds?rev=3` is cited as `[wiki/Refunds_rev_3#0]`.
+  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
+  the document `revision` the chunk was written as and, for an ingested file, its
+  `locator`. Two documents of one call whose addresses read alike reach the model under
+  one label, so a citation of that form names neither: it is removed from `answer` and
+  listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
+  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
+  prose and stays as written (of nested brackets, the innermost is read). An answer that
+  is empty (no letter or digit) as written or once those citations are removed abstains
   with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
   runs again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
-  task and the datasets' schemas and proposes a `knowledge.query` plan, which the
-  server checks and runs over every row; the result is a note the answer cites as
-  `[knowledge.query#1]`, and `calculations` returns it with its `receipt`. The model
-  never writes SQL, and a plan it proposes cannot name another dataset. It abstains
-  rather than guesses: `needs_clarification` when a dataset's schema needs an answer
-  (`knowledge.dataset_approve`), `ambiguous` when the model would need to ask which
-  column, unit, period or relation is meant (`clarification` holds the question), and
-  `invalid_plan` when no plan it proposes holds (it is told why once and tries again).
-  It needs a real LLM provider.
+  task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
+  plan, which the server checks and runs over every row; the result is a note the answer
+  cites as `[knowledge.query#1]`, and `calculations` returns it with its `receipt`. The
+  model never writes SQL, and a plan it proposes cannot name another dataset. It
+  abstains rather than guesses: `needs_clarification` when a dataset's schema needs an
+  answer (`knowledge.dataset_approve`), `ambiguous` when the model would need to ask
+  which column, unit, period or relation is meant (`clarification` holds the question),
+  and `invalid_plan` when no plan it proposes holds (it is told why once and tries
+  again). It needs a real LLM provider.
 
 `memory.ask` also reads knowledge: it runs one hybrid knowledge search over the same
 namespace, a collection with the collections inside it, and appends the passages as a
 citable block, each named by its namespace when they come from several (per request
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
-namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
+namespace, and reads them there; the answer then cites a chunk as that read does, by its
+document's address as the model reads it. See
+[search and ask](./memory/search-and-ask.md).
 
 ### Reading an item's links
 

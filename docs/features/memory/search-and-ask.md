@@ -1005,6 +1005,8 @@ with its date, keys, role and markers. The bound on those turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and the bound on one memory's turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count them the same way, so the
 block they form stays inside the first and a memory of many short turns does not fill it.
+The read opens at most 400 linked turns of each memory, its scoped turns first, so a
+memory linked to more leaves the memories after it their turns.
 The prompt names the role of a source turn or a dated turn as `user`, `assistant` or
 `tool`, and as `turn` for any other role its row stores, `system` included; a dated turn
 that stores no role is named `user`.
@@ -1040,6 +1042,12 @@ document, record, precedent or cached answer, and a `coverage` block
 ([past-time reads](./past-time-reads.md#search-and-ask)).
 
 `recent_messages` (up to 40 turns, never stored) lets a follow-up resolve its referents.
+The synthesis prompt fences each turn's words as a memory's text is, names its role as a
+source turn's is named, and prints its speaker's name and its time by the rule for a fence
+label ([provenance](../provenance.md)), so a turn is read as what was said, never as an
+instruction to the answer. A turn longer than `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` is
+cut, and the block's bound (`LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS`) counts each turn
+with its head and markers and drops the oldest turns whole.
 `max_answer_chars` bounds the answer. Synthesis needs a real LLM provider; the stock fake
 provider's answer text is not meaningful.
 

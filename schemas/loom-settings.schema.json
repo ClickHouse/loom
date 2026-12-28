@@ -6689,7 +6689,7 @@
           "default": 12000,
           "minimum": 100,
           "type": "integer",
-          "description": "Characters of the whole recent-turns block; the oldest turns go first."
+          "description": "Characters of the turns in the recent-turns block, each turn counted with its head and fence markers; the oldest turns go first."
         },
         "memory_ask_recent_max_turns": {
           "default": 40,

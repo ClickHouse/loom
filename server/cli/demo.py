@@ -238,14 +238,15 @@ def _one_line(text: str, width: int) -> str:
 
 def format_evidence(hits: list[dict[str, Any]], cited: set[str], *, width: int = 72) -> str:
     """The evidence table: one row per hit — rank, score, file#chunk (section),
-    excerpt; a `*` marks chunks the synthesized answer cited."""
+    excerpt; a `*` marks chunks the synthesized answer cited, `cited` naming each as
+    its stored address, `#` and its index."""
     lines = [f"  {'#':>2} {'score':>6}  {'source':<28} excerpt"]
     for i, h in enumerate(hits, 1):
         uri = str(h.get("source_uri") or "")
         idx = h.get("chunk_idx", "")
         name = Path(uri.removeprefix("file://")).name or uri
         tag = f"{name}#{idx}"
-        mark = "*" if f"{uri}#{idx}" in cited or tag in cited else " "
+        mark = "*" if f"{uri}#{idx}" in cited else " "
         section = str(h.get("section") or "")
         source = _one_line(f"{tag} ({section})" if section else tag, 28)
         score = h.get("score") if h.get("score") else h.get("similarity", 0.0)
@@ -412,7 +413,10 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         f"   [{synth.get('chunks_read', '?')} chunks read, {synth.get('windows', '?')} window(s)"
         f"{', ' + model if model else ''}]"
     )
-    cited = {str(c) for c in (synth.get("citations") or [])}
+    # `citations` names an address as the answer prints it, which can differ from the
+    # stored one a hit carries, and a range names several chunks: `cited_chunks` names
+    # each chunk by its stored address.
+    cited = {f"{c.get('source_uri')}#{c.get('chunk_idx')}" for c in synth.get("cited_chunks") or []}
     print("\nEvidence (* = cited by the answer):")
     print(format_evidence(hits, cited) if hits else "  (no hits)")
     return 0

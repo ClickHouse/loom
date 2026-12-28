@@ -2062,7 +2062,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the knowledge block under its heading, each passage counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first. |
 | `LOOM_MEMORY_ASK_RECENT_MAX_TURNS` | `int` | `40` | live | Conversation turns the recent-turns block carries at most, newest last. |
 | `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` | `int` | `1500` | live | Characters of one turn in memory.ask's recent-turns block; longer ones are cut and marked. |
-| `LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS` | `int` | `12000` | live | Characters of the whole recent-turns block; the oldest turns go first. |
+| `LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS` | `int` | `12000` | live | Characters of the turns in the recent-turns block, each turn counted with its head and fence markers; the oldest turns go first. |
 
 ## MemorySearch
 
