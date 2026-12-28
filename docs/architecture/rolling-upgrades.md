@@ -25426,6 +25426,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       either issued reads on the other. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_link_filters.py` and `tests/unit/test_search_link_terms.py` check
       N's side; the mixed-version gate does not check this rule.
+
 1023. **A document drafted from code and the worklist entry of an owner who left name
       the class of the text they quote** (no migration; no wire field added; nothing
       stored differs in shape). N's `code.draft_doc` stores a draft with the strictest
@@ -25450,17 +25451,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_owners.py`, `tests/unit/test_namespace_worklist.py` and
       `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
       not check this rule.
+
 1024. **A `memory.ask` for an audience that narrows the read serves no stored answer and
       stores none** (no migration; no wire change; `LOOM_MEMORY_ASK_PRECEDENTS`, off by
-      default). N computes no precedent key for such an ask, so it reads no row of
-      `loom.memory_ask_precedents` for it and writes none. N-1 computes one from the
-      question and the request's shape, which holds an audience only where the body
-      names it, so with the setting on N-1 serves and stores an answer for an audience
-      that the `X-Loom-Audience` header or the token names under the key of the same
-      ask made for the caller alone. Where content reads are made for an audience, keep
-      the setting off until every server is on N. The rows N-1 stored need no change: N
-      serves one only to an ask no audience narrows, and each ends at a write to a
-      namespace it read or at its age. A rollback needs no step.
+      default, or a request's `precedents: true`). N computes no precedent key for such
+      an ask, so it reads no row of `loom.memory_ask_precedents` for it and writes none.
+      N-1 computes one from the question and the request's shape, which holds an
+      audience only where the body names it, so with either on N-1 serves and stores an
+      answer for an audience that the `X-Loom-Audience` header or the token names under
+      the key of the same ask made for the caller alone. Where content reads are made
+      for an audience, keep the setting off and send no `precedents: true` on such an
+      ask until every server is on N. The rows N-1 stored need no change: N serves one
+      only to an ask no audience narrows, whose caller reads every row an answer made
+      for an audience was written from. It serves one before retrieval until a write to
+      a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it,
+      and after retrieval only over the same rows. A rollback needs no step.
       `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version
       gate does not check this rule.
 

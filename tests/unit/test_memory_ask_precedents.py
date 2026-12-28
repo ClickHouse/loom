@@ -533,29 +533,6 @@ async def test_an_ask_with_run_notes_neither_stores_nor_reuses_a_precedent(
 
 
 @pytest.mark.asyncio
-async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
-    prec_env,
-) -> None:
-    """A stored answer names no audience, and one named by the header or by the token is
-    no field of the request's shape. An audience that is the person read as narrows
-    nothing, so its ask shares the caller's precedent."""
-    from server.auth import reach
-
-    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
-    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
-    with reach.bound(group):
-        narrowed = await _ask()
-    assert narrowed.source == "synthesized" and prec_env.inserts == []
-    alone = await _ask()
-    assert alone.source == "synthesized" and len(prec_env.inserts) == 1
-    with reach.bound(group):
-        again = await _ask()
-    assert again.source == "synthesized" and len(prec_env.inserts) == 1
-    with reach.bound(own):
-        assert (await _ask()).source == "precedent"
-
-
-@pytest.mark.asyncio
 async def test_an_answer_a_fallback_served_is_no_precedent(
     prec_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1144,6 +1121,34 @@ async def test_an_ask_that_shows_source_passages_keeps_no_precedent(
     assert second.source == "synthesized"
     assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
     assert len(fast_env.inserts) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
+    fast_env,
+) -> None:
+    """A stored answer names no audience, and one named by the header or by the token is
+    no field of the request's shape. An audience that is the person read as narrows
+    nothing, so its ask shares the caller's precedent. The namespace stays unmoved, so
+    the read before retrieval would decide, and the request's own `precedents: true`
+    changes nothing. Fails when an ask for a narrowing audience is served a stored answer,
+    before retrieval or after it, or stores one."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
+    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
+    with reach.bound(group):
+        narrowed = await _ask()
+    assert narrowed.source == "synthesized" and fast_env.inserts == []
+    alone = await _ask()
+    assert alone.source == "synthesized" and len(fast_env.inserts) == 1
+    with reach.bound(group):
+        again = await _ask(precedents=True)
+    assert again.source == "synthesized" and len(fast_env.inserts) == 1
+    assert fast_env.searches == 3
+    with reach.bound(own):
+        served = await _ask()
+    assert served.route_reason == "precedent:unmoved:reused=1" and fast_env.searches == 3
 
 
 @pytest.mark.asyncio
