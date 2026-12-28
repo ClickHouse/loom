@@ -1466,17 +1466,18 @@ with `loom knowledge vector-search set <method> --namespace <ns> --class <class>
 documents or a memory scope, and the class's scan (`codes_first`, or `exact` where the
 vector column carries no codec) with `brute_force`, which reads as the class's scan
 method. The `chunks` memory scope follows the `private` and `shared` scopes, so its
-entry recommends nothing and a set of those scopes changes it. A set of
-`ivf` or of the scan over a graph keeps the graph serving until the move's recall check
-passes. A scope whose method is set and still to serve (a graph to build, or a move
-waiting for its recall check) names that phase in place of a recommendation, and
+entry recommends nothing and a set of those scopes changes it. A set of `ivf` or of the
+scan over a graph keeps the graph serving until the move's recall check passes. A scope
+whose method is set and still to serve (a graph or clusters to build, or a move waiting
+for its recall check) names that phase in place of a recommendation, and
 `loom knowledge vector-search status --namespace <ns>` says what holds it; a failed build
-or move is judged again, since a set starts it again. A scope whose graph would help
-but is withheld names why (`graph_refused`): every vector index turned off
+or move is judged again, since a set starts it again. A scope whose graph or clusters
+would help but are withheld names why (`graph_refused`): every vector index turned off
 (`vector_index_memory_budget_bytes` is 0), a server below this release, a ClickHouse
-replica below the floor or unread, or the graph past the memory budget or the org's share
-of it beside the graphs already held. The graph is recommended again once the refusal
-clears. A scope with no recommendation otherwise needs fewer rows.
+replica below the floor or unread (a graph alone), or the graph or the `ivf` router past
+the memory budget or the org's share of it beside the graphs already held. The method is
+recommended again once the refusal clears. A scope with no recommendation otherwise
+needs fewer rows.
 
 ## LoomVectorMethodNotHelping
 

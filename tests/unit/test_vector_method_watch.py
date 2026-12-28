@@ -531,8 +531,9 @@ def test_a_memory_scope_past_its_threshold_is_told_hnsw_and_ivf_on_its_namespace
     """One `ivf` build of a memory namespace clusters both memory scopes' rows into one
     copy, and a read probes its own scope's rows of the clusters: a scope at 1.05 of its
     threshold is told `hnsw` and `ivf`, and with the graph refused `ivf` alone, costed on
-    the clusters a build of both scopes' 1,623,500 rows trains. The private scope, below
-    its share, is told nothing."""
+    the clusters a build of both scopes' 1,623,500 rows trains. The budget weighs the
+    router as the set does: once the graphs already held leave no room for it either,
+    both are withheld. The private scope, below its share, is told nothing."""
     world.sizes = [
         store.Sized("memory", "acme", "support", "private", 500_000, graphed=True),
         store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True),
@@ -541,13 +542,21 @@ def test_a_memory_scope_past_its_threshold_is_told_hnsw_and_ivf_on_its_namespace
     row = written(world)["support", "threshold/memory/shared"]
     assert (row.value, row.detail["recommended"]) == ("over", ["hnsw", "ivf"])
     assert ("support", "threshold/memory/private") not in written(world)
+    # The other namespaces' graphs leave 1 GiB of the budget: too little for the graph,
+    # room for the router.
     world.slots, world.written = [], []
-    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
+    world.graph_bytes = HeldBytes(63 * 1024**3, 0, 0)
     run(world)
     row = written(world)["support", "threshold/memory/shared"]
     assert (row.detail["recommended"], row.detail["graph_refused"]) == (["ivf"], "memory_budget")
     # 162 clusters of 1,024 float32 dimensions.
     assert row.detail["cost"]["memory_bytes"] == 162 * 1024 * 4
+    world.slots, world.written = [], []
+    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "memory_budget")
+    assert row.detail["cost"] is None
 
 
 def test_a_memory_scope_serving_ivf_reads_its_namespaces_generation(world: World) -> None:
@@ -602,6 +611,92 @@ def test_a_memory_scope_names_the_graph_its_own_set_asked_for_until_it_serves(
     assert (row.detail["recommended"], row.detail["pending_build"]) == (["hnsw"], None)
 
 
+@pytest.mark.parametrize(
+    ("build", "phase"),
+    [("", "queued"), ("queued", "queued"), ("clustering", "building"), ("verifying", "building")],
+)
+def test_a_memory_scope_names_the_clusters_its_own_set_asked_for_until_they_serve(
+    world: World, build: str, phase: str
+) -> None:
+    """A memory scope's set of `ivf` is no checked move: its own `method` row names the
+    clusters, and the scan serves while the namespace's build trains, fills or checks
+    them. The scope names that phase and is told nothing, neither `ivf` again nor a
+    graph; a failed build is told `ivf`, since a set starts it again."""
+    method = "method/memory/shared"
+    rows = {("support", method): "ivf"} | ({("support", "build"): build} if build else {})
+    world.values[True] = SlotValues(rows)
+    world.sizes = [
+        store.Sized("memory", "acme", "support", "private", 500_000, graphed=True),
+        store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True),
+    ]
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.value, row.detail["configured"], row.detail["serving"]) == (
+        "over",
+        "ivf",
+        "codes_first",
+    )
+    assert (row.detail["recommended"], row.detail["pending_build"]) == ([], phase)
+    assert row.detail["cost"] is None
+    world.slots = world.slot_rows()
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    assert report_app.advice_text(entry).endswith(NO_RECOMMENDATION[phase])
+    world.written = []
+    world.values[True] = SlotValues({("support", method): "ivf", ("support", "build"): "failed"})
+    assert run(world)["written"] == 1
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.detail["recommended"], row.detail["pending_build"]) == (["hnsw", "ivf"], None)
+
+
+def test_a_memory_scope_on_the_default_clusters_reads_them_while_the_other_asks_for_them(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A memory scope that follows an `ivf` class default reads the namespace's clusters
+    while the other scope's row asks for their build: it is judged on them, at the
+    generation that build wrote. While no scope's row asks for them, both scopes are
+    judged on the scan, and the one past its threshold is told `ivf`."""
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    build, generation = methods.slot("build", "memory"), methods.slot("generation", "memory")
+    gen = methods.generation_value(3, "a1b2c3d4")
+    rows = {
+        ("support", "method/memory/private"): "ivf",
+        ("support", build): "ready",
+        ("support", generation): gen,
+    }
+    world.values[True] = SlotValues(rows, clustered=[("support", build)])
+    world.generations = [
+        {"org": "acme", "namespace": "support", "slot": generation, "value": gen}
+        | {"detail": {"clusters": 100, "probes": 80}, "table": MEMORY_INDEX.state_table}
+    ]
+    world.sizes = [
+        store.Sized("memory", "acme", "support", "private", 500_000, graphed=True),
+        store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True),
+    ]
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    # 80 probes of 100 clusters of 1,123,500 rows: 0.84 of the threshold.
+    assert (row.detail["configured"], row.detail["serving"], row.detail["share"]) == (
+        "ivf",
+        "ivf",
+        0.84,
+    )
+    assert "ivf" not in row.detail["recommended"] and world.generations_read == [[generation]]
+    world.slots, world.written, world.generations_read = [], [], []
+    world.values[True] = SlotValues(
+        {k: v for k, v in rows.items() if k[1] != "method/memory/private"},
+        clustered=[("support", build)],
+    )
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.value, row.detail["configured"], row.detail["serving"]) == (
+        "over",
+        "ivf",
+        "codes_first",
+    )
+    assert row.detail["recommended"] == ["hnsw", "ivf"] and world.generations_read == []
+    assert ("support", "threshold/memory/private") not in written(world)
+
+
 def test_the_live_chunk_count_runs_under_the_settings_it_is_sent() -> None:
     """The watch counts a namespace's live chunks with the set's own reader, which sends
     the count under the size reads' priority, threads and time."""
@@ -646,6 +741,22 @@ def test_the_memory_chunks_scope_is_judged_on_what_it_serves_and_told_no_method(
     world.slots = world.slot_rows()
     (entry,) = asyncio.run(report_app.rows("acme", None))
     assert report_app.advice_text(entry).endswith(NO_RECOMMENDATION["chunks"])
+
+
+def test_the_memory_chunks_scope_counts_the_chunk_legs_of_the_ledger(world: World) -> None:
+    """Each memory search notes its chunk leg as the `chunks` scope: past the fewest reads
+    that give a measured rate, the scope's rate is the ledger's, as its scan CPU share is,
+    and the legs a filter kept from a graph give its filtered share."""
+    world.sizes = [store.Sized("memory", "acme", "support", "chunks", 984_400, graphed=False)]
+    world.legs = [
+        ("acme", leg("support", "memory", "chunks", "codes_first"), 150),
+        ("acme", leg("support", "memory", "chunks", "codes_first", "filtered"), 50),
+        ("acme", leg("support", "memory", "shared", "codes_first"), 200),
+    ]
+    run(world)
+    row = written(world)["support", "threshold/memory/chunks"]
+    assert (row.detail["reads"], row.detail["rate_source"]) == (200, "ledger")
+    assert row.detail["filtered_share"] == 0.25
 
 
 def test_the_memory_chunks_graph_is_judged_on_its_own_table_and_never_not_helping(
@@ -840,10 +951,13 @@ def test_a_documents_namespace_past_its_scan_threshold_is_told_ivf_where_a_graph
 ) -> None:
     """Past the scan threshold a build clusters the copy: `ivf` comes after a graph the
     budget refuses, with the clusters' estimate as its cost. A deployment that refuses
-    the set of `ivf` too is not told it, and a pass with no scope serving `ivf` reads no
-    `generation` row."""
+    the set of `ivf` too, while a process is below the set's migration or with its router
+    past the budget beside the graphs already held, is not told it, and a pass with no
+    scope serving `ivf` reads no `generation` row."""
     monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
-    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
+    # The other namespaces' graphs leave 1 GiB of the budget: too little for the graph of
+    # the namespace's live chunks, room for the router.
+    world.graph_bytes = HeldBytes(63 * 1024**3, 0, 0)
     world.sizes = [store.Sized("documents", "acme", "big", "", 3_000_000, graphed=True)]
     run(world)
     row = written(world)["big", "threshold/documents/"]
@@ -852,10 +966,16 @@ def test_a_documents_namespace_past_its_scan_threshold_is_told_ivf_where_a_graph
     # 300 clusters of 1,024 float32 dimensions, nothing more on disk.
     assert row.detail["cost"]["memory_bytes"] == 300 * 1024 * 4
     assert row.detail["cost"]["storage_bytes"] == 0 and world.generations_read == []
-    world.written, world.fleet = [], False
-    run(world)
-    row = written(world)["big", "threshold/documents/"]
-    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "fleet_upgrading")
+    # One weigh of the namespace's build unit serves the graph and the router.
+    assert world.budget_read == [("acme", "big")]
+    for held, fleet, why in (
+        (HeldBytes(63 * 1024**3, 0, 0), False, "fleet_upgrading"),
+        (HeldBytes(64 * 1024**3, 0, 0), True, "memory_budget"),
+    ):
+        world.written, world.graph_bytes, world.fleet = [], held, fleet
+        run(world)
+        row = written(world)["big", "threshold/documents/"]
+        assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], why)
 
 
 def test_a_documents_namespace_on_the_default_clusters_is_judged_on_its_scan(

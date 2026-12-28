@@ -348,6 +348,17 @@ def test_recommend_names_ivf_where_its_clusters_would_bring_the_scope_under() ->
     # A graph the deployment refuses is withheld beside it.
     refused = r.judge(replace(big, model_bytes=GiB, graph_refused="memory_budget"), T, r.Prev())
     assert (refused.recommended, refused.graph_refused) == (("ivf",), "memory_budget")
+    # So are clusters it refuses, named where no graph's refusal comes first.
+    no_router = r.judge(replace(big, ivf_refused="memory_budget"), T, r.Prev())
+    assert (no_router.recommended, no_router.graph_refused) == ((), "memory_budget")
+    both = replace(
+        big, model_bytes=GiB, graph_refused="clickhouse_release", ivf_refused="memory_budget"
+    )
+    j = r.judge(both, T, r.Prev())
+    assert (j.recommended, j.graph_refused) == ((), "clickhouse_release")
+    # Clusters that would not help name no refusal.
+    unset = r.judge(replace(big, ivf_settable=False, ivf_refused="memory_budget"), T, r.Prev())
+    assert (unset.recommended, unset.graph_refused) == ((), None)
     # Below the scan threshold a build trains no clusters, so `ivf` is not named, even
     # for a scope serving `exact` past its own threshold, whose copy read whole would be
     # well under the share.

@@ -270,15 +270,17 @@ class ScopeThreshold(BaseModel):
     # The method the watch judged the scope on: the one its reads used then.
     evaluated_method: Method
     # The phase of the method the namespace's own set chose, while it serves nothing yet:
-    # a graph `queued`, `building` or `held`, or a move to a scan or to clusters whose
-    # recall check has not passed (`moving`). A set changes nothing then, so no method is
-    # recommended. A failed build or move is none: a set of its method starts it again.
+    # a graph `queued`, `building` or `held`, clusters `queued` or `building`, or a move
+    # to a scan or to clusters whose recall check has not passed (`moving`). A set changes
+    # nothing then, so no method is recommended. A failed build or move is none: a set of
+    # its method starts it again.
     pending_build: PendingBuild | None = None
-    # Why a graph that would bring the scope back under the report share is withheld,
-    # so `recommended` leaves `hnsw` out: `indexes_off` (every vector index turned off),
-    # `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse
-    # replica below Loom's floor, or its version unread) or `memory_budget` (past the
-    # vector index memory budget or the org's share of it).
+    # Why a graph or clusters that would bring the scope back under the report share are
+    # withheld, so `recommended` leaves `hnsw` or `ivf` out, the graph's refusal first:
+    # `indexes_off` (every vector index turned off), `fleet_upgrading` (a server below
+    # this release), `clickhouse_release` (a ClickHouse replica below Loom's floor, or its
+    # version unread; a graph's alone) or `memory_budget` (the graph or the `ivf` router
+    # past the vector index memory budget or the org's share of it).
     graph_refused: GraphRefusal | None = None
     # The share of the bound `binding` names: 1.0 is at it.
     share: float
@@ -291,9 +293,9 @@ class ScopeThreshold(BaseModel):
     binding: Binding | None = None
     # Every method this release serves that would bring the scope back under the report
     # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty when none would. A
-    # scope whose threshold is clear lists the scan while its graph is not helping, and
-    # nothing otherwise.
+    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty when none would, as
+    # the report's `recommended` is. A scope whose threshold is clear lists the scan while
+    # its graph is not helping, and nothing otherwise.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # The physical rows the serving method scans or its graph holds.
     scope_vectors: int
@@ -496,15 +498,17 @@ class VectorSearchReportEntry(BaseModel):
     configured: Method
     serving: Method
     # The phase of the method the scope's own set chose, while it serves nothing yet: a
-    # graph `queued`, `building` or `held`, or a move to a scan or to clusters whose recall
-    # check has not passed (`moving`). A set changes nothing then, so no method is
-    # recommended. A failed build or move is none: a set of its method starts it again.
+    # graph `queued`, `building` or `held`, clusters `queued` or `building`, or a move to
+    # a scan or to clusters whose recall check has not passed (`moving`). A set changes
+    # nothing then, so no method is recommended. A failed build or move is none: a set of
+    # its method starts it again.
     pending_build: PendingBuild | None = None
-    # Why a graph that would bring the scope back under the report share is withheld,
-    # so `recommended` leaves `hnsw` out: `indexes_off` (every vector index turned off),
-    # `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse
-    # replica below Loom's floor, or its version unread) or `memory_budget` (past the
-    # vector index memory budget or the org's share of it).
+    # Why a graph or clusters that would bring the scope back under the report share are
+    # withheld, so `recommended` leaves `hnsw` or `ivf` out, the graph's refusal first:
+    # `indexes_off` (every vector index turned off), `fleet_upgrading` (a server below
+    # this release), `clickhouse_release` (a ClickHouse replica below Loom's floor, or its
+    # version unread; a graph's alone) or `memory_budget` (the graph or the `ivf` router
+    # past the vector index memory budget or the org's share of it).
     graph_refused: GraphRefusal | None = None
     # `clear`, `report` or `over`.
     threshold_state: ReportState
@@ -521,9 +525,12 @@ class VectorSearchReportEntry(BaseModel):
     rate_source: RateSource
     # Every method this release serves that would bring the scope back under the report
     # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty for a mirror, whose
-    # method is fixed, and for a scope no served method brings under it. A not-helping
-    # scope whose threshold is clear lists the scan.
+    # carries a codec, else `exact`), then `hnsw`, then `ivf`. A not-helping scope whose
+    # threshold is clear lists the scan. Empty for a scope no set writes (a mirror, whose
+    # method is fixed, and memory's `chunks`, which follows the `private` and `shared`
+    # scopes), for one whose method is set and still to serve (`pending_build`), where
+    # every method that would help is withheld (`graph_refused`), and where none would;
+    # each surface says which in a recommendation's place.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # What a change to the first recommended method takes: an HNSW index's or an `ivf`
     # copy's clusters' estimate; null for a scan, which builds nothing, and with no

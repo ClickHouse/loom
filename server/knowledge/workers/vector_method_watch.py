@@ -8,31 +8,33 @@ A scope is reported under the address its control sets it by. A mirror's rows go
 the namespace that owns it, with scope `mirror`, its slots kept under the mirror's own
 name; a derived shadow's go under its target, with scope `derived`, slots and all. A code
 store's rows have no control of their own and are left out. Memory's `chunks` scope
-follows the method of the memory scopes and no set writes it: it is judged on what it
-serves, its chunk graph or its chunk copy's clusters read from the chunk index's own
-state, and told no method. A scope serving `ivf` is judged by the clusters and probes its
-serving generation's `generation` row records, a memory scope's the namespace's, whose
-one build clusters both memory scopes' rows.
+follows the method of the memory scopes and no set writes it (`READ_ONLY`): it is judged
+on what it serves, its chunk graph or its chunk copy's clusters read from the chunk
+index's own state, and told no method. A scope serving `ivf` is judged by the clusters
+and probes its serving generation's `generation` row records, a memory scope's the
+namespace's, whose one build clusters both memory scopes' rows.
 
 A recommendation names the class's scan as it reads (`codes_first` where the base column
 carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_set`
 would refuse the graph: every index turned off, a process below the migration a set of
 it waits for, a ClickHouse release below the floor or unread, or a graph past the memory
-budget or the org's share of it beside the graphs already held. The slot names the
-refusal in `graph_refused` instead. `ivf` is never named with every index off or below
-the set's migration; a graph in place does not hold it back, since a move to it keeps the
-graph serving until its recall check passes. A memory scope's `ivf` clusters the
-namespace's one coded copy of both memory scopes' rows, so it is weighed and priced on
-those. A set weighs a namespace's document graph by its live chunks of the serving model,
-a memory scope's graph, which a build unit of its own fills, by the rows its build copies
-and, where the set builds the namespace's chunk graph again beside it (neither memory
-scope asks for a graph yet), the chunk graph's too, and a graph of another class by the
-live rows of its base tables a build copies; the pass weighs them so, and reads them only
-for a scope it would tell `hnsw`. Each scope's method rows and graph figures are read
-from its own index (`_index_of`), and its width from its class's. A scope whose own set
-chose a method that serves nothing yet names its phase in `pending_build` and is told
-nothing else: a graph still to build, or a move whose recall check has not passed; a set
-changes nothing then, but for a failed build or move, which a set starts again.
+budget or the org's share of it beside the graphs already held. Nor is `ivf` named where
+the set would refuse it: every index off, below the set's migration, or a router past
+that budget or share beside the graphs already held; a graph in place does not hold it
+back, since a move to it keeps the graph serving until its recall check passes. The slot
+names the refusal of either in `graph_refused` instead. A memory scope's `ivf` clusters
+the namespace's one coded copy of both memory scopes' rows, so it is weighed and priced
+on those. A set weighs a namespace's document graph by its live chunks of the serving
+model, a memory scope's graph, which a build unit of its own fills, by the rows its build
+copies and, where the set builds the namespace's chunk graph again beside it (neither
+memory scope asks for a graph yet), the chunk graph's too, and a graph of another class
+by the live rows of its base tables a build copies; the pass weighs them so, and reads
+them only for a scope it would tell `hnsw`. Each scope's method rows and graph figures
+are read from its own index (`_index_of`), and its width from its class's. A scope whose
+own set chose a method that serves nothing yet names its phase in `pending_build` and is
+told nothing else: a graph or clusters still to build, or a move whose recall check has
+not passed; a set changes nothing then, but for a failed build or move, which a set
+starts again.
 
 A scope's slots are written while they say something a reader acts on
 (`Judgement.kept`): it is listed, or a dry run of `hnsw` warns that it is rarely served.
@@ -71,6 +73,7 @@ from server.embedding import get_embedder
 from server.identity.app import retention_stamp
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_method_report as report
+from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import mirrors
 from server.knowledge.store import vector_index as chunk_index
@@ -99,8 +102,8 @@ MAX_PASS_SECONDS: Final = 200  # not a setting: bounded by the lease's work shar
 WINDOW_S: Final = 3600
 # The reads of the orgs' states, or of the namespaces' graph rows, in flight at once.
 _STATE_READS: Final = 8
-# The graph refusals that refuse a set of `ivf` too: its router needs the memory budget,
-# and the set waits for the same migration.
+# The class-wide graph refusals that refuse a set of `ivf` too: its router needs the
+# memory budget, and the set waits for the same migration.
 _IVF_REFUSALS: Final[frozenset[report.GraphRefusal]] = frozenset({"indexes_off", "fleet_upgrading"})
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
@@ -235,55 +238,64 @@ async def _graph_rows(units: Sequence[GraphUnit]) -> list[int]:
     )
 
 
-async def _namespace_refusals(
-    units: Collection[GraphUnit], widths: Mapping[IndexSpec, int]
-) -> dict[GraphUnit, report.GraphRefusal]:
-    """The refusal of each build unit's graph on its own size: its rows (`_graph_rows`) at
-    its class's width (`widths`) past the memory budget or the org's share of it
-    (`_budget_refusal`). A graph that fits is left out."""
+async def _budget_refusals(
+    graphs: Collection[GraphUnit],
+    routers: Mapping[GraphUnit, int],
+    widths: Mapping[IndexSpec, int],
+) -> tuple[set[GraphUnit], set[GraphUnit]]:
+    """The build units whose graph (`graphs`), and those whose `ivf` router of the loaded
+    bytes `routers` names, `knowledge.vector_search_set` refuses for the memory budget or
+    the org's share of it: a graph of its rows (`_graph_rows`) at its class's width
+    (`widths`), or the router, beside the graphs already held (`_weigh`). One weigh of a
+    unit serves both."""
+    units = sorted({*graphs, *routers})
     if not units:
-        return {}
-    ordered = sorted(units)
-    rows = await _graph_rows(ordered)
-    passed = await bounded_gather(
-        _STATE_READS,
-        [
-            _budget_refusal(u, n, widths[state_spec(u.cls)])
-            for u, n in zip(ordered, rows, strict=True)
-        ],
-    )
-    return {u: "memory_budget" for u, setting in zip(ordered, passed, strict=True) if setting}
+        return set(), set()
+    told = sorted(graphs)
+    rows = await _graph_rows(told) if told else []
+    found = await bounded_gather(_STATE_READS, [_weigh(u) for u in units])
+    weights = dict(zip(units, found, strict=True))
+    no_graph = {
+        u
+        for u, n in zip(told, rows, strict=True)
+        if weights[u].passed(budget.graph_model_bytes([n], widths[state_spec(u.cls)]))
+    }
+    return no_graph, {u for u, need in routers.items() if weights[u].passed(need)}
 
 
-async def _budget_refusal(unit: GraphUnit, rows: int, width: int) -> str | None:
-    """The setting a graph of `rows` vectors of `width` dimensions for `unit` would pass, as
-    `knowledge.vector_search_set` weighs it (`budget.weigh`): beside the graphs of every
-    index of the deployment, those it replaces counting as its own, the build unit's and,
-    where the set builds it again too, the namespace's chunk graph. None when it fits.
-    Raises when the budget cannot be read."""
+async def _weigh(unit: GraphUnit) -> budget.Weight:
+    """What a set of `unit`'s graph or router is weighed against, as
+    `knowledge.vector_search_set` weighs it (`budget.weigh`): the graphs of every index of
+    the deployment, those it replaces counting as its own, the build unit's and, where the
+    set builds it again too, the namespace's chunk graph. Raises when the budget cannot be
+    read."""
     rebuilt = (MEMORY_CHUNK_INDEX.index_table,) if unit.chunks else ()
     own = classes.graph_tables(unit.cls)[0]
-    weight = await budget.weigh(
+    return await budget.weigh(
         unit.org, unit.namespace, own, specs=INDEX_SPECS, scope=unit.scope, rebuilt=rebuilt
     )
-    return weight.passed(budget.graph_model_bytes([rows], width))
 
 
 def _pending_build(state: methods.MethodState, *, graphed: bool) -> report.PendingBuild | None:
     """The phase of the method the scope's own set chose, while it serves nothing yet: a
     move to a scan or to clusters whose recall check has not passed (`moving`, under an
-    override or a cleared one alike, since its `build` row is the set's), or, where a
-    graph can serve the scope (`graphed`), the graph its `method` row set. A set of the
-    same method changes nothing then. None otherwise, and on a failed build or move, which
-    a set starts again."""
+    override or a cleared one alike, since its `build` row is the set's), the clusters its
+    `method` row set, still to build or trained, filled or checked (a memory scope's: a
+    set of a document namespace's clusters is a checked move), or, where a graph can serve
+    the scope (`graphed`), the graph its `method` row set. A set of the same method
+    changes nothing then. None otherwise, and on a failed build or move, which a set
+    starts again. A graph that serves while its build runs is the one the build replaces,
+    until its swap."""
     if state.reason == "moving":
         return "moving"
-    if not graphed or state.source != "override" or state.configured != "hnsw":
+    if state.source != "override" or state.serving == state.configured:
         return None
-    if state.serving == "hnsw":  # a graph serves: the one it replaces, until its swap
-        return None
-    match state.phase:
-        case "queued" | "building" | "held" as phase:
+    match state.configured, state.phase:
+        case "ivf", "queued":
+            return "queued"
+        case "ivf", "clustering" | "verifying":
+            return "building"
+        case "hnsw", "queued" | "building" | "held" as phase if graphed:
             return phase
     return None
 
@@ -328,7 +340,7 @@ def _reads(
 def _index_of(s: Scope) -> IndexSpec:
     """The index whose state holds the scope's method and build rows: the chunk index's
     for memory's `chunks`, its class's (`state_spec`) for any other."""
-    return MEMORY_CHUNK_INDEX if report.follows(s.cls, s.scope) else state_spec(s.cls)
+    return MEMORY_CHUNK_INDEX if (s.cls, s.scope) == ("memory", CHUNKS_SCOPE) else state_spec(s.cls)
 
 
 async def _values(
@@ -435,16 +447,22 @@ def _estimate(dry: reference.DryRun) -> report.BuildEstimate:
     )
 
 
+def _ivf_estimate(j: _Judged) -> report.BuildEstimate:
+    """What a set of `ivf` builds for the scope: the clusters of the rows its copy holds
+    (`_Judged.copy_rows`), whose router's loaded bytes the budget weighs."""
+    return _estimate(_dry_run("ivf", j.facts.cls, j.copy_rows, j.width))
+
+
 def _cost(j: _Judged) -> dict[str, int] | None:
     """What a change to the first recommended method takes: the graph's estimate, or the
-    clusters' of the rows its copy holds (`_Judged.copy_rows`); None for a scan, which
-    builds nothing, and with no recommendation."""
+    clusters' (`_ivf_estimate`); None for a scan, which builds nothing, and with no
+    recommendation."""
     verdict = j.judgement
     first = verdict.recommended[0] if verdict.listed and verdict.recommended else None
     if first == "hnsw":
         return j.estimate.model_dump()
     if first == "ivf":
-        return _estimate(_dry_run("ivf", j.facts.cls, j.copy_rows, j.width)).model_dump()
+        return _ivf_estimate(j).model_dump()
     return None
 
 
@@ -574,9 +592,9 @@ async def _pass() -> dict[str, int]:
         ivf_settable = (
             "ivf" in methods.SERVED[s.cls]
             and at.kind in ("namespace", "memory")
-            and not report.follows(s.cls, s.scope)
-            and no_graph.get(s.cls) not in _IVF_REFUSALS
+            and (s.cls, at.scope) not in rules.READ_ONLY
         )
+        class_refusal = no_graph.get(s.cls)
         copy_rows = copies.get((s.org, s.namespace), s.rows) if s.scope in MEMORY_SCOPES else s.rows
         f = report.ScopeFacts(
             org=s.org,
@@ -588,11 +606,12 @@ async def _pass() -> dict[str, int]:
             serving=v.serving,
             scan=methods.class_scan(s.cls),
             graphed=s.graphed and "hnsw" in methods.SERVED[s.cls],
-            graph_refused=no_graph.get(s.cls),
+            graph_refused=class_refusal,
             rows=rows,
             graph_built=v.serving == "hnsw",
             pending_build=v.pending,
             ivf_settable=ivf_settable,
+            ivf_refused=class_refusal if class_refusal in _IVF_REFUSALS else None,
             reads=n,
             filtered=filtered,
             conflict_p95_ms=conflicts.get((s.org, s.namespace)) if s.scope == "private" else None,
@@ -749,21 +768,35 @@ def _told_graph(j: _Judged) -> GraphUnit | None:
     return j.unit if "hnsw" in j.judgement.recommended else None
 
 
+def _told_router(j: _Judged) -> GraphUnit | None:
+    """The build unit a set of `ivf` on a scope the pass tells it is weighed as: the
+    scope's graph unit, with no chunk graph built again, which only a set of `hnsw`
+    builds; None for a scope told no clusters."""
+    return j.unit._replace(chunks=False) if "ivf" in j.judgement.recommended else None
+
+
 async def _withhold_refused(
     judged: list[_Judged],
     t: report.Thresholds,
     widths: Mapping[IndexSpec, int],
 ) -> list[_Judged]:
-    """`judged`, with each scope told `hnsw` judged again where its graph's own size is
-    refused (`_namespace_refusals`): the graph is withheld and the refusal named."""
-    told = {k for j in judged if (k := _told_graph(j)) is not None}
-    refusals = await _namespace_refusals(told, widths)
+    """`judged`, with each scope told `hnsw` or `ivf` judged again where the set refuses
+    its graph or its router for the memory budget or the org's share of it beside the
+    graphs already held (`_budget_refusals`): that method is withheld and the refusal
+    named."""
+    graphs = {k for j in judged if (k := _told_graph(j)) is not None}
+    routers = {
+        k: _ivf_estimate(j).memory_bytes for j in judged if (k := _told_router(j)) is not None
+    }
+    no_graph, no_router = await _budget_refusals(graphs, routers, widths)
     out: list[_Judged] = []
     for j in judged:
-        key = _told_graph(j)
-        why = refusals.get(key) if key is not None else None
-        if why is not None:
-            f = replace(j.facts, graph_refused=why)
+        f = j.facts
+        if _told_graph(j) in no_graph:
+            f = replace(f, graph_refused="memory_budget")
+        if _told_router(j) in no_router:
+            f = replace(f, ivf_refused="memory_budget")
+        if f is not j.facts:
             j = j._replace(facts=f, judgement=report.judge(f, t, j.prev))
         out.append(j)
     return out

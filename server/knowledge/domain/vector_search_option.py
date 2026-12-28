@@ -92,11 +92,12 @@ FALLBACK_NOT_OFFERED: Final = (
 )
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 # The memory scope `chunks`, which takes the method its two scopes name
-# (`classes.chunks_method`).
-CHUNKS_NOT_SETTABLE: Final = (
-    "The chunks scope follows the namespace's private and shared memory scopes; set "
-    "those scopes to change it."
+# (`classes.chunks_method`): a set of it is refused with these words, and a report of it
+# says them in a recommendation's place (`NO_RECOMMENDATION`).
+_CHUNKS_FOLLOW: Final = (
+    "follows the namespace's private and shared memory scopes; set those scopes to change it."
 )
+CHUNKS_NOT_SETTABLE: Final = f"The chunks scope {_CHUNKS_FOLLOW}"
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
 # An agent's conversations are a partition of the namespace's conversation graph, which
 # one build fills for every agent at once: the graph is set for the whole namespace.
@@ -343,20 +344,17 @@ BINDING_TEXT: Final[dict[str, str]] = {
 }
 # What a report with no recommended method says in its place: a scope's no set writes
 # (`READ_ONLY`), else the phase of the method set for the scope that serves nothing yet,
-# else why a graph that would help is refused now, else the last.
+# else why a graph or clusters that would help are refused now, else the last.
 NO_RECOMMENDATION: Final[dict[str, str]] = {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
-    "chunks": (
-        "No method to change: memory chunks follow the private and shared memory scopes; "
-        "set those scopes to change them."
-    ),
+    "chunks": f"No method to change: the chunks scope {_CHUNKS_FOLLOW}",
     "queued": (
-        "No method to change: the graph set for this scope waits to be built, and searches "
-        "scan until it is ready."
+        "No method to change: the graph or cluster index set for this scope waits to be "
+        "built, and searches scan until it is ready."
     ),
     "building": (
-        "No method to change: the graph set for this scope is building, and searches scan "
-        "until it is ready."
+        "No method to change: the graph or cluster index set for this scope is building, "
+        "and searches scan until it is ready."
     ),
     "held": (
         "No method to change: the build of the graph set for this scope is held, and "
@@ -367,13 +365,13 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
         "passes, and the method it moves from serves until then."
     ),
     "indexes_off": (
-        "No method to change: a graph would bring this scope below its threshold, but "
-        "vector indexes are turned off for this deployment while "
+        "No method to change: a graph or cluster index would bring this scope below its "
+        "threshold, but vector indexes are turned off for this deployment while "
         "vector_index_memory_budget_bytes is 0."
     ),
     "fleet_upgrading": (
-        "No method to change now: a graph would bring this scope below its threshold, but "
-        "graphs are refused until every server runs this release."
+        "No method to change now: a graph or cluster index would bring this scope below its "
+        "threshold, but both are refused until every server runs this release."
     ),
     "clickhouse_release": (
         "No method to change now: a graph would bring this scope below its threshold, but "
@@ -381,8 +379,9 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
         "version cannot be read."
     ),
     "memory_budget": (
-        "No method to change now: a graph would bring this scope below its threshold, but "
-        "it would pass the vector index memory budget or the organization's share of it."
+        "No method to change now: a graph or cluster index would bring this scope below its "
+        "threshold, but it would pass the vector index memory budget or the organization's "
+        "share of it."
     ),
     "other": "No method this release serves would bring this scope below its threshold.",
 }
@@ -402,10 +401,10 @@ def binding_text(binding: str, share: float, method: str, filtered: float | None
 
 def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
     """The sentence a report of `scope` with no recommended method ends with, whose method
-    set and still to serve is in phase `pending_build`, and whose graph that would help is
-    refused for `graph_refused` (None for none). A scope no set writes, a mirror or
-    memory's `chunks`, names why it has none."""
-    if scope in (MIRROR_SCOPE, CHUNKS_SCOPE):
+    set and still to serve is in phase `pending_build`, and whose graph or clusters that
+    would help are refused for `graph_refused` (None for none). A scope no set writes
+    (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none."""
+    if scope in _READ_ONLY_SCOPES:
         return NO_RECOMMENDATION[scope]
     key = pending_build or graph_refused or "other"
     return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
@@ -519,6 +518,9 @@ READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
 }
+# Their scope names, each of one class, which a report names in a recommendation's place
+# (`NO_RECOMMENDATION`).
+_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY)
 
 
 def valid_scope(cls: VectorClass, scope: str) -> bool:

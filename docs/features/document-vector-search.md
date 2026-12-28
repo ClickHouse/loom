@@ -820,45 +820,48 @@ methods other than the one serving it that would bring it back under the report 
 cheapest first (the scan, `hnsw`, then `ivf`), with the estimate of the first. `ivf` is
 recommended past the scan threshold, where a build of the scope's coded copy trains
 clusters, when a read of the scope's rows of those clusters, at `LOOM_VECTOR_IVF_PROBES`,
-would bring it under the report share, where the class serves `ivf` (documents and
-memory), and where the set would take it: never with every vector index turned off or
-while a process is below the migration the set waits for. A memory scope's clusters are
-those of its namespace's one coded copy, which holds the rows of both the `private` and
-the `shared` scope, so its `ivf` is weighed and priced on them. A graph in place does not hold `ivf` back: a move to it keeps the graph
+would bring it under the report share, and where the class serves `ivf` (documents and
+memory). A memory scope's clusters are those of its namespace's one coded copy, which
+holds the rows of both the `private` and the `shared` scope, so its `ivf` is weighed and
+priced on them. A graph in place does not hold `ivf` back: a move to it keeps the graph
 serving until its recall check passes. The scan an entry recommends is the class's, the
 one `brute_force` reads as: `codes_first`, or `exact` on a table whose vector column
 carries no codec. A graph that is not helping and whose threshold is clear is told that
 scan, since most of its reads scan already. A namespace whose `hnsw` or `ivf` is the
 class default serves the scan, since no graph or clusters are built until the method is
 set, so it is measured on the scan and its entry can recommend that method. Once a
-method is set and before it serves, a set of it changes
-nothing: while the graph set waits, builds or is held, or while a move to a scan or to
-clusters waits for its recall check (`moving`, the method it moves from serving
-meanwhile), the entry names that phase in `pending_build` in place of a recommendation.
+method is set and before it serves, a set of it changes nothing: while the graph set
+waits, builds or is held, while the clusters set for a memory scope wait to be built or
+are being built, or while a move to a scan or to clusters waits for its recall check
+(`moving`, the method it moves from serving meanwhile), the entry names that phase in
+`pending_build` in place of a recommendation.
 A failed build or move is judged as any other, since a set starts it again. A memory
 scope is recommended the graph a set of that scope builds, a graph of its own, and names
 its build's phase the same way. While neither memory scope asks for a graph, that set
 also builds the namespace's chunk graph, which the `chunks` scope reads, so the entry's
 estimate and its weighing against the budget count both graphs. A namespace's rows of
 the code, conversations, entities, tracker or other class are recommended the graph of
-their class. No entry recommends `hnsw` where
-`knowledge.vector_search_set` refuses it; the entry names the refusal in `graph_refused`
-instead: `indexes_off` (every vector index turned off by a
-`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` of 0), `fleet_upgrading` (a process below the
-migration the set waits for), `clickhouse_release` (a ClickHouse release below Loom's
-floor, or one that cannot be read) or `memory_budget` (the graph past the vector index
-memory budget or the org's share of it, beside the graphs already held, as the set
-weighs it: a namespace's documents by their live chunks not past their expiry, a memory
-scope by the rows its build copies, with the chunk graph's where the set builds that too,
-and its rows of another class by the rows their build copies). Whether a graph
-would help weighs its own modelled
-bytes against the org's share of the budget, and with every index turned off its rebuild
-time alone. A mirror's method is fixed, so its entry recommends nothing. The `chunks`
-memory scope follows the `private` and `shared` scopes, so its entry recommends nothing
-either and says to set those: it is measured on what it serves, the namespace's chunk
-graph, the clusters of its chunk copy or the scan of its chunks. A namespace's mirrors
-are one entry, the most pressing of theirs. The list is ranked by scan CPU share, then
-share.
+their class.
+
+No entry recommends `hnsw` or `ivf` where `knowledge.vector_search_set` refuses it; the
+entry names the refusal in `graph_refused` instead, the graph's first: `indexes_off`
+(every vector index turned off by a `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` of 0),
+`fleet_upgrading` (a process below the migration the set waits for),
+`clickhouse_release` (a ClickHouse release below Loom's floor, or one that cannot be
+read; this refuses a graph alone) or `memory_budget` (the graph, or the `ivf` router of
+the clusters it would train, past the vector index memory budget or the org's share of
+it, beside the graphs already held, as the set weighs it: a namespace's documents by
+their live chunks not past their expiry, a memory scope's graph by the rows its build
+copies, with the chunk graph's where the set builds that too, its clusters by the rows of
+both memory scopes, and its rows of another class by the rows their build copies).
+Whether a graph would help weighs its own modelled bytes against the org's share of the
+budget, and with every index turned off its rebuild time alone. A mirror's method is
+fixed, so its entry recommends nothing. The `chunks` memory scope follows the `private`
+and `shared` scopes, so its entry recommends nothing either and says to set those: it is
+measured on what it serves, the namespace's chunk graph, the clusters of its chunk copy
+or the scan of its chunks, at the read rate of the chunk leg of each memory search. A
+namespace's mirrors are one entry, the most pressing of theirs. The list is ranked by
+scan CPU share, then share.
 
 Where to read it:
 
