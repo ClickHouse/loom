@@ -7,7 +7,8 @@ fails answers 503 `files_unrecorded` with the terms stored, and a re-run records
 each written row's `file:`; a term in a tracker namespace, an own
 term's memory-facts use and a term past the entries limit are refused rows; a stored code
 ref removed between the plan's read and the claim is resolved under the claim; and a plan
-whose file versions were not read answers no last applied version and says so; a term
+whose file versions were not read answers no last applied version and says so; a file
+exported from another scope says which, naming the org layer as the org; a term
 listing more code refs than a register takes, or a file with more terms naming new refs
 than a namespace holds, is refused before any ref is read, a ref many terms list is
 resolved once and refuses each of them, a ref read that fails stops the other workers,
@@ -565,6 +566,22 @@ async def test_a_plan_whose_file_versions_were_not_read_says_so(
     out = await _plan(_doc({"name": "customer"}), source=SOURCE)
     assert out.last_applied is None and out.totals == {"add": 1}
     assert degradations.current() == ["namespace.plan_ontology: files_unread (ConnectionError)"]
+
+
+@pytest.mark.parametrize(
+    ("namespace", "said"),
+    [
+        (ontology_layers.ORG_LAYER, "This file was exported from org acme."),
+        ("billing", "This file was exported from acme/billing."),
+    ],
+)
+async def test_a_file_from_another_scope_names_it_and_the_org_layer_as_the_org(
+    table: Ontology, fleet: list[int], clock: list[datetime], namespace: str, said: str
+) -> None:
+    """Fails when the line names the org layer by its reserved namespace."""
+    scope = {"org": "acme", "namespace": namespace}
+    document = json.dumps({"format": "loom-ontology/1", "scope": scope, "terms": []})
+    assert (await _plan(document)).scope_mismatch == said
 
 
 async def test_a_plan_answers_how_many_types_extraction_offers_per_input(

@@ -3,12 +3,12 @@ maps to the namespace it mirrors, read as a decision with sequential consistency
 namespace the request cannot reach admits none of its items, one that cannot be verified
 makes the whole answer unverified, the gate is asked about every namespace at once, and
 the items left are checked by one read plan, in bounded batches, as a fetch of a mirror's
-copy by its address checks it. The plan takes no collection limit: under a clamped scope,
-the admitted items of a collection whose limit refuses the caller are answered apart, as
-clamped, and a failed read of the limits fails the check. What a disclosure reads of the
-items (`sources_of`) reads their documents in statements that each fit one form field. A
-check asked to read the lists as a count (a label set's items under a scope that serves
-no item) reads them as a count does, serving no copy."""
+copy by its address checks it; for a count, by a plan that serves no copy and admits no
+copy past its source's recheck age. The plan takes no collection limit: under a clamped
+scope, the admitted items of a collection whose limit refuses the caller are answered
+apart, as clamped, and a failed read of the limits fails the check. What a disclosure
+reads of the items (`sources_of`) reads their documents in statements that each fit one
+form field."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch, ch_params, per_item_scope
+from server.core import ch, ch_params, label_scope, per_item_scope
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.knowledge.app import item_check, source_access
 from server.knowledge.store import mirrors as mirrors_repo
@@ -38,12 +38,13 @@ def admitted(*items: ItemRef) -> ItemsChecked:
 class _Plan:
     def __init__(self, admitted: set[ItemRef]) -> None:
         self.admitted, self.batches = admitted, []
-        self.failed = self.unread = self.uncounted = False
+        self.failed = self.unread = False
         # Copies search and listing would not show this reader: shared org-wide or by link.
         self.undiscoverable: set[ItemRef] = set()
         self.asked_discoverable: list[Any] = []
-        # The batches read as a count reads them, and the copies past their recheck age.
-        self.left_out_batches: list[Any] = []
+        # The items were checked as a count's (`check_left_out`).
+        self.left_out = False
+        # Copies past their source's recheck age, which only a live recheck serves.
         self.aged: set[ItemRef] = set()
 
     def discoverable(self, item: Any) -> bool:
@@ -51,6 +52,9 @@ class _Plan:
         return ItemRef(item.document["namespace"], item.document["source_uri"]) not in (
             self.undiscoverable
         )
+
+    def past_age(self, item: Any) -> bool:
+        return ItemRef(item.document["namespace"], item.document["source_uri"]) in self.aged
 
     async def check(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> list[Any]:
         assert chunks is False
@@ -64,11 +68,9 @@ class _Plan:
     async def check_left_out(
         self, candidates: list[dict[str, Any]], *, chunks: bool = False
     ) -> list[Any]:
-        self.left_out_batches.append(candidates)
+        """`check` of the sources a plan that serves no copy binds (`left_out_sources`)."""
+        self.left_out = True
         return await self.check(candidates, chunks=chunks)
-
-    def past_age(self, item: Any) -> bool:
-        return ItemRef(item.document["namespace"], item.document["source_uri"]) in self.aged
 
 
 @pytest.fixture
@@ -78,7 +80,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         plan=_Plan({E1, E2, O1}),
         prepared=[],
         live=[],
-        counts=[],
+        # How each plan was prepared: its keywords and the per-item scope bound meanwhile.
+        modes=[],
+        uncounted=False,
     )
 
     async def owners_of(keys: Any, *, live_only: bool = False) -> dict[tuple[str, str], str]:
@@ -91,18 +95,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
         return w.reach[namespace]
 
-    async def prepare(
-        org: str,
-        namespaces: list[str],
-        *,
-        clamps: bool = True,
-        counts_left_out: bool = False,
-        read_at_once: bool = False,
-    ) -> _Plan:
+    async def prepare(org: str, namespaces: list[str], *, clamps: bool = True, **kw: Any) -> _Plan:
         w.prepared.append(namespaces)
-        w.counts.append(counts_left_out)
         assert clamps is False  # the check applies the limits itself
-        assert read_at_once  # the check reads under the plan as soon as it is prepared
+        # The check reads under the plan as soon as it is prepared.
+        assert kw.pop("read_at_once") is True
+        w.modes.append((kw, per_item_scope.current()))
+        if w.uncounted:  # a plan for a count that could not be read
+            per_item_scope.note_uncounted()
         return w.plan
 
     monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
@@ -167,7 +167,7 @@ async def test_the_gate_is_asked_about_every_namespace_at_once(
     assert sorted(asked) == ["eng", "ops"]
 
 
-@pytest.mark.parametrize("state", ["failed", "unread", "uncounted"])
+@pytest.mark.parametrize("state", ["failed", "unread"])
 async def test_a_plan_that_failed_answers_unverified(world: Any, state: str) -> None:
     setattr(world.plan, state, True)
     assert await item_check.check(ORG, [E1]) is None
@@ -305,33 +305,36 @@ async def test_a_wide_read_of_the_items_documents_is_cut_to_fit_a_field(
     )
 
 
-# A bulk read's default: no item, and the caller's own rows.
-_OWN = per_item_scope.PerItemScope(
-    per_item_scope.Items.NONE, per_item_scope.Rows.OWN, own_actor="sa:x", counts=True
-)
+async def test_a_check_for_a_count_serves_no_copy_and_marks_no_read(world: Any) -> None:
+    """Under `label_scope.counting_items` (a rendered plan's names), the plan is prepared
+    under a scope that serves no item and counts, so it binds the sources it would serve
+    without marking the request as one that read a mirror, and the items are checked as
+    a count checks them. Fails when a count's check serves the plan, which flags the
+    answer and the session of a caller who read nothing."""
+    outer = per_item_scope.current()
+    with label_scope.counting_items():
+        assert await item_check.check(ORG, [E1, E2]) == admitted(E1, E2)
+    ((kw, scope),) = world.modes
+    assert kw == {"counts_left_out": True} and world.plan.left_out
+    assert (scope.items, scope.counts) == (per_item_scope.Items.NONE, True)
+    assert per_item_scope.current() is outer
+    world.plan.left_out = False
+    assert await item_check.check(ORG, [E1]) == admitted(E1)
+    assert world.modes[1] == ({}, outer) and not world.plan.left_out
 
 
-async def test_a_label_sets_items_are_read_as_a_count_under_a_scope_serving_no_item(
-    world: Any,
-) -> None:
-    """Fails when the check of a label set's items admits none under a scope that serves no
-    item: a bulk read's default would then serve none of the caller's own rows that carry
-    one, and count none of the rows it leaves out. The lists are read as a count reads
-    them, serving and marking no copy, and a copy past its recheck age, which only a live
-    recheck admits, is not admitted."""
+async def test_a_plan_for_a_count_that_could_not_be_read_answers_unverified(world: Any) -> None:
+    world.uncounted = True
+    with label_scope.counting_items():
+        assert await item_check.check(ORG, [E1]) is None
+    assert world.plan.batches == []
+
+
+async def test_a_check_for_a_count_admits_no_copy_past_its_recheck_age(world: Any) -> None:
+    """A count asks no source live, so a copy past its source's recheck age, which only a
+    live recheck serves, is not admitted; a serving check leaves it to the plan's live
+    recheck. Fails when a count admits an item every serving read of it would refuse."""
     world.plan.aged = {E2}
-    with per_item_scope.bound(_OWN):
-        got = await item_check.check(ORG, [E1, E2], as_count=True)
-    assert got == admitted(E1)
-    assert world.counts == [True]
-    assert len(world.plan.left_out_batches) == 1 and len(world.plan.batches) == 1
-
-
-async def test_another_check_under_a_scope_serving_no_item_reads_no_count(world: Any) -> None:
-    """Fails when a check of items that is not a label set's (a task line, a write drawn
-    from per-item reads) reads the lists as a count under a scope that serves no item:
-    the plan it prepares serves nothing there, so it admits none."""
-    world.plan.admitted = set()
-    with per_item_scope.bound(_OWN):
-        assert await item_check.check(ORG, [E1]) == admitted()
-    assert world.counts == [False] and world.plan.left_out_batches == []
+    with label_scope.counting_items():
+        assert await item_check.check(ORG, [E1, E2]) == admitted(E1)
+    assert await item_check.check(ORG, [E1, E2]) == admitted(E1, E2)

@@ -258,11 +258,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    An ordinary new key whose call does not wait (a call over MCP does) runs this phase
-    after its answer, once its search document is stored, against the rows stored before it
-    and pinned rows, and lands the verdict on its stored row
-    (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
-    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+    An ordinary write whose call does not wait (a call over MCP does), a new key or under
+    ClickHouse alone a key's next value, runs this phase after its answer, once its search
+    document is stored, against the rows stored before it and pinned rows, and lands the
+    verdict on its stored row (`memory/app/set_after_answer.py`; which writes, in
+    [a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
@@ -376,18 +376,21 @@ substitute a query vector when a document batch is malformed or unavailable.
 an embed failure fails the call and writes nothing; `memory.copy_to` and
 `memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
 store it with its search document, so a search finds a copy once the call answers. A `high`
-copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
-that store a memory without its vector (`memory.promote` on an embed failure,
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`.
+Writers that store a memory without its vector (`memory.promote` on an embed failure,
 `namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
-`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
-answer fails or is cancelled before its search document is stored queues the row the same way
-(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
-did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
-of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
-that stopped before its stub, once the memory is older than
-`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
-insert and its embedding insert, and a stub over that writer's vector would be filled
-without the write's conflict mark. Among the memories created in the last
+`embedding_dim = 0` and a zero vector. A write answered `pending` over a key's live value
+writes its stub in the same call, held from `embedding_worker` for
+`orphan_vector_reconcile_grace_seconds` (`embed_retry_at`) so the worker leaves it to the
+step after the answer. A step that fails or is cancelled before its search document is
+stored queues the row, as for a new key; the queue writes nothing over the held stub, which
+the worker fills once its hold ends (`memory/app/set_after_answer.py`). Under the Postgres
+authority a restore batch its request did not publish is queued by the delivery worker when
+it publishes the batch. The orphan scan of `embedding_worker` queues a memory whose key
+holds no live embedding row, such as a write that stopped before its stub, once the memory
+is older than `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between
+its memory insert and its embedding insert, and a stub over that writer's vector would be
+filled without the write's conflict mark. Among the memories created in the last
 `embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
 embedding rows, none of them the memory's text under the served model (a copy over a key
 that held a vector, whose stub write failed): the statement compares the head's content hash
@@ -1947,13 +1950,13 @@ and shared duplicate selection by phrase completion.
    they did not take (every key when they failed), the rows are read after the legs. The
    `memory_embeddings` read also takes each row's class and attestation at its newest
    version. A chunk none of those rows' values cuts is dropped, and so is every chunk whose
-   key the read after the legs failed to take. Under shared scope (`fold_shared_set_chunks`)
-   a chunk folds onto a pooled fact of its key, or becomes the hit of the key's promoted row
-   `(_shared, -, -)`. A chunk that out-scores the fact it folds onto lends it its passage.
-   Under shared scope, where the chunk may be another writer's, a copied passage also lends
-   the stricter class of the two, and the fact is held by probation when the chunk's key or
-   the fact's own row holds an `external` row nobody attested; a chunk made the promoted
-   row's hit keeps its own class and flag. Under private scope the passage is the row's own
+   key the read after the legs failed to take. Under shared scope the read checks the
+   promoted row `(_shared, -, -)` against the same search conditions as the fact leg.
+   The live copy must have the same type and content hash as its vector and its value
+   must contain the passage. A promotion under a new key cannot add a hit under the
+   writer's original key. A passage that scores higher than its fact supplies the excerpt.
+   A copied passage keeps the stricter source class. An unattested external source on
+   either side holds the result for review. Under private scope the passage is the row's own
    current value, so the row keeps its class and attestation, and a chunk made its row's hit
    takes that row's. The match recomputes a row's chunks with the running build's chunker
    (`set_chunks.py`): a change to its geometry leaves stored chunks unmatched until their

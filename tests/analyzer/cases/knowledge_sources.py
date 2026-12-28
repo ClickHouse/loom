@@ -2,7 +2,7 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, and the decision mining worker's
-reads."""
+reads and budget."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from server.core import pg
 from server.core.label_scope import LabelScope
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
+from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
@@ -32,6 +33,7 @@ from server.knowledge.store import (
     field_classes,
     group_members,
     item_links,
+    mining_spend,
     slack_removals,
     source_access,
     source_boards,
@@ -289,11 +291,27 @@ async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
     await decision_mining.ripe_batch(ORG, [_SOURCE], _DATED, 20, ch=ch)
     await decision_mining.counts(ORG, [_SOURCE], ch=ch)
     await decision_mining.held_counts([(ORG, _SOURCE)], ch=ch)
+    # A namespace's uploads as a source: the namespaces that mine them, a page of their
+    # backfill, and the namespaces of the uploads ids a spend summary names.
+    await namespaces_repo.mining_uploads(ch=ch)
+    await sources.upload_addresses(ORG, NS, _PUBLIC_URI, 1000, ch=ch)
+    await decision_mining.namespaces_of(ORG, [_SOURCE], ch=ch)
+
+
+async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A source's daily mining budget: the day's spend, the rows a spent budget queues, the
+    # rows a changed selection reopens and the counts of the queued ones.
+    await mining_spend.today(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
+    await mining_spend.add(ORG, NS, _SOURCE, _DATED.date(), {mining_spend.MINING: (0.5, 1)}, ch=ch)
+    await decision_mining.queue_ripe(ORG, _SOURCE, _DATED, "budget", 1, ch=ch)
+    await decision_mining.reopen(ORG, _SOURCE, ["not_selected", "excluded"], 1, ch=ch)
+    await decision_mining.queued_counts(ORG, [_SOURCE], ch=ch)
 
 
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
+        Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(

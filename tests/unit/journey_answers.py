@@ -9,10 +9,12 @@ order, and recorded with the host it went to and the caller its token names.
 
 `served(op, body)` validates `body` when the test builds it, with the model `op` answers
 with: a registered op's output model (`OPERATIONS_BY_NAME`), or for a route outside the
-registry (`/v1/admin/...`, `/v1/whoami`) its model in `ROUTE_MODELS`. So a shape change
-fails every journey that reads it. The evidence pack's stream, whose route declares no
-model, is answered as built. `refused(op, error)` answers with a server error as the
-server renders it.
+registry (`/v1/admin/...`, `/v1/whoami`) its model in `ROUTE_MODELS`. So a change to the
+shape of an op's answer, or of the answer of a route whose model has fields, fails every
+journey that reads it. `admin/bots.disable` and `admin/revoke_subject` declare their
+answer as any mapping, so their answers are checked only as one, and the evidence pack's
+stream, whose route declares no model, is answered as built. `refused(op, error)` answers
+with a server error as the server renders it.
 
 The SDK's commands reach the answers through `httpx` (both clients), the server package's
 commands through their one sender, and a worker's `HttpLoom` through `journey.transport`.

@@ -42,7 +42,11 @@ SCOPE = LabelScope(
     shadows={SHADOW: (7, 9)},
     per_item={SHADOW: frozenset({9})},
     own_actor=ME,
+    org="acme",
 )
+# The scope the loader takes under `own`: set 9, which holds a row the caller wrote, is
+# read on the caller's own rows alone.
+OWN_SCOPE = replace(SCOPE, shadows={SHADOW: (7,)}, per_item={}, own_only={SHADOW: frozenset({9})})
 # The scope the loader takes under `none`, whose rows hold no set that carries items: set 9
 # is no readable set, and no writer is bound.
 NONE_SCOPE = replace(SCOPE, shadows={SHADOW: (7,)}, per_item={}, own_actor="")
@@ -57,15 +61,15 @@ EVERY = PerItemScope(Items.ADMITTED, Rows.ADMITTED, own_actor=ME, counts=True)
 
 @pytest.fixture(autouse=True)
 def scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The request's scope of `team` is `SCOPE`, or `NONE_SCOPE` under `none`. As the
-    loader's scope does (`namespace_labels._note_taken`), taking it notes the sets it
+    """The request's scope of `team` is `SCOPE`, `OWN_SCOPE` under `own` or `NONE_SCOPE`
+    under `none`. As the loader's scope does (`namespace_labels._note_taken`), taking it notes the sets it
     admits for the run's record, and taking it under rows that leave set 9's other rows
     out counts its document."""
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == ["team"]
         mode = label_scope.request_mode()
-        held = NONE_SCOPE if mode is Rows.NONE else SCOPE
+        held = {Rows.NONE: NONE_SCOPE, Rows.OWN: OWN_SCOPE}.get(mode, SCOPE)
         request_work.note_admitted(held.readable_sets, {})
         if mode is not Rows.ADMITTED:
             per_item_scope.note_rows_left_out(frozenset({DOC}))
@@ -325,14 +329,10 @@ async def test_an_export_reads_a_per_item_sets_chunks_only_where_it_serves_its_r
     or when an export does not answer the count its label scope took."""
     sql, params, _, counted = await _chunk_statement(bound, monkeypatch)
     assert _sets(params) == sets
-    assert ("own_sets" in params) is own
+    assert ("FROM loom.memory FINAL" in sql) is own
     if own:
-        assert "FROM loom.memory FINAL" in sql
-        assert (params["own_shadow"], params["own_sets"], params["own_actor"]) == (
-            SHADOW,
-            [9],
-            ME,
-        )
+        # A chunk names no writer: it is kept by the writer of the memory row it is of.
+        assert (params["ls_s0"], params["ls_l0_k"], params["ls_o"]) == (SHADOW, [9], ME)
     assert counted == left_out
 
 

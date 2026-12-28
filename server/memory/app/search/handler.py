@@ -76,7 +76,11 @@ from server.memory.app.search.ranking import (
     _pin_identifiers,
     _run_external_rerank,
 )
-from server.memory.app.search.request import _resolve_search_input, _settle_scope
+from server.memory.app.search.request import (
+    _resolve_search_input,
+    _settle_scope,
+    pin_search_filters,
+)
 from server.memory.app.search.scope import (
     _launch_scope_reads,
     _prelaunch_canonical_lookup,
@@ -370,7 +374,7 @@ async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
         with degradations.unit():
             return await past_time.search_at(input, instants)
     if getattr(input, "page", ""):
-        return await _serve_parked_page(input)
+        return await _serve_parked_page(pin_search_filters(input))
     # Inside the unit `current()` reads this pass's notes alone, which its parked pages
     # keep; a reread re-enters in a unit of its own.
     with degradations.unit():

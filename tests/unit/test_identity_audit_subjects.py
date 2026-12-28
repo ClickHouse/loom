@@ -83,11 +83,16 @@ OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
 # The audited ops of the `org` and `person` groups whose row records no outcome: their
 # answer holds no field named in `OUTCOME`. An op leaves the list when its row records one.
 NO_OUTCOME = {
+    # The three `org.*_ontology` rows say whether the call stored anything as `written`,
+    # beside the term before and after it or an apply's counts.
+    "org.apply_ontology",
     "org.create",
     "org.delete",
     # Its `verified_at` tells no first claim from a repeat: the router moves the time on each.
     "org.domain.verify",
+    "org.register_ontology",
     "org.scim.issue",
+    "org.set_inherited_ontology",
     "org.set_model_calls",
     "org.update",
 }

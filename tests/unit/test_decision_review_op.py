@@ -307,9 +307,9 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
 
     counted: list[bool] = []
 
-    async def admitting(org: str, items: Any, *, as_count: bool = False) -> ItemsChecked:
-        # The document's list admits the caller; each call says how the check read it.
-        counted.append(as_count)
+    async def admitting(org: str, items: Any) -> ItemsChecked:
+        # The document's list admits the caller; each call says whether it ran for a count.
+        counted.append(label_scope.counts_items())
         return ItemsChecked(frozenset(items))
 
     monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)

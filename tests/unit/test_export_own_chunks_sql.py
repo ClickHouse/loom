@@ -1,10 +1,10 @@
 """An evidence export's chunk page as real SQL on clickhouse-local over the production
-`loom.memory` and `loom.memory_chunks`: under `own`, of a label set that carries items the
-statement reads only the chunks cut from a live row of the set the caller wrote, so no
-chunk of another writer's row, of a row that moved to another set or was deleted, or of no
-row is read to be left out; a chunk of a set that carries no item follows the label
-condition. Under `none` it reads no chunk of such a set. A row stored with '' for no user
-is the row of a chunk stored with '-'."""
+`loom.memory` and `loom.memory_chunks`: under `own`, of a label set read on the caller's
+own rows alone the statement reads only the chunks cut from a live row of the set the
+caller wrote (`label_scope.OWN_ACTOR_KEYS`), so no chunk of another writer's row, of a row
+that moved to another set or was deleted, or of no row is read to be left out; a chunk of
+a set that carries no item follows the label condition. Under `none` it reads no chunk of
+such a set. A row stored with '' for no user is the row of a chunk stored with '-'."""
 
 from __future__ import annotations
 
@@ -30,15 +30,18 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 SHADOW = "team~derived"
 ME, OTHER = "sa:x", "sa:w"
 _AT = datetime(2026, 10, 1, 10)
-# The caller reads set 7 of the shadow, and set 9, whose items its per-item check admits.
+# The scope the loader takes under `own`: the caller reads set 7 of the shadow, and set 9,
+# whose items its per-item check admits and which holds a row it wrote, on its own rows
+# alone.
 SCOPE = LabelScope(
     targets=("team",),
-    shadows={SHADOW: (7, 9)},
-    per_item={SHADOW: frozenset({9})},
+    shadows={SHADOW: (7,)},
+    own_only={SHADOW: frozenset({9})},
     own_actor=ME,
+    org="acme",
 )
-# The scope the loader takes under `none`: set 9 is no readable set, and no writer is bound.
-NONE_SCOPE = replace(SCOPE, shadows={SHADOW: (7,)}, per_item={}, own_actor="")
+# The scope the loader takes under `none`: set 9 is read on no row, and no writer is bound.
+NONE_SCOPE = replace(SCOPE, own_only={}, own_actor="")
 
 
 def _row(

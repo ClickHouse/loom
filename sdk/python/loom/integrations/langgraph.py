@@ -425,8 +425,9 @@ class LoomStore(BaseStore):
     Every read (``get``, ``search``, ``list_namespaces``) is a read the client makes on its
     own (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
     (``loom.per_item``): an item that carries per-item content, one Loom kept or labelled,
-    comes back only at ``True``. A ``put`` kept in another namespace or under a user, where
-    the store does not read it back, warns with ``loom.LoomKeptWriteWarning``.
+    comes back at ``True``, and at ``"own"`` when the client's token wrote it. A ``put``
+    kept in another namespace or under a user, where the store does not read it back,
+    warns with ``loom.LoomKeptWriteWarning``.
     """
 
     supports_ttl = True

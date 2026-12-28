@@ -4860,12 +4860,19 @@
           "type": "integer",
           "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
+        "knowledge_mining_queue_alert_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a source's oldest document queued for its spent mining budget may wait before LoomDecisionMiningBudgetSpent fires."
+        },
         "knowledge_mining_quiet_period_seconds": {
           "default": 21600,
           "maximum": 604800,
           "minimum": 0,
           "type": "integer",
-          "description": "Seconds a chat, issue or email thread waits after its last message before it is mined; 0 mines at once. A thread already waiting keeps its time."
+          "description": "Seconds a chat, issue or email thread waits after its last message before it is mined; 0 mines at once. A source's mining options may set its own (`quiet_period_s`). A thread already waiting keeps its time."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -5227,6 +5234,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value."
+        },
+        "knowledge_source_mining_daily_budget_usd": {
+          "default": 25.0,
+          "maximum": 100000.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a source's decision mining may spend in a UTC day, unless the source sets its own; a spent budget queues its documents for the next day, and 0 pauses mining."
         },
         "knowledge_source_mirror_documents_per_pass": {
           "default": 40,
@@ -7143,7 +7157,7 @@
           "default": 10000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
+          "description": "Rows of loom.memory one locate statement of memory.instructions_sync or memory.instructions_plan may read; past it the statement finds nothing and the answer notes locate_too_broad, or restricted_too_broad for the rules the plan names in restricted."
         },
         "memory_link_suggestions_cap_share": {
           "default": 0.25,
@@ -7782,7 +7796,7 @@
           "default": 64,
           "minimum": 0,
           "type": "integer",
-          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
+          "description": "How many `memory.set` writes a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,
@@ -8515,7 +8529,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write)."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write). A `memory.set` answered `pending` over a key's live value holds its search document's stub from the embedding worker for as long, so after its step fails or is cancelled no search serves the key until then."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,

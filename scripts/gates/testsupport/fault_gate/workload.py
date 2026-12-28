@@ -999,8 +999,9 @@ class Workload:
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
         """Search visibility, sampled: 1,000 seeded keys and up to 1,000 writes acknowledged
         within 60 s of a fault's start or heal, each found by a keyed search within 60 s. A
-        write answered `pending` has longer, by the time the orphan scan takes to reach it,
-        since a fault can lose the step that stores its search document."""
+        write answered `pending` has longer, by the time the embedding worker takes to reach
+        it (its orphan scan, or the fill of a revision's stub once its hold ends), since a
+        fault can lose the step that stores its search document."""
         by_ident: dict[Ident, list[Write]] = defaultdict(list)
         for w in self.ledger.writes:
             if w.op in oracle.MEMORY_WRITES:

@@ -142,8 +142,9 @@ class LoomSession:
     Every read of the items is a read the client makes on its own
     (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
     (``loom.per_item``): an item that carries per-item content, one Loom kept or
-    labelled, comes back only at ``True``. So do the reads behind ``pop_item`` and
-    ``clear_session``, which at ``"own"`` and ``False`` neither pop nor clear such an item.
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it.
+    So do the reads behind ``pop_item`` and ``clear_session``, which at ``"own"`` pop or
+    clear only the token's own such items and at ``False`` none.
     An addition kept in another namespace or under another user, where the session does
     not read it back, warns with ``loom.LoomKeptWriteWarning``.
     """

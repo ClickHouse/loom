@@ -266,7 +266,7 @@ async def _set_chunk_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
         parent_memory_key="k1",
         identity=("a", "u", "memory.set:k1"),
     )
-    await read(ch, _q(), [chunk])
+    await read(ch, _q(scope=c["scope"]), [chunk])
 
 
 # A scope whose graph serves: the filter counts keep every row, and the graph
@@ -353,7 +353,7 @@ def cases() -> list[Case]:
             "pool.set_chunk_rows",
             "server.memory.app.retrieval.pool",
             _set_chunk_rows,
-            {},
+            {"scope": ("private", "shared")},
             # a served row of the key, so the value read runs too
             rows=rows_by_substring(
                 {

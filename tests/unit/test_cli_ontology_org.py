@@ -18,7 +18,7 @@ from loom.cli_apply import APPLY_HINT
 
 from tests.unit import test_cli_ontology_files as files
 from tests.unit.test_cli_curator import _wired
-from tests.unit.test_cli_ontology import BLOCKS, LIST, REGISTER, SET_INHERITED, Server, _term
+from tests.unit.test_cli_ontology import BLOCKS, LIST, REGISTER, SET_INHERITED, TRY, Server, _term
 
 # The org op each namespace op is sent as, and back.
 NAMESPACE_OP = {org: ns for ns, org in cli_ontology.ORG_OPS.items()}
@@ -485,9 +485,12 @@ def test_restore_of_a_term_the_org_retired_makes_it_the_namespaces_own(
     assert (body["if_match_sha256"], body["if_match_inherited_sha256"]) == ("a" * 64, "b" * 64)
 
 
-def test_restore_of_a_seed_relation_the_org_hid_names_the_org_admins_unhide(
-    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("command", ["retire", "restore"])
+def test_retire_or_restore_of_a_seed_relation_the_org_hid_names_the_org_admins_unhide(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
+    """Fails when `retire` names the namespace's `hide`, which the server refuses on a seed
+    relation the org hides (`not_inherited`), or `restore` names its `unhide`."""
     server = org_wired(
         _term(
             "caused_by",
@@ -497,12 +500,115 @@ def test_restore_of_a_seed_relation_the_org_hid_names_the_org_admins_unhide(
             off_at_org="hidden",
         )
     )
-    code, _, err = _run(capsys, "restore", "caused_by", "--apply")
-    assert (code, server.bodies(REGISTER)) == (1, [])
+    code, _, err = _run(capsys, command, "caused_by", "--apply")
+    assert (code, server.bodies(REGISTER), server.bodies(SET_INHERITED)) == (1, [], [])
     assert err == (
-        "loom ontology restore: caused_by is hidden at org acme; an org admin shows it with "
-        "`loom ontology unhide caused_by --scope org`\n"
+        f"loom ontology {command}: caused_by is hidden at org acme; an org admin shows it "
+        "with `loom ontology unhide caused_by --scope org`\n"
     )
+
+
+@pytest.mark.parametrize("flags", [["--apply"], []])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["hide", "caused_by"],
+        ["unhide", "caused_by"],
+        ["follow", "caused_by"],
+        ["set", "caused_by", "--memory-facts"],
+    ],
+)
+def test_an_action_on_a_seed_relation_the_org_hid_names_the_org_admins_unhide(
+    org_wired: Callable[..., OrgServer],
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    flags: list[str],
+) -> None:
+    """Fails when an action on a seed relation the org hides is sent: the list serves the
+    org row's digest, which a replica a release behind takes and writes the action over,
+    or when the stop names the namespace's own `retire` or `restore`."""
+    server = org_wired(
+        _term(
+            "caused_by",
+            kind="relation_verb",
+            origin="seed",
+            status="tombstoned",
+            off_at_org="hidden",
+            inherited_sha256="b" * 64,
+        )
+    )
+    code, out, err = _run(capsys, *argv, *flags)
+    assert (code, out, server.bodies(SET_INHERITED)) == (1, "", [])
+    assert err == (
+        f"loom ontology {argv[0]}: caused_by is hidden at org acme; an org admin shows it "
+        "with `loom ontology unhide caused_by --scope org`\n"
+    )
+
+
+@pytest.mark.parametrize("flags", [["--apply"], []])
+@pytest.mark.parametrize(("hidden", "status"), [(False, None), (True, "tombstoned")])
+def test_set_of_a_seed_relation_the_org_hid_sends_back_only_the_namespaces_hide(
+    org_wired: Callable[..., OrgServer],
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    hidden: bool,
+    status: str | None,
+) -> None:
+    """Fails when `set` sends back the hidden status the list serves for the org's hide,
+    which the register reads as a hide in the namespace and refuses, so the save stores
+    nothing; or when it leaves out the namespace's own hide under it."""
+    server = org_wired(
+        _term(
+            "caused_by",
+            kind="relation_verb",
+            origin="seed",
+            status="tombstoned",
+            off_at_org="hidden",
+            hidden=hidden,
+            inherited_sha256="b" * 64,
+        )
+    )
+    code, _, _ = _run(capsys, "set", "caused_by", "--description", "x", *flags)
+    body = server.bodies(REGISTER)[-1] if flags else server.bodies(TRY)[-1]["entry"]
+    assert (code, body["description"], body.get("status")) == (0, "x", status)
+
+
+@pytest.mark.parametrize(
+    ("served", "said"),
+    [
+        ({"status": "tombstoned", "off_at_org": "hidden"}, "hidden at org acme"),
+        # a save that makes a copy, which applies under the org's hide (`org_hidden`)
+        ({"status": "accepted", "off_at_org": None, "org_hidden": True}, "accepted"),
+    ],
+)
+def test_set_of_a_seed_relation_the_org_hid_prints_the_status_the_register_answers(
+    org_wired: Callable[..., OrgServer],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    served: dict[str, Any],
+    said: str,
+) -> None:
+    """Fails when `set` prints a status other than the one the register's entry is served
+    at, such as the org's hide over a copy that applies."""
+    server = org_wired(
+        _term(
+            "caused_by",
+            kind="relation_verb",
+            origin="seed",
+            status="tombstoned",
+            off_at_org="hidden",
+            inherited_sha256="b" * 64,
+        )
+    )
+    register = server._register
+
+    def answered(body: dict[str, Any]) -> dict[str, Any]:
+        out = register(body)
+        return out | {"entry": out["entry"] | served}
+
+    monkeypatch.setattr(server, "_register", answered)
+    code, out, _ = _run(capsys, "set", "caused_by", "--description", "x", "--apply")
+    assert (code, out) == (0, f"Registered relation caused_by ({said}).\n")
 
 
 @pytest.mark.parametrize("served", ["namespace.list_ontology", "org.list_ontology"])

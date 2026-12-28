@@ -82,9 +82,9 @@ class LoomMemoryStore:
 
     ``search`` is a read the client makes on its own (``Agent.automatic_read``), which
     sends the client's ``automatic_per_item`` (``loom.per_item``): a memory that carries
-    per-item content, one Loom kept or labelled, comes back only at ``True``. An ``add``
-    kept outside the namespace, where ``search`` does not read it back, warns with
-    ``loom.LoomKeptWriteWarning``.
+    per-item content, one Loom kept or labelled, comes back at ``True``, and at ``"own"``
+    when the client's token wrote it. An ``add`` kept outside the namespace, where
+    ``search`` does not read it back, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(

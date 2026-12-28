@@ -29,7 +29,6 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import replace
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -40,8 +39,7 @@ from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.errors import AuthInsufficientError
-from server.core.naming import named, shadow_of
-from server.core.per_item_scope import Rows
+from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_evidence_transfer import (
@@ -266,21 +264,12 @@ def _chunk_at(row: dict[str, Any]) -> tuple[str, int]:
 async def _chunk_names(input: MemoryExportEvidenceInput, params: dict[str, Any]) -> str:
     """The label condition of an export's chunk page under the rows the request serves,
     taken before any page is read, so the count of what they leave out does not depend on
-    whether a page holds a chunk. The chunk table names no writer, so `own` renders there
-    as `none`, which reads none of the caller's own chunks of a set that carries items:
-    under `own` the condition reads every set the caller's check admits, and of those sets
-    only the chunks of the caller's own live rows (`own_chunks_sql`), so no other writer's
-    chunk of one is read to be left out."""
+    whether a page holds a chunk. It is rendered for the chunk table, whose own-row term
+    finds a chunk's writer on the memory row it is cut from (`label_scope.OWN_ACTOR_KEYS`):
+    under `own`, of a set that carries items, it reads only the chunks of the caller's own
+    live rows, so no other writer's chunk of one is read to be left out."""
     label = await label_scope.scope(input.org, [input.namespace])
-    shadow = shadow_of(input.namespace)
-    sets = label.per_item.get(shadow)
-    if per_item_scope.rows_served() is not Rows.OWN or not sets or not label.own_actor:
-        return label_scope.namespaces_sql(label, params)
-    # The scope reads those sets under `own` too: only the render's mode moves.
-    with per_item_scope.bound(replace(per_item_scope.current(), rows=Rows.ADMITTED)):
-        names = label_scope.namespaces_sql(label, params)
-    own = memory_repo.own_chunks_sql(params, shadow=shadow, sets=sets, actor=label.own_actor)
-    return f"{names} AND {own}"
+    return label_scope.namespaces_sql(label, params, table="loom.memory_chunks")
 
 
 async def _export_chunks(

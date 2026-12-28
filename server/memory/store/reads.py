@@ -1174,6 +1174,9 @@ _GUIDANCE_COLUMNS = (
     "actor",
     # A pin decides an undecided row (`memory_stage.row_stage`).
     "pinned",
+    # A lock in force keeps a match when the code changes between pages.
+    "lock_mode",
+    "lock_until",
     # Who made the pin and the attestation (`protection.is_protected`).
     "pinned_by",
     "verified_via",
@@ -2573,42 +2576,6 @@ async def withheld_writer_keys(
         step="withheld_writer_keys",
     )
     return {w for w, j in judged.items() if not all(j.admitted)}
-
-
-# Every chunk but those of the shadow's label sets `own_sets` whose agent, user, parent key
-# and set match no live row of that set `own_actor` wrote; '' and '-' are both no user. A
-# chunk names no writer, and not the session of its row: another writer's chunk that
-# matches on those four passes, and `withheld_writer_keys` leaves it out. Like the label
-# condition beside it, it needs no decision settings: a stale condition cache entry hides a
-# chunk, never serves one.
-_OWN_CHUNKS_SQL = """(
-    NOT (namespace = {own_shadow:String} AND label_set_id IN {own_sets:Array(UInt64)})
-    OR (agent, if(user_id = '', '-', user_id), parent_memory_key, label_set_id) IN (
-        SELECT agent, if(user_id = '', '-', user_id), memory_key, label_set_id
-        FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {own_shadow:String}
-          AND actor = {own_actor:String} AND label_set_id IN {own_sets:Array(UInt64)}
-          AND tombstoned_at IS NULL
-    )
-)"""
-
-
-def own_chunks_sql(
-    params: dict[str, Any], *, shadow: str, sets: Collection[int], actor: str
-) -> str:
-    """A term of a statement over `loom.memory_chunks` that keeps, of the chunks of
-    `shadow`'s label sets `sets`, those whose agent, user, parent key and set match a live
-    row of that set `actor` wrote, and every other chunk: what an evidence export under
-    `own` reads of the sets that carry items, beside a label condition that reads every row
-    of them. Binds its values in `params`, beside the statement's `org`.
-
-    Its cost is a read of the shadow's rows, every writer's, under `FINAL`, each time the
-    statement runs: the shadow is a prefix of `loom.memory`'s key, and neither the writer
-    nor the label set is in it. The label-set index prunes only a key range that holds no
-    row of the sets in any part, since `FINAL`'s exact mode reads back every part's rows of
-    a range it keeps."""
-    params.update(own_shadow=shadow, own_sets=sorted(sets), own_actor=actor)
-    return _OWN_CHUNKS_SQL
 
 
 def _key(row: dict[str, Any]) -> str:

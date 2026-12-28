@@ -53,6 +53,7 @@ const base: NamespaceInfo = {
   attribution_opt_out: [],
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   created_at: "",
   updated_at: "",

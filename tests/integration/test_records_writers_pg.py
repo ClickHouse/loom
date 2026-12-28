@@ -6,8 +6,9 @@ holds back no other; a NUL in a value is written and one in a key refused; the r
 keeps the record of a live writer; a read of heads by id leaves out a head its writer's
 row hides from the reader; records with no key are queried from ClickHouse; the
 first boot's copy makes each key's newest active record its head, page by page, and closes
-the others; and the reconcile after a restore sends a lost head again and closes a record
-no head holds, keeping one written beside its reads. A
+the others; a close carries the label its head was published with; and the reconcile
+after a restore sends a lost head again and closes a record no head holds, keeping one
+written beside its reads. A
 requirement, hypothesis or experiment key holds a head for each writer, and every write,
 closing, copy and repair of one goes by its writer."""
 
@@ -256,6 +257,7 @@ def _build(org: str, key: str, agent: str, schema: str = "decision") -> Any:
             "created_at": NOW,
             "updated_at": NOW,
             "tombstoned_at": None,
+            "source_class": "asserted",
         }
         return pg_records.Written(record, [], [])
 
@@ -367,6 +369,76 @@ async def test_a_decision_written_after_its_rows_delete_keeps_no_head(
         "decision:deleted": ["tombstoned"],
         "decision:live": ["active"],
     }
+
+
+async def _labelled_decision(org: str, key: str, agent: str) -> None:
+    """A decision write whose record is published with its writer's row's label."""
+    build = _build(org, key, agent)
+
+    def labelled(
+        prior: pg_records.Prior | None, version: int, own: dict[str, Any]
+    ) -> pg_records.Written:
+        written: pg_records.Written = build(prior, version, own)
+        return written._replace(label=own)
+
+    job, _, _ = await pg_records.write(
+        labelled,
+        org=org,
+        namespace=NS,
+        schema_name="decision",
+        memory_key=key,
+        writer=(agent, "-", "-"),
+        close_at=NOW,
+        now=NOW,
+    )
+    await record_publish.send_held(job)
+
+
+async def test_a_close_carries_the_label_its_head_was_published_with(
+    stores: str, ch_client: Any
+) -> None:
+    """A head stores the label its record was published with. Its writer's memory row then
+    loses the removal, and the next write of the key closes the first record with the label
+    the head stores, not the row's, so memory.record.history serves neither of its versions
+    to a reader the removal leaves out. A head a build before the column wrote stores none
+    and closes with its writer's row's label."""
+    org = unique_org("recwrite")
+    removal = "hr#3:default_label"
+    key, older_key = "decision:declassified", "decision:older"
+    await _live_row(org, key, "w1", "decision", reach_removed=[removal])
+    await _labelled_decision(org, key, "w1")
+    stored = await pg.fetchval("SELECT published_label FROM loom.records WHERE org = $1", org)
+    assert stored["reach_removed"] == [removal]
+    await pg.execute(
+        "UPDATE loom.memory_current SET row = row - 'reach_removed' WHERE org = $1", org
+    )
+    await _labelled_decision(org, key, "w1")
+    await _live_row(org, older_key, "w2", "decision", reach_removed=[removal])
+    await pg.execute(
+        "INSERT INTO loom.records (org, namespace, schema_name, memory_key, record_id, "
+        "schema_id, identity_agent, user_id, session_id, record_json, created_at, updated_at, "
+        "version) VALUES ($1, $2, 'decision', $3, $4, $5, 'w2', '-', '-', '{}', now(), now(), 1)",
+        org,
+        NS,
+        older_key,
+        uuid4(),
+        UUID(int=7),
+    )
+    await _labelled_decision(org, older_key, "w2")
+    rows = _query(
+        ch_client,
+        "SELECT memory_key, toString(status), reach_removed FROM loom.memory_record_versions "
+        "FINAL WHERE org = {org:String}",
+        org=org,
+    )
+    # A close shares its version with the record that replaced it: compared unordered.
+    assert sorted((k, s, list(r)) for k, s, r in rows) == [
+        (key, "active", []),
+        (key, "active", [removal]),
+        (key, "superseded", [removal]),
+        (older_key, "active", [removal]),
+        (older_key, "superseded", [removal]),
+    ]
 
 
 # ---------------------------------------------------------------- one head a writer
@@ -606,7 +678,7 @@ async def test_records_with_no_key_are_queried_from_clickhouse(stores: str, ch_c
 
 
 def _ch_record(org: str, rid: str, key: str, *, version: int, **over: Any) -> dict[str, Any]:
-    row = {
+    row: dict[str, Any] = {
         "record_id": rid,
         "org": org,
         "namespace": NS,
@@ -625,6 +697,7 @@ def _ch_record(org: str, rid: str, key: str, *, version: int, **over: Any) -> di
         "created_at": NOW,
         "updated_at": NOW,
         "tombstoned_at": None,
+        "reach_removed": [],
     }
     return row | over
 
@@ -660,7 +733,8 @@ def _only(org: str, page: Any) -> Any:
 
 
 async def _insert(ch_client: Any, table: str, rows: list[dict[str, Any]]) -> None:
-    columns = list(rows[0])
+    # Every row's columns: a row that lacks one fails rather than losing another's value.
+    columns = list(dict.fromkeys(c for r in rows for c in r))
     ids = ("record_id", "schema_id")
     data = [[UUID(r[c]) if c in ids else r[c] for c in columns] for r in rows]
     ch_client.insert(table, data, column_names=columns)
@@ -673,7 +747,7 @@ async def test_the_first_boot_copies_each_keys_newest_active_record_page_by_page
     older, newest, single = str(uuid4()), str(uuid4()), str(uuid4())
     rows = [
         _ch_record(org, older, "vendor:a", version=1),
-        _ch_record(org, newest, "vendor:a", version=2),
+        _ch_record(org, newest, "vendor:a", version=2, reach_removed=["hr#3:default_label"]),
         _ch_record(org, single, "vendor:b", version=1),
         _ch_record(org, single, "vendor:b", version=2, status="superseded"),
     ]
@@ -697,14 +771,18 @@ async def test_the_first_boot_copies_each_keys_newest_active_record_page_by_page
     for name, make in records_boot.STEPS.items():
         await mode_steps.run_once(name, make(client, Unfinished()))
     heads = await pg.fetch(
-        "SELECT memory_key, record_id::text AS rid FROM loom.records WHERE org = $1 "
-        "ORDER BY memory_key",
+        "SELECT memory_key, record_id::text AS rid, published_label FROM loom.records "
+        "WHERE org = $1 ORDER BY memory_key",
         org,
     )
     assert [(r["memory_key"], r["rid"]) for r in heads] == [
         ("vendor:a", newest),
         ("vendor:b", single),
     ]
+    # Each head stores the label its row carries, {} for the defaults.
+    published = [label_scope.carried(r["published_label"]) for r in heads]
+    assert published[0]["reach_removed"] == ["hr#3:default_label"]
+    assert heads[1]["published_label"] == {}
     fields = await pg.fetch(
         "SELECT record_id::text AS rid, count(*) AS n FROM loom.record_fields WHERE org = $1 "
         "GROUP BY 1 ORDER BY 1",
@@ -879,3 +957,46 @@ async def test_the_reconcile_makes_each_writers_head_the_active_record_of_its_ke
         replaced: "superseded",
     }
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (0, 0)
+
+
+async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_label(
+    stores: str, ch_client: Any
+) -> None:
+    """A head published with the defaults whose writer's row took a removal since is sent
+    again at its own version with that row's label, its field rows too, and every other
+    column of each as it was; a head its projection row already labels as its writer's row
+    is not sent, and once the walk's pages have read every head of the org a page sends
+    nothing. The pages read this org's heads alone (`only`), as a round of one org does,
+    for a walk started before the org's first job."""
+    org = unique_org("recrelabel")
+    since = await records_copy.clock()
+    await _schema(org)
+    drifted = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
+    key = await pg.fetchval(
+        "SELECT memory_key FROM loom.records WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        drifted.record_id,
+    )
+    removal = ["hr#3:default_label"]
+    await _live_row(org, key, "agent-1", "vendor", reach_removed=removal)
+    of_record = "WHERE org = {org:String} AND record_id = {rid:UUID}"
+    by_id = f"SELECT * FROM loom.memory_records FINAL {of_record}"
+    fields_by_id = f"SELECT * FROM loom.memory_record_fields FINAL {of_record} ORDER BY field_name"
+    params = {"org": org, "rid": drifted.record_id}
+    (before,) = ch_client.query(by_id, parameters=params).named_results()
+    fields_before = list(ch_client.query(fields_by_id, parameters=params).named_results())
+    client = ch.get_client()
+    start = records_copy.HEADS_START
+    page = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
+    assert (page.read, page.sent, page.skipped, page.held) == (2, 1, 0, False)
+    assert (await _publish()).completed == 1
+    (after,) = ch_client.query(by_id, parameters=params).named_results()
+    assert after == before | {"reach_removed": removal}
+    fields_after = list(ch_client.query(fields_by_id, parameters=params).named_results())
+    assert fields_before and all(r["version"] == before["version"] for r in fields_before)
+    assert fields_after == [r | {"reach_removed": removal} for r in fields_before]
+    rest = await records_boot.relabel_page(page.last or [], [], since=since, ch=client, only=org)
+    assert rest == records_boot.RelabelPage(0, 0, 0, None)
+    again = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
+    assert (again.read, again.sent) == (2, 0)

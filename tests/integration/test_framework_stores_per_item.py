@@ -12,8 +12,9 @@ the save is kept for x: its answer names x's scope, the store reads it back at `
 and under another user than the one it is filed under, a LangGraph save warns of it below
 `True` alone, and r reads it not at all. Where
 only x and z read the namespace, the save is stored labelled, under the user the store
-names, and read back the same way, and a row z saved after reading the copy is read by
-x's stores at `True`. A read at `True` checks those rows' items against the mirror, so its
+names, and read back at `"own"`, which serves the per-item rows the store's token wrote,
+and at `True`; a row z saved after reading the copy is read by x's stores at `True`
+alone. A read at `True` checks those rows' items against the mirror, so its
 answer carries `mirrored` and sets the stores' session protection; no answer to a read at
 `"own"` or `False` carries it. A store's delete reaches a row kept for x.
 
@@ -129,8 +130,8 @@ def identity(control_plane_url: str, mint_test_token: Callable[..., str]) -> Ide
     return build
 
 
-def _agent(name: str, **identity: Any) -> Agent:
-    return Agent(agent=name, mentor_brief=False, auto_run=False, **identity)
+def _agent(name: str, *, base_url: str, **identity: Any) -> Agent:
+    return Agent(agent=name, base_url=base_url, mentor_brief=False, auto_run=False, **identity)
 
 
 @pytest.mark.parametrize("setting", SETTINGS)
@@ -469,8 +470,9 @@ async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_pe
             await LoomStore(a).aput(STORE_NS, "labelled-plan", {"note": "partner discount"})
         assert _kept_in(_saved(sent, "memory.set")) is None
         await _stored_labelled(world, "labelled-plan")
+        # x's token wrote the labelled row: "own" serves it, False does not.
         labelled = [await holds(LABELLED, s, "labelled-plan") for s in SETTINGS]
-        assert labelled == [False, False, True]
+        assert labelled == [True, False, True]
 
         # z read the copy too: z's save is labelled for the readers its list admits.
         await _read_copy(world, "z")
@@ -478,7 +480,9 @@ async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_pe
             await LoomStore(a).aput(STORE_NS, "z-plan", {"note": "partner discount"})
         assert _kept_in(_saved(sent, "memory.set")) is None
         await _stored_labelled(world, "z-plan")
-        # z's row is per-item content x did not write: each read that serves it is marked.
+        # z's row is per-item content x did not write: "own" serves it to x not at all, and
+        # each read that serves it is marked.
+        assert not await holds(LABELLED, "own", "z-plan")
         before = len(sent)
         assert await holds(LABELLED, True, "z-plan")
         marked = {s.op for s in sent[before:] if s.answer.get("mirrored")}

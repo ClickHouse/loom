@@ -447,9 +447,12 @@ describe("StructureTab", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: /^Team vocabulary/ })).toHaveFocus());
   });
 
-  it("shows the latest applied file and where a file or a starter last set each term", async () => {
-    signIn("viewer");
-    vi.mocked(api.listOntology).mockResolvedValueOnce({
+  // Fails if the file notice or a file-managed term's dialog does not warn that an edit here
+  // comes back as a conflict once the file changes the same field, or a row a file set does
+  // not say who applied it.
+  it("shows the latest applied file, where a file or a starter last set each term and who applied it, and that an edit can conflict", async () => {
+    signIn("admin");
+    vi.mocked(api.listOntology).mockResolvedValue({
       entries: [
         term("entity_type", "customer", { source: "file:acme/shop:ontology.yaml@3f2a1c9e4b7d9a1b" }),
         term("entity_type", "deal", { source: "file:" }),
@@ -467,10 +470,27 @@ describe("StructureTab", () => {
       ],
     });
     render(<StructureTab />);
-    expect(await screen.findByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d by ci-bot"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Applied from a file")).toBeInTheDocument();
     expect(screen.getByText("From starter engineering@1")).toBeInTheDocument();
-    expect(screen.getByText(/^Applied from acme\/shop:ontology\.yaml at 3f2a1c9e4b7d by ci-bot, /)).toBeInTheDocument();
+    const note = "An edit here is kept until the file changes the same field; then the next apply reports a conflict.";
+    expect(screen.getByText(/^Applied from acme\/shop:ontology\.yaml at 3f2a1c9e4b7d by ci-bot, /)).toHaveTextContent(
+      note,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Edit customer" }));
+    let dialog = await screen.findByRole("dialog", { name: "Entity type customer" });
+    expect(within(dialog).getByText(note)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d by ci-bot"),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // A file applied with no label records no file, so no apply compares with it.
+    await userEvent.click(screen.getByRole("button", { name: "Edit deal" }));
+    dialog = await screen.findByRole("dialog", { name: "Entity type deal" });
+    expect(within(dialog).queryByText(note)).toBeNull();
   });
 
   it("asks before retiring a parent type and retires it with its subtypes in one apply", async () => {

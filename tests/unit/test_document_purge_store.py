@@ -692,7 +692,7 @@ async def test_a_whole_purge_retires_the_label_items_naming_the_document_on_clic
     again = await labels.record_item_set(ORG, [a])
     assert again == item_set_id([a], 1)
 
-    async def admit_all(org: str, wanted: Any, *, as_count: bool = False) -> ItemsChecked:
+    async def admit_all(org: str, wanted: Any) -> ItemsChecked:
         return ItemsChecked(frozenset(wanted))
 
     monkeypatch.setattr(label_scope, "_item_check", admit_all)

@@ -188,9 +188,9 @@ async def test_a_request_loads_and_checks_each_item_once(
         sent.append((sql, dict(params or {})))
         return await select(op, sql, params, *args, **kw)
 
-    async def counted(org: str, items: Any, *, as_count: bool = False) -> Any:
+    async def counted(org: str, items: Any) -> Any:
         checked.append(list(items))
-        return await check(org, items, as_count=as_count)
+        return await check(org, items)
 
     monkeypatch.setattr(w.store, "_select", recorded)
     monkeypatch.setattr(label_scope, "_item_check", counted)

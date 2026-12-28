@@ -138,6 +138,15 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_PER_ITEM_KEYS = (
+    "the keys of the rules an instructions plan, which reads under a `none` per-item "
+    "ceiling, leaves out, under the shadows' label sets that carry items "
+    "(`namespace_labels.sets_with_items`), with their label set and removals, judged after "
+    "the read by the sets whose every list admits the caller "
+    "(`namespace_labels.scope_with_items`) and by the caller's removal entries "
+    "(`label_scope.removals_admit`): the plan names them for that caller alone, keys, ids "
+    "and label columns only, never a value"
+)
 _FACET_TERM = (
     "a term that keeps the items holding a facet value, AND-ed into a statement that takes "
     "the reader's condition on the items' own rows: each facet row copies its owner head's "
@@ -234,7 +243,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.graph_holders:live_holders",
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
-            "server.memory.app.observe:handle_observe_crystallize",
+            "server.memory.app.observe:_mark_session_ready",
             "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
@@ -638,6 +647,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:linkable_ids",
             "server.memory.store.pg_memory:sweep_erasure_evidence",
             "server.memory.store.pg_publish:held_document_keys",
+            "server.memory.store.records_copy:active_of_keys",
             "server.memory.store.records_copy:copy_fields_page",
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",
@@ -822,6 +832,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:opening_turns",
             "server.knowledge.store.conversations:titler_candidates",
             "server.knowledge.store.conversations:turns_to_embed",
+            # the decision mining pass's heads of the documents it pends and mines
+            "server.knowledge.store.documents:mining_heads",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
             # the promotion pass's count of a live source's statement shapes
@@ -845,6 +857,15 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.core.label_scope:_own_sql": (
+        "the label condition's own-row term of a table of search documents: it names the "
+        "memory rows the reader wrote under the term's own sets, by key, and serves no row"
+    ),
+    "server.auth.namespace_labels:_read_own_sets": (
+        "the label scope's loader asks which of a shadow's sets hold a row the reader wrote, "
+        "to check the items of those alone and to note no other on the run's read record; "
+        "the scope it builds decides what is served, and it serves no row"
+    ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     **dict.fromkeys(
@@ -943,7 +964,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.domain.docset:facet_sql": _FACET_TERM,
     "server.memory.app.evidence_transfer:read_chunks": _BUILDER,
-    "server.memory.store.reads:own_chunks_sql": _BUILDER,
     "server.tracker.domain.store_loom:_render_bound": _BUILDER,
     "server.tracker.store.source.items:located": (
         "runs `store_loom.located_sql` under the label condition of the request's read scope "
@@ -1143,6 +1163,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _PAIR,
     ),
+    "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

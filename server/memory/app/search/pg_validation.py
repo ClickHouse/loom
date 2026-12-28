@@ -247,26 +247,34 @@ def head_current(hit: _MemorySearchHit, head: dict[str, Any]) -> bool:
     version = int(head.get("version") or 0)
     if version < hit._reviewed_version:
         return False
-    if version >= doc_version(hit):
-        # An unchanged body may have become another kind of memory or
-        # acquired a stricter source fence. Tags and status are refreshed separately.
-        if version > doc_version(hit) and not is_shared_row(hit):
-            return hit.memory_type == head.get("memory_type", hit.memory_type) and fenced_class(
-                hit.source_class
-            ) == fenced_class(str(head.get("source_class", hit.source_class)))
+    stored = doc_version(hit)
+    if version == stored:
+        return True
+    # A promotion or edit can keep the same body and change its type.
+    # A private copy must also have the same effective source.
+    shared = is_shared_row(hit)
+    kind, status, source, verified = hit._row_fact or (
+        hit.memory_type,
+        hit.status,
+        hit.source_class,
+        hit.verified,
+    )
+    if kind != head.get("memory_type", kind):
+        return False
+    if not shared and fenced_class(source) != fenced_class(str(head.get("source_class", source))):
+        return False
+    if version > stored:
         return True
     if not version or hit._row_tags is None:
         return False
-    if is_shared_row(hit):
+    if shared:
         # A promoted copy has its own lifecycle and carries no tags.
         return not hit._row_tags
     return (
         "tags" in head
         and set(hit._row_tags) == set(head["tags"])
-        and hit.status == head.get("status")
-        and hit.memory_type == head.get("memory_type", hit.memory_type)
-        and hit.source_class == head.get("source_class", hit.source_class)
-        and hit.verified
+        and status == head.get("status")
+        and verified
         == attests(
             head.get("verified_by"),
             hash_text(head.get("verified_sha256")),

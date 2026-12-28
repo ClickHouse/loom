@@ -189,3 +189,16 @@ groups:
           summary: "Open decisions have had an owner who left for longer than the alert days"
           description: "{{ $value }} open decisions have had an owner whose account was deactivated or removed for longer than memory_decision_owner_inactive_alert_days. The worklist kind decision_owner_inactive of each namespace names the person, counts the decisions and gives the oldest one's id, which loom review show reads; a decision stops counting once its own row names another owner."
           runbook_url: __RUNBOOK_URL__#loomdecisionownersinactive
+      # The decision mining pass counts the sources whose daily mining budget is spent, with a
+      # document queued for it longer than knowledge_mining_queue_alert_days: the server
+      # compares the time with the live setting, so the rule reads none.
+      - alert: LoomDecisionMiningBudgetSpent
+        expr: max(loom_decision_mining_sources_queued_past_alert{job="__JOB__"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A source's decisions have waited for its mining budget longer than the alert days"
+          description: "{{ $value }} sources have had a document queued for their spent daily mining budget for longer than knowledge_mining_queue_alert_days. The decision_mining worker's log names each org and source. Raise the source's daily budget or narrow what it mines with loom call knowledge.source.update and mining: only the fields sent change. For a namespace's uploads, which knowledge.source.list does not hold, raise knowledge_source_mining_daily_budget_usd or turn the namespace's mine_uploads off. Nothing is dropped meanwhile."
+          runbook_url: __RUNBOOK_URL__#loomdecisionminingbudgetspent

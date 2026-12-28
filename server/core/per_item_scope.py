@@ -49,9 +49,10 @@ content matched (`applied_entry`), and no number when a count failed or a read t
 counts did not finish (`note_uncounted`, `counting`). A row a label scope leaves out is
 counted by the documents it carries (`note_rows_left_out`, `left_out_key`), which reach
 the answer of a read that counts those rows (`counting_rows`) or of any other read of the
-request that counts. The entry also names the caller's own profile sections that carry
-per-item entries and that the request served (`note_own_sections`): serving one is a
-per-item read, whose items the caller's later writes carry.
+request that counts; a listing that serves no document counts the rows it leaves out
+themselves (`note_left_out`'s `rows`). The entry also names the caller's own profile
+sections that carry per-item entries and that the request served (`note_own_sections`):
+serving one is a per-item read, whose items the caller's later writes carry.
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
 resources and prompts, a worker), `current()` serves neither and counts nothing. The
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
@@ -180,9 +181,10 @@ class PerItemScope:
     # (`Items.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
-    # (`checking_rows`): `source_access.prepare` marks no mirror, and
-    # `namespace_labels._note_taken` notes only the sets that carry no items; the read
-    # notes what it serves.
+    # (`checking_rows`), or while a request that serves its own rows alone checks the
+    # items of the sets holding them (`namespace_labels._readable_item_sets`):
+    # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
+    # only the sets that carry no items; the read notes what it serves.
     checks_rows: bool = False
     # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
     # None for every set.
@@ -300,6 +302,9 @@ class _Bound:
     # What the request left out that the caller's per-item check admits, each once: in
     # the answer once a read of the request counts (`counted`).
     left_out: set[Hashable] = field(default_factory=set)
+    # The rows a count left out that the caller's per-item check admits, which no other
+    # read of the request finds (`note_left_out`'s `rows`).
+    left_out_rows: int = 0
     # The read of each collection's limits the request made, by (org, collection)
     # (`limits_read`).
     limits: dict[tuple[str, str], LimitsRead] = field(default_factory=dict)
@@ -314,6 +319,9 @@ _bound: ContextVar[_Bound | None] = ContextVar("loom_per_item_scope", default=No
 # Inside a read whose answer counts the per-item rows its label scopes leave out
 # (`counting_rows`).
 _rows_counted: ContextVar[bool] = ContextVar("loom_per_item_rows_counted", default=False)
+# Inside a listing that counts the per-item rows it leaves out themselves
+# (`counting_listed_rows`).
+_rows_listed: ContextVar[bool] = ContextVar("loom_per_item_rows_listed", default=False)
 
 
 def bind(scope: PerItemScope) -> None:
@@ -346,6 +354,7 @@ def bound(scope: PerItemScope) -> Iterator[None]:
             if outer.scope.counts:
                 outer.counted |= held.counted
                 outer.left_out |= held.left_out
+                outer.left_out_rows += held.left_out_rows
                 outer.clamped |= held.clamped & outer.scope.clamp
 
 
@@ -392,16 +401,18 @@ def limits_read() -> dict[tuple[str, str], LimitsRead]:
     return held.limits if held is not None else {}
 
 
-def note_left_out(items: Iterable[Hashable] = ()) -> None:
+def note_left_out(items: Iterable[Hashable] = (), *, rows: int = 0) -> None:
     """Record that a read of this request counts what its scope leaves out, and count
     `items` among it, which the caller's per-item check admits: each one once, however
-    many reads find it. A read that counts calls it before it knows what it will find, so
-    the answer's entry does not depend on what matched. Nothing when the scope does not
-    count."""
+    many reads find it; and `rows` more, rows a count found that no other read of the
+    request counts (a listing's total). A read that counts calls it before it knows what
+    it will find, so the answer's entry does not depend on what matched. Nothing when the
+    scope does not count."""
     held = _bound.get()
     if held is not None and held.scope.counts:
         held.counted = True
         held.left_out.update(items)
+        held.left_out_rows += rows
 
 
 def note_rows_left_out(items: frozenset[Hashable]) -> None:
@@ -435,6 +446,25 @@ def counting_rows() -> Iterator[None]:
         yield
     finally:
         _rows_counted.reset(token)
+
+
+@contextmanager
+def counting_listed_rows() -> Iterator[None]:
+    """Around a listing whose answer counts the per-item rows it leaves out under `own` and
+    `none` themselves (`note_left_out`'s `rows`): `memory.list`. A label scope it loads
+    does not check items only to count the documents of the rows it leaves out
+    (`lists_rows`), so no left-out row is counted twice."""
+    token = _rows_listed.set(True)
+    try:
+        yield
+    finally:
+        _rows_listed.reset(token)
+
+
+def lists_rows() -> bool:
+    """Whether the running read is a listing that counts the per-item rows it leaves out
+    themselves (`counting_listed_rows`)."""
+    return _rows_listed.get()
 
 
 def left_out_key(mirror: str, source_uri: str) -> tuple[str, str]:
@@ -497,6 +527,12 @@ def own_sections() -> list[str]:
     return sorted(held.own_sections) if held is not None else []
 
 
+def uncounted() -> bool:
+    """Whether a count of this request failed (`note_uncounted`)."""
+    held = _bound.get()
+    return held is not None and held.uncounted
+
+
 def applied_entry() -> Applied | None:
     """The answer's `include_per_item` entry: the items and rows the scope served, with
     the caller's own profile sections it served that carry per-item entries
@@ -518,7 +554,7 @@ def applied_entry() -> Applied | None:
         served=served,
         setting=setting,
         reason="clamped" if setting else "left_out",
-        left_out=None if held.uncounted else len(held.left_out),
+        left_out=None if held.uncounted else len(held.left_out) + held.left_out_rows,
     )
 
 

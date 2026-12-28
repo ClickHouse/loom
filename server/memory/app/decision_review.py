@@ -76,7 +76,12 @@ from server.memory.api.models_decision import (
 from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOut
 from server.memory.app import decision_gates, decision_lineage_links, decision_people_resolve
 from server.memory.app import decisions as svc
-from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
+from server.memory.app.decision import (
+    DecisionChangedError,
+    NoActiveDecisionError,
+    read_class,
+    rewrite_decision,
+)
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_trust import (
     ActiveRecord,
@@ -1752,8 +1757,8 @@ async def _answer(
     answers the people fields its active record holds now, once every live server keeps
     them, but of a high decision, whose people are its words. The answer serves the
     decision's row, so the row is noted as the run's read with the label columns its fetch
-    selected, and names the row's class when it was copied, so the fence reads its people
-    as it reads them on the row."""
+    selected, and names the copied class of the row and, with the people, of the record
+    that holds them (`read_class`), so the fence reads them as it does on a decision row."""
     try:
         fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
     except store.RecordsTooMany:
@@ -1790,6 +1795,7 @@ async def _answer(
         active = await _active_record(now)
         if active is not None:
             (addresses,) = await served_addresses(now.org, [active.people])
+            out.source_class = read_class(active.source_class, now)
             out.stored_people = DecisionPeopleOut()
             out.stored_people.set_people(active.people, addresses)
     return out

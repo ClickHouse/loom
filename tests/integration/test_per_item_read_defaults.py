@@ -11,11 +11,10 @@ and each answer counts `P` once; `false` serves none of them and `true` all. A b
 that serves no row records nothing, so x's next write is stored, and so does a file's read,
 a brief, the brief list, a key's backlinks, the proposals, conflicts or link suggestions
 sent `own` that serves none. The previous release's SDK and
-its `loom` CLI send the SDK's build, and its plugins send none. x's `memory.get` from the
-previous release's SDK, or from a request that names no build, serves x's kept row and not
-w's, and its `memory.search` serves neither: its ranked legs read tables that name no
-writer, where `own` reads no row that carries items. Each counts `P`. This release's SDKs
-and a later build are served both by each. r's reads of w's row answer as those of a key,
+its `loom` CLI send the SDK's build, and its plugins send none. x's `memory.get` and
+`memory.search` from the previous release's SDK, or from a request that names no build,
+serve x's kept row and not w's, and each counts `P`. This release's SDKs and a later build
+are served both by each. r's reads of w's row answer as those of a key,
 or a query, that matches nothing, with the count 0. A pack serves neither the copy nor a
 per-item row unless asked. The previous release's plugin, polling the question its run
 asked and kept for x, gets the question and, once x answers, the answer.
@@ -283,10 +282,9 @@ async def test_an_earlier_clients_keyed_read_serves_its_own_row_alone(
     writes: Writes,  # noqa: F811
 ) -> None:
     """Fails when the previous release's SDK, or a request that names no build, is served
-    w's row by `memory.get` or `memory.search`, is not served x's own by `memory.get` or is
-    served it by `memory.search`, whose ranked legs name no writer and so rank none of x's
-    kept rows, or is not told it left `P` out; or when this release's SDKs, or a later
-    build, are not served w's row, or x's own by a search. r's `memory.get` of w's row
+    w's row by `memory.get` or `memory.search`, is not served x's own by either, or is not
+    told it left `P` out; or when this release's SDKs, or a later build, are not served w's
+    row, or x's own by a search. r's `memory.get` of w's row
     answers as one of a key that holds nothing, and r's `memory.search` whose only match is
     w's row as one that matches nothing, each with the count 0."""
     w = writes.w
@@ -301,9 +299,8 @@ async def test_an_earlier_clients_keyed_read_serves_its_own_row_alone(
         found = await _search(w, "xw", ROWS["pricing"], **headers)
         assert "pricing" not in {hit["memory_key"] for hit in found["results"]}, headers
         assert _per_item(found) == earlier, headers
-        # The ranked legs read embeddings, which name no writer, so `own` renders there as
-        # `none`: the search fails closed on x's kept row too.
-        assert "kept-note" not in await _searched(w, "xw", NOTE, **headers), headers
+        # The ranked legs find x's own rows through the memory row each document is of.
+        assert "kept-note" in await _searched(w, "xw", NOTE, **headers), headers
     for build in (release_build("loom-py"), release_build("loom-ts"), _later_build("loom-py")):
         sent = {"X-Loom-SDK": build}
         got = await _got(w, "xw", "pricing", **sent)

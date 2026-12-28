@@ -25,21 +25,26 @@ class _Request(NamedTuple):
 
 
 _LOCATION = re.compile(
-    r"^(?:where (?:(?:does|is|are) )?|(?:which|what) (?:function|method|code|line) )"
+    r"^(?:(?:(?:point out|show|identify) )?where (?:(?:does|is|are) )?|"
+    r"(?:which|what) (?:function|method|code|line) )"
 )
 _OWNER = r"(?:(?:the|an?|my|our) )?(?:returned |resulting )?([a-z]+)"
 _SUFFIX = r"(?:(?:(?:the|that|an?) )?(?:valid )?(?:([a-z]+) )?suffix|it)"
 _RESULT = ("result", "value", "object")
+_SUCCESS = r"(?:successfully|correctly|fine)"
 _ACCEPTS = re.compile(
-    rf"{_OWNER} (parses (?:(?:successfully|correctly|fine) )?)?with {_SUFFIX}"
-    r"( parses(?: (?:successfully|correctly|fine))?)?"
+    rf"{_OWNER} (parses (?:{_SUCCESS} )?)?with {_SUFFIX}( parses(?: {_SUCCESS})?)?"
+)
+_CONTRAST = re.compile(
+    rf"(?:how|why) (?:can|does|could|would) {_OWNER} parse (?:{_SUCCESS} )?with {_SUFFIX}"
+    r",? (?:but|yet) (?:retain|contain|include|have) no \2 ([a-z]+)"
 )
 _ABSENT = re.compile(
     rf"{_OWNER}(?: i get back)? (?:lacks|has no|(?:doesn't|does not) "
     r"(?:include|contain|have|retain)) ([a-z]+) ([a-z]+)"
 )
 _VALIDATES = re.compile(
-    r"^(?:(?:check|validate)s?|verify|verifies) | (?:checked|validated|verified)$"
+    r"^(?:(?:check|validate)s?|verify|verifies) | (?:is )?(?:checked|validated|verified)$"
 )
 _OMITS = re.compile(
     r"^(?:omit|exclude|drop|leave)s? |^before (?:dropping|omitting|excluding) |"
@@ -67,7 +72,7 @@ def _reported(text: str) -> tuple[str, str, str] | None:
 def _omission(text: str) -> tuple[str, str] | None:
     """A parser can drop an input, or construct the result without that input."""
     if builds := re.fullmatch(
-        rf"{_OWNER} (?:built|assembled|constructed|created) without {_SUFFIX}", text
+        rf"{_OWNER} (?:is )?(?:built|assembled|constructed|created) without {_SUFFIX}", text
     ):
         return builds[1], builds[2] or ""
     if builds := re.fullmatch(
@@ -107,6 +112,13 @@ def _request(query: str) -> _Request | None:
         ):
             return None
         text = part.action.lower()
+        if contrast := _CONTRAST.fullmatch(text):
+            if description:
+                return None
+            owner, value, description = contrast.groups()
+            owners.add(owner)
+            values.add(value)
+            continue
         if not _LOCATION.match(text):
             if part.asked:
                 return None
@@ -291,7 +303,7 @@ def _pair(step: Node, rest: str) -> str:
     return _text(first) if first.type == "identifier" and _text(first) != rest else ""
 
 
-def _value_arm(body: list[Node], rest: str) -> list[Node]:
+def _value_arm(body: list[Node], rest: str, *, false_flags: set[str] | None = None) -> list[Node]:
     """Take the branch that produces the optional value, past an empty case."""
     if len(body) != 1 or body[0].type != "if_expression":
         return body
@@ -308,10 +320,14 @@ def _value_arm(body: list[Node], rest: str) -> list[Node]:
             return []
     other = _steps(empty.child_by_field_name("alternative"))
     if len(other) == 1 and other[0].type == "if_expression":
-        if not re.fullmatch(
-            r"\w+", _code(other[0].child_by_field_name("condition"))
-        ) or not re.fullmatch(
-            r"\{returnErr\([\w:(),]+\);\}", _code(other[0].child_by_field_name("consequence"))
+        guard = _code(other[0].child_by_field_name("condition"))
+        if (
+            not re.fullmatch(r"\w+", guard)
+            or false_flags is not None
+            and guard not in false_flags
+            or not re.fullmatch(
+                r"\{returnErr\([\w:(),]+\);\}", _code(other[0].child_by_field_name("consequence"))
+            )
         ):
             return []
         other = _steps(other[0].child_by_field_name("alternative"))
@@ -356,14 +372,16 @@ def _component(expr: Node, rest: str, delimiter: str) -> bool:
     return _code(body[-1]) == f"({component},{rest})"
 
 
-def _source(steps: list[Node], source: str, rest: str, branch: Node, literal: Node) -> bool:
+def parsed_components(
+    steps: list[Node], source: str, rest: str, literal: Node, branch: Node | None = None
+) -> bool:
     """Require each returned field to be a separate component of the parsed prefix."""
     if not steps or not rest.isidentifier() or not (field := _pair(steps[0], rest)):
         return False
     if not re.fullmatch(rf"\w+\({source}\)\??", _code(steps[0].child_by_field_name("value"))):
         return False
-    condition = _code(branch.child_by_field_name("condition"))
-    delimiter = condition[-3]
+    condition = _code(branch.child_by_field_name("condition")) if branch else ""
+    delimiter = condition[-3] if condition else ""
     seen = {field}
     for step in steps[1:]:
         expr = step.child_by_field_name("value")
@@ -452,7 +470,7 @@ def parsed_prefix(node: Node, source: str, owner: str) -> tuple[Node, str, str] 
         or not (branch := read.child_by_field_name("value"))
         or branch.type != "if_expression"
         or not (pair := _checked(branch, rest))
-        or not _source(steps, source, rest, branch, literal)
+        or not parsed_components(steps, source, rest, literal, branch)
     ):
         return None
     return literal, *pair

@@ -185,7 +185,8 @@ class _GitNoSubject:
 async def _slice_paths(
     gitrepo: Any, git_dir: str, sha: str, prefixes: tuple[str, ...]
 ) -> list[str]:
-    return await gitrepo.ls_tree(git_dir, sha, prefixes)
+    paths: list[str] = await gitrepo.ls_tree(git_dir, sha, prefixes)
+    return paths
 
 
 async def full_index(
@@ -204,6 +205,7 @@ async def full_index(
 ) -> dict[str, int]:
     """Backfill of the slice at `sha` (stubs, no describe) followed by the
     edges-only settle pass. Mirrors code_backfill._backfill's loop."""
+    from server.code.app.index.pass_budget import git_text_source
     from server.settings import settings
 
     paths = await _slice_paths(gitrepo, git_dir, sha, prefixes)
@@ -261,14 +263,16 @@ async def full_index(
                 counters["edges"] += st.edges_new
                 counters["misses"] += st.misses_new
 
-    for start in range(0, len(paths), 200):
-        await asyncio.gather(*(_one(p, False) for p in paths[start : start + 200]))
-        print(f"  [{label} index {min(start + 200, len(paths))}/{len(paths)}] {counters}")
-    counters["index_s"] = int(time.monotonic() - t0)
-    t1 = time.monotonic()
-    for start in range(0, len(paths), 200):
-        await asyncio.gather(*(_one(p, True) for p in paths[start : start + 200]))
-    counters["settle_s"] = int(time.monotonic() - t1)
+    # Both passes resolve imports against the same tree as the files they index.
+    with git_text_source(git_dir, sha):
+        for start in range(0, len(paths), 200):
+            await asyncio.gather(*(_one(p, False) for p in paths[start : start + 200]))
+            print(f"  [{label} index {min(start + 200, len(paths))}/{len(paths)}] {counters}")
+        counters["index_s"] = int(time.monotonic() - t0)
+        t1 = time.monotonic()
+        for start in range(0, len(paths), 200):
+            await asyncio.gather(*(_one(p, True) for p in paths[start : start + 200]))
+        counters["settle_s"] = int(time.monotonic() - t1)
     print(f"  [{label} settle] {counters}")
     await repo.set_state(org, ns, "git_head", sha, detail=f"{label} backfill+settle")
     return counters
@@ -411,6 +415,8 @@ async def phase_replay(
     cur: dict[str, Any] = {}
 
     async def ingest_capture(*a: Any, **kw: Any) -> Any:
+        # Keep the model label on chunk rows. Write stubs as in the two full passes.
+        kw["embedder"] = None
         stats = await ingest_mod.ingest_file(*a, **kw)
         key = "dep" if kw.get("edges_only") else "touched"
         c = cur.setdefault(
@@ -482,25 +488,26 @@ async def phase_replay(
             result = ingest_budget.CodeIngestResult()
             set_query_tag(f"d2r {arm}{args.run_tag} {i} touched")
             t0 = time.monotonic()
-            await ingest_commit._ingest_commit(
-                repo,
-                args.org,
-                ns,
-                args.git_dir,
-                base,
-                sha,
-                embedder=_StubEmbedder(args.model),
-                llm=None,
-                describe=False,
-                prefixes=args.prefixes,
-                result=result,
-                build_pack=None,
-                estimate_tokens=None,
-                build_row=build_row,
-                gitrepo=git,
-                ingest_file=ingest_capture,
-                tombstone_file=tombstone_capture,
-            )
+            with ingest_budget.git_text_source(args.git_dir, sha):
+                await ingest_commit._ingest_commit(
+                    repo,
+                    args.org,
+                    ns,
+                    args.git_dir,
+                    base,
+                    sha,
+                    embedder=_StubEmbedder(args.model),
+                    llm=None,
+                    describe=False,
+                    prefixes=args.prefixes,
+                    result=result,
+                    build_pack=None,
+                    estimate_tokens=None,
+                    build_row=build_row,
+                    gitrepo=git,
+                    ingest_file=ingest_capture,
+                    tombstone_file=tombstone_capture,
+                )
             wall = int((time.monotonic() - t0) * 1000)
             set_query_tag("")
             await repo.set_state(args.org, ns, "git_head", sha, detail=f"replay {arm}")
@@ -558,8 +565,7 @@ async def phase_replay(
 
 
 class _StubEmbedder:
-    """The worker only reads .model_name from the embedder for stats and
-    passes it on; ingest_file gets embedder=None via the capture below."""
+    """Provide the model name to the worker without enabling embeddings."""
 
     def __init__(self, model_name: str) -> None:
         self.model_name = model_name
@@ -680,11 +686,16 @@ async def compare_arm(
     stale = set(edges) - set(ge)
     both = set(edges) & set(ge)
     conf_diff = sum(1 for k in both if abs(edges[k] - ge[k]) > 0.01)
-    by_grade = lambda keys, src: {  # noqa: E731
-        "1.0": sum(1 for k in keys if src[k] > 0.95),
-        "0.8-0.9": sum(1 for k in keys if 0.75 < src[k] <= 0.95),
-        "0.6": sum(1 for k in keys if src[k] <= 0.75),
-    }
+
+    def by_grade(
+        keys: set[tuple[str, str, str, str, int]], src: dict[tuple[str, str, str, str, int], float]
+    ) -> dict[str, int]:
+        return {
+            "1.0": sum(1 for k in keys if src[k] > 0.95),
+            "0.8-0.9": sum(1 for k in keys if 0.75 < src[k] <= 0.95),
+            "0.6": sum(1 for k in keys if src[k] <= 0.75),
+        }
+
     m_missing = set(gm) - set(misses)
     m_stale = set(misses) - set(gm)
     m_both = set(misses) & set(gm)

@@ -37,8 +37,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.scip_jobs import KIND
 from server.core import jobs, org_registry, pg, rmt_carry
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
-from server.core.pg import PostgresUnavailableError
+from server.core.errors import ValidationError, caller_text
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -56,9 +55,6 @@ _LEASE_S = 120.0  # not a setting: what an erasure waits for a run's last insert
 # not answer, a pass too short for it, a process that stopped) is failed; a run handed back
 # mid-pass is not counted.
 _ATTEMPTS = 3  # not a setting: a bound on the runs of one upload
-# What a store answers when it is down, busy or past a statement's deadline: the batch is
-# not at fault.
-_PASSING = (*BACKEND_NOT_NOW, PostgresUnavailableError)
 # A run hands its job back rather than start a write phase this close to the pass's
 # deadline: longer than one phase of `APPLY_ROUND_FILES` files and the hand-back take.
 _PASS_END_S = 30.0  # not a setting: a bound on one write phase
@@ -335,7 +331,8 @@ async def _apply_job(
                 text = caller_text(e)
                 result.errors.append(f"{batch_id}: {text}")
                 pass_context.note_failure(e, job.namespace)
-                if isinstance(e, _PASSING) and _runs(held.job) < _ATTEMPTS:
+                # A store that cannot answer now: the batch is not at fault.
+                if isinstance(e, pg.STORE_NOT_NOW) and _runs(held.job) < _ATTEMPTS:
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
                     return True
@@ -363,7 +360,7 @@ def _runs(job: jobs.Job) -> int:
 async def _back_off(job: jobs.Job) -> None:
     """Keep the job running, its namespace's later batches behind it, under a lease of
     `_LEASE_S` times its runs; when Postgres does not answer, the lease it has stands."""
-    with contextlib.suppress(*_PASSING):
+    with contextlib.suppress(*pg.STORE_NOT_NOW):
         await jobs.renew(job, _LEASE_S * _runs(job))
 
 

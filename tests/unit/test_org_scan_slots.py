@@ -654,7 +654,7 @@ async def _document_search() -> None:
     """memory.ask and the source passages search documents through run_checked_search."""
     from server.knowledge.app import knowledge_search, source_access
 
-    request = type("Request", (), {"input": _with_org("acme")})()
+    request = type("Request", (), {"input": _with_org("acme", _links=None)})()
     with pytest.raises(LookupError):
         await knowledge_search.run_checked_search(request, source_access.ReadPlan("acme"))
 

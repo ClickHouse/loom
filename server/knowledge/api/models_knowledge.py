@@ -182,7 +182,7 @@ from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project, wire_names
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
@@ -2767,8 +2767,9 @@ class KnowledgeMoveInput(BaseModel):
     # Where the documents are.
     namespace: str
     # Where they go: a collection, `@me` (an end user's own collection) or a namespace of
-    # the same org.
-    to_namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    # the same org. The call's ledger row is filed where the documents were, whose admin
+    # may not read this one, so the row and its digest keep nothing of it.
+    to_namespace: Annotated[str, LEDGER_HIDDEN] = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
     # The documents to move, by source, at most 50 a call; a source named twice moves once.
     source_uris: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1, max_length=50)
 
