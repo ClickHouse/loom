@@ -4093,6 +4093,25 @@ class KnowledgeSettings(BaseModel):
     # unrescored candidate is given: rescoring stops once that estimate is less than the
     # 10th rescored score. A calibration of the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
+    # Share of content searches a process samples for the recall check, chosen by request id
+    # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
+    # searches a shard a day at the design's search rate, about 2x10^5 shard statements a
+    # shard a day.
+    content_recall_sample_share: Annotated[float, LIVE] = Field(default=5e-05, ge=0, le=1)
+    # Most samples a process holds in memory for the recall check while their exact top 10
+    # waits; a search sampled past it is not checked.
+    content_recall_pending: Annotated[int, LIVE] = Field(default=32, ge=0)
+    # Recall@10 below which the daily recall check raises a slice's probes.
+    content_recall_floor: Annotated[float, LIVE] = Field(default=0.95, gt=0, le=1)
+    # Fewest samples a slice's window holds before the recall check judges it: 20 samples of
+    # 10 results put a recall of 0.95 within about 0.015 at one standard error.
+    content_recall_min_samples: Annotated[int, LIVE] = Field(default=20, ge=1)
+    # How many times its samples' mean probes a slice below content_recall_floor is raised
+    # to; an estimate until the recall measurements set it.
+    content_recall_probe_growth: Annotated[float, LIVE] = Field(default=1.5, gt=1)
+    # Days of samples the daily recall check reads a slice's recall from, those since the
+    # slice's last training or raise.
+    content_recall_window_days: Annotated[int, LIVE] = Field(default=30, ge=1)
     # Share of a `vector_codes` partition's rows outside its largest part past which the
     # forced merge merges the partition into one part.
     content_codes_merge_share: Annotated[float, LIVE] = Field(default=0.0025, gt=0, lt=1)

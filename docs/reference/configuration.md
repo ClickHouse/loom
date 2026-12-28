@@ -1320,6 +1320,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_CONTENT_RESCORE_ROUND` | `int` | `200` | live | Vector candidates a search rescores by their int8 vectors at a time, after the union of the shards' candidates. |
 | `LOOM_CONTENT_RESCORE_LIMIT` | `int` | `2000` | live | Most vector candidates a search rescores; a shard returns at most this many. |
 | `LOOM_CONTENT_RESCORE_MARGIN` | `float` | `4.0` | live | Residual standard deviations of the code score's fit to the int8 score that the best unrescored candidate is given: rescoring stops once that estimate is less than the 10th rescored score. A calibration of the codes' error against int8. |
+| `LOOM_CONTENT_RECALL_SAMPLE_SHARE` | `float` | `5e-05` | live | Share of content searches a process samples for the recall check, chosen by request id (docs/architecture/content-shards.md#the-recall-check). The default samples about 10 searches a shard a day at the design's search rate, about 2x10^5 shard statements a shard a day. |
+| `LOOM_CONTENT_RECALL_PENDING` | `int` | `32` | live | Most samples a process holds in memory for the recall check while their exact top 10 waits; a search sampled past it is not checked. |
+| `LOOM_CONTENT_RECALL_FLOOR` | `float` | `0.95` | live | Recall@10 below which the daily recall check raises a slice's probes. |
+| `LOOM_CONTENT_RECALL_MIN_SAMPLES` | `int` | `20` | live | Fewest samples a slice's window holds before the recall check judges it: 20 samples of 10 results put a recall of 0.95 within about 0.015 at one standard error. |
+| `LOOM_CONTENT_RECALL_PROBE_GROWTH` | `float` | `1.5` | live | How many times its samples' mean probes a slice below content_recall_floor is raised to; an estimate until the recall measurements set it. |
+| `LOOM_CONTENT_RECALL_WINDOW_DAYS` | `int` | `30` | live | Days of samples the daily recall check reads a slice's recall from, those since the slice's last training or raise. |
 | `LOOM_CONTENT_CODES_MERGE_SHARE` | `float` | `0.0025` | live | Share of a `vector_codes` partition's rows outside its largest part past which the forced merge merges the partition into one part. |
 | `LOOM_CONTENT_LIST_ROWS` | `int` | `355` | live | Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them. |
 | `LOOM_CONTENT_LIST_MIN_ROWS` | `int` | `32` | live | Fewest sample vectors a trained list keeps: a training merges a smaller list into its nearest, so no centre is one chunk's vector. |

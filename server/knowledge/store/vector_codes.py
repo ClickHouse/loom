@@ -1,13 +1,15 @@
 """The statements and rows of a content shard's vector search: code rows, centre
 generations, bitmap rows and their rebuild (docs/architecture/content-shards.md#code-rows),
 a slice's training, centre recompute and coverage
-(docs/architecture/content-shards.md#training), and the vector leg, its rescoring and the
-forced merge of the codes (docs/architecture/content-shards.md#the-vector-leg). Each
-statement runs on the shard's client (`ch.ContentShardClient`), which sends it as a
+(docs/architecture/content-shards.md#training), the vector leg, its rescoring and the
+forced merge of the codes (docs/architecture/content-shards.md#the-vector-leg), and the
+recall check's exact top 10 and counts (docs/architecture/content-shards.md#the-recall-check).
+Each statement runs on the shard's client (`ch.ContentShardClient`), which sends it as a
 decision, and starts with its marker. The reads by key send `ch.SHARD_KEYED_READ`: the
 vectors a batch codes again, a slice's marks, the slices' plan and rescoring. The centres'
-reads, the rebuild's, a training's scans and the leg, which scans the codes, keep the
-defaults. The leg and rescoring carry the query, so they run with `LOG_TEXT_CUT`.
+reads, the rebuild's, a training's scans, the leg, which scans the codes, and the recall
+check's scans keep the defaults. The leg, rescoring and the recall check's exact top 10
+carry the query, so they run with `LOG_TEXT_CUT`.
 """
 
 from __future__ import annotations
@@ -54,6 +56,8 @@ from server.knowledge.domain.vector_lists import (
     Centres,
     ChunkVector,
     Generation,
+    Key,
+    RecallWindow,
     Rescored,
     Slice,
     SliceStats,
@@ -1335,3 +1339,142 @@ async def training_marks(client: ch.ContentShardClient) -> list[tuple[int, int]]
     """(org_id, ns_id) of each slice of the shard whose training mark is not cleared."""
     rows = await client.query_all(_TRAINING_MARKS, {"pass": TRAINING})
     return [(int(r["org_id"]), int(r["ns_id"])) for r in rows]
+
+
+# -- the recall check -------------------------------------------------------------------------
+
+# A slice's recall counts in `metering`, by hour: its samples, the results of their searches'
+# top 10 they should have held and those they held, and the probes they read, summed.
+RECALL_SAMPLES: Final = "recall_samples"
+RECALL_WANTED: Final = "recall_wanted"
+RECALL_HITS: Final = "recall_hits"
+RECALL_PROBES: Final = "recall_probes"
+# The exact top 10 fills no cache and evicts nothing: a block the cache holds is read from
+# it, and one it misses is read from object storage and not kept.
+TRUTH_READ: Final = {"read_from_filesystem_cache_if_exists_otherwise_bypass_cache": 1}
+
+
+def truth_sql(
+    org_id: int,
+    ns_id: int,
+    model: str,
+    query: np.ndarray,
+    scope: AccessScope,
+    *,
+    depth: int,
+    shown: Collection[UUID] = (),
+) -> tuple[str, dict[str, Any]]:
+    """A slice's exact top `depth` for the caller of `scope`: every `vectors` row under
+    `model` whose code row the caller's bitmaps admit, as the leg tests them, ranked by the
+    query's dot product with its int8 values times its scale, each chunk once, equal scores
+    by key. It reads the slice's whole partition of `vectors`, a background scan with the
+    default read settings, and holds the slice's readable keys in a set."""
+    params: dict[str, Any] = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "model": model,
+        "q": [float(x) for x in query],
+        "depth": depth,
+    }
+    [readable] = readable_sql(params, scope, [ns_id], org_id=org_id, shown=shown)
+    sql = (
+        "/* content:recall_truth */ SELECT hex(doc_key) AS doc_key_hex, content_version, chunk, "
+        "dotProduct(vector, {q:Array(Float32)}) * scale AS score FROM vectors "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String} "
+        f"AND (doc_key, content_version, chunk) IN (WITH {readable} "
+        "SELECT doc_key, content_version, chunk FROM vector_codes "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String} "
+        "AND bitmapContains(tupleElement(_r0, 1), group_index)) "
+        "ORDER BY score DESC, doc_key, content_version, chunk "
+        "LIMIT 1 BY doc_key, content_version, chunk LIMIT {depth:UInt32}"
+    )
+    return sql, params
+
+
+async def truth(
+    client: ch.ContentShardClient, sql: str, params: Mapping[str, Any]
+) -> list[tuple[Key, float]]:
+    """Run a statement `truth_sql` built: each row's key and score, best first. Its text
+    carries the query, so the query log keeps none of it, and it reads around the cache."""
+    rows = await client.query_all(sql, dict(params), settings={**TRUTH_READ, **LOG_TEXT_CUT})
+    ns_id = int(params["ns_id"])
+    return [
+        (
+            (
+                ns_id,
+                bytes.fromhex(str(r["doc_key_hex"])),
+                int(r["content_version"]),
+                int(r["chunk"]),
+            ),
+            float(r["score"]),
+        )
+        for r in rows
+    ]
+
+
+def recall_rows(
+    org_id: int, ns_id: int, names: Mapping[str, str], *, wanted: int, hits: int, probes: int
+) -> list[dict[str, Any]]:
+    """One sample's `metering` rows for its slice, in the current hour, with the slice's
+    `org` and `namespace` (`names`)."""
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
+    counts = (
+        (RECALL_SAMPLES, 1),
+        (RECALL_WANTED, wanted),
+        (RECALL_HITS, hits),
+        (RECALL_PROBES, probes),
+    )
+    return [
+        {**_key(org_id, ns_id), **names, "hour": hour, "metric": metric, "value": value}
+        for metric, value in counts
+    ]
+
+
+# Each active slice's recall counts over the last `days` days, those since its newest
+# complete generation's rows and its `probes` mark were last written, with its names from
+# `placement`. Hours are whole, so samples in the hour of a training or a raise are left out.
+_RECALL_WINDOWS = (
+    "/* content:recall_windows */ SELECT m.org_id AS org_id, m.ns_id AS ns_id, "
+    "any(n.org) AS org, any(n.namespace) AS namespace, "
+    "sumIf(m.value, m.metric = {samples:String}) AS samples, "
+    "sumIf(m.value, m.metric = {wanted:String}) AS wanted, "
+    "sumIf(m.value, m.metric = {hits:String}) AS hits, "
+    "sumIf(m.value, m.metric = {probes:String}) AS probes FROM metering AS m "
+    "INNER JOIN (SELECT org_id, ns_id, org, namespace FROM placement FINAL "
+    "WHERE state = 'active') AS n ON m.org_id = n.org_id AND m.ns_id = n.ns_id "
+    "LEFT JOIN (SELECT org_id, ns_id, max(ins_time) AS at FROM vector_centres "
+    "WHERE complete = 1 GROUP BY org_id, ns_id) AS c ON m.org_id = c.org_id AND m.ns_id = c.ns_id "
+    "LEFT JOIN (SELECT org_id, ns_id, max(ins_time) AS at FROM pass_marks "
+    "WHERE pass = {probes_pass:String} GROUP BY org_id, ns_id) AS p "
+    "ON m.org_id = p.org_id AND m.ns_id = p.ns_id "
+    "WHERE m.metric IN ({samples:String}, {wanted:String}, {hits:String}, {probes:String}) "
+    "AND m.hour >= now() - toIntervalDay({days:UInt32}) AND m.hour >= greatest(c.at, p.at) "
+    "GROUP BY m.org_id, m.ns_id ORDER BY m.org_id, m.ns_id"
+)
+
+
+async def recall_windows(client: ch.ContentShardClient, days: int) -> list[RecallWindow]:
+    """Each active slice of the shard with recall counts in its window: the last `days`
+    days, since its last training or raise. A scan of the shard's `metering` rows."""
+    params = {
+        "samples": RECALL_SAMPLES,
+        "wanted": RECALL_WANTED,
+        "hits": RECALL_HITS,
+        "probes": RECALL_PROBES,
+        "probes_pass": PROBES,
+        "days": days,
+    }
+    rows = await client.query_all(_RECALL_WINDOWS, params)
+    return [
+        RecallWindow(
+            int(r["org_id"]),
+            int(r["ns_id"]),
+            str(r["org"]),
+            str(r["namespace"]),
+            int(r["samples"]),
+            int(r["wanted"]),
+            int(r["hits"]),
+            int(r["probes"]),
+        )
+        for r in rows
+    ]

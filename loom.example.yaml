@@ -4543,6 +4543,31 @@ settings:
   # 10th rescored score. A calibration of the codes' error against int8. [live]
   # content_rescore_margin: 4.0
 
+  # Share of content searches a process samples for the recall check, chosen by request
+  # id (docs/architecture/content-shards.md#the-recall-check). The default samples about
+  # 10 searches a shard a day at the design's search rate, about 2x10^5 shard statements
+  # a shard a day. [live]
+  # content_recall_sample_share: 5e-05
+
+  # Most samples a process holds in memory for the recall check while their exact top 10
+  # waits; a search sampled past it is not checked. [live]
+  # content_recall_pending: 32
+
+  # Recall@10 below which the daily recall check raises a slice's probes. [live]
+  # content_recall_floor: 0.95
+
+  # Fewest samples a slice's window holds before the recall check judges it: 20 samples
+  # of 10 results put a recall of 0.95 within about 0.015 at one standard error. [live]
+  # content_recall_min_samples: 20
+
+  # How many times its samples' mean probes a slice below content_recall_floor is raised
+  # to; an estimate until the recall measurements set it. [live]
+  # content_recall_probe_growth: 1.5
+
+  # Days of samples the daily recall check reads a slice's recall from, those since the
+  # slice's last training or raise. [live]
+  # content_recall_window_days: 30
+
   # Share of a `vector_codes` partition's rows outside its largest part past which the
   # forced merge merges the partition into one part. [live]
   # content_codes_merge_share: 0.0025

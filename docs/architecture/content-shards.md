@@ -356,7 +356,8 @@ training makes (`vector_codes.marks`), and a search's read of its slices' plan a
 rescoring ([the vector leg](#the-vector-leg)). The settings are 64 KiB cache segments and
 reads, one read task a key and the I/O pool's streams, so a miss reads only its keys'
 blocks, a granule in each part whose range brackets a key. Every other statement keeps the
-defaults, which read long ranges in fewer requests, other reads by key among them.
+defaults, which read long ranges in fewer requests: other reads by key, and the recall
+check's scans ([the recall check](#the-recall-check)).
 
 ## Sealing
 
@@ -978,6 +979,47 @@ next due partition; as many or more mean the merge may be in flight, and the run
 merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
 answering server alone only where it has no `default` cluster; any other failure, such as a
 replica that does not answer, ends the run with no merge.
+
+## The recall check
+
+The recall check (`server/knowledge/app/recall_check.py`) measures what probing costs a
+slice's searches, and raises a slice's probes where its searches miss. Each process samples
+the searches it serves by request id, hashed under a key of its own so that a caller cannot
+choose to be sampled: `content_recall_sample_share` of them, about 10 a shard a day at the
+search rate the design plans for. A sampled search offers each slice it probed
+(`recall_check.offer`); a slice read whole, a mirror namespace's slice and every slice of a
+search a mirror leg marked are not kept. A sample holds the slice's probes, the query's
+vector, the caller's access, the slice's rescored candidates and the search's 10th best
+rescored score over every slice. It stays in the process's memory and is never written; a
+process keeps at most `content_recall_pending` of them, and the rest are not checked.
+
+Off the request path, one at a time, the process ranks each sample's exact top 10 on the
+shard's search service (`vector_codes.truth_sql`): every `vectors` row of the slice under
+its model whose code row the caller's bitmaps admit, as the leg tests them, by the query's
+int8 dot product. It reads the slice's partition of `vectors` with the default read settings
+and `read_from_filesystem_cache_if_exists_otherwise_bypass_cache`, so it fills no cache and
+evicts nothing, and with `LOG_TEXT_CUT`, since its text carries the query. Of those ten, the
+search's top 10 should have held each that scores at least its 10th best: a row that other
+slices' better rows kept out is not a miss of this slice (`vector_lists.recall_counts`). The
+process adds to the slice's `metering` rows of the hour, on the writer service, the sample
+(`recall_samples`), those rows (`recall_wanted`), the ones the search rescored
+(`recall_hits`) and the probes it read (`recall_probes`), and nothing else. A sample that
+should have held none is not counted.
+
+The `content_recall` worker runs once a day under the Postgres authority, and at start. On
+each shard's writer service it reads each active slice's counts of the last
+`content_recall_window_days`, those since the slice's newest complete generation's rows and
+its `probes` mark were last written (`vector_codes.recall_windows`). A slice with at least
+`content_recall_min_samples` samples whose recall@10, hits over wanted, is below
+`content_recall_floor` gets a `probes` mark of its samples' mean probes times
+`content_recall_probe_growth`, rounded up (`vector_lists.raised_probes`). A search probes at
+least that many of the slice's lists ([the vector leg](#the-vector-leg)), and the slice's
+next training check trains it again ([training](#training)), whose complete row clears the
+mark. A raise starts the slice's window again, so a pass run twice raises once, and two
+runners at a handover of the workers lease ([background
+workers](failure-and-recovery.md#background-workers)) write the same mark, of which the
+slice keeps one. The worker writes nothing but the marks, which its next pass computes again
+from the counts. A suspended org's slices are left as they are.
 
 ## The content embedder
 

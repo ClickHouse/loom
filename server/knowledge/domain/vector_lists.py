@@ -25,13 +25,19 @@ generation of a slice with no complete generation or few rows, and the code rows
 `probes` best lists otherwise (`plan`); each shard returns its best `shard_keep`
 candidates, and the union is rescored by int8 until `rescoring_done`. The forced merge
 merges a codes partition once `merge_due`.
+
+The recall check (docs/architecture/content-shards.md#the-recall-check) samples searches
+by request id (`sampled`), counts what each sampled slice's exact top 10 should have put in
+the search's top 10 and what it did (`recall_counts`), and raises a slice whose window of
+samples falls below the floor (`raised_probes`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -564,6 +570,64 @@ def merge_due(rows: int, largest: int, *, share: float) -> bool:
     return rows > 0 and rows - largest > share * rows
 
 
+# -- the recall check ------------------------------------------------------------------------
+
+Key = tuple[int, bytes, int, int]
+
+
+def sampled(request_id: str, share: float, salt: bytes) -> bool:
+    """Whether the search of `request_id` is sampled for the recall check: its hash keyed
+    by `salt` falls in the lowest `share` of the hash space. Every slice of a sampled search
+    is sampled, and a caller who picks its request id cannot pick to be sampled."""
+    digest = hashlib.blake2b(request_id.encode(), key=salt, digest_size=8).digest()
+    return int.from_bytes(digest, "big") < share * 2**64
+
+
+def kth_score(scores: Iterable[float], depth: int = RESCORE_DEPTH) -> float | None:
+    """The `depth`th best of a search's rescored `scores`, None for fewer."""
+    best = sorted(scores, reverse=True)
+    return best[depth - 1] if len(best) >= depth else None
+
+
+def recall_counts(
+    truth: Sequence[tuple[Key, float]],
+    found: Collection[Key],
+    kth: float | None,
+    depth: int = RESCORE_DEPTH,
+) -> tuple[int, int]:
+    """Of a slice's exact top `depth` (`truth`, best first), the rows the search's top
+    `depth` should have held, those scoring at least its `depth`th rescored score `kth`
+    (all of them where it rescored fewer), and how many of those it rescored (`found`). A
+    row another slice's better rows keep out of the search's top is not counted, so a
+    slice's share of a search over many slices is judged by what that search needed."""
+    wanted = [key for key, score in truth[:depth] if kth is None or score >= kth]
+    return len(wanted), sum(key in found for key in wanted)
+
+
+@dataclass(frozen=True)
+class RecallWindow:
+    """A slice's recall counts since its last training or raise: its samples, the results
+    they should have held, those they held, and the probes they read summed."""
+
+    org_id: int
+    ns_id: int
+    org: str
+    namespace: str
+    samples: int
+    wanted: int
+    hits: int
+    probes: int
+
+
+def raised_probes(w: RecallWindow, *, floor: float, min_samples: int, growth: float) -> int | None:
+    """The probes a slice is raised to: its samples' mean probes times `growth`, rounded
+    up, once its window holds `min_samples` samples whose recall@10 is below `floor`; None
+    otherwise."""
+    if w.samples < min_samples or not w.wanted or w.hits >= floor * w.wanted:
+        return None
+    return math.ceil(w.probes / w.samples * growth)
+
+
 __all__ = [
     "COARSE",
     "COMPLETE",
@@ -578,6 +642,8 @@ __all__ = [
     "Centres",
     "ChunkVector",
     "Generation",
+    "Key",
+    "RecallWindow",
     "Rescored",
     "Slice",
     "SliceStats",
@@ -592,6 +658,7 @@ __all__ = [
     "generation_of",
     "group_of",
     "groups_before",
+    "kth_score",
     "list_id",
     "lists_for",
     "merge_due",
@@ -603,8 +670,11 @@ __all__ = [
     "plan",
     "probes",
     "quantized",
+    "raised_probes",
+    "recall_counts",
     "recoded",
     "rescoring_done",
+    "sampled",
     "shard_keep",
     "train",
     "training",
