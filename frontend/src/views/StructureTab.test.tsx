@@ -59,6 +59,7 @@ import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
 import { type ToastAction, toast, toastError, toastErrorLine } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { NotAppliedError } from "../lib/notApplied";
 import { saveText } from "../lib/download";
 vi.mock("../components/Toast", () => ({
   toast: vi.fn(),
@@ -1541,11 +1542,17 @@ describe("StructureTab team vocabulary", () => {
       moved,
       () => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^ann@acme.com changed Customer/), "info"),
     ],
-    // A write that failed this way may have saved: no Retry.
+    // A write that failed this way may have saved; its Retry, sent over the same term, writes
+    // nothing twice.
     [
       "by a server error",
       broken,
-      () => expect(toastError).toHaveBeenCalledWith("Couldn't change Customer", broken, undefined),
+      () =>
+        expect(toastError).toHaveBeenCalledWith(
+          "Couldn't change Customer",
+          broken,
+          expect.objectContaining({ action: expect.objectContaining({ label: "Retry" }) }),
+        ),
     ],
   ])("gives the focus of an Undo refused %s to the row drawn where the retired row was", async (_, refused, said) => {
     const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
@@ -2499,18 +2506,14 @@ describe("StructureTab team vocabulary", () => {
       expect(api.registerOntologyTerm).not.toHaveBeenCalled();
     });
 
-    // Fails if a namespace's Undo of Follow the seed refused until every server runs the
-    // release offers no Retry, though nothing was saved and no other control registers the
-    // dropped copy's fields again.
-    it("offers Retry when an Undo of Follow the seed meets an unfinished upgrade", async () => {
+    /** A namespace's Follow the seed of caused_by's copy, and its Undo, whose write fails with
+     *  `err`. Answers the copy and the term as the follow left it. */
+    const undoFollowFails = async (err: unknown) => {
       const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
       const after = causedBy({ sha256: "f".repeat(64) });
-      const rollout = new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } });
       listed(before);
       vi.mocked(api.setInherited).mockResolvedValueOnce(answered(after, before));
-      vi.mocked(api.registerOntologyTerm)
-        .mockRejectedValueOnce(rollout)
-        .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64), entry: before });
+      vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(err);
       signIn("admin");
       render(<StructureTab />);
       await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
@@ -2518,16 +2521,61 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
       toastAction(said).run();
       await waitFor(() =>
-        expect(toastError).toHaveBeenCalledWith("Couldn't change caused_by", rollout, expect.anything()),
+        expect(vi.mocked(toastError).mock.lastCall?.slice(0, 2)).toEqual(["Couldn't change caused_by", err]),
       );
+      return { before, after };
+    };
+
+    // Fails if a namespace's Undo of Follow the seed whose write failed short of a refusal
+    // offers no Retry: no other control registers the dropped copy's fields again. The write
+    // of a busy vocabulary (sent twice), a rate limit or an unfinished upgrade saved nothing;
+    // one cut off or answered with a server error may have saved, and its Retry goes over the
+    // same term, which the server answers as unchanged or as moved.
+    it.each([
+      [
+        "an unfinished upgrade",
+        new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+      ],
+      [
+        "a busy vocabulary",
+        new ApiError({
+          status: 503,
+          code: "OVERLOADED",
+          message: "another change to this vocabulary is being saved; retry shortly",
+          detail: { retry_after_s: 1 },
+        }),
+      ],
+      ["a rate limit", new ApiError({ status: 429, code: "RATE_LIMITED", detail: { retry_after_s: 1 } })],
+      ["a lost connection", new TypeError("Failed to fetch")],
+      ["a server error", new ApiError({ status: 500, code: "INTERNAL_ERROR", message: "boom" })],
+    ])("offers Retry when an Undo of Follow the seed meets %s, and restores the copy", async (_, err) => {
+      const { before, after } = await undoFollowFails(err);
       const retry = must(vi.mocked(toastError).mock.lastCall?.[2]?.action, "the Retry");
       expect(retry).toMatchObject({ label: "Retry", focus: true });
+      vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({
+        registered: true,
+        written: true,
+        sha256: "a".repeat(64),
+        entry: before,
+      });
       retry.run();
       await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by keeps its copy in team again.", "ok"));
       expect(vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[1].sha256, c[2]])).toEqual([
         [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }],
         [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }],
       ]);
+    });
+
+    // Fails if an Undo of Follow the seed that would meet the same answer again offers a
+    // Retry: a refusal, or a copy stored without a field the server ignored.
+    it.each([
+      ["refused", new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "no" })],
+      ["not allowed", new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" })],
+      ["stored without a field", new NotAppliedError("namespace.register_ontology", ["aliases"])],
+    ])("offers no Retry when an Undo of Follow the seed is %s", async (_, err) => {
+      await undoFollowFails(err);
+      expect(vi.mocked(toastError).mock.lastCall?.[2]).toBeUndefined();
+      expect(api.registerOntologyTerm).toHaveBeenCalledTimes(1);
     });
 
     it("says who changed a seed term after the list was read, and reads the list again", async () => {
@@ -2619,7 +2667,8 @@ describe("StructureTab team vocabulary", () => {
     });
 
     // Fails if an Undo pressed while another write of its row runs sends a second write of
-    // the row, or frees the row while that write still runs.
+    // the row, frees the row while that write still runs, or offers no Retry in place of the
+    // Undo's toast, which left as it ran.
     it("undoes nothing while another write of the row runs, and keeps the row busy", async () => {
       const before = causedBy({ memory_facts: true });
       const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
@@ -2636,7 +2685,11 @@ describe("StructureTab team vocabulary", () => {
       await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Hide in team" }));
       await waitFor(() => expect(api.setInherited).toHaveBeenCalledTimes(2));
       pressUndo(done);
-      expect(toast).toHaveBeenLastCalledWith("Another change to caused_by is being saved; nothing was undone.", "info");
+      expect(toast).toHaveBeenLastCalledWith(
+        "Another change to caused_by is being saved; nothing was undone.",
+        "info",
+        expect.objectContaining({ action: expect.objectContaining({ label: "Retry", focus: true }) }),
+      );
       expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus();
       await new Promise((r) => setTimeout(r, 50));
       expect(api.setInherited).toHaveBeenCalledTimes(2);
@@ -3207,9 +3260,24 @@ describe("StructureTab team vocabulary", () => {
         expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
       });
 
-      // Fails if the Retry of a failed Undo takes the focus from a control the person moved
-      // to while the Undo's dry run ran, rather than only from the Undo's row.
-      it("leaves the focus where the person moved it while the dry run of an Undo ran", async () => {
+      // Fails if a failed Undo takes the focus, to its Retry or its row, from a control the
+      // person moved to while the Undo's dry run ran: Find, another control of the row, or a
+      // button of another toast, which the Undo's own toast, gone by then, is not.
+      it.each([
+        ["Find", async () => screen.getByLabelText("Find a term")],
+        [
+          "another control of the row",
+          async () => within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }),
+        ],
+        [
+          "another toast",
+          async () => {
+            const viewport = document.body.appendChild(document.createElement("div"));
+            viewport.setAttribute("data-toast-viewport", "");
+            return viewport.appendChild(document.createElement("button"));
+          },
+        ],
+      ])("leaves the focus on %s, where the person moved it while the dry run of an Undo ran", async (_, moveTo) => {
         listed(customer());
         let fail: (err: unknown) => void = () => {};
         vi.mocked(api.registerOntologyTerm)
@@ -3222,14 +3290,15 @@ describe("StructureTab team vocabulary", () => {
         await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
         pressUndo("Retired customer.");
         expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
-        const find = screen.getByLabelText("Find a term");
-        find.focus();
+        const moved = await moveTo();
+        moved.focus();
         fail(lost);
         const retry = await retryOf(
           "Could not check where customer reaches. Nothing was saved. Lost connection to Loom.",
         );
         expect(retry.focus).toBe(false);
-        expect(find).toHaveFocus();
+        expect(moved).toHaveFocus();
+        moved.closest("[data-toast-viewport]")?.remove();
       });
 
       const unsupported =
@@ -3273,6 +3342,57 @@ describe("StructureTab team vocabulary", () => {
           expect(dryRuns(api.registerOntologyTerm)).toEqual([true, true, false]);
         },
       );
+
+      // Fails if a Retry pressed while another change of the row is being saved, such as a
+      // Hide whose confirm is open, offers nothing to press once that change ends: the
+      // Retry's toast left as it ran, and the copy's fields would be lost.
+      it("offers Retry again when a Retry meets another change of the row, and restores the copy after it", async () => {
+        const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
+        const after = causedBy({ sha256: "f".repeat(64) });
+        listed(before);
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+          .mockResolvedValueOnce(answered(after, before))
+          .mockResolvedValueOnce({
+            ...answered(causedBy({ status: "tombstoned", hidden: true }), after, false),
+            reach,
+          });
+        vi.mocked(api.registerOntologyTerm)
+          .mockRejectedValueOnce(lost)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: after.sha256 })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64), entry: before });
+        const hiding = held<boolean>();
+        vi.mocked(confirmAction).mockResolvedValueOnce(true).mockReturnValueOnce(hiding.promise);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
+        const said = "caused_by follows the seed again in org acme.";
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+        pressUndo(said);
+        const retry = await retryOf(
+          "Could not check where caused_by reaches. Nothing was saved. Lost connection to Loom.",
+        );
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Hide in org acme" }));
+        await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(2));
+        pressInToast(retry);
+        const busy = "Another change to caused_by is being saved; nothing was undone.";
+        expect(toast).toHaveBeenLastCalledWith(busy, "info", expect.anything());
+        expect(api.registerOntologyTerm).toHaveBeenCalledTimes(1);
+        // The Hide is cancelled, which frees the row.
+        hiding.answer(false);
+        await new Promise((r) => setTimeout(r, 0));
+        pressInToast(toastAction(busy));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by keeps its copy in org acme again.", "ok"));
+        expect(asked().at(-1)?.title).toBe("Restore the copy of caused_by for 14 namespaces?");
+        expect(
+          vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[1].sha256, c[2], c[3]?.dryRun ?? false]),
+        ).toEqual([
+          [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }, true],
+          [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }, true],
+          [after.sha256, { ...api.RELATION_DEFAULTS, inverse: "led_to" }, false],
+        ]);
+        expect(dryRuns(api.setInherited)).toEqual([true, false, true]);
+      });
 
       // Fails if Accept all on the org's pending starter terms drops the focus while the
       // export and plan of its reach run (Click UI's `loading` disables the button), or says

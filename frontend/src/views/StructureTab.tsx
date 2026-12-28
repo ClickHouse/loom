@@ -61,7 +61,8 @@ import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
 import { isOpAbsent } from "../lib/opAbsent";
-import { humanizeError, isRolloutIncomplete } from "../lib/errorWords";
+import { humanizeError } from "../lib/errorWords";
+import { NotAppliedError } from "../lib/notApplied";
 import { callReason } from "../lib/callReason";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
@@ -881,6 +882,16 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   own: "accepted",
 };
 
+/** Whether an Undo that failed with `err` would meet the same answer sent again: a refusal (a
+ *  4xx, but a rate limit or a server without the op, which pass in time), or a change stored
+ *  without a field the server ignored. Any other failure may pass, a lost connection and a
+ *  server error included, and sending the Undo again never writes it twice: it goes over the
+ *  term as its action left it, so an Undo that was saved answers unchanged, and one the term
+ *  changed after is refused as moved. */
+const undoRefused = (err: unknown): boolean =>
+  err instanceof NotAppliedError ||
+  (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429 && !isOpAbsent(err));
+
 /**
  * The team vocabulary: every term of every kind, the accepted and pending ones by default,
  * the possibly stale and the retired and rejected ones under their own filters, which the
@@ -1161,46 +1172,46 @@ function Vocabulary({
   // row: its menu button, else its name, or, when the row is not drawn, where the row was
   // drawn when its action ran (`index`). The name is the open button, or a decision
   // relation's name, which has none; both carry `data-key`. The focus is given back as a
-  // closing menu gives it: no tooltip covers the row's inline action. A focus on a toast
-  // is lost too (`focusFree`): the toast's Undo button holds it while the Undo starts, and
-  // leaves.
+  // closing menu gives it: no tooltip covers the row's inline action. Only a lost focus
+  // moves, and, where `free` says so (`focusFree`), one on the toasts: as an Undo starts,
+  // its toast's button holds the focus and leaves, as a dismissed toast's close button
+  // does. Once an Undo's request is sent its toast is gone, so a focus on the toasts is one
+  // the person moved there, and keeps its place.
   const focusFree = () => focusLost() || !!document.activeElement?.closest("[data-toast-viewport]");
   const undoTarget = (key: string, index: number) => {
     const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
     const menu = name?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
     return menu ?? name ?? placeAt(index);
   };
-  const focusUndone = (key: string, index: number) => {
-    if (!focusFree()) return;
+  const focusUndone = (key: string, index: number, free = focusLost()) => {
+    if (!free) return;
     const target = undoTarget(key, index);
     if (target) giveFocusBack(target);
   };
-  // The Retry of an Undo of the row of `key` that saved nothing for a reason that may pass:
-  // a dry run that failed short of a refusal, a release not yet on every server, or a server
-  // without the op, as during an upgrade. The Undo's own toast left as it ran, and for the
-  // Undo of Follow the seed no other control registers the dropped copy again. A refusal
-  // would meet the Undo again, and any other failure of its write may have saved it: no
-  // Retry. Retry takes the focus where the Undo left it (its row, or nowhere), never from a
-  // control the person moved to while the Undo ran, and its toast, dismissed, gives the
-  // focus back to the row.
-  const undoRetry = (err: unknown, key: string, index: number, undo: () => Promise<void>): Retry | undefined => {
-    if (!(err instanceof ReachUnread || isRolloutIncomplete(err) || isOpAbsent(err))) return undefined;
-    const focus = focusFree() || document.activeElement === undoTarget(key, index);
+  // The Retry of an Undo of the row of `key` that failed short of a refusal (`undoRefused`)
+  // or met another write of the row: the same Undo, for the toast that says so, since the
+  // Undo's own toast left as it ran, and for the Undo of Follow the seed no other control
+  // registers the dropped copy again. Retry takes the focus where the Undo left it, nowhere
+  // or on its row (`undoTarget`), never from a control the person moved to while the Undo
+  // ran, a toast's included, and its toast, dismissed, gives the focus back to the row.
+  const undoRetry = (key: string, index: number, undo: () => Promise<void>): Retry => {
+    const focus = focusLost() || document.activeElement === undoTarget(key, index);
     return {
       action: { label: docsText("ui.structure.undo_retry"), run: () => void undo(), focus },
-      onLeave: () => focusUndone(key, index),
+      onLeave: () => focusUndone(key, index, focusFree()),
     };
   };
-  // Whether an Undo of the row of `key`, drawn at `index` when its action ran, goes ahead,
-  // the row then busy until the Undo is written. A row takes one write at a time: an Undo
-  // pressed while another write of the row runs writes nothing, and leaves that write's
-  // busy mark to it. Its toast leaves as it runs: the row takes the focus when nothing is
-  // written, and at the org scope while the reach is checked, which the confirm gives back.
-  const undoStarts = (key: string, index: number, name: string) => {
+  // Whether the Undo `undo` of the row of `key`, drawn at `index` when its action ran, goes
+  // ahead, the row then busy until the Undo is written. A row takes one write at a time: an
+  // Undo pressed while another write of the row runs writes nothing, leaves that write's
+  // busy mark to it, and offers its Retry. Its toast leaves as it runs: the row takes the
+  // focus when nothing is written, and at the org scope while the reach is checked, which
+  // the confirm gives back.
+  const undoStarts = (key: string, index: number, name: string, undo: () => Promise<void>) => {
     const free = !busy.current.has(key);
-    if (orgScope || !free) focusUndone(key, index);
+    if (orgScope || !free) focusUndone(key, index, focusFree());
     if (!free) {
-      toast(docsText("ui.structure.undo_busy", { name }), "info");
+      toast(docsText("ui.structure.undo_busy", { name }), "info", undoRetry(key, index, undo));
       return false;
     }
     busy.current.add(key);
@@ -1314,8 +1325,8 @@ function Vocabulary({
       // it, and the list is read again, so a retry sends the term's new digest. A list read
       // before a subtype was added opens the subtypes dialog from the refusal, and a restore
       // past the namespace's live terms names the limit. An org dry run that failed short of
-      // a refusal saved nothing, and says so. `retry` is an Undo's (`undoRetry`), given only
-      // with a failure that saved nothing and may pass.
+      // a refusal saved nothing, and says so. `retry` is an Undo's (`undoRetry`), given unless
+      // the Undo was refused (`undoRefused`).
       const failed = (err: unknown, retry?: Retry) => {
         if (err instanceof ReachUnread) return toastDryRunFailed(err.message, err.cause, retry);
         if (
@@ -1355,7 +1366,7 @@ function Vocabulary({
           // Over the term as the list last read it, and only as this change left it; at the org
           // scope asked with its reach, as the change was.
           const undo = async () => {
-            if (!undoStarts(key, at, name)) return;
+            if (!undoStarts(key, at, name, undo)) return;
             const term = { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 };
             const back = { status: e.status };
             const pending = e.status === "pending";
@@ -1368,7 +1379,7 @@ function Vocabulary({
               undoneRow.current = { key, index: at };
               refresh();
             } catch (err) {
-              failed(err, undoRetry(err, key, at, undo));
+              failed(err, undoRefused(err) ? undefined : undoRetry(key, at, undo));
               focusUndone(key, at);
             } finally {
               busy.current.delete(key);
@@ -1394,8 +1405,8 @@ function Vocabulary({
   // list was read says who changed it and reads the list again, so a retry sends the new
   // digest; a server without the op says it does not support the change yet, a show past
   // the namespace's live terms names the limit, and an org dry run that failed short of a
-  // refusal says nothing was saved. `retry` is an Undo's (`undoRetry`), given only with a
-  // failure that saved nothing and may pass.
+  // refusal says nothing was saved. `retry` is an Undo's (`undoRetry`), given unless the
+  // Undo was refused (`undoRefused`).
   const inheritedFailed = useCallback(
     (name: string, sent: InheritedAction | "copy", retry?: Retry) => (err: unknown) => {
       if (err instanceof ReachUnread) return toastDryRunFailed(err.message, err.cause, retry);
@@ -1659,7 +1670,7 @@ function Vocabulary({
             : setInherited(identity, answer.entry, back, { dryRun });
         const preview = () => send(true);
         const undo = async () => {
-          if (!undoStarts(key, at, e.name)) return;
+          if (!undoStarts(key, at, e.name, undo)) return;
           try {
             const asked =
               back === "inherit_memory_facts" ||
@@ -1667,7 +1678,7 @@ function Vocabulary({
             if (!asked) return;
             done(back, (await send(false)).entry ?? undefined);
           } catch (err) {
-            failed(back, undoRetry(err, key, at, undo))(err);
+            failed(back, undoRefused(err) ? undefined : undoRetry(key, at, undo))(err);
             focusUndone(key, at);
           } finally {
             busy.current.delete(key);

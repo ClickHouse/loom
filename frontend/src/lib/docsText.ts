@@ -715,9 +715,10 @@ export const DOCS_TEXT = {
     "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
   // An Undo pressed while another write of its row runs: a row takes one write at a time.
+  // Its toast offers `undo_retry`, which sends the Undo again.
   "ui.structure.undo_busy": "Another change to {name} is being saved; nothing was undone.",
-  // The action of an Undo's failure that saved nothing and may pass when sent again: the
-  // same Undo, since the Undo's own toast left as it ran.
+  // The action of an Undo that failed short of a refusal, or met another write of its row:
+  // the same Undo, since the Undo's own toast left as it ran.
   "ui.structure.undo_retry": "Retry",
   "ui.structure.change_failed": "Couldn't change {name}",
   // A row action or a save the term already stood as: nothing was written (`written: false`).
