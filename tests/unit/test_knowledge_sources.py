@@ -324,6 +324,9 @@ def _add(**kw: Any) -> KnowledgeSourceAddInput:
     return KnowledgeSourceAddInput(**body)
 
 
+# A page store add's permission path: an acknowledgement no person sends stores it due.
+ACK = "0" * 64
+
 # A terms attestation with no `rolling_days`: the Drive source keeps its copies as any
 # source does, so it is not rolling and may be mined.
 ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
@@ -380,7 +383,8 @@ def test_a_page_store_source_stores_its_ids_in_one_form(fake: _Store) -> None:
     page = "0123456789abcdef0123456789ABCDEF"
     dashed = "01234567-89ab-cdef-0123-456789abcdef"
     config = {"page_ids": [page, dashed], "database_ids": ["fedcba98-7654-3210-fedc-ba9876543210"]}
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    added = _add(kind="notion", config=config, collection_wide_ack=ACK)
+    out = asyncio.run(app.handle_knowledge_source_add(added))
     assert out.config == {
         "page_ids": [dashed],
         "database_ids": ["fedcba98-7654-3210-fedc-ba9876543210"],
@@ -392,7 +396,8 @@ def test_list_and_inspect_answer_the_blocks_a_page_store_s_last_turn_left_out(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
-    asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    added = _add(kind="notion", config=config, collection_wide_ack=ACK)
+    asyncio.run(app.handle_knowledge_source_add(added))
     # As a turn stores them: summed over the pages it wrote, by block type.
     left_out = {"audio": 1, "child_database": 2}
     detail = {"status": "ok", "skipped_blocks": left_out}
@@ -5280,7 +5285,8 @@ def test_removing_a_source_that_keeps_its_copies_queues_no_purge(
     sweep removes a removed source's copies at their expiry age."""
     if shape == "notion":
         config = {"page_ids": ["0123456789abcdef0123456789abcdef"]}
-        asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+        added = _add(kind="notion", config=config, collection_wide_ack=ACK)
+        asyncio.run(app.handle_knowledge_source_add(added))
     else:
         asyncio.run(app.handle_knowledge_source_add(_add()))
     if shape == "attested":

@@ -84,6 +84,8 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
                         "kind": "notion",
                         "items": [{"type": "page", "id": page_id}],
                         "credential": CREDENTIAL,
+                        # Its path: a service token's acknowledgement stores it due.
+                        "collection_wide_ack": "0" * 64,
                     },
                 ),
             ):

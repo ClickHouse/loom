@@ -2453,7 +2453,8 @@ class _Selected:
         self.stored = stored
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
+        outer = sql.split(") AS picked", 1)[-1]  # past the recent layer's pick, if any
+        selected = set(re.findall(r"\w+", outer.split("FROM")[0]))
         return [
             {name: value for name, value in row.items() if name in selected} for row in self.stored
         ]
