@@ -920,7 +920,7 @@ class HostedRunner(Runner):
             "orgs": list(wl.orgs),
             "rung": True,
             "watched": sorted(covered),
-            "erasures": [e.scope() for e in wl.ledger.erasures],
+            "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
             "ch_ports": list(self.d.ch_ports),
             "keys": oracle.unfound(judged, readback),
             "rewritten": oracle.rewritten(judged, readback),
