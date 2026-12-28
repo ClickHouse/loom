@@ -1606,13 +1606,15 @@ async def test_a_forward_and_a_handover_request_pass_through_no_proxy(
             proxied.append(sum(t is not None for t in self._mounts.values()))
             self._mounts = {}
             self._transport = httpx.MockTransport(
-                lambda _request: httpx.Response(200, json={"results": [None], "token": 4})
+                lambda _request: httpx.Response(
+                    200, json={"results": [None], "token": 4, "wait_s": 0.0}
+                )
             )
 
     monkeypatch.setattr(writer_client.httpx, "AsyncClient", _Client)
     await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
     lease = leases.RowLease("content-writer", ttl_s=30)
-    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, "10.0.0.9:1") == 4
+    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, "10.0.0.9:1") == (4, 0.0)
     assert proxied == [0, 0]
 
 
@@ -1741,7 +1743,7 @@ async def test_a_handover_whose_release_fails_answers_500_and_the_holder_lets_th
 async def test_a_write_whose_bucket_was_handed_over_before_it_took_the_lock_starts_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, -1.0))
     real_take = cw.take
     handed: list[str] = []
     started: list[str] = []
@@ -1757,7 +1759,8 @@ async def test_a_write_whose_bucket_was_handed_over_before_it_took_the_lock_star
         b = await real_take(org, namespace, bucket)
         # A handover asked for once the take landed runs before the write that waited for
         # the take takes the bucket's lock.
-        assert await cw.hand_over(b.name, "operation", uuid.uuid4(), HOLDER_ADDRESS) == 41
+        handed = await cw.hand_over(b.name, "operation", uuid.uuid4(), HOLDER_ADDRESS)
+        assert handed is not None and handed[0] == 41
         return b
 
     monkeypatch.setattr(leases, "hand_over_writer_row", hand_over_row)
@@ -1830,23 +1833,18 @@ async def test_an_operation_asks_each_holder_the_row_names_once(
     waiting for the row to expire; a holder that answers None is not asked again, nor is a
     row under the operation's own nonce, a handover whose answer was lost. The row released
     again is taken."""
-    made: list[leases.RowLease] = []
-
-    class Recorded(leases.RowLease):
-        def __init__(self, *a: Any, **k: Any) -> None:
-            super().__init__(*a, **k)
-            made.append(self)
-
     write = leases.WriterRow("h:2:w", uuid.uuid4(), HOLDER_ADDRESS, 30.0)
     reads = iter([RELEASED, write, write, None, RELEASED])
     taken = iter([False, True])
     asked: list[uuid.UUID] = []
+    own_nonce: list[uuid.UUID] = []
 
     async def writer_row(_name: str) -> leases.WriterRow | None:
         found = next(reads)
-        # None stands for the row under the operation's own nonce.
-        own = leases.WriterRow(made[0].holder, made[0].nonce, "10.0.0.1:7001", 30.0)
-        return own if found is None else found
+        if found is not None:
+            return found
+        # None stands for the row under the operation's own nonce, learned when it asked.
+        return leases.WriterRow(cw._writers.holder, own_nonce[0], "10.0.0.1:7001", 30.0)
 
     async def take_row(lease: leases.RowLease, _found: Any, _address: str) -> bool:
         if not next(taken):
@@ -1855,19 +1853,25 @@ async def test_an_operation_asks_each_holder_the_row_names_once(
         lease.renewal_landed(time.monotonic())
         return True
 
-    async def ask_hand_over(_address: str, _lease: Any, _own: str) -> tuple[int, float] | None:
+    async def ask_hand_over(
+        _address: str, lease: leases.RowLease, _own: str
+    ) -> tuple[int, float] | None:
+        own_nonce.append(lease.nonce)
         asked.append(write.nonce)
         return None
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
 
     real_sleep = asyncio.sleep
 
     async def fast_sleep(delay: float, *a: Any) -> None:
         await real_sleep(0 if delay == 1 else delay, *a)
 
-    monkeypatch.setattr(leases, "RowLease", Recorded)
     monkeypatch.setattr(cw.content_directory, "read_for_write", _directory)
     monkeypatch.setattr(leases, "writer_row", writer_row)
     monkeypatch.setattr(leases, "take_writer_row", take_row)
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
     monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
     monkeypatch.setattr(asyncio, "sleep", fast_sleep)
     lease = await cw.take_for_operation("acme", "team", 0)

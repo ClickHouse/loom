@@ -231,7 +231,9 @@ async def ask_hand_over(
             f"http://{address}", timeout=_timeout(float(lease.ttl_s)), trust_env=False
         ) as client:
             answer = await client.post(HAND_OVER_PATH, json=body, headers=headers())
-        handed: dict[str, Any] = answer.json() if answer.status_code == 200 else {"token": None}
+        if answer.status_code != 200:
+            return None
+        handed = answer.json()
         if handed.get("token") is None:
             return None
         return int(handed["token"]), float(handed["wait_s"])

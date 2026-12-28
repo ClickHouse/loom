@@ -222,8 +222,8 @@ class _Writers:
     operations: dict[Key, leases.RowLease] = field(default_factory=dict)
     # The takes running, one per bucket.
     taking: dict[Key, asyncio.Task[Bucket]] = field(default_factory=dict)
-    # The same takes by lease name, each set when its take ends: a handover request that
-    # finds no bucket for the row waits for it (`hand_over`).
+    # An event for each running take, by lease name, set when the take ends: a handover
+    # request that finds no bucket for the row waits for it (`hand_over`).
     taking_names: dict[str, asyncio.Event] = field(default_factory=dict)
     # Its address on the writer listener: without one it takes no lease.
     pod_address: str = ""
