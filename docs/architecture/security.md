@@ -2698,8 +2698,11 @@ there and before any item there is read; no draft is filed there when a rule den
 the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
 caller there as an admin, and the handler of `memory.publish_request` asks for the namespace
-that holds the caller's kept row once it has found the row, before it stores a request. A call to such an op whose handler admits the caller on no
-single namespace is judged by no namespace's rules
+that holds the caller's kept row once it has found the row, before it stores a request. The
+handler of `knowledge.source.presenter_set` asks for the collection of the observed source a
+present names, once the caller's session and their own grants read it, before it records the
+present; a stop admits the caller on no namespace and asks for none. A call to such an op
+whose handler admits the caller on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
 once it has admitted the caller there as a viewer and before it reads any item
@@ -5194,21 +5197,24 @@ and the free-text fold's `consolidated_profile` name the memories they read in t
 memory is scrubbed with its key's derived rows, the live one included. The trace names the
 memory and not its version, so a profile built from another version of it is scrubbed too.
 The named version and every profile version reached are scrubbed in one statement per
-version table, so the redaction issues two mutations however many profile versions name the
-memory, and a third when a shared copy promoted from the key holds the text. The cached
-answers and ask precedents whose window held a scrubbed profile key or a shared copy's key
-are deleted with those of the memory's own key. A window records bare keys, and every user's
-profile has the same key, so this reach is org-wide: one redaction clears every cached
-answer and precedent in the org that rendered any user's profile, in every namespace, and
-each profile key reached adds one deletion per table. A profile version whose trace names no
-memory ids (`profile.fold:<label>` alone, as a build that does not record its sources writes
-it, including an older build during a rolling upgrade) is not reached and keeps the text
-until the user is erased. A lock on a profile key reached refuses the redaction before
-anything is scrubbed, as a lock on the memory's own key does. A scrubbed live profile is
-left out of `profile.render`, `profile.structured` and profile search, and so of every pack
-and primer, until the worker rebuilds it from the user's current facts; the fold rebuilds
-`consolidated_profile` only on its own schedule, and never for a user below its minimum
-memory count or in a namespace that has turned the fold off.
+version table, so the redaction issues two mutations however many profile versions name
+the memory, and a third when a shared copy promoted from the key holds the text. The
+cached answers and ask precedents whose window held a scrubbed profile key or a shared
+copy's key are deleted with those of the memory's own key. A window records bare keys, and
+every user's profile has the same key, so this reach is org-wide: one redaction clears
+every cached answer and precedent in the org that rendered any user's profile, in every
+namespace, and each profile key reached adds one deletion per table. A profile version
+whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
+record its sources writes it, including an older build during a rolling upgrade) is not
+reached and keeps the text until the user is erased. Nor is a copy of a profile published
+to another target than the profile's own, or stored in the target's shadow because its
+label also names a namespace: each such copy is redacted by itself
+([disclosure](labels.md#disclosure)). A lock on a profile key reached refuses the
+redaction before anything is scrubbed, as a lock on the memory's own key does. A scrubbed
+live profile is left out of `profile.render`, `profile.structured` and profile search, and
+so of every pack and primer, until the worker rebuilds it from the user's current facts;
+the fold rebuilds `consolidated_profile` only on its own schedule, and never for a user
+below its minimum memory count or in a namespace that has turned the fold off.
 
 A structured profile is served only from a row written as `worker:structured-profile`, an
 actor kind no token maps to, so a caller cannot forge one

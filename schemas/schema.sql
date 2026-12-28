@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 368 tables + 8 views + 29 materialized views.
+-- Counts: 369 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (368)
+-- Tables (369)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5006,6 +5006,32 @@ ENGINE = MergeTree
 ORDER BY (org, namespace, source_id, ended_at, pass_id)
 TTL toDateTime(ended_at) + toIntervalDay(90)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_presenters
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_presenters
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `person` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `connection_id` String,
+    `consented_at` DateTime64(3, 'UTC'),
+    `notice_version` UInt16,
+    `single_presenter_opt_in` UInt8 DEFAULT 0,
+    `opt_in_spaces` Array(String),
+    `state` LowCardinality(String),
+    `first_listing_state` LowCardinality(String) DEFAULT 'in_progress',
+    `complete_pass` String DEFAULT '',
+    `last_complete_listing_at` DateTime64(3, 'UTC') DEFAULT toDateTime64(0, 3, 'UTC'),
+    `listing_failed_at` Nullable(DateTime64(3, 'UTC')),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, source_id, person)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.knowledge_source_push
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_push

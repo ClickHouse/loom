@@ -53,8 +53,9 @@ async def exposure(src: KnowledgeSource, credential: Credential) -> Exposure:
     as its sync state tells (`kinds.notion.exposure_from_state`), else the pages and
     databases it names. A page root is titled as its stored copy; a data source or a
     database as the store answers it under `credential`, the first EXPOSURE_TITLE_READS of
-    them. A root with no copy, past that bound, or that the store answers not found or
-    refused (one a state still holds until the sync next opens it) stays untitled."""
+    them. A root with no copy the caller's label scope admits, past that bound, or that the
+    store answers not found or refused (one a state still holds until the sync next opens
+    it) stays untitled."""
     if not kind.reads_workspace(src.items):
         found = kind.items_exposure(src.items)
     else:

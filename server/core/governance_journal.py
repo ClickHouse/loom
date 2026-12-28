@@ -251,7 +251,13 @@ _SHARED = frozenset(
 _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_datasets"})
 # A document's removal takes its published datasets with it.
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
-_SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
+# A source's removal takes its copies, its registry rows, its listings and, for an
+# observed source, who presented to it.
+_SOURCES = _DOCUMENT_REMOVAL | {
+    "loom.knowledge_sources",
+    "loom.knowledge_source_listings",
+    "loom.knowledge_source_presenters",
+}
 _EVERY = frozenset({ALL})
 # Each vector class's graph index table and its staging table, and its state table.
 _CLASS_GRAPHS = frozenset(

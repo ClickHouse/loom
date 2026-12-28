@@ -1547,8 +1547,8 @@ _CODE_LAG_GAUGES: tuple[tuple[str, str, str, str], ...] = (
     (
         "loom.code.entries_with_stale_files",
         "code_entries_with_stale_files",
-        "Entries whose last content reconciliation found more stale paths than one "
-        "reconcile pass heals (LOOM_CODE_RECONCILE_HEAL_PER_PASS): drift outpaces repair",
+        "Entries whose last content reconciliation left more stale paths than one "
+        "reconciliation ingests (LOOM_CODE_RECONCILE_HEAL_PER_PASS): drift outpaces repair",
         "{entry}",
     ),
 )

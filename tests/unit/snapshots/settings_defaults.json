@@ -860,6 +860,7 @@
  "knowledge_mode_advice_rate_limited_share": 0.01,
  "knowledge_mode_advice_window_days": 30,
  "knowledge_noise_filter": true,
+ "knowledge_observed_presenters_max": 10000,
  "knowledge_orphan_chunk_min_age_seconds": 3600,
  "knowledge_page_retries": 6,
  "knowledge_page_size_floor": 1,

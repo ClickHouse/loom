@@ -519,6 +519,11 @@ _INSTEAD: dict[str, str] = {
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
     ),
+    # A person presents their own connected account, from their own sign-in session.
+    "knowledge.source.presenter_set": person_decision(
+        "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
+        "the CLI's `loom call` with this operation from the person's own `loom login`",
+    ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
         "in the dashboard's Settings → Identity, Org identity source",
@@ -938,6 +943,11 @@ _PERSON_FIELD_INSTEAD = {
         "A person attests that every reader of the namespace may read the tracker's private "
         "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
         f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
+    ),
+    "terms_attestation": (
+        "An org admin records a terms attestation, in the dashboard (Library → Sources → the "
+        "source → Record terms attestation) or with `loom knowledge source update --namespace "
+        f"<ns> --name <source> --terms-attestation <reference>`. {_NO_WORKAROUND}"
     ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "

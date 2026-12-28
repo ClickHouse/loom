@@ -1704,6 +1704,14 @@ async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     await jobs.enqueue_all(caused, conn=conn)
 
 
+def _encoded_commit_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    stored = [encode_row(r) for r in rows]
+    if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
+        # A namespace's generation shares its key with the policy generations.
+        raise ValidationError("'*' and '' are not namespace names")
+    return stored
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -1742,10 +1750,7 @@ async def commit_versions(
     refused-value check answers is raised after the admission (`_held_refusal`), and a
     copy's deleted memory before both (`_refuse_deleted_copies`)."""
     started = time.monotonic()
-    stored = [encode_row(r) for r in rows]
-    if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
-        # A namespace's generation shares its key with the policy generations.
-        raise ValidationError("'*' and '' are not namespace names")
+    stored = _encoded_commit_rows(rows)
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored, admission)
     check_keys = _checked_keys(keys, admission)
@@ -3827,6 +3832,55 @@ async def head_by_id(
         *args,
     )
     return _counted(row) if row else None
+
+
+async def revision_heads(
+    org: str,
+    namespace: str,
+    memory_id: str,
+    *,
+    peer_id: str | None,
+    scope: ReadFilters,
+) -> list[dict[str, Any]]:
+    """The target and the peers it names, in the same snapshot. A conflict can
+    already be visible to its writer before its projection reaches the queue."""
+    try:
+        mid = UUID(memory_id)
+    except ValueError:
+        return []
+    if pg.unstorable(org) or pg.unstorable(namespace) or pg.unstorable(peer_id or ""):
+        return []
+    args: list[Any] = [mid, org, peer_id or ""]
+    names = await label_scope.where_pg(args, org=org, targets=[namespace], table="loom.memory")
+    visible = (
+        f"org = $2 AND {names}"
+        + pg_scope_and(scope, args)
+        + _live_sql(include_tombstoned=False, include_expired=True)
+        + " AND row->>'sensitivity' IS DISTINCT FROM 'high'"
+    )
+    found = await pg.fetch(
+        f"""
+        WITH target AS (
+            SELECT memory_id, row->'conflict_with' AS peers
+            FROM loom.memory_current
+            WHERE memory_id = $1 AND {visible}
+            ORDER BY version DESC LIMIT 1
+        ), wanted AS (
+            SELECT memory_id FROM target
+            UNION ALL
+            SELECT p.mid::uuid FROM target, jsonb_array_elements_text(peers) AS p(mid)
+            WHERE $3::text = '' OR p.mid = $3
+        )
+        SELECT {HEAD_COLUMNS} FROM (
+            SELECT DISTINCT ON (memory_id) * FROM loom.memory_current
+            WHERE memory_id IN (SELECT memory_id FROM wanted) AND {visible}
+            ORDER BY memory_id, version DESC
+        ) c
+        ORDER BY c.memory_id = $1 DESC, c.row->>'created_at' DESC, c.memory_id
+        """,
+        *args,
+    )
+    return [decode_head(r) for r in found]
 
 
 async def heads_by_ids(

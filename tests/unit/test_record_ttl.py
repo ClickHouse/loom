@@ -145,7 +145,7 @@ async def test_under_postgres_a_finding_read_serves_no_head_past_its_valid_to(
 @pytest.mark.parametrize("kind", sorted(KINDS))
 def test_a_kind_record_takes_no_ttl_seconds(kind: str) -> None:
     """Fails when memory.record.write stores an end on a record of a kind, whose reads
-    serve it whatever its end; one sent with `valid_to` is stored as before."""
+    serve it whatever its end; one sent with `valid_to` is not refused."""
     with pytest.raises(ValidationError) as refused:
         records._refuse_kind_fields(_write(schema_name=kind, ttl_seconds=60))
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (

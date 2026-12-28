@@ -15,10 +15,10 @@ was forked from (`lineage_line`), `SKILL.md`, then the files beside it, and with
 prints one of those files alone, under the notice (`render_file`). Exit 0 when the skill
 or the file is printed, 1 when there is no such skill or file.
 
-`diff` reads two revisions with their files, or one revision and a folder, compares
-them here and prints a unified diff a file, then the command that publishes the
-revision and hash it showed. Exit 0 when the diff was printed, 1 when a side does not
-exist, 2 when the folder cannot be read.
+`diff` compares the files in two revisions or a revision and a folder. For an open
+draft it prints the review and publication choices with the revision and hash it
+showed. Exit 0 when the diff was printed, 1 when a side does not exist, 2 when the
+folder cannot be read.
 
 `publish`, `reject` and `archive` name a skill `<namespace>/<name>` and, without
 `--apply`, only read it: the revision, its hash and author, and its state now and after.
@@ -284,10 +284,10 @@ high and one filed under a user are refused, and nothing is saved.
   loom skill save --from-memory team/deploy/rollback --from-memory team/deploy/freeze \
     --namespace team --name deploy-rules --description "Rules to read before a deploy"
 
-A saved revision is a draft: the namespace's writers read it, and no session is served
-it until an administrator signed in as a person publishes it. The command prints what
-the server says happens next: who may publish the draft, and whether you may yourself,
-which an administrator may where the namespace does not require independent review.
+A saved draft is visible to writers. An administrator can publish directly unless the
+namespace requires independent review and they contributed to the draft. A contributor
+can publish after another person with the admin role approves the exact revision.
+Use loom skill diff to review the files and see the next step.
 
 What the server did not apply or could not read is printed on standard error; with
 --json it is in ignored_args and degraded.
@@ -308,8 +308,9 @@ The revision under review is --to M, or the open draft when the flag is absent. 
 compared with revision --from N, or the published revision when the flag is absent, or
 with the folder when one is given. The files are compared here, a unified diff a file.
 
-The last lines are the revision and content_sha256 the diff showed and the command that
-publishes them.
+The diff includes the revision and content_sha256 of the files you read. For the open
+draft, the text also shows how to review or publish it. A printed loom call skill.review
+command submits the decision immediately when you run it. The diff itself only reads.
 
 What the server did not apply or could not read in either read is printed on standard
 error, also with --json, whose object is built from the two reads and holds neither.
@@ -1391,8 +1392,7 @@ def render_saved(answer: dict[str, Any], expected: int, *, findings: bool = True
         waits = (
             answer.get("next")
             or no_publisher_line(answer.get("no_publisher"), answer.get("namespace"))
-            or f"The draft is not served until an administrator of {answer.get('namespace')} "
-            "publishes it."
+            or "Only writers can read this draft. Publish it to share it with all readers."
         )
         lines = [*(_note_line("finding", f) for f in found), line, waits]
         return "\n".join(_shown(printed) for printed in lines)
@@ -1684,20 +1684,63 @@ def diff_lines(base: dict[str, str], review: dict[str, str], labels: tuple[str, 
     return lines
 
 
+def _review_steps(skill: str, review: dict[str, Any], session: Sequence[str]) -> list[str]:
+    """Use the choices on the exact draft read, without guessing a role from the author."""
+    revision, sha = review.get("revision"), review.get("content_sha256")
+    current = (review.get("open_draft") or {}).get("revision")
+    if review.get("revision_state") != "draft" or current != revision or not revision or not sha:
+        return []
+    namespace, _, name = skill.rpartition("/")
+    lines: list[str] = []
+    direct = review.get("self_publish")
+    if review.get("can_approve") or (review.get("can_publish_approved") and not direct):
+        approve = review.get("can_approve")
+        command = [
+            "loom",
+            "call",
+            "skill.review",
+            f"name={name}",
+            f"revision:={revision}",
+            f"approved_sha256={sha}",
+            "action=approve" if approve else "action=publish",
+            *cli_output.option("--namespace", namespace),
+        ]
+        lines += [
+            "To record your approval now and leave the draft unpublished:"
+            if approve
+            else "An administrator approved these files. To publish them now:",
+            f"  {cli_output.printed_command(command, session)}",
+        ]
+        if not approve:
+            return lines
+    if direct:
+        publish = ["loom", "skill", "publish", skill, "--revision", str(revision)]
+        publish += ["--sha256", str(sha), "--apply"]
+        lines += [
+            "To publish directly as an administrator without waiting for approval:",
+            f"  {cli_output.printed_command(publish, session)}",
+        ]
+    elif reason := no_publisher_line(review.get("no_publisher"), namespace):
+        lines.append(_shown(reason))
+    else:
+        lines += [
+            "A contributor using a personal account can publish after an administrator "
+            "approves these files.",
+            "An administrator who did not contribute can use loom skill publish.",
+        ]
+    return lines
+
+
 def render_diff(
     skill: str, lines: list[str], review: dict[str, Any], session: Sequence[str]
 ) -> str:
-    """The diff, then the revision and hash it showed and the command that publishes
-    them, which ends with `session`, the session options the run was given."""
+    """The files, their revision and hash, then the choices for the open draft."""
     revision, sha = review.get("revision"), review.get("content_sha256")
-    publish = ["loom", "skill", "publish", skill, "--revision", str(revision)]
-    publish += ["--sha256", str(sha), "--apply"]
     shown = [_shown(line, keep="\t") for line in lines] or ["no file differs"]
     shown += [
         "",
         _shown(f"revision {revision} ({review.get('revision_state')})  content_sha256 {sha}"),
-        "To publish the revision this diff showed:",
-        f"  {cli_output.printed_command(publish, session)}",
+        *_review_steps(skill, review, session),
     ]
     return "\n".join(shown)
 
@@ -1730,7 +1773,10 @@ def _diff(args: argparse.Namespace, server: str | None) -> int:
         missing = "no such skill or revision" if not first.get("found") else "no open draft"
         print(f"loom skill diff: {missing}; name the revision with --to", file=sys.stderr)
         return 1
-    review = _read(args, server, {**asked, "revision": target}, namespace)
+    second = {**asked, "revision": target}
+    if not args.json and target == (first.get("open_draft") or {}).get("revision"):
+        second["include_reviews"] = True
+    review = _read(args, server, second, namespace)
     if review is None:
         return 2
     if not review.get("found"):

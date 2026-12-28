@@ -1,0 +1,18 @@
+{
+  "op": "audit.list",
+  "answer": {
+    "rows": [
+      {
+        "ts": "2026-12-01T10:05:00Z",
+        "event_type": "knowledge.source.copies_purged",
+        "org": "dev",
+        "namespace": "bench",
+        "actor": "worker:knowledge-revocation-purge",
+        "subject": "{\"cause\": \"credential_revoked\", \"deferred\": 0, \"done_at\": \"2026-12-01T10:05:00+00:00\", \"due_by\": \"2026-12-01T10:40:00+00:00\", \"kind\": \"gdrive\", \"late\": false, \"learned_at\": \"2026-12-01T09:40:00+00:00\", \"mechanism\": \"revocation\", \"purged\": 12, \"removed\": 12, \"source\": \"acme-decks\", \"source_id\": \"s-1\"}",
+        "request_id": "req-purge-1",
+        "row_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    ],
+    "next_cursor": null
+  }
+}

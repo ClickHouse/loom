@@ -662,6 +662,29 @@ async def leave_to_reconcile(
             )
 
 
+async def live_rows(
+    sagas: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str]]:
+    """The sagas of `sagas`, an org and an id, that the ledger holds a row of, whatever
+    its state, inside the days a ledger read acts on (`LIVE_LEDGER`). An id is matched
+    only under the org handed with it. No FINAL: any version of a row counts, and the
+    columns `LIVE_LEDGER` reads are the same on every version of an id. A decision
+    statement, read with sequential consistency: it decides whether a waiting row is
+    written for an erasure, over a row written on any replica."""
+    ch = ch or _default_client()
+    found: set[tuple[str, str]] = set()
+    for part in chunks(list(sagas)):
+        with sequential_reads(), decision_reads():
+            # Not `toString(id) AS id`: the WHERE's pairs read the column of that name.
+            rows = await ch.query_all(
+                "SELECT DISTINCT org, id FROM loom.erasure_requests "
+                "WHERE (org, id) IN {pairs:Array(Tuple(String, UUID))} AND " + LIVE_LEDGER,
+                params={"pairs": part},
+            )
+        found.update((str(row["org"]), str(row["id"])) for row in rows)
+    return found
+
+
 # not a setting: the waiting erasures of one scope that one read answers and one later
 # erasure of the scope ends; a row past it keeps waiting, which refuses and never admits
 WAITING_ROWS = 100

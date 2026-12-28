@@ -411,17 +411,33 @@ def is_pipeline_actor(actor: str) -> bool:
     return actor in PIPELINE_ACTORS or actor.startswith(CLI_ACTOR_PREFIX)
 
 
+def _class_body(source_trace: str) -> str:
+    """The part of `source_trace` its class is read from: behind an `amend:` or a set-aside
+    prefix."""
+    return trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
+
+
+def _class_prefix(s: str) -> tuple[str, str]:
+    """The entry of `_TRACE_PREFIXES` that `s`, a `_class_body`, starts with; two '' for
+    none."""
+    return next((entry for entry in _TRACE_PREFIXES if s.startswith(entry[0])), ("", ""))
+
+
 def class_from_trace(source_trace: str) -> str:
     """Class implied by a source_trace convention, or '' when it says nothing. The
     trace of a bounded correction is read behind its `amend:` prefix, and that of a
     set-aside version (a moved set-aside decision's) behind memory.set_aside's."""
-    s = trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
+    s = _class_body(source_trace)
     if s == OKF_IMPORT_SOURCE:
         return "imported"
-    for prefix, cls in _TRACE_PREFIXES:
-        if s.startswith(prefix):
-            return cls
-    return "imported" if _states_memory(s) else ""
+    _, cls = _class_prefix(s)
+    return cls or ("imported" if _states_memory(s) else "")
+
+
+def class_marker(source_trace: str) -> str:
+    """The prefix of `source_trace` that implies its class, without what the trace names;
+    '' for a trace that implies none by its prefix."""
+    return _class_prefix(_class_body(source_trace))[0]
 
 
 def is_okf_trace(source_trace: str | None) -> bool:

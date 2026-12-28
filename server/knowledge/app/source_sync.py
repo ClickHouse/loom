@@ -254,6 +254,7 @@ from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
+    CREDENTIAL_REVOKED,
     CREDENTIAL_UNAVAILABLE,
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
@@ -265,8 +266,10 @@ from server.knowledge.domain.sources import (
     GDRIVE_ROLLING_MIGRATION,
     ISSUE_EVENTS_MIGRATION,
     LAST_OK_AT,
+    REVOKED_CLOCK_KEYS,
     SEALING_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
+    TERMS_ATTESTATION_MIGRATION,
     TURN_LEASE_TTL_S,
     UPSTREAM_DISABLED,
     KnowledgeSource,
@@ -279,6 +282,7 @@ from server.knowledge.domain.sources import (
     home,
     include_in,
     is_assigned,
+    is_observed,
     is_worker_source,
     json_object,
     linear_mirrored,
@@ -298,7 +302,7 @@ from server.knowledge.domain.sources import (
     turn_lease_name,
 )
 from server.knowledge.domain.sync_health import FAILING, disabled_released, ok_stamp
-from server.knowledge.store import document_purge, documents
+from server.knowledge.store import document_purge, documents, revocation_queue
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
@@ -664,6 +668,10 @@ class TurnResult:
     rolling_written: list[str] = field(default_factory=list)
     rederived: int = 0
     rederive_queued: int = 0
+    # What the folder store's token endpoint answered the source's shared credential:
+    # `ok`, `refused`, or '' when the turn sent no exchange or got no answer
+    # (`rolling_revocation` runs the revoked-token clock on it).
+    token_answer: Literal["", "ok", "refused"] = ""
     # {reason, action, at}, as the sync state records it: set by `end_disabled`, with
     # the status `upstream_disabled`, and only then.
     disabled: dict[str, str] | None = None
@@ -1322,7 +1330,11 @@ async def _start_mirrored(
 
 def _syncable(src: KnowledgeSource) -> bool:
     """Whether a pass syncs `src`: a source this build serves, or a mirrored one its
-    worker writes (worker copies among them) while auth is on."""
+    worker writes (worker copies among them) while auth is on. An observed source is
+    listed only through its presenters' own accounts, never by a turn under the source's
+    credential, so no pass of this build syncs it."""
+    if is_observed(src):
+        return False
     # With auth off there is no reader a mirror's lists could be checked against.
     return served(src) or (_mirrored(src) and settings.auth_actually_required())
 
@@ -1747,13 +1759,13 @@ async def _kind_turn(
     """The turn's own work in its draw scope, the connected credential checked around it:
     how it ended, with the source's media items whose job is open counted
     (`media_sources.count_pending`), and the gate it opened. Its last phase that reads the
-    upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
-    same budget; the links catch-up, which fetches nothing, follows on what the pass bound
-    leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
-    items whose record the source wrote that read `pending`; then its upstream's tenant is
-    learned and its overlap with the other registrations of that tenant counted
-    (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing` once
-    readiness is not green (`_sync_turn`)."""
+    source's items upstream is the kind's revalidation pass (`revalidation`), in the same
+    gate and on the same budget; the links catch-up, which fetches nothing, follows on what
+    the pass bound leaves, a turn's waves at most: its unchanged copies whose links are
+    behind, then the items whose record the source wrote that read `pending`; then its
+    upstream's tenant is learned and its overlap with the other registrations of that tenant
+    counted (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing`
+    once readiness is not green (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1786,7 +1798,7 @@ async def _kind_turn(
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
             # Its upstream's tenant, and what it holds in common with the other
             # registrations of that tenant.
-            await overlap.after_turn(src, state, turn, deadline=run.budget.stop_after)
+            await overlap.after_turn(src, state, turn, deadline=_pass_end(run))
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
         turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
@@ -1934,6 +1946,13 @@ def _stored_hold(detail: dict[str, Any]) -> dependency_holds.Hold | None:
     if since is None or until is None or not isinstance(backoff, int | float):
         return None
     return dependency_holds.Hold("upstream", since, until, float(backoff))
+
+
+def ends_ok(turn: TurnResult) -> bool:
+    """Whether the turn ends ok: its status says so, and its draw scope met no budget
+    store outage, which ends it `upstream_budget_unavailable` (`_budget_ending`)."""
+    draws = upstream_draw.current()
+    return turn.status == "ok" and not (draws is not None and draws.unavailable)
 
 
 def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
@@ -2114,6 +2133,9 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     """The turn function of a source; this module's `_turn` reads a folder, and a
     mirrored folder source writes into its namespace's mirror."""
     # Imported here: a kind's module builds on this one's helpers.
+    if is_observed(src):
+        # `_syncable` keeps it out: no kind's turn lists an observed source.
+        raise ValueError(f"this build does not sync an observed {src.kind!r} source")
     if worker_copied(src):
         from server.knowledge.app import source_sync_worker
 
@@ -2260,7 +2282,57 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
     await rolling_turn(src, detail, turn)
     async with purging(src, turn):
         await _folder_turn(src, detail, state.get("state_value", ""), run, turn)
+    await rolling_revocation(src, detail, turn)
     return turn
+
+
+async def rolling_revocation(
+    src: KnowledgeSource, detail: Mapping[str, Any], turn: TurnResult
+) -> None:
+    """A rolling source's revoked-token clock, from what its token step answered
+    (`turn.token_answer`): a refusal starts it or keeps it running, and the turn ends
+    `credential_revoked` once a second refused turn is `source_revocation.rolling_after`
+    past the first; every copy is then queued for its purge under the sources lease,
+    learned at the first refusal, once per run of the clock (an entry already pending
+    keeps its earlier time), and again over an entry the leg cancelled: a removal that
+    failed after it took this run's entry over leaves one. A token, or a refusal of a
+    source no longer rolling, clears the clock (`source_revocation.note_turn`), so a
+    source that rolls again starts a new one. A refusal runs the clock only once every
+    live process reads such a source as rolling by its window (TERMS_ATTESTATION_MIGRATION):
+    an earlier build's leg reads its card and would end the entry `not_rolling`, and an
+    earlier build shows a running clock as a chat source's deletion date. Nothing for a
+    turn whose token step got no answer, which keeps the clock as it is."""
+    if not turn.token_answer:
+        return
+    # In-body: each of them imports this module.
+    from server.knowledge.app import revocation_purge, source_revocation
+
+    clock_runs = turn.token_answer == "refused" and rolling.rolling_of(src) is not None
+    if clock_runs and not await instances.fleet_at_cached(TERMS_ATTESTATION_MIGRATION):
+        return
+    now = utc_now()
+    code = source_revocation.TOKEN_REFUSED if clock_runs else None
+    keys = source_revocation.note_turn(detail, refused_code=code, now=now)
+    turn.kind_state.update(keys)
+    if not clock_runs:
+        return
+    after = source_revocation.rolling_after(int(settings.rolling_revocation_purge_s))
+    status = source_revocation.status_of(keys, now, after=after)
+    turn.fail(status, turn.error)
+    since = parse_iso_aware(keys["revoked_since"])
+    if status != CREDENTIAL_REVOKED or since is None:
+        return
+    async with source_ops.sources_lease(src.org, src.namespace):
+        found = await revocation_queue.of_sources(src.org, src.namespace, [src.source_id])
+        queued = found.get(src.source_id)
+        # An entry this run of the clock queued, done or not, is not queued again, unless
+        # the leg cancelled it: a removal that failed after taking the entry over.
+        if (
+            queued is None
+            or queued.state == "cancelled"
+            or queued.learned_at < since.replace(microsecond=0)
+        ):
+            await revocation_purge.queue(src, cause="credential_revoked", learned_at=since)
 
 
 async def _folder_turn(
@@ -2626,10 +2698,19 @@ async def open_listing(
     item; None when the turn must write nothing (a credential that does not open, a failed
     listing, the pass running out), with the reason on `turn`."""
     try:
-        token = await gdrive_items.drive_token(src, deadline=run.budget.stop_after)
+        try:
+            token = await gdrive_items.drive_token(src, deadline=run.budget.stop_after)
+        except gdrive.CredentialRefused:
+            # The token step's refusal alone tells of a revoked credential: a listing's or
+            # a file's 401 or 403 is an item's access, never the source's.
+            if src.credential_mode == "shared":
+                turn.token_answer = "refused"
+            raise
         if token is None:
             turn.fail("credential_invalid", "the stored credential no longer opens; rotate it")
             return None
+        if src.credential_mode == "shared":
+            turn.token_answer = "ok"
         listing = await gdrive_items.list_items(
             token,
             src.items,
@@ -5359,9 +5440,10 @@ async def _write_mirrored_state(
     turn's transcription codes, without their counts (`transcription_codes`). Neither row
     keeps the keys `_write_state` drops of a namespace source (`stale`, from
     `stale_walk_keys`). The mirror row keeps the turn's stamp. The namespace row keeps when
-    a full listing last and first completed, times the mirror row holds. So do the pass's
-    records: its namespace's holds the codes and times, its mirror's the counts too; a
-    turn that wrote no mirror row ended no listing."""
+    a full listing last and first completed, times the mirror row holds, and a rolling
+    source's revoked-token clock, which a turn whose token is refused runs before it knows
+    its mirror. So do the pass's records: its namespace's holds the codes and times, its
+    mirror's the counts too; a turn that wrote no mirror row ended no listing."""
     now = _now_iso()
     ended = False
     stored = json_object(current.get("detail", ""))
@@ -5374,6 +5456,7 @@ async def _write_mirrored_state(
         "last_full_at",
         FIRST_FULL_KEY,
         source_containers.SYNCED_THROUGH,
+        *REVOKED_CLOCK_KEYS,
     )
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
@@ -5387,10 +5470,11 @@ async def _write_mirrored_state(
         # The scheduler reads it from this row (`disabled_released`): a reason code, the
         # admin action and a time, nothing about what the mirror holds.
         shown["disabled"] = turn.disabled
-    if HINTED_AT in turn.kind_state:
-        shown[HINTED_AT] = turn.kind_state[HINTED_AT]
-    if PENDING_OLDEST in turn.kind_state:
-        shown[PENDING_OLDEST] = turn.kind_state[PENDING_OLDEST]
+    # Times alone, as the turn recorded them: a change notice's, a waiting channel's, and
+    # a rolling source's revoked-token clock, which a refused turn runs knowing no mirror
+    # (`rolling_revocation`).
+    timed = (HINTED_AT, PENDING_OLDEST, *(REVOKED_CLOCK_KEYS if turn.token_answer else ()))
+    shown.update({k: turn.kind_state[k] for k in timed if k in turn.kind_state})
     # A recording walk's progress, kept until a turn walks again: never its cursor or a
     # user.
     shown.update({k: v for k, v in turn.kind_state.items() if k in recording_scope.PROGRESS_KEYS})
@@ -5621,6 +5705,7 @@ __all__ = [
     "client_error",
     "counted",
     "ended_full_listing",
+    "ends_ok",
     "fetch_refused",
     "file_gone",
     "forget_files",

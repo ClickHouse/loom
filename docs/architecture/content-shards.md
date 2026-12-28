@@ -562,9 +562,15 @@ interval. Each pass reports the corrections it held back (`held`), the steps it 
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's
-corrections are taken for a duplicate. A path marks after the last attempt of the write it
-covers, so no recount that read before that attempt landed clears its mark. The pass holds
-no lease and runs no mutation.
+corrections are taken for a duplicate. Two runners that read the same drift would each add
+their correction, so the corrections and the clear are sent only under a fresh workers lease
+([background workers](failure-and-recovery.md#background-workers)): each attempt, a retry's
+included, starts only once the lease is found fresh after the step's reads, and a stale
+runner sends neither and ends its pass, leaving the step, or the mark, to the next runner.
+An attempt sent just before the lease went stale can still land, within its statement
+deadline. A path marks after the last attempt of the write it covers, so no recount that
+read before that attempt landed clears its mark. The pass holds no lease of its own and runs
+no mutation.
 
 ## Vectors of record
 

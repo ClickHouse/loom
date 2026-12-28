@@ -1940,7 +1940,8 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
-    await C.lookup_target(ORG, NS, _UUID, ch=ch)
+    scope = ReadFilters(scope="own_user", user_id="u1", session_id=None) if f else WHOLE_NAMESPACE
+    await C.revision_rows(ORG, NS, _UUID, peer_id=None, scope=scope, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.settle(
         ORG, namespace=NS, retire=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
@@ -5949,7 +5950,19 @@ def cases() -> list[Case]:
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("insights_reports", "server.insights.store.report", _insights_reports, {}),
-        Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case(
+            "ledger_repos",
+            "server.insights.store.audit",
+            _ledgers,
+            {"filters": (False, True)},
+            rows=rows_by_substring(
+                {
+                    "SELECT memory_id, conflict_with, status": [
+                        {"memory_id": _UUID, "conflict_with": [], "status": "conflicted"}
+                    ]
+                }
+            ),
+        ),
         Case("principal_calls", "server.insights.store.principal_calls", _principal_calls, {}),
         Case(
             "session_receipt",

@@ -1878,7 +1878,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio and video (transcribed by the deployment's speech-to-text service) (default docs… |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
-| `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace, or `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive only). |
+| `access` | `Literal['namespace', 'mirrored', 'observed'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive only); or `observed`, each copy only the… |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`, which reads who each file is shared with; github: a GitHub App's {app_id… |
 | `mine_decisions` | `bool \| None` | `None` | Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. |
@@ -2109,6 +2109,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
+| `terms_attested_at` | `str` | When an org admin recorded the content owner's written permission for the source (kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown the items. |
+| `removal_purges` | `bool` | Whether removing the source deletes every copy it wrote for good, whatever delete_documents says: a rolling source's terms keep no copy once it is removed. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
@@ -2189,12 +2191,15 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
 | `unresolved` | `bool` | `False` | Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, with sample addresses, and links to schemes the source declares unresolvable… |
+| `presentable` | `bool` | `False` | Answer `presentable` instead of `sources`: the observed sources on every collection you read, each with your presenter state, which you may present your own connected account to (knowledge.source.presenter_set); `namespace` need only be… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
+| `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name; none with `presentable`. |
+| `presentable` | `list[KnowledgeSourcePresentable] \| None` | With `presentable`: the observed sources on the collections you read, by namespace and name, each with your presenter state; null otherwise. |
+| `presenter_notice` | `str \| None` | With `presentable`: the notice a person reads before presenting, whose version each entry's `notice_version` names; null otherwise. |
 | `applied` | `list[Applied]` | Request fields this answer did not apply, each with why. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
@@ -2299,6 +2304,30 @@ Read pasted links as a source's items, with no request to any store and nothing 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `links` | `list[KnowledgeSourceParsedLink]` | Each link, in the order given. |
+
+## `knowledge.source.presenter_set`
+
+Present your own connected account to an observed source, or stop presenting.
+
+`POST /v1/knowledge.source.presenter_set` · not served over MCP · role `viewer` · write, no replay · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `source_id` | `UUID` | required | The observed source's id, as knowledge.source.list with presentable answers it. |
+| `present` | `bool` | required | true presents your connected account of the source's kind to it; false stops presenting. |
+| `notice_version` | `int \| None` | `None` | With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with preview_changed. |
+| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items only you can open in this source, readable by you only; default false. |
+| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items only you can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `source_id` | `str` | The observed source's id. |
+| `namespace` | `str` | The collection the source is registered in. |
+| `presenter_state` | `Literal['presenting', 'waiting', 'stopped', '']` | Your presenter state on the source now: `presenting` after a present, `stopped` after a stop. |
+| `notice_version` | `int` | The notice version your row records: the one you presented under. |
+| `consented_at` | `datetime` | When you presented (UTC). |
+| `changed` | `bool` | Whether this call wrote a row: false for a stop of a row already stopped. |
 
 ## `knowledge.source.push_configure`
 

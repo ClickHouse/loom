@@ -522,7 +522,8 @@ class Directory:
             return [subject, *self.verified, self.CLAIMED]
 
         async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
-            return {name: {"ana"} for name in names}  # one account holds each spelling
+            # One account holds the id and each verified email; none holds the claimed one.
+            return {name: {"ana"} for name in names if name != self.CLAIMED}
 
         async def ensure() -> None:
             self.ensured += 1
@@ -542,8 +543,8 @@ async def test_the_keys_are_the_verified_emails_and_match_a_record_and_a_speaker
     Directory(monkeypatch, ["Ana@Acme.com"])
     keys = await saga_steps.verified_contact_keys(sw.ORG, "ana")
     assert keys == keyed_hash.contact_keys([person_hash(sw.ORG, "email", "ana@acme.com")])
-    # The user's spellings hold the email the account only claims; no key is drawn from it.
-    assert Directory.CLAIMED in await saga_steps.folded_spellings(sw.ORG, "ana")
+    # The user's spellings hold no email the account only claims, and no key is drawn from it.
+    assert Directory.CLAIMED not in await saga_steps.folded_spellings(sw.ORG, "ana")
     assert await saga_steps.census_contact_keys(sw.ORG, "user_id", "ana") == keys
     assert await saga_steps.census_contact_keys(sw.ORG, "namespace", "eng") == []
     spec = ek.EntitySpec(

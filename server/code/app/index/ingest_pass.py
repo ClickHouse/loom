@@ -59,6 +59,7 @@ from server.workers.status import log_pass_errors, record_pass, set_worker_ident
 
 if TYPE_CHECKING:
     from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.app.index.reconcile import HealResult
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
@@ -1000,11 +1001,11 @@ async def _backfill_missing(
     found: Any,
     budget: PassBudget | None,
     *,
-    left: int,
+    limit: int,
     owed: dict[str, Any],
-) -> tuple[Any, dict[str, str]]:
+) -> tuple[HealResult | None, dict[str, str]]:
     """A path in scope the index has no row for (the prefix list widened, or the walk never
-    reached it) is ingested at head inside what is `left` of the heal budget. Each round
+    reached it) is ingested at head, up to `limit` paths of the heal budget. Each round
     records in `owed` the paths that ingest may index before it writes them
     (`owe_dependents`); a refused file writes no symbol, so no dependent's answer changes.
     Returns the heal and the paths ingest refused, recorded so the next measure leaves each
@@ -1020,7 +1021,7 @@ async def _backfill_missing(
         cfg,
         head,
         found.missing,
-        limit=max(0, left),
+        limit=limit,
         embedder=get_embedder(),
         stop_after=budget.stop_after if budget is not None else None,
         before_write=owe,
@@ -1029,12 +1030,24 @@ async def _backfill_missing(
     return backfilled, refused
 
 
-def _owed_after_backfill(found: Any, backfilled: Any) -> int:
+def _count_heal(result: CodeIngestResult, cfg: Any, healed: HealResult, planned: int) -> None:
+    """One heal of the reconcile (the backfill or the stale heal) over `planned` paths, in
+    the pass row: the paths it took on, its resolution reads, and the cut when the pass
+    budget stopped it."""
+    result.files_planned += planned
+    result.files_done += healed.attempted
+    result.read_hits += healed.read_hits
+    result.read_misses += healed.read_misses
+    if healed.partial:
+        result.cut(f"{cfg.namespace}:heal@{healed.attempted}/{planned}", cfg=cfg)
+
+
+def _owed_after_backfill(found: Any, backfilled: HealResult | None) -> int:
     """What the next reconcile of this commit will measure as missing: each file the
     backfill ingested is answered, indexed or recorded as refused. Untried, failed and
     cancelled paths stay owed, as does a path whose blob read answered missing
     (`HealResult.no_source_paths`), which `files` does not count."""
-    return max(0, len(found.missing) - (backfilled.files if backfilled else 0))
+    return max(0, len(found.missing) - (backfilled.files if backfilled is not None else 0))
 
 
 def _reconcile_detail(state: dict[str, Any]) -> dict[str, Any]:
@@ -1055,12 +1068,12 @@ async def _maybe_reconcile(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """Once per `code_reconcile_interval_seconds` per namespace: measure the
-    paths whose chunks predate their last change and heal a bounded batch.
-    The count lands in code_index_state (key `reconcile`, value = stale
-    count, detail = JSON) so the `loom.code.entries_with_stale_files` gauge
-    reads it without re-running git. Failures are logged, never fatal to the
-    pass."""
+    """Once per `code_reconcile_interval_seconds` per namespace: measure the paths at head
+    with no row (missing) or an older one (stale) and ingest a bounded batch, missing first.
+    The count of stale paths left after the stale heal is the value of the `reconcile` row
+    in code_index_state, which the `loom.code.entries_with_stale_files` gauge reads without
+    re-running git; the row's detail holds the run's counts as JSON. Failures are logged,
+    never fatal to the pass."""
     import json
 
     if not settings.code_reconcile_enabled:
@@ -1098,38 +1111,39 @@ async def _maybe_reconcile(
             refusals=refusals,
         )
         await repo.retire_ingest_refusals(cfg.org, cfg.namespace, found.retired)
-        heal_budget = int(settings.code_reconcile_heal_per_pass)
+        # A path with no row answers nothing and a stale one answers older content: the
+        # missing paths take the heal budget first, and the stale ones what is left of it. A
+        # backfill the pass budget stopped leaves the stale heal for the next run.
+        left = int(settings.code_reconcile_heal_per_pass)
+        backfilled, refused = await _backfill_missing(
+            repo, cfg, head, found, budget, limit=left, owed=owed
+        )
+        if backfilled is not None:
+            _count_heal(result, cfg, backfilled, min(len(found.missing), left))
+            left -= backfilled.files
+        stopped = backfilled is not None and backfilled.partial
+        stale = [] if stopped else found.stale[: max(0, left)]
         healed = None
-        if found.stale and heal_budget:
-            result.files_planned += len(found.stale[:heal_budget])
-            await owe_dependents(repo, cfg, owed, found.stale[:heal_budget], sha=head)
+        if stale:
+            await owe_dependents(repo, cfg, owed, stale, sha=head)
             healed = await heal(
                 repo,
                 cfg,
                 head,
-                found.stale[:heal_budget],
+                stale,
                 embedder=get_embedder(),
                 stop_after=budget.stop_after if budget is not None else None,
             )
-            result.files_done += int(getattr(healed, "attempted", healed.files) or 0)
-            result.read_hits += int(getattr(healed, "read_hits", 0) or 0)
-            result.read_misses += int(getattr(healed, "read_misses", 0) or 0)
-            if getattr(healed, "partial", False):
-                result.cut(
-                    f"{cfg.namespace}:heal@{healed.attempted}/{len(found.stale[:heal_budget])}",
-                    cfg=cfg,
-                )
-        left = heal_budget - (healed.files if healed else 0)
-        backfilled, refused = await _backfill_missing(
-            repo, cfg, head, found, budget, left=left, owed=owed
-        )
-        # An indexed path the head tree no longer has can never
-        # be healed (show_file returns None on every pass); tombstone it like the commit walk
-        # would have, inside the same budget.
+            _count_heal(result, cfg, healed, len(stale))
+            left -= healed.files
+        # An indexed path the head tree no longer has can never be healed (show_file returns
+        # None on every pass); tombstone it like the commit walk would have, inside what the
+        # heals left of the count. A tombstone reads no file, so a heal the pass budget
+        # stopped does not stop it.
         gone_paths = list(getattr(found, "gone", ()) or ())
-        gone_budget = max(0, left - (backfilled.files if backfilled else 0))
-        await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget], sha=head)
-        gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
+        gone = gone_paths[: max(0, left)]
+        await owe_dependents(repo, cfg, owed, gone, sha=head)
+        gone_stats = await _tombstone_gone(repo, cfg, head, gone)
         deps = await resolve_owed_dependents(
             repo,
             cfg,
@@ -1140,6 +1154,8 @@ async def _maybe_reconcile(
             at_head=True,
         )
         remaining = found.stale_count - (healed.files if healed else 0)
+        still_missing = _owed_after_backfill(found, backfilled)
+        written = backfilled.files - len(refused) if backfilled is not None else 0
         await repo.set_state(
             cfg.org,
             cfg.namespace,
@@ -1166,17 +1182,17 @@ async def _maybe_reconcile(
                     "chunks_moved": healed.chunks_moved if healed else 0,
                     "symbols_moved": healed.symbols_moved if healed else 0,
                     "heal_errors": healed.errors if healed else 0,
-                    "missing": _owed_after_backfill(found, backfilled),
+                    "missing": still_missing,
                     # Tracked paths whose blob read answered missing: git lists them, their
                     # bytes are not there, so the heal repaired nothing for them. Owed on
                     # its own, whatever the tree listing said (`tree_ok`).
                     "blob_missing": len(
                         {
-                            *(getattr(healed, "no_source_paths", None) or ()),
-                            *(getattr(backfilled, "no_source_paths", None) or ()),
+                            *(healed.no_source_paths if healed is not None else ()),
+                            *(backfilled.no_source_paths if backfilled is not None else ()),
                         }
                     ),
-                    "backfilled": backfilled.files - len(refused) if backfilled else 0,
+                    "backfilled": written,
                     # the queue's size once this reconcile's own step queued more: paths,
                     # and saved lookups and retries with a running lap counted as one
                     **(
@@ -1189,16 +1205,19 @@ async def _maybe_reconcile(
         )
         result.reconciled = found.stale_count
         result.healed = healed.files if healed else 0
-        if found.stale_count:
+        if found.stale_count or found.missing:
             logger.warning(
                 "code_ingest: reconcile %s: %d of %d paths stale (%d distinct commits, "
-                "truncated=%s), healed %d",
+                "truncated=%s), healed %d; %d backfilled, %d refused, %d still missing",
                 cfg.label,
                 found.stale_count,
                 found.paths_total,
                 found.commits_distinct,
                 found.truncated,
                 healed.files if healed else 0,
+                written,
+                len(refused),
+                still_missing,
             )
     except customer.HOLDS:
         raise  # the reconcile re-ingests through the embedder: the repository waits

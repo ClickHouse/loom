@@ -2,9 +2,9 @@
 # Two ClickHouse replicas of one shard on two releases, as a rolling upgrade leaves them:
 # ch-1 on the newest patch of the oldest minor Loom runs on, ch-2 on the release CI tests
 # (`dev/clickhouse_release.sh`), three Keeper nodes, and both replicas pinned to ch-1's
-# line with `compatibility` in the default profile. The stack of
-# dev/docker-compose.ch-replicas-2.yml with a release per replica
-# (dev/clickhouse-ci/mixed-pair/).
+# line with `compatibility`, and given the upgrade guide's `join_algorithm` list, in the
+# default profile. The stack of dev/docker-compose.ch-replicas-2.yml with a release per
+# replica (dev/clickhouse-ci/mixed-pair/).
 #
 #   eval "$(dev/clickhouse_mixed_pair.sh up)"
 #   pytest tests/integration/test_clickhouse_mixed_versions.py

@@ -1,4 +1,4 @@
-"""Revalidation: the last phase of a source's sync turn that reads the upstream, which
+"""Revalidation: the last phase of a source's sync turn that reads its items upstream, which
 hands a kind's revalidator the stored copies its listing cannot vouch for, oldest-checked
 first (docs/architecture/document-sources.md#revalidation).
 
@@ -35,7 +35,6 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple, Protocol
 
-from server.clients import upstream_draw
 from server.core.ch import query_step_tag
 from server.core.datetimes import as_aware_utc
 from server.core.datetimes import utc_now as _now
@@ -172,8 +171,8 @@ def revalidator_for(kind: str) -> Revalidator | None:
 async def run_phase(
     src: KnowledgeSource, state: Mapping[str, str], run: Pass, turn: TurnResult
 ) -> None:
-    """The source's revalidation pass, the last phase of its turn that reads the upstream,
-    from the sync state `state` the turn started on: hand up to the rotation's `take` of
+    """The source's revalidation pass, the last phase of its turn that reads its items
+    upstream, from the sync state `state` the turn started on: hand up to the rotation's `take` of
     due copies (the setting's count at most) to the kind's revalidator, retire what a pass
     it went all through reported gone or moved (`_apply`), and record the rotation in
     `turn.kind_state`. Nothing runs for a kind with no revalidator, for a source it does
@@ -183,7 +182,7 @@ async def run_phase(
     budget store outage during the pass included."""
     rv = revalidator_for(src.kind)
     limit = settings.knowledge_revalidate_items_per_pass
-    if rv is None or limit == 0 or source_sync._mirrored(src) or not _ends_ok(turn):
+    if rv is None or limit == 0 or source_sync._mirrored(src) or not source_sync.ends_ok(turn):
         return
     if not rv.reads(src) or run.cut_by():
         return
@@ -251,13 +250,6 @@ async def run_phase(
         applied.held,
         outcome,
     )
-
-
-def _ends_ok(turn: TurnResult) -> bool:
-    """Whether the turn ends ok: its status says so, and its draw scope met no budget
-    store outage, which ends it `upstream_budget_unavailable` (`source_sync._budget_ending`)."""
-    draws = upstream_draw.current()
-    return turn.status == "ok" and not (draws is not None and draws.unavailable)
 
 
 class _Scan(NamedTuple):

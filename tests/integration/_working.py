@@ -1,7 +1,7 @@
 """A bot's working namespace, set up on the stores a server uses for the working-namespace
 integration tests: the server they run on (`served`), an org where ada holds two of three
 namespaces and two consented bots hold roles on all three (`world`), and the steps a test
-takes there (`World`, `person`, `note`)."""
+takes there (`World`, `group`, `person`, `note`)."""
 
 from __future__ import annotations
 
@@ -99,12 +99,13 @@ class World:
     grants: dict[str, str] = field(default_factory=dict)
     bot: str = ""
 
-    async def bot_token(self, bot: str = "") -> str:
+    async def bot_token(self, bot: str = "", role: str = "viewer") -> str:
+        """Bot `bot`'s own token, claiming `w`, `k` and `r` at `role`."""
         return str(
             self.mint(
                 org=self.org,
                 namespaces=[self.w, self.k, self.r],
-                roles=["viewer"],
+                roles=[role],
                 subject=f"sa:{bot or self.bot}",
             )
         )
@@ -253,6 +254,22 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
         await w.approve(bot)
     await _working_namespace(ch, org, w.w, active=True, at=at + timedelta(seconds=2))
     return w
+
+
+async def group(w: World, *members: str) -> str:
+    """A group of the world's org with `members`, so `group:<id>` names an audience; its
+    id."""
+    from server.core import pg, pg_groups
+    from server.identity.app.scim_groups import group_row
+
+    gid = f"team{uuid.uuid4().hex[:6]}"
+    row = group_row(w.org, gid, display_name=gid, external_id="", members=list(members))
+    if pg.enabled():
+        await pg_groups.write_group(row)
+    else:
+        insert = {"async_insert": 0, "wait_for_async_insert": 1}
+        await w.ch.insert("loom.principal_groups", [row], settings=insert)
+    return gid
 
 
 async def person(ch: Any, org: str, handle: str) -> None:

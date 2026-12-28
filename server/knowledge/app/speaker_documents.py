@@ -54,7 +54,7 @@ from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_
 from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
     CHAT_KIND,
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
     is_assigned,
@@ -434,23 +434,23 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     """The active sources of every namespace in one read, then, when one may keep copies in
     a mirror, the live mirrors of their namespaces in one more (`mirrors.live_mirrors`, the
     rule the sync reads), and when a recording source is, their sync states in one more.
-    A mirrored source keeps its copies in its namespace's live mirror (`mirrors.homed`), so
-    it is on that mirror's line. A source assigned to a worker at namespace access is on
-    the line while copies a switch off `mirrored` left there wait to be retired, as the
-    retirement counts them (`source_retirements.holding_at`): one read of each mirror for
-    all its such sources, `_COUNTS_AT_ONCE` mirrors at once, for the first
-    MAX_MIRRORS_COUNTED by namespace. A namespace whose mirror is past them is `uncounted`,
-    so one previewed alone is counted whatever number of sources it holds.
+    A mirrored or observed source keeps its copies in its namespace's live mirror
+    (`mirrors.homed`), so it is on that mirror's line. A source assigned to a worker at
+    namespace access is on the line while copies a switch off `mirrored` left there wait
+    to be retired, as the retirement counts them (`source_retirements.holding_at`): one
+    read of each mirror for all its such sources, `_COUNTS_AT_ONCE` mirrors at once, for
+    the first MAX_MIRRORS_COUNTED by namespace. A namespace whose mirror is past them is
+    `uncounted`, so one previewed alone is counted whatever number of sources it holds.
     One in a namespace with no live mirror holds no copy in one, so it is on no line."""
     from server.knowledge.app import source_retirements  # its sync reaches this module
 
     found = await sources_store.active_sources_in(org, list(namespaces))
-    may_hold = [s for s in found if s.access == MIRRORED_ACCESS or is_assigned(s)]
+    may_hold = [s for s in found if s.access in MIRROR_ACCESS or is_assigned(s)]
     homes = await mirrors.live_mirrors(org, sorted({s.namespace for s in may_hold}))
     # ns -> the ids of its worker sources at namespace access, by namespace as `found` is
     at_namespace: dict[str, list[str]] = {}
     for s in may_hold:
-        if s.access != MIRRORED_ACCESS and s.namespace in homes:
+        if s.access not in MIRROR_ACCESS and s.namespace in homes:
             at_namespace.setdefault(s.namespace, []).append(s.source_id)
     counted = list(at_namespace)[:MAX_MIRRORS_COUNTED]
     uncounted = frozenset(at_namespace).difference(counted)
@@ -462,9 +462,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     left = {source_id for ids in held for source_id in ids}
     by_ns: dict[str, dict[str, list[str]]] = {}
     for s in found:
-        if (code := homes.get(s.namespace)) and (
-            s.access == MIRRORED_ACCESS or s.source_id in left
-        ):
+        if (code := homes.get(s.namespace)) and (s.access in MIRROR_ACCESS or s.source_id in left):
             by_ns.setdefault(s.namespace, {}).setdefault(code, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}

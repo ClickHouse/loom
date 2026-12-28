@@ -796,7 +796,7 @@ def test_an_assistant_worklist_answer_that_lists_no_rows_carries_kinds_as_counts
     which lists no rows, is over the tool result bound as an assistant connection returns
     it; when the kinds it carries as their counts are not the first of the order it takes
     them in, the kinds with nothing waiting from the last, then the others from the last;
-    or when it carries as its counts a kind whose text fits."""
+    or when the last kind it takes fits whole."""
     from dataclasses import replace
 
     from server.memory.domain import worklist
@@ -826,13 +826,72 @@ def test_an_assistant_worklist_answer_that_lists_no_rows_carries_kinds_as_counts
     for whole, kept in zip(answer["kinds"], out["kinds"], strict=True):
         shaped = _as_counts(whole) if whole["kind"] in reduced else _set_fields(whole)
         assert kept == shaped, whole["kind"]
-    # No kind is its counts that fits whole: the last one taken, whole, puts the answer over.
+    # The last kind taken does not fit whole: with its text the answer is over the bound.
     last = order[len(reduced) - 1]
     one_more = [
         _set_fields(whole) if whole["kind"] == last else kept
         for whole, kept in zip(answer["kinds"], out["kinds"], strict=True)
     ]
     assert len(json.dumps({**out, "kinds": one_more}, ensure_ascii=False)) > bound
+
+
+async def _sent_on_the_assistants_call(
+    answer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The structured content of a `namespace.worklist` answer on an assistant connection,
+    through the transport's success path, under the reply budget the built-in assistant
+    sends each call with: the tool result bound less `RESULT_HEADROOM_CHARS`."""
+    from server.core.read_envelope import bind_budget
+    from server.observability.assistant_call import set_assistant_call
+    from server.transport import gates, mcp_outcome, post_rows
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+    arguments = {"org": "acme", "namespace": "team"}
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+    )
+    budget = ReplyBudget(
+        settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS, "call"
+    )
+    set_assistant_call(True)
+    try:
+        with request_work.bind(request_work.RequestWork()), bind_budget(budget):
+            reply = await mcp_outcome._success_response(call, answer, 0, (None, None), None)
+    finally:
+        set_assistant_call(False)
+    sent: dict[str, Any] = reply["result"]["structuredContent"]
+    return sent
+
+
+async def test_an_assistant_worklist_answer_that_lists_no_rows_is_sent_uncut_on_the_assistants_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the worklist answer of a catalogue ten kinds longer than this build's,
+    which lists no rows, is cut by the reply fit on the built-in assistant's call, whose
+    reply budget is under the tool result bound: a cut pages the kinds, so the reply names
+    a `cut` and carries only the first of them, where one reply carries every kind's
+    total."""
+    from dataclasses import replace
+
+    from server.memory.domain import worklist
+
+    more = tuple(replace(worklist.KINDS[-1], kind=f"synthetic_{n}") for n in range(10))
+    monkeypatch.setattr(worklist, "KINDS", worklist.KINDS + more)
+    bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
+    answer = {**_widest_worklist_answer(worklist.KINDS[0].kind, 1), "items": [], "entries": []}
+
+    sent = await _sent_on_the_assistants_call(answer, monkeypatch)
+    assert "cut" not in sent
+    assert [k["kind"] for k in sent["kinds"]] == [k["kind"] for k in answer["kinds"]]
+    assert [k["total"] for k in sent["kinds"]] == [k["total"] for k in answer["kinds"]]
+    # Some kinds are their counts, and the first, which waits, keeps its text.
+    assert "reason" not in sent["kinds"][-1] and "reason" in sent["kinds"][0]
 
 
 def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:

@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.codegen import content_schema
 from server.core import bm25, ch
@@ -31,7 +32,7 @@ from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.content_postings import Chunk, NamespaceStats, TermStats
 from server.knowledge.domain.hidden_text import HELD, ChunkMark, HiddenSpan
 from server.knowledge.store import content_postings as store
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from tests.unit import clickhouse_local
 
 KEY = bytes(range(16))
@@ -618,7 +619,9 @@ def _mark(ns_id: int = 2, org_id: int = 1) -> store.Mark:
 class Recount:
     """The recount's statements on fake shards: each namespace's marks, placement and plan,
     the corrections each read of a term range returns in turn, the keys documents written
-    meanwhile hold at each check (none: no head written), and what the pass writes."""
+    meanwhile hold at each check (none: no head written), and what the pass writes. A write
+    runs its block's attempt check first, as the client does before each attempt; `stale`
+    makes the workers lease stale."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *marks: store.Mark) -> None:
         self.marked = {1: list(marks)}
@@ -637,6 +640,10 @@ class Recount:
         # The max_execution_time each range read is sent with.
         self.deadlines: list[Any] = []
         self.now = 0.0
+        self.stale = False
+        monkeypatch.setattr(
+            leader, "current", lambda: SimpleNamespace(fresh=lambda: False) if self.stale else None
+        )
         for name in (
             "marks",
             "now_ms",
@@ -727,9 +734,11 @@ class Recount:
         return self.checked & set(keys)
 
     async def insert_term_counts(self, c: int, rows: list[postings.TermCount], token: str) -> None:
+        ch._check_attempt()
         self.sent.append(("insert", rows[0].ns_id, sorted((r.term, r.chunks) for r in rows)))
 
     async def clear_mark(self, c: int, mark: store.Mark) -> None:
+        ch._check_attempt()
         self.sent.append(("clear", mark.ns_id))
 
 
@@ -803,6 +812,101 @@ async def test_corrections_are_inserted_before_the_mark_is_cleared(
     result, _ = await _pass()
     assert fake.sent[-2:] == [("insert", 2, [(0, -1), (7, -1)]), ("clear", 2)]
     assert (result.corrections, result.recounted) == (2, 1)
+
+
+@pytest.mark.parametrize("ranges", [1, 10])
+async def test_a_runner_whose_lease_goes_stale_during_a_check_inserts_no_correction(
+    monkeypatch: pytest.MonkeyPatch, ranges: int
+) -> None:
+    """The workers lease goes stale while a step's check reads, after the pass's last stop
+    check: the next runner reads the same drift, so the stale one sends no correction and
+    no clear, and its pass ends. A one-range namespace's step is checked after the reads;
+    a ten-range one's first step is checked between the sixth and seventh reads. The next
+    pass reads the step again and corrects it once."""
+    fake = Recount(monkeypatch, _mark())
+    fake.postings[2] = ranges * 100
+    fake.reads[2, 0] = [{(7, 0): (-1, -1)}]
+    written_since = fake.written_since
+
+    async def stale_during_the_check(*args: Any) -> bool:
+        fake.stale = True
+        return await written_since(*args)
+
+    monkeypatch.setattr(store, "written_since", stale_during_the_check)
+    with pytest.raises(pass_context.PassStopped):
+        await _pass()
+    assert len(_sent(fake, "read")) == min(ranges, 6)
+    assert _sent(fake, "insert") == _sent(fake, "clear") == []
+    fake.stale = False
+    monkeypatch.setattr(store, "written_since", written_since)
+    fake.sent.clear()
+    result, _ = await _pass()
+    assert _sent(fake, "insert") == [(2, [(7, -1)])] and fake.sent[-1] == ("clear", 2)
+    assert result.recounted == 1
+
+
+async def test_a_lease_stale_before_the_clear_leaves_the_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lease goes stale as the pass reads the namespace's placement before the clear,
+    after the last stop check: the clear is not sent and the pass ends."""
+    fake = Recount(monkeypatch, _mark())
+    rows = fake.rows
+
+    async def stale_after_the_reads(c: int, org_id: int, ns_ids: list[int]) -> dict[int, Any]:
+        fake.stale = bool(_sent(fake, "read"))
+        return await rows(c, org_id, ns_ids)
+
+    monkeypatch.setattr(content_recount.content_placement, "rows", stale_after_the_reads)
+    with pytest.raises(pass_context.PassStopped):
+        await _pass()
+    assert fake.sent == [("read", 2, 0)]
+
+
+class _FailingOnce:
+    """The driver behind a client: its first insert fails on a read-only replica, which
+    the client retries on a new connection, and makes the workers lease stale meanwhile."""
+
+    def __init__(self, fake: Recount) -> None:
+        self.fake = fake
+        self.inserts = 0
+
+    async def query(self, sql: str, parameters: Any, settings: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(column_names=[], result_rows=[], summary={})
+
+    async def insert(self, *args: Any, **kwargs: Any) -> Any:
+        self.inserts += 1
+        if self.inserts == 1:
+            self.fake.stale = True
+            raise DatabaseError("Code: 242. DB::Exception: Table is in readonly mode")
+        return SimpleNamespace(summary={})
+
+
+async def test_a_correction_retried_after_the_lease_went_stale_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client retries a correction insert whose first attempt failed; the lease went
+    stale between the attempts, so the retry is not sent and the pass ends."""
+    insert_term_counts = store.insert_term_counts
+    fake = Recount(monkeypatch, _mark())
+    fake.reads[2, 0] = [{(7, 0): (-1, -1)}]
+    driver = _FailingOnce(fake)
+    client = ch.CHClient()
+
+    async def unguarded(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(type(client), "client", property(lambda self: driver))
+    monkeypatch.setattr(ch, "guard_pending_schema", unguarded)
+    monkeypatch.setattr(client, "_reconnect", unguarded)
+
+    async def through_the_client(c: int, rows: list[postings.TermCount], token: str) -> None:
+        await insert_term_counts(client, rows, token)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(store, "insert_term_counts", through_the_client)
+    with pytest.raises(pass_context.PassStopped):
+        await _pass()
+    assert driver.inserts == 1 and _sent(fake, "clear") == []
 
 
 async def test_a_namespace_too_large_for_one_pass_resumes_at_its_next_step(

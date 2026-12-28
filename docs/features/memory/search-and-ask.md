@@ -1057,7 +1057,8 @@ row, and one past its `expires_at` or `valid_to`. It depends on entity extractio
 finds: a mined decision holds the names its quotes write, and the `entity_extractor`
 worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
 decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
-them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)).
+them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)),
+and its people fields ([who decided, who owns it](../tasks-and-decisions.md#who-decided-who-owns-it)).
 For multi-hop walks use the [entity graph](../entity-graph.md).
 
 ## `memory.recall`

@@ -1732,6 +1732,7 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
     own budget."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 3600)
@@ -1755,9 +1756,6 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
         retired: dict[str, str] = {}
         missing: dict[str, str] = {}
 
-    class _Healed:
-        files, chunks_moved, symbols_moved, errors = 2, 0, 0, 0
-
     healed_paths: list[str] = []
 
     async def find(*a, **k):
@@ -1765,7 +1763,7 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
 
     async def do_heal(repo_, cfg, head, paths, **k):
         healed_paths.extend(paths)
-        return _Healed()
+        return HealResult(files=2, attempted=len(paths))
 
     async def drain(*a, **k):
         raise AssertionError("the reconcile drains nothing")
@@ -1906,8 +1904,8 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
 
-    assert owed_before[0] == {"src/a.cpp": [["kept", "idK"]]}, "recorded before the heal"
-    assert owed_before[1] == {"src/a.cpp": [["kept", "idK"]], "src/new.cpp": []}
+    assert owed_before[0] == {"src/new.cpp": []}, "recorded before the backfill, first"
+    assert owed_before[1] == {"src/new.cpp": [], "src/a.cpp": [["kept", "idK"]]}
     delta = got["delta"]
     assert delta.touched_paths == {"src/a.cpp", "src/new.cpp", "src/old.cpp"}
     assert delta.names_added == {"from_a", "from_new"} and delta.names_removed == {"gone_fn"}

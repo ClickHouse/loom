@@ -870,6 +870,81 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Bots read as", { selector: "dt" })).toBeNull();
   });
 
+  // Fails when the `off` the server answers for a disclosure setting it could not read
+  // shows as the choice the source stores.
+  it("shows an administrator a disclosure setting the server could not read with no choice", async () => {
+    const unreadLine = /Loom couldn't read this source's disclosure setting/;
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      disclosure: "off",
+      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.getByText(unreadLine)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: /Holders of the declassify role/ })).not.toBeChecked();
+    cleanup();
+    // A setting the server read shows the stored choice, whatever else it could not read.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      disclosure: "off",
+      degraded: ["knowledge.source.inspect: overlaps_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(screen.queryByText(unreadLine)).toBeNull();
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+  });
+
+  // Fails when the disclosure setting shows to a caller who does not administer the place,
+  // or for a source that is not mirrored, whose `off` is no stored choice.
+  it("shows the disclosure setting to the place's administrator alone, and for a mirrored source alone", async () => {
+    const setting = () =>
+      screen.queryByRole("heading", { name: "Disclosure" }) ?? screen.queryByRole("radio", { name: /Nobody/ });
+    // The subject that assigned a source sees its Access section without administering
+    // the place.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:docs-sync",
+      managed_by: READER.subject,
+      reader: "wiki",
+      created_by: "",
+      config: {},
+      documents: [],
+      exclusions: [],
+      access: "mirrored",
+      disclosure: "declassify_role",
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="col-team"
+        name="design-docs"
+        noun="collection"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByText("Who reads", { selector: "dt" });
+    expect(setting()).toBeNull();
+    cleanup();
+    // A source that is not mirrored answers `off` when its governance could not be read.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      disclosure: "off",
+      degraded: ["knowledge.source: governance_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Who reads", { selector: "dt" });
+    expect(setting()).toBeNull();
+  });
+
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -2667,6 +2742,97 @@ describe("the Jobs section's history import", () => {
     await act(async () => void vi.advanceTimersByTime(POLL_MS));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the disclosure setting across reads of the details", () => {
+  afterEach(() => vi.useRealTimers());
+  // A mirrored source whose running history import has the dialog read the details again
+  // every POLL_MS.
+  const MIRRORED: KnowledgeSourceDetail = {
+    ...DETAIL,
+    name: ARCHIVE_FIXTURE.source,
+    kind: "slack",
+    channels: [],
+    access: "mirrored",
+    disclosure: "declassify_role",
+    archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
+  };
+  const HOLDERS = /Holders of the declassify role/;
+  /** Opens the details as the place's administrator, on timers the case advances. */
+  async function open() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="col-team"
+        name={MIRRORED.name}
+        noun="collection"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Disclosure" });
+  }
+  const nextRead = () => act(async () => void vi.advanceTimersByTime(POLL_MS));
+
+  // Fails when the dialog does not tell the setting that a later read answered: a choice
+  // saved there would show over the one the read answered.
+  it("shows the choice a later read answered over one saved before it", async () => {
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockImplementationOnce(async () => {
+      // The read the save starts answers the stored choice.
+      inspect.mockResolvedValueOnce({ ...MIRRORED, disclosure: "off" });
+      return { name: MIRRORED.name, disclosure: "off" } as never;
+    });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await open();
+    await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    // Another administrator set the choice back before the dialog read the details again.
+    await nextRead();
+    await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked());
+  });
+
+  // Fails when a read of the details that started before a save and answers after it shows
+  // the choice stored before the save: picking the shown choice would then send nothing.
+  it("drops a read that started before a save and answers after it", async () => {
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: MIRRORED.name, disclosure: "off" } as never);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await open();
+    // The second read is in flight when the choice is saved.
+    let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+    inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await nextRead();
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    // A read that starts after the save answers the stored choice.
+    inspect.mockResolvedValue({ ...MIRRORED, disclosure: "off" });
+    await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    await act(async () => answer(MIRRORED));
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked();
+    expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  // Fails when a read that could not read the setting, after one that read it, leaves the
+  // earlier read's choice selected or does not say why none is.
+  it("shows no choice once a later read could not read the setting", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(MIRRORED);
+    await open();
+    expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked();
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+      ...MIRRORED,
+      disclosure: "off",
+      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+    });
+    await nextRead();
+    await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked());
+    expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
+    expect(screen.getByText(/Loom couldn't read this source's disclosure setting/)).toBeInTheDocument();
   });
 });
 

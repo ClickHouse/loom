@@ -250,7 +250,7 @@ async def renew_once() -> None:
 async def _release_quietly(b: Bucket) -> None:
     try:
         await release(b)
-    except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+    except Exception as e:  # noqa: BLE001 — a failed release stops the renewals: the row expires
         log.warning("content writer %s: release failed: %s", b.name, type(e).__name__)
 
 
@@ -333,20 +333,23 @@ async def hand_over(name: str, holder: str, nonce: uuid.UUID, address: str) -> i
 async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) -> int | None:
     """Stop `b`: no new batch starts, the running one ends, every unanswered send ends; a
     batch that did not land is closed; then its closing record, and its row released (`to`
-    None) or handed to `to`."""
+    None) or handed to `to`. One that raises first stops renewing the row all the same, so
+    it expires and its next take waits the TTL plus the send bound (`take_wait_s`)."""
     b.stopping = True
     async with b.lock:
-        await _sends_over(b)
-        if b.started:
-            try:
-                if b.unclosed is not None:
-                    await _close_own(b, await _shard(b))
-                await _write_log(b, batch_logs.CLOSING, b.batch, b.prev_landed, "{}")
-            except Exception as e:  # noqa: BLE001 — the next holder writes the record
-                log.warning("content writer %s: closing record failed: %s", b.name, e)
-            # The close's own inserts end before the row goes.
+        try:
             await _sends_over(b)
-        _forget(b)
+            if b.started:
+                try:
+                    if b.unclosed is not None:
+                        await _close_own(b, await _shard(b))
+                    await _write_log(b, batch_logs.CLOSING, b.batch, b.prev_landed, "{}")
+                except Exception as e:  # noqa: BLE001 — the next holder writes the record
+                    log.warning("content writer %s: closing record failed: %s", b.name, e)
+                # The close's own inserts end before the row goes.
+                await _sends_over(b)
+        finally:
+            _forget(b)
         if to is None:
             await leases.release_writer_row(b.lease)
             return None

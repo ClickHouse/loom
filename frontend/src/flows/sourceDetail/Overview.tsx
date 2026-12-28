@@ -35,6 +35,7 @@ import {
   sourceItemText,
   syncBadge,
   takesUnfurl,
+  termsLine,
   trackerItemText,
   turnTimesLine,
   UNFURL_APPLIES,
@@ -129,6 +130,8 @@ export function Overview({
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
+  // How long its terms let a derived copy be kept, which an org admin's attestation lifts.
+  const terms = hidden ? "" : termsLine(detail);
   // A page store source's bound on serving a page unshared from its integration.
   const unshare = hidden ? null : unshareLine(detail);
   const unfurl = takesUnfurl(detail) ? (detail.unfurl ?? null) : undefined;
@@ -284,6 +287,7 @@ export function Overview({
           ))}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {!!terms && <MetaRow label="Terms">{terms}</MetaRow>}
         {unshare && (
           <MetaRow label={UNSHARE_BOUND_LABEL} tone={unshare.warn ? "warn" : "default"}>
             {unshare.text}
