@@ -436,41 +436,14 @@ def heads_unchanged(
     return recheck
 
 
-def copies_unchanged(
-    rows: Sequence[Mapping[str, Any]], read: Mapping[IdentityKey, Any]
-) -> Callable[[IdentityKey, dict[str, Any] | None], None]:
-    """`heads_unchanged` for `rows`, each a copy of its head in `read`: a live copy of a
-    head deleted since raises SourceDeletedError, on which a batch reads its heads again
-    and leaves that row out."""
-    copies = {identity_key(r) for r in rows if r.get("tombstoned_at") is None}
-    unmoved = heads_unchanged(read)
-
-    def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
-        then = read.get(key)
-        if key in copies and then is not None and _deleted_since(then, head):
-            raise SourceDeletedError("the memory was deleted while it was read")
-        unmoved(key, head)
-
-    return recheck
-
-
 def _refuse_deleted_copies(
-    admission: Admission | None,
-    keys: Iterable[IdentityKey],
-    current: Mapping[IdentityKey, dict[str, Any]],
+    admission: Admission | None, current: Mapping[IdentityKey, dict[str, Any]]
 ) -> None:
-    """Raise SourceDeletedError when the admission's `recheck` does for a key's head: the
-    deletion of a copy's memory also refuses the value the copy carries, and a batch told
-    of the deletion leaves that row out, where the refused value would fail all of it."""
-    if admission is None or admission.recheck is None:
-        return
-    for key in keys:
-        try:
-            admission.recheck(key, current.get(key))
-        except SourceDeletedError:
-            raise
-        except (HeadMoved, LoomServerError):
-            continue  # any other answer about the head comes after the held refusal
+    """Raise SourceDeletedError for a copy (`Admission.copies`) whose memory was deleted
+    since it was read: a batch then reads its heads again and leaves that row out."""
+    for key, read in admission.copies.items() if admission is not None else ():
+        if _deleted_since(read, current.get(key)):
+            raise SourceDeletedError("the memory was deleted while it was read")
 
 
 def write_recheck(
@@ -637,6 +610,10 @@ class Admission:
     sources: Sequence[tuple[str, int]] = ()
     # The sources must still be their keys' live heads (a merge's), not old revisions.
     live_sources: bool = False
+    # The head each live copy among the rows was read from. One deleted since is told before
+    # a refused value: its deletion may refuse the copied value too (`memory.delete`), which
+    # would fail the rest of the batch.
+    copies: Mapping[IdentityKey, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -1810,10 +1787,10 @@ async def commit_versions(
                 protection=protection,
                 suite=required,
             )
+            _refuse_deleted_copies(admission, current)
             if refused is not None:
                 # After the admission, as `checked_write` orders them: the review rule
                 # first. A commit that holds a refusal writes nothing.
-                _refuse_deleted_copies(admission, check_keys, current)
                 raise refused
             owed = list(per_row)
             for k in check_keys:

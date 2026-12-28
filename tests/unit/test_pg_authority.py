@@ -1924,25 +1924,20 @@ def test_a_tombstone_over_a_key_a_write_found_empty_sends_it_back() -> None:
         pg_memory.heads_unchanged({key: _hydrate(deleted)})(key, newer)
 
 
-def test_a_live_copy_of_a_head_deleted_since_its_read_is_told_from_a_moved_head() -> None:
+def test_a_copy_of_a_head_deleted_since_its_read_is_told_from_a_moved_head() -> None:
     """A batch reads its heads again for a row deleted since, and only for that: a live
-    head that moved, a tombstone copied over a newer one and a guard head, which the batch
-    writes no copy of, refuse as any moved head does."""
+    head that moved is the recheck's, and a tombstone read as one was not deleted since."""
     read, gone = _version_row(version=7), datetime(2026, 1, 1)
     deleted = _version_row(version=9, tombstoned_at=gone)
-    key, guard = pg_memory.identity_key(read), ("o", "n", "a", "u", "s", "guard")
-    heads = {key: _hydrate(read), guard: _hydrate(read)}
-    live = pg_memory.copies_unchanged([{**read, "version": 8}], heads)
-    live(key, read)
+    key = pg_memory.identity_key(read)
+    copy = pg_memory.Admission(copies={key: _hydrate(read)})
     with pytest.raises(pg_memory.SourceDeletedError):
-        live(key, deleted)
-    for recheck, at, head in (
-        (live, key, _version_row(version=9)),
-        (live, guard, deleted),
-        (pg_memory.copies_unchanged([deleted], heads), key, {**deleted, "version": 10}),
-    ):
-        with pytest.raises(pg_memory.HeadMoved):
-            recheck(at, head)
+        pg_memory._refuse_deleted_copies(copy, {key: deleted})
+    for head in (read, _version_row(version=9)):
+        pg_memory._refuse_deleted_copies(copy, {key: head})
+    restored = pg_memory.Admission(copies={key: _hydrate(deleted)})
+    pg_memory._refuse_deleted_copies(restored, {key: deleted})
+    pg_memory._refuse_deleted_copies(None, {key: deleted})
 
 
 def test_a_restatement_of_a_pinned_row_is_held_to_its_value_and_pin() -> None:

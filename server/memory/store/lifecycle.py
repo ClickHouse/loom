@@ -310,7 +310,7 @@ async def write_versions_by_ids(
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:
-        # Under Postgres the commit is over each head read (`copies_unchanged`) and keeps
+        # Under Postgres the commit is over each head read (`heads_unchanged`) and keeps
         # the newer version: a row is the head unless it is older than its read.
         heads = (
             {
@@ -579,7 +579,7 @@ async def insert_versions_over_heads(
     """Write `rows`, each a copy of the authority's head beside it in `read`, drawn above
     it (`rows.version_over`) or, to yield to a write since, before the read: a copy below
     the head is overtaken by it. Under Postgres only over that very version, else 503
-    (`copies_unchanged`): a copy never overwrites a write, a relabel or a
+    (`heads_unchanged`): a copy never overwrites a write, a relabel or a
     redaction it did not see, and a live copy of a head deleted since it was read is
     `SourceDeletedError`; a key with no head read (None) is held to having no live
     head. Guard heads are checked under the same fences or commit locks without being
@@ -630,10 +630,15 @@ async def insert_versions_over_heads(
     heads.update(guard_heads or {})
     admission = pg_memory.Admission(
         generations=dict(policy or {}),
-        recheck=pg_memory.copies_unchanged(rows, heads),
+        recheck=pg_memory.heads_unchanged(heads),
         head_keys=tuple(heads),
         sources=sources,
         live_sources=live_sources,
+        copies={
+            identity_key(r): e
+            for r, e in zip(rows, read, strict=True)
+            if e is not None and r.get("tombstoned_at") is None
+        },
     )
     plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     owed = [plain | (pg_memory.SEARCH_DOC if d else 0) for d in documented or [False] * len(rows)]
