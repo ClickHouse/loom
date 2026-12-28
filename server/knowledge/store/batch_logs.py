@@ -7,21 +7,20 @@ it: a waited async insert acknowledged once the part holding it is written, on a
 service by a majority of its replicas (`ch_writes.quorum_async_insert_settings`), under a
 deduplication token of its key, so a retry adds no second row. Concurrent writers' rows
 share the buffer's part. A writer that ends an epoch writes its closing row, and a writer
-that takes a lease from a holder it did not hear from reads that holder's last row
-(`last_of_epoch`) to write it. A restore reads one (namespace, writer bucket) since a time
-(`since`). ClickHouse-only and Loom Lite never call this module.
+that takes a lease reads the bucket's newest row below its own epoch (`newest_below`) to
+write the closing row a holder before it left unwritten. A restore reads one (namespace,
+writer bucket) since a time (`since`). ClickHouse-only and Loom Lite never call this
+module.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch
 from server.core.ch_writes import quorum_async_insert_settings
-from server.knowledge.domain.content_batch import LAST_BATCH, head_version
 from server.settings import settings
 
 TABLE: Final = "loom.content_batch_logs"
@@ -32,13 +31,12 @@ _COLUMNS = "org_id, ns_id, writer_bucket, head_version, kind, prev_landed, paylo
 _KEY = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND writer_bucket = {bucket:UInt16}"
 
 
-# The last row of one epoch: its batch rows, or its closing row, which sorts after the
-# batch row of the same head version.
-def _last_of_epoch(table: str) -> str:
+# The newest row below a head version: a batch row, or a closing row, which sorts after
+# the batch row of the same head version.
+def _newest_below(table: str) -> str:
     return (
-        f"/* content:batch_log_last */ SELECT {_COLUMNS} FROM {table} WHERE {_KEY} "
-        "AND head_version BETWEEN {low:UInt64} AND {high:UInt64} "
-        "ORDER BY head_version DESC, kind DESC LIMIT 1"
+        f"/* content:batch_log_newest */ SELECT {_COLUMNS} FROM {table} WHERE {_KEY} "
+        "AND head_version < {below:UInt64} ORDER BY head_version DESC, kind DESC LIMIT 1"
     )
 
 
@@ -141,13 +139,13 @@ async def check_replicated(client: ch.CHClient, table: str = TABLE) -> str:
     )
 
 
-async def last_of_epoch(
-    client: ch.CHClient, org_id: int, ns_id: int, bucket: int, epoch: int, *, table: str = TABLE
+async def newest_below(
+    client: ch.CHClient, org_id: int, ns_id: int, bucket: int, below: int, *, table: str = TABLE
 ) -> Log | None:
-    """The last row written in `epoch` of the bucket, read so it sees every row a writer was
-    acknowledged: under sequential consistency on SharedMergeTree, after the replica read
-    fetched every part on ReplicatedMergeTree, where quorum inserts made in parallel give no
-    sequentially consistent read."""
+    """The bucket's newest row below head version `below`, read so it sees every row a
+    writer was acknowledged: under sequential consistency on SharedMergeTree, after the
+    replica read fetched every part on ReplicatedMergeTree, where quorum inserts made in
+    parallel give no sequentially consistent read."""
     found, _ = await engine(client, table)
     extra: dict[str, Any] = {}
     if found.startswith("Replicated"):
@@ -155,14 +153,8 @@ async def last_of_epoch(
     else:
         extra = {"select_sequential_consistency": 1}
     rows = await client.query_all(
-        _last_of_epoch(table),
-        {
-            "org_id": org_id,
-            "ns_id": ns_id,
-            "bucket": bucket,
-            "low": head_version(epoch, 0),
-            "high": head_version(epoch, LAST_BATCH),
-        },
+        _newest_below(table),
+        {"org_id": org_id, "ns_id": ns_id, "bucket": bucket, "below": below},
         settings=extra or None,
     )
     return _log(rows[0]) if rows else None
@@ -177,7 +169,3 @@ async def since(
         _SINCE, {"org_id": org_id, "ns_id": ns_id, "bucket": bucket, "since": at}
     )
     return [_log(r) for r in rows]
-
-
-def newest(logs: Sequence[Log]) -> Log | None:
-    return max(logs, key=lambda log: (log.head_version, log.kind == CLOSING), default=None)

@@ -907,11 +907,13 @@ class WriterRow:
 
 
 async def writer_row(name: str) -> WriterRow | None:
-    """The row of writer lease `name`, live or not; None for none."""
+    """The row of writer lease `name`, live or not; None for none. An empty pod address
+    reads as none: its holder runs no listener."""
     row = await pg.fetchrow(WRITER_STATE, name)
     if row is None:
         return None
-    return WriterRow(str(row["holder"]), row["nonce"], row["pod_address"], bool(row["stale"]))
+    address = row["pod_address"] or None
+    return WriterRow(str(row["holder"]), row["nonce"], address, bool(row["stale"]))
 
 
 async def take_writer_row(lease: RowLease, found: WriterRow | None, pod_address: str) -> bool:

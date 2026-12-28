@@ -11,6 +11,7 @@ wait or lock.
 
 The code is `server/knowledge/app/content_writer.py` (leases, batches, forwarding),
 `server/knowledge/app/writer_listener.py` (the listener),
+`server/knowledge/app/writer_client.py` (its requests),
 `server/knowledge/domain/content_batch.py` (the pure checks, rows and order),
 `server/knowledge/store/shard_writes.py` (the shard statements) and
 `server/knowledge/store/batch_logs.py` (the batch log).
@@ -20,10 +21,17 @@ The code is `server/knowledge/app/content_writer.py` (leases, batches, forwardin
 Every web process under the Postgres authority with `content_writer_port` set can hold
 writer leases. A change for a bucket this process does not hold goes to the holder over the
 writer listener ([forwarding](#forwarding)); with no live holder, the process takes the
-lease itself (`content_writer.submit`). A synchronous write and an erasure step are each a
-batch of their own, at once, ahead of the queued changes; any other change waits for the
-bucket's next batch, `content_writer_batch_seconds` after the first change queued since the
-last one.
+lease itself (`content_writer.submit`). A process without a listener holds no lease: with
+no live holder its changes answer `writer_starting`. A synchronous write and an erasure
+step are each a batch of their own, at once, ahead of the queued changes; any other change
+waits for the bucket's next batch, `content_writer_batch_seconds` after the first change
+queued since the last one.
+
+A call that writes documents of several buckets reaches every bucket's writer, and waits
+for each to start, before any bucket writes, so `writer_starting` means nothing was
+written; once one bucket wrote, another bucket's failure answers `outcome_unknown`. Every
+insert and every read a batch decides by goes to the shard's database on its warehouse's
+writer service ([warehouse services](content-directory.md#warehouse-services)).
 
 ## Leases
 
@@ -45,16 +53,21 @@ past.
   `content_writer_start_wait_seconds` answers 503 `BACKEND_UNAVAILABLE`
   (`reason: "writer_starting"`) with the wait as `retry_after_s`, having written nothing.
   A take reads the namespace's directory row from Postgres (`read_for_write`), so a
-  `dropping` namespace refuses with `ERASURE_RUNNING`.
+  `dropping` namespace refuses with `ERASURE_RUNNING`. A process runs one take of a bucket
+  at a time, which every write of the bucket waits for; writes of other buckets do not.
 - **Renewal.** One statement a tick renews every writer lease a process holds
   (`WRITER_RENEW`, over arrays of names and nonces), a tick being a sixth of
   `content_writer_lease_ttl_seconds`. A lease missing from its answer was taken over and is
-  dropped; a holder counts itself lost once half the TTL passes with no renewal landed.
+  dropped. A holder whose last renewal landed more than half the TTL ago refuses its
+  batches with `writer_starting` and keeps the lease, whose next renewal by its nonce
+  either lands or finds it taken over.
 - **Release.** A holder that ran no batch under a lease for
   `content_writer_idle_release_seconds` releases it, and a process releases every lease at
-  shutdown: no batch starts, the running one ends, every unanswered send ends, the closing
-  record is written, and the row goes back to the released form (`WRITER_RELEASE`), so the
-  next take under synchronous durability waits for nothing.
+  shutdown, all at once, within 10 seconds: no batch starts, the running one ends, every
+  unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the
+  closing record is written, and the row goes back to the released form
+  (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing. A
+  lease not released by then expires.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
@@ -75,13 +88,23 @@ batch number within it (`content_batch.head_version`), so every head a holder wr
 above every head of the holder before it. A holder that would pass the last batch number
 closes its epoch and starts the next.
 
-A take checks the previous epoch's last batch-log row. When that holder wrote no closing
-record, the new holder writes it: the batch landed when the shard holds a head of its head
-version, read under sequential consistency. A batch that did not land gets a `withdrawn`
-head, at batch 0 of the new epoch, for each version it created that has no head (a
-(document, content version) its log names with no row in `heads`), never for a version that
-already has one, whose acknowledged head stays its newest; and its namespace is marked for
-the recount of its term counts.
+A take reads the bucket's newest batch-log row below its own epoch. When that is a batch
+row, a holder stopped without closing it (or died before closing its own predecessor's),
+and the new holder writes its closing record: the batch landed when the shard holds a head
+of its head version, read under sequential consistency. A batch that did not land gets a
+`withdrawn` head, at batch 0 of the new epoch, for each version it created, a (document,
+content version) its log's heads name with no row in `heads`; a version that already has
+one keeps its acknowledged head. Either way the namespace is marked for the recount of its
+term counts.
+
+A holder closes a batch of its own whose log was written and whose heads did not land (a
+row or head insert that failed, a placement refusal, a cut connection), or whose recount
+mark failed, before its next batch or its release, once the batch's sends can no longer
+run. It checks the batch as a
+take does and, for one that did not land, writes the `withdrawn` heads as a batch of their
+own, logged like any other; it marks the recount too. A `withdrawn` head never names an
+acknowledged state: step 1 and the hold check skip it, so a document's head stays its
+acknowledged one, and only an erasure step acts on a withdrawn version.
 
 ## The batch
 
@@ -97,8 +120,12 @@ the recount of its term counts.
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
    source targets). A new source address's first key is made by one more statement. An
    entry that deletes a held document, or drops a `source:<name>` tag a hold keeps it by,
-   is refused 423 `LEGAL_HOLD`; with the holds unreadable, or more active than a build
-   takes, every such entry is refused 503 `HOLDS_UNREADABLE`.
+   is refused 423 `LEGAL_HOLD`: a write's head drops every tag it does not name, and a
+   head change keeps the stored tags unless it names others. With the holds unreadable, or
+   more active than a build takes, every such entry is refused 503 `HOLDS_UNREADABLE`. An
+   entry whose key was not read, its source's keys deleted, is refused `DocumentErased`
+   alone: a write's sealing key, or the stored version's key a sealed head change seals
+   again.
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
    before any shard insert ([the batch log](#the-batch-log)). A log that fails stops the
    batch with an error: while the cell's ClickHouse takes no write, writes stop and reads
@@ -106,7 +133,10 @@ the recount of its term counts.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
    their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
    own deduplication token), the `vectors` rows reused from the document's live version
-   by input digest and the `embed_queue` rows of the other chunks, the `access_groups` and
+   by input digest and the `embed_queue` rows of the other chunks, under each model the
+   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row
+   as this process caches it at the batch; the live versions' vectors are read at once;
+   the `access_groups` and
    `access_members` rows of every group the batch names, and the per-document rows an entry
    carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
    `content_version` is the writer's clock in nanoseconds, past the version its entry read.
@@ -127,9 +157,10 @@ the recount of its term counts.
 
 A batch that ends a version (a write over a live one, a deletion, a take-back, an erasure)
 or moves one to another access group marks its namespace for the recount of `term_df`
-(`content_postings.mark_recount`), which recounts only versions whose newest head is
-`live`. Every insert names no `ins_time`, which the server sets, and none is a mutation or
-a lightweight delete.
+(`content_postings.mark_recount`) once its heads land, before the lease re-check; a mark
+that fails leaves the batch to the holder's close, which marks it, and the write is
+answered. The recount counts only versions whose newest head is `live`. Every insert names
+no `ins_time`, which the server sets, and none is a mutation or a lightweight delete.
 
 ## Unanswered sends
 
@@ -146,8 +177,9 @@ deadline, or the send's release time (the send bound after it was found unanswer
 `loom.content_batch_logs` is a MergeTree on the cell's service, never on a content shard:
 a shard's restore is its backup plus the replay of these rows, so the log must outlive the
 shard. One row per batch, ordered by `(org_id, ns_id, writer_bucket, head_version, kind)`:
-its payload holds every row the batch inserts, as inserted and sealed where sealed, but its
-vector codes, which a replay computes again, and the row records whether the bucket's
+its payload holds every row the batch inserts, as inserted and sealed where sealed, each
+`term_df` row with its delta's deduplication token, but its vector codes, which a replay
+computes again, and the row records whether the bucket's
 previous batch reached its head insert (`prev_landed`). A holder that ends an epoch writes
 a `closing` row with its last batch's outcome. A replay reads one (namespace, writer bucket)
 since a time in one statement (`batch_logs.since`).
@@ -178,8 +210,11 @@ with the listener's own secret (`content_writer_secret`) as a bearer token: only
 pods hold it, and a request without it, a caller's or the extractor's token included, is
 refused 401. A forward names the (org, namespace) of the sending process's caller, from its
 token. A holder that does not hold the bucket answers so, and the sender answers
-`writer_starting`; a holder that cannot be reached is waited out by its lease's expiry, and
-a forward that was sent and not answered answers `outcome_unknown`.
+`writer_starting`. A holder that cannot be reached, its connection refused or not accepted
+within 2 seconds, is waited out by its lease's expiry, and the sender answers
+`writer_starting`, since nothing was sent. A forward that was sent and not answered, or
+that the holder failed with an error it did not expect, answers `outcome_unknown`. The
+sending side is `writer_client`.
 
 ## Settings
 

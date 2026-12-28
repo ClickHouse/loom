@@ -2759,8 +2759,9 @@ class BackendUnavailableError(LoomServerError):
     answers it with `reason: "writer_starting"` and the wait until it starts, or while an
     operation holds its lease, having written nothing; with `reason: "namespace_moved"`
     when the namespace moved during the write; and with `reason: "outcome_unknown"` and
-    `outcome_unknown: true` when it lost its lease during the write, which may have
-    landed: read the documents back before sending them again.
+    `outcome_unknown: true` when it lost its lease during the write, or its holder failed
+    or did not answer, so the write may have landed: read the documents back before
+    sending them again.
     `memory.instructions_plan` answers it when each of its two passes read a memory
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index

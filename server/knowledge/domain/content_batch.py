@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -58,6 +58,12 @@ BEFORE_HEADS: Final = (
 INSERT_ORDER: Final = (*BEFORE_HEADS, "heads", "sync_entries")
 # Rows the batch log never carries: recomputed by a restore's replay.
 NOT_LOGGED: Final = frozenset({"vector_codes"})
+# The key of a logged `term_df` row that names its delta's deduplication token, which a
+# replay inserts the delta under.
+TERM_DF_TOKEN: Final = "dedup_token"
+# The state of a head that closes a batch that did not land: it never names an
+# acknowledged state of its document.
+WITHDRAWN: Final = "withdrawn"
 
 
 def head_version(epoch: int, batch: int) -> int:
@@ -99,7 +105,7 @@ STATE_OF: Final = MappingProxyType(
         Op.METADATA: "",  # keeps the version's state
         Op.DELETE: "deleted",
         Op.RESTORE: "live",
-        Op.WITHDRAW: "withdrawn",
+        Op.WITHDRAW: WITHDRAWN,
         Op.ERASE: "erased",
     }
 )
@@ -330,8 +336,14 @@ def by_document(heads: Iterable[StoredHead]) -> dict[bytes, list[StoredHead]]:
 
 def current(heads: Sequence[StoredHead]) -> StoredHead | None:
     """A document's head: the row its newest batch wrote, of the newer version where a
-    batch wrote two (a new version's `live` row beside the old one's `superseded`)."""
-    return max(heads, key=lambda h: (h.head_version, h.content_version), default=None)
+    batch wrote two (a new version's `live` row beside the old one's `superseded`). A
+    `withdrawn` row is skipped: it closes a batch that did not land, under a later head
+    version than the acknowledged head it leaves in place."""
+    return max(
+        (h for h in heads if h.state != WITHDRAWN),
+        key=lambda h: (h.head_version, h.content_version),
+        default=None,
+    )
 
 
 def live_revision(heads: Sequence[StoredHead]) -> int:
@@ -370,7 +382,8 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     taken: set[bytes] = set()
     for e in entries:
         own = docs.get(e.doc_key, [])
-        versions = {h.content_version for h in own}
+        # A withdrawn version was never acknowledged: only an erasure step acts on it.
+        versions = {h.content_version for h in own if h.state != WITHDRAWN or e.op is Op.ERASE}
         if e.op is not Op.WRITE and e.content_version not in versions:
             out.append(Refusal.ABSENT)
             continue
@@ -393,22 +406,23 @@ def check(entries: Sequence[Entry], heads: Iterable[StoredHead]) -> list[Refusal
     return out
 
 
-def _source_tags(tags: Iterable[str]) -> frozenset[str]:
-    return source_names_of(tags)
-
-
 def held(entry: Entry, heads: Sequence[StoredHead], holds: HeldSet | None) -> Refusal | None:
     """Step 2: an entry that deletes a held document, or writes a head without a
-    `source:<name>` tag a hold keeps it by, is refused as held. `holds` None: they could not
-    be read, or more were active than a build takes, so every document is held. An
-    erasure step and a take-back are not a caller's deletion: they are never refused here."""
+    `source:<name>` tag a hold keeps it by, is refused as held. A write's head carries the
+    tags it names, none when it names none; a head change keeps the stored tags unless it
+    names others. `holds` None: they could not be read, or more were active than a build
+    takes, so every document is held. An erasure step and a take-back are not a caller's
+    deletion: they are never refused here."""
     if entry.op in (Op.ERASE, Op.WITHDRAW, Op.RESTORE):
         return None
     head = current(heads)
     if head is None:
         return None
-    before = _source_tags(head.tags)
-    after = before if "tags" not in entry.head else _source_tags(entry.head["tags"])
+    before = source_names_of(head.tags)
+    if entry.op is Op.WRITE or "tags" in entry.head:
+        after = source_names_of(entry.head.get("tags", ()))
+    else:
+        after = before
     deletes = entry.op is Op.DELETE
     if not deletes and before <= after:
         return None
@@ -480,7 +494,8 @@ def _value(value: Any) -> Any:
 
 def payload(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
     """A batch log's payload: every row the batch inserts, by table, as inserted (sealed
-    where sealed), less the tables `NOT_LOGGED` names."""
+    where sealed), less the tables `NOT_LOGGED` names; a `term_df` row also names its
+    delta's deduplication token (`TERM_DF_TOKEN`)."""
     return json.dumps(
         {
             table: [{k: _plain(v) for k, v in r.items()} for r in found]
@@ -500,13 +515,23 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
     }
 
 
-def created(rows: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[tuple[bytes, int]]:
-    """The (doc_key, content_version) of each version a logged batch created: the versions
-    it inserted segments for. A head change, a deletion, a restore and an erasure create
-    none."""
-    return sorted(
-        {(bytes(r["doc_key"]), int(r["content_version"])) for r in rows.get("segments", ())}
-    )
+def version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:
+    """The (doc_key, content_version) a head row names."""
+    return bytes(head["doc_key"]), int(head["content_version"])
+
+
+def withdrawn(
+    heads: Iterable[Mapping[str, Any]], held: Container[tuple[bytes, int]], version: int
+) -> list[dict[str, Any]]:
+    """The `withdrawn` heads, at head version `version`, that close a batch that did not
+    land, whose head rows were `heads`: one for each version they name that has no head
+    (`held`), which only that batch could have made. A version with a head keeps its
+    acknowledged one."""
+    return [
+        head_row({**h, "head_version": version, "state": WITHDRAWN})
+        for h in heads
+        if version_of(h) not in held
+    ]
 
 
 # -- an entry forwarded to its writer -------------------------------------------------------

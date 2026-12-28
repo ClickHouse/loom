@@ -7,7 +7,9 @@ the next `content_writer_ports - 1`) and names `<pod ip>:<port>` in each writer 
 takes. A request carries the listener's own secret (`content_writer_secret`), which only
 the server pods hold, never a caller's or the extractor's token; one without it is
 refused. A forward's (org, namespace) are the sending process's caller's, from its token.
-The holder refuses a forward for a bucket it does not hold.
+The holder refuses a forward for a bucket it does not hold, and answers a failure it did
+not expect as a server error, which the sender reads as an outcome it cannot know. The
+sending side is `writer_client`.
 """
 
 from __future__ import annotations
@@ -19,55 +21,30 @@ import hmac
 import logging
 import socket
 import uuid
-from collections.abc import Generator, Sequence
-from typing import Any, Final
+from collections.abc import Generator
+from typing import Final
 
-import httpx
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from server.core import ch, pg, rmt_carry
-from server.core.errors import (
-    BackendUnavailableError,
-    ErasureRunningError,
-    HoldsUnreadableError,
-    LegalHoldError,
-    LoomServerError,
-    NotFoundError,
-)
-from server.core.leases import RowLease
+from server.core import ch, pg
+from server.core.errors import LoomServerError
 from server.knowledge.app import content_writer
-from server.knowledge.domain.content_batch import Entry, Refusal, entry_from_wire, entry_to_wire
+from server.knowledge.app.writer_client import HAND_OVER_PATH, NOT_HOLDER, WRITE_PATH
+from server.knowledge.domain.content_batch import entry_from_wire
 from server.knowledge.store import batch_logs
 from server.settings import settings
 
 log = logging.getLogger(__name__)
-
-# The leases this module takes (the fault gate's census reads it): none. It passes the
-# writer leases content_writer holds to a successor.
-LEASE_KINDS: tuple[str, ...] = ()
-
-WRITE_PATH: Final = "/content-writer/write"
-HAND_OVER_PATH: Final = "/content-writer/hand-over"
-NOT_HOLDER: Final = "NOT_HOLDER"
-# The errors a holder's answer names that a forward raises as they are; any other is
-# raised as BackendUnavailableError with its message.
-_ERRORS: Final = {
-    c.code: c for c in (ErasureRunningError, HoldsUnreadableError, LegalHoldError, NotFoundError)
-}
 
 
 def _authorized(request: Request) -> bool:
     secret = settings.content_writer_secret
     sent = request.headers.get("authorization", "")
     return bool(secret) and hmac.compare_digest(sent.encode(), f"Bearer {secret}".encode())
-
-
-def _headers() -> dict[str, str]:
-    return {"authorization": f"Bearer {settings.content_writer_secret}"}
 
 
 def _refused(status: int, code: str, message: str) -> JSONResponse:
@@ -77,19 +54,22 @@ def _refused(status: int, code: str, message: str) -> JSONResponse:
 async def _write(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _refused(401, "AUTH_INVALID", "the writer listener's secret is required")
-    body = await request.json()
-    org, namespace, bucket = str(body["org"]), str(body["namespace"]), int(body["bucket"])
-    if not content_writer.operation_holds(org, namespace, bucket) and (
-        content_writer.held_bucket(org, namespace, bucket) is None
-    ):
-        return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
     try:
+        body = await request.json()
+        org, namespace, bucket = str(body["org"]), str(body["namespace"]), int(body["bucket"])
+        if not content_writer.operation_holds(org, namespace, bucket) and (
+            content_writer.held_bucket(org, namespace, bucket) is None
+        ):
+            return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
         entries = [entry_from_wire(v) for v in body["entries"]]
         found = await content_writer.write(org, namespace, bucket, entries, sync=bool(body["sync"]))
     except LoomServerError as e:
         return JSONResponse({"detail": e.to_detail()}, status_code=e.status_code)
     except content_writer.NotHolder:
         return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
+    except Exception as e:  # noqa: BLE001 — the sender reads this answer as an outcome unknown
+        log.warning("the writer listener could not write a forward: %s", type(e).__name__)
+        return _refused(500, "INTERNAL_ERROR", "the namespace's writer failed")
     return JSONResponse({"results": [None if r is None else r.value for r in found]})
 
 
@@ -110,80 +90,6 @@ def listener_app() -> Starlette:
             Route(HAND_OVER_PATH, _hand_over, methods=["POST"]),
         ]
     )
-
-
-def _error(status: int, detail: dict[str, Any]) -> LoomServerError:
-    """The error a holder answered, as the forward raises it."""
-    code, message = str(detail.get("code", "")), str(detail.get("message", ""))
-    reason = detail.get("reason")
-    if reason == "writer_starting" or code == NOT_HOLDER:
-        return content_writer.WriterStarting(float(detail.get("retry_after_s") or 1))
-    if reason == "outcome_unknown":
-        return content_writer.OutcomeUnknown()
-    if code in _ERRORS:
-        return _ERRORS[code](message)
-    retry = detail.get("retry_after_s")
-    return BackendUnavailableError(
-        message or f"the namespace's writer answered {status}",
-        operation="content_writer",
-        reason=str(reason or ""),
-        retry_after_s=int(retry) if retry is not None else 1,
-    )
-
-
-def _timeout_s() -> float:
-    """A forwarded batch's bound: its writer's start wait and the longest its inserts run."""
-    return float(settings.content_writer_start_wait_seconds) + 2 * rmt_carry.send_bound_s()
-
-
-async def forward(
-    address: str, org: str, namespace: str, bucket: int, entries: Sequence[Entry], *, sync: bool
-) -> list[Refusal | None]:
-    """`entries` written by the holder at `address`: each one's refusal, or None for
-    written. A holder that cannot be reached answers WriterStarting, since its lease
-    expires and the next write takes it; one that took the request and did not answer,
-    OutcomeUnknown."""
-    body = {
-        "org": org,
-        "namespace": namespace,
-        "bucket": bucket,
-        "sync": sync,
-        "entries": [entry_to_wire(e) for e in entries],
-    }
-    try:
-        async with httpx.AsyncClient(timeout=_timeout_s()) as client:
-            answer = await client.post(
-                f"http://{address}{WRITE_PATH}", json=body, headers=_headers()
-            )
-    except httpx.ConnectError:
-        raise content_writer.WriterStarting(settings.content_writer_lease_ttl_seconds) from None
-    except httpx.HTTPError:
-        raise content_writer.OutcomeUnknown() from None
-    if answer.status_code != 200:
-        raise _error(answer.status_code, answer.json().get("detail") or {})
-    return [None if r is None else Refusal(r) for r in answer.json()["results"]]
-
-
-async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int | None:
-    """Ask the holder at `address` to hand its lease to `lease`: the token it drew, None
-    when it did not answer within the TTL or no longer holds it."""
-    body = {
-        "name": lease.name,
-        "holder": lease.holder,
-        "nonce": str(lease.nonce),
-        "pod_address": own_address,
-    }
-    try:
-        async with httpx.AsyncClient(timeout=float(lease.ttl_s)) as client:
-            answer = await client.post(
-                f"http://{address}{HAND_OVER_PATH}", json=body, headers=_headers()
-            )
-    except httpx.HTTPError:
-        return None
-    if answer.status_code != 200:
-        return None
-    token = answer.json().get("token")
-    return None if token is None else int(token)
 
 
 class _QuietServer(uvicorn.Server):

@@ -3,21 +3,28 @@
 head, segments, postings, epoch and batch log row, and a write over it supersedes it; a
 release writes the epoch's closing record and leaves the row released, which the next take
 starts on at once under synchronous durability, in a new epoch; a live row refuses another
-holder's take; a lease lost before the head's re-check answers outcome_unknown; and the
-lease sweep keeps writer rows."""
+holder's take; a lease lost before the head's re-check answers outcome_unknown; a batch
+whose heads did not land is closed by its holder, or by the next take after its holder
+died, with `withdrawn` heads the document's head never reads; a write forwarded through the
+listener lands, and a handover on request stops the holder until the hand-back; an idle
+lease is released; and the lease sweep keeps writer rows."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import secrets
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime
+from typing import Any
 
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, election_fence, leases, pg
 from server.knowledge.app import content_writer as cw
+from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
@@ -42,6 +49,10 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
         monkeypatch.setattr(settings, "pg_durability", "synchronous")
         # Renewal ticks a sixth of the TTL apart, none of them during a test.
         monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 600)
+        monkeypatch.setattr(settings, "content_writer_secret", "it-writer-secret")
+        # A process takes writer leases only with a listener address; a test that forwards
+        # starts a listener of its own.
+        monkeypatch.setattr(cw, "_writers", cw._Writers(pod_address="127.0.0.1:1"))
         # The batch logs are on the cell's ClickHouse, which every test's own Postgres
         # shares: org ids of this test's own keep its rows apart.
         await pg.fetchval("SELECT setval('loom.content_org_ids', $1)", _first_org_id())
@@ -51,8 +62,6 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
             yield found
         finally:
             await cw.shut_down()
-            cw._buckets.clear()
-            cw._operations.clear()
             await cell.disconnect()
 
 
@@ -79,13 +88,13 @@ def _write(entry: content_directory.Entry, text: str, over: Read | None = None) 
 
 
 async def _heads(entry: content_directory.Entry) -> list[StoredHead]:
-    shard = await content_directory.client(entry.shard_of_bucket(0))
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
     found = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, [KEY])
     return sorted(found, key=lambda h: h.head_version)
 
 
 async def _rows(entry: content_directory.Entry, table: str, version: int) -> int:
-    shard = await content_directory.client(entry.shard_of_bucket(0))
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
     rows = await shard.query_all(
         f"SELECT count() AS n FROM {table} WHERE org_id = {{org_id:UInt64}} "
         "AND ns_id = {ns_id:UInt64} AND content_version = {version:UInt64}",
@@ -99,7 +108,7 @@ async def _logs(entry: content_directory.Entry) -> list[batch_logs.Log]:
 
 
 def _bucket(entry: content_directory.Entry) -> cw.Bucket:
-    return cw._buckets[cw.lease_name(entry.org_id, entry.ns_id, 0)]
+    return cw._writers.buckets[(entry.org, entry.namespace, 0)]
 
 
 async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
@@ -126,7 +135,11 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert [bytes(h["doc_key"]) for h in logged["heads"]] == [KEY]
     for table in ("segments", "postings", "chunk_terms"):
         assert logged[table] and await _rows(entry, table, version) == len(logged[table])
-    shard = await content_directory.client(entry.shard_of_bucket(0))
+    # Each `term_df` delta is logged with the token a replay inserts it under.
+    assert logged["term_df"] and all(
+        r[cb.TERM_DF_TOKEN].startswith(f"term_df:{entry.org_id}:") for r in logged["term_df"]
+    )
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
     assert await shard_writes.last_epoch(shard, entry.org_id, entry.ns_id, 0) == 1
 
     second = _write(entry, "quarterly numbers went down", Read(version, head.head_version))
@@ -191,7 +204,7 @@ async def test_a_lease_lost_before_the_recheck_answers_outcome_unknown(shards: S
     over = Read(head.content_version, head.head_version)
     with pytest.raises(cw.OutcomeUnknown) as e:
         await cw.write(entry.org, entry.namespace, 0, [_write(entry, "second", over)])
-    assert e.value.extra["outcome_unknown"] and b.lease.lost and b.name not in cw._buckets
+    assert e.value.extra["outcome_unknown"] and b.lease.lost and b.key not in cw._writers.buckets
     assert len(await _heads(entry)) == 2
 
 
@@ -212,3 +225,174 @@ async def test_the_lease_sweep_keeps_writer_rows(shards: Shards) -> None:
     await pg.execute(leases.ROW_SWEEP, *election_fence.fence_args())
     assert await leases.writer_row(name) is not None
     assert await pg.fetchval("SELECT count(*) FROM loom.leases WHERE name = $1", other) == 0
+
+
+def _failing_head_insert(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next head insert fails, after its batch's rows landed."""
+    real = shard_writes.insert
+    armed = [True]
+
+    async def insert(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads" and armed and armed.pop():
+            raise RuntimeError("the head insert failed")
+        await real(c, table, rows, token)
+
+    monkeypatch.setattr(shard_writes, "insert", insert)
+
+
+async def _failed_update(
+    entry: content_directory.Entry, monkeypatch: pytest.MonkeyPatch
+) -> tuple[StoredHead, int]:
+    """A first write that lands, then an update over it whose head insert fails: the first
+    version's head, and the update's content version."""
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    _failing_head_insert(monkeypatch)
+    update = _write(entry, "second", Read(head.content_version, head.head_version))
+    with pytest.raises(RuntimeError):
+        await cw.write(entry.org, entry.namespace, 0, [update])
+    unclosed = _bucket(entry).unclosed
+    assert unclosed is not None
+    created = next(h for h in unclosed[1] if h["state"] == "live")
+    return head, int(created["content_version"])
+
+
+async def _marked(entry: content_directory.Entry) -> bool:
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    return (entry.org_id, entry.ns_id) in {(m.org_id, m.ns_id) for m in await marks(shard)}
+
+
+async def test_the_holder_closes_its_own_batch_whose_heads_did_not_land(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cw-own")
+    head, failed = await _failed_update(entry, monkeypatch)
+    await cw.release(_bucket(entry))
+    found = {h.content_version: h for h in await _heads(entry)}
+    assert (found[failed].state, found[failed].head_version) == (
+        "withdrawn",
+        cb.head_version(1, 3),
+    )
+    # The document's head is still the first version's, whose rows a write's read finds.
+    current = cb.current(list(found.values()))
+    assert current is not None and current.content_version == head.content_version
+    assert (current.state, current.head_version) == ("live", head.head_version)
+    # The failed version's rows stay for the masking pass, which its head ends.
+    assert await _rows(entry, "segments", failed) == 1
+    logs = await _logs(entry)
+    assert [(log.kind, log.head_version, log.prev_landed) for log in logs] == [
+        ("batch", cb.head_version(1, 1), True),
+        ("batch", cb.head_version(1, 2), True),
+        ("batch", cb.head_version(1, 3), False),
+        ("closing", cb.head_version(1, 3), True),
+    ]
+    assert [h["state"] for h in cb.rows_of(logs[2].payload)["heads"]] == ["withdrawn"]
+    assert await _marked(entry)
+
+
+async def test_a_take_after_its_holders_died_closes_the_batch_they_left(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cw-died")
+    head, failed = await _failed_update(entry, monkeypatch)
+    name = cw.lease_name(entry.org_id, entry.ns_id, 0)
+    # Its holder dies: this process forgets it, and its row expires.
+    dead = cw._writers
+    if dead.renewer is not None:
+        dead.renewer.cancel()
+    monkeypatch.setattr(cw, "_writers", cw._Writers(pod_address="127.0.0.1:2"))
+    await pg.execute(
+        "UPDATE loom.leases SET renewed_at = now() - interval '2 hours' WHERE name = $1", name
+    )
+    # The next holder took epoch 2 and died before it closed epoch 1's batch.
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    names = {"org": entry.org, "namespace": entry.namespace}
+    ids = {"org_id": entry.org_id, "ns_id": entry.ns_id, "writer_bucket": 0}
+    await shard_writes.insert(shard, "writer_epochs", [{**ids, **names, "epoch": 2}])
+    monkeypatch.setattr(cw, "take_wait_s", lambda _found: 0.0)
+    # A write built on the first version's head commits: the withdrawn row is no head.
+    third = _write(entry, "third", Read(head.content_version, head.head_version))
+    assert await cw.write(entry.org, entry.namespace, 0, [third]) == [None]
+    assert _bucket(entry).epoch == 3
+    found = {h.content_version: h for h in await _heads(entry)}
+    assert (found[failed].state, found[failed].head_version) == (
+        "withdrawn",
+        cb.head_version(3, 0),
+    )
+    assert found[head.content_version].state == "superseded"
+    logs = await _logs(entry)
+    assert [(log.kind, log.head_version, log.prev_landed) for log in logs] == [
+        ("batch", cb.head_version(1, 1), True),
+        ("batch", cb.head_version(1, 2), True),
+        ("closing", cb.head_version(1, 2), False),
+        ("batch", cb.head_version(3, 1), True),
+    ]
+    closed = cb.rows_of(logs[2].payload)["heads"]
+    assert [(h["content_version"], h["state"]) for h in closed] == [(failed, "withdrawn")]
+    assert await _marked(entry)
+
+
+async def _listener() -> tuple[writer_listener.Listener, str]:
+    """This process's writer listener on a free port, and its address. The port listens
+    from its bind: a request waits in its backlog until the server serves it."""
+    listener = writer_listener.Listener(writer_listener.bind(0, 1))
+    address = f"127.0.0.1:{listener.port}"
+    cw.set_pod_address(address)
+    return listener, address
+
+
+async def test_a_forward_lands_through_the_listener_and_a_handover_stops_the_holder(
+    shards: Shards,
+) -> None:
+    entry = await _namespace(shards, "cw-forward")
+    org, namespace = entry.org, entry.namespace
+    name = cw.lease_name(entry.org_id, entry.ns_id, 0)
+    listener, address = await _listener()
+    try:
+        assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+        row = await leases.writer_row(name)
+        assert row is not None and row.pod_address == address
+        [head] = await _heads(entry)
+        forwarded = _write(entry, "forwarded", Read(head.content_version, head.head_version))
+        found = await writer_client.forward(address, org, namespace, 0, [forwarded], sync=True)
+        assert found == [None]
+        assert sorted(h.state for h in await _heads(entry)) == ["live", "superseded"]
+        # An operation asks the holder, here this same process, to hand the lease over.
+        lease = await cw.take_for_operation(org, namespace, 0)
+        row = await leases.writer_row(name)
+        assert row is not None and not row.stale and row.nonce == lease.nonce
+        assert lease.token is not None and cw._writers.buckets == {}
+        logs = await _logs(entry)
+        assert (logs[-1].kind, logs[-1].head_version) == ("closing", cb.head_version(1, 2))
+        # While the operation holds it, writes answer writer_starting, forwarded or not.
+        with pytest.raises(writer_client.WriterStarting):
+            await writer_client.forward(address, org, namespace, 0, [forwarded], sync=True)
+        with pytest.raises(cw.WriterStarting):
+            await cw.write(org, namespace, 0, [forwarded])
+        await cw.hand_back(org, namespace, 0)
+        released = await leases.writer_row(name)
+        assert released is not None and released.released
+        live = cb.current(await _heads(entry))
+        assert live is not None
+        next_write = _write(entry, "resumed", Read(live.content_version, live.head_version))
+        assert await cw.write(org, namespace, 0, [next_write]) == [None]
+        assert _bucket(entry).epoch == 2
+    finally:
+        await listener.stop()
+
+
+async def test_an_idle_lease_is_released_with_its_closing_record(shards: Shards) -> None:
+    entry = await _namespace(shards, "cw-idle")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    b = _bucket(entry)
+    b.used_at = time.monotonic() - settings.content_writer_idle_release_seconds - 1
+    await cw.renew_once()
+    await asyncio.gather(*cw._writers.releasing)
+    row = await leases.writer_row(b.name)
+    assert row is not None and row.released and row.pod_address is None
+    logs = await _logs(entry)
+    assert [(log.kind, log.head_version) for log in logs] == [
+        ("batch", cb.head_version(1, 1)),
+        ("closing", cb.head_version(1, 1)),
+    ]
+    assert cw._writers.buckets == {}
