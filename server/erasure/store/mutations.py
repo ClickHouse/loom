@@ -268,8 +268,7 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
     "loom.decision_mining": (
         "the mining worker's state of a document: no document a hold keeps, it names an "
         "address, a revision, where its mining stands and decision keys to compare, never "
-        "its text; the worker "
-        "deletes the row of a document it reads as removed"
+        "its text; the worker deletes the row of a document it reads as removed"
     ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(

@@ -19,7 +19,7 @@ import pytest
 
 from server.clients import upstream_draw
 from server.core import ch, upstream_budget
-from server.knowledge.app import revalidation, source_draw, source_sync
+from server.knowledge.app import revalidation, source_covering, source_draw, source_sync
 from server.knowledge.app.revalidation import (
     RevalidateResult,
     RevalidationCopy,
@@ -148,6 +148,25 @@ def test_a_budget_store_outage_during_the_pass_leaves_the_turn_ok(
     assert detail["status"] == "ok"
     assert detail[revalidation.STATE_KEY]["last"]["pass"] == "partial"
     assert world.upserts == 3  # the turn's own writes; the pass wrote none
+
+
+def test_the_tenant_is_asked_until_the_turns_end(
+    world: _Store, pages: _PageChanges, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The question waits for the budget as long as the turn does, not only until the pass
+    stops starting work: a turn cut there still learns its tenant."""
+    asked: list[upstream_draw.DrawScope | None] = []
+
+    async def shared_tenant(src: KnowledgeSource, *, deadline: float) -> str:
+        asked.append(upstream_draw.current())
+        return ""
+
+    monkeypatch.setattr(source_covering, "shared_tenant", shared_tenant)
+    _run()
+    [question], [revalidation_pass] = asked, pages.scopes
+    assert question is not None and revalidation_pass is not None
+    assert question is not revalidation_pass
+    assert question.deadline == revalidation_pass.deadline
 
 
 def test_a_turn_that_failed_runs_no_pass(world: _Store, pages: _PageChanges) -> None:

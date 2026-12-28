@@ -1785,7 +1785,7 @@ async def _kind_turn(
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
             # Its upstream's tenant, and what it holds in common with the other
             # registrations of that tenant.
-            await overlap.after_turn(src, state, turn, deadline=run.budget.stop_after)
+            await overlap.after_turn(src, state, turn, deadline=_pass_end(run))
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
         turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
@@ -5534,6 +5534,7 @@ __all__ = [
     "client_error",
     "counted",
     "ended_full_listing",
+    "ends_ok",
     "fetch_refused",
     "file_gone",
     "forget_files",
