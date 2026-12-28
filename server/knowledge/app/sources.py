@@ -3883,8 +3883,8 @@ async def _acknowledged_add(
 
 async def _after_add(src: KnowledgeSource) -> None:
     """Once the add landed: its index starts, then a source stored with an acknowledgement
-    reads its readers again (`collection_wide_ack.recheck`, which fails nothing), so a
-    grant between the dry run and the write stamps it due."""
+    reads its readers again (`collection_wide_ack.recheck`), so a grant between the dry
+    run and the write stamps it due."""
     catalog_admin.start_index(src)
     await collection_wide_ack.recheck(src)
 

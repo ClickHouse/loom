@@ -5236,9 +5236,11 @@ Each caller asks before its write (a snapshot restore before its target's claim 
 namespace row, once its checks pass, so a refusal leaves no namespace without its admin
 grant), and a grant that adds no person (an agent, a service account or `public`, which
 `countable` leaves out) asks nothing, a join and an approval included. The readers read
-again after an acknowledged write (`recheck`) fail nothing, since the write has landed:
-readers it cannot read stamp the source due, a stamp that fails is logged, and an add
-starts its index first.
+again after an acknowledged write (`recheck`) stamp the source due when they cannot be
+read. A stamp that fails there fails the call, though the write has landed: a grant
+whose own check after its write ran before the acknowledgement landed stamped nothing,
+so that stamp is the only one, and the call answers the store's error rather than an
+acknowledgement its readers outgrew. An add starts its index first.
 
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items

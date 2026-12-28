@@ -25819,12 +25819,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       other way. Neither of these two counts the cut in `withheld`, so on the second the
       reply to a composite call with a part cut and another part failed gives `asker_note`
       nothing, where N's counts the cut. N reads a search part as held back for the
-      audience by its coverage alone. An N-1 build that counts the cut does so only for a
-      search part whose reason is `audience`. A search part that searched every leg and
-      withheld copies only for the audience answers `partial` with no reason, so beside
-      the cut such a build keeps the call's state where N gives the call's leg `audience`.
+      audience by its coverage alone. An N-1 build that counts the cut reads a search
+      part as held back for the audience only when its reason is `audience`. A search
+      part that searched every leg and withheld copies only for the audience answers
+      `partial` with no reason, so beside the cut such a build keeps the call's state
+      where N gives the call's leg `audience`.
       The N-1 build that reads that reason alone gives the leg `audience` where N keeps
-      the call's state in three cases. A source of the part is not current, is left to
+      the call's state in three cases: a source of the part is not current, is left to
       connect or is withheld by an admin; a copy was withheld for a reason other than the
       audience; or the audience cut the first leg the part did not search ahead of a leg
       that failed on its own. The N-1 build that reads the part's legs alone does so in
