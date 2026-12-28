@@ -367,8 +367,15 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
             if d.ns == ns and d.uri in uris
         }
 
-    async def top_labels(org: str, ns: str, *, source_names: Any, per_source: int) -> set[str]:
-        return {r.label for r in w.labels if r.source_tag.removeprefix("source:") in source_names}
+    async def top_labels(
+        org: str, ns: str, *, source_names: Any, per_source: int
+    ) -> dict[str, set[str]]:
+        w.reads.append(("S4t", ns))
+        out: dict[str, set[str]] = {}
+        for r in w.labels:
+            if (name := r.source_tag.removeprefix("source:")) in source_names:
+                out.setdefault(r.label, set()).add(name)
+        return out
 
     async def label_counts(org: str, ns: str, labels: Any) -> list[Any]:
         return [r for r in w.labels if r.label in labels]

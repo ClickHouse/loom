@@ -195,6 +195,7 @@ from server.knowledge.app import (
     source_probes,
     source_profile,
     source_publication,
+    source_state_notices,
     source_tiers,
     source_titles,
     source_unfurl,
@@ -1825,9 +1826,10 @@ async def _worker_registration(
     """What list and inspect show of a source worker's registration: how it reads and
     whether it is paused to every reader of the namespace; the worker and profile it runs
     on and its turn's state (from `state`, the source's namespace sync state) to its
-    owner and a namespace administrator; and the registration's id, its team access and
-    the owner's account on them, with the selected resource ids when `resources` asks
-    (inspect), to its owner alone."""
+    owner and a namespace administrator; and its team access, the owner's account on
+    them and the registration's id as a replacement's input, with the selected resource
+    ids when `resources` asks (inspect), to its owner alone. The entry's `source_id`
+    shows the id to every reader."""
     try:
         config, items = decode_worker_source(src)
     except WorkerSourceRefused:
@@ -2120,6 +2122,7 @@ async def handle_knowledge_source_list(
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
+                source_id=s.source_id,
                 kind=domain.wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
@@ -7158,8 +7161,13 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     """Apply `edit` to the source's sync state detail, re-read under the sources lease as
     every write of it, keeping its stamp and every other key, and write it when `edit`
     returns True. False when nothing was written: the source is gone, replaced or a
-    worker source, or `edit` declined. A failed write raises."""
-    async with sources_lease(src.org, src.namespace):
+    worker source, or `edit` declined. A failed write raises. An edit that moved the
+    source into or out of a failing state sends its notice once it is written, whatever
+    ends the call after it (`source_state_notices`)."""
+    async with (
+        source_state_notices.sent_on_exit() as due,
+        sources_lease(src.org, src.namespace),
+    ):
         with sequential_reads():
             fresh = await current_native_source(src)
         if fresh is None:
@@ -7168,7 +7176,8 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
-        await _write_detail(fresh, state, detail)
+        with due.recorded(fresh, detail):
+            await _write_detail(fresh, state, detail)
     return True
 
 

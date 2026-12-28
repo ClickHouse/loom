@@ -41,7 +41,8 @@ async def served_excerpts(
     is a memory not in `changed` (its code still matches), then pinned, then the most
     confident: a file with many linked memories reads no more excerpts than the answer
     serves. Each slice of `memories` keeps its own `limit`, so the caller ranks and cuts
-    again."""
+    again. The caller's own rows are read (`own`), and no version an open publication
+    request lets in (`label_scope.without_requested`): a lesson is read beside the code."""
     if not memories or not namespaces:
         return []
     params: dict[str, Any] = {
@@ -50,7 +51,9 @@ async def served_excerpts(
         "changed": sorted(set(changed)),
         "limit": limit,
     }
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -87,12 +90,15 @@ async def user_file_paths(
 ) -> list[str]:
     """The distinct files the user's live memories in `namespaces` and inside `scope`
     name, sorted, at most `limit`. `namespaces=None` reads every namespace of the org but
-    the reserved ones (no caller to bound it)."""
+    the reserved ones (no caller to bound it). The user's own rows are read (`own`), and no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     if namespaces is not None and not namespaces:
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uid": user_id, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""

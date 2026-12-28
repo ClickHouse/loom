@@ -5,7 +5,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { useStore } from "../../lib/state";
+import { setViewParam, urlParam, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import {
   adminSettingReset,
@@ -88,8 +88,10 @@ export function DeploymentSettings() {
   const [readiness, setReadiness] = useState<MirrorReadiness | null>(null);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
-  const [query, setQuery] = useState("");
-  const [changedOnly, setChangedOnly] = useState(true);
+  // The search and Changed only ride the address (`?q=`, and `?all=1` with Changed only
+  // off), so a reload keeps both and a link to one setting opens on it, changed or not.
+  const [query, setQuery] = useState(() => urlParam("q") ?? "");
+  const [changedOnly, setChangedOnly] = useState(() => urlParam("all") !== "1");
   const [liveOnly, setLiveOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
@@ -184,6 +186,7 @@ export function DeploymentSettings() {
             value={query}
             onChange={(v) => {
               setQuery(v);
+              setViewParam("q", v || null);
               setPage(0);
             }}
             placeholder="Filter by name or description — e.g. memory_ask_, recency…"
@@ -195,6 +198,7 @@ export function DeploymentSettings() {
           checked={changedOnly}
           onCheckedChange={(x) => {
             setChangedOnly(x === true);
+            setViewParam("all", x === true ? null : "1");
             setPage(0);
           }}
         />

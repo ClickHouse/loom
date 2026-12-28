@@ -2602,9 +2602,10 @@ async def key_pairs(
     identity: Identity, memory_keys: Sequence[str]
 ) -> dict[str, Pair[dict[str, Any]]]:
     """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
-    key's live head under the target and under its derived shadow, with its version and
-    label columns alone, in one sequentially consistent read, split by the request's label
-    scope of the target. A key with no live head under either name is absent."""
+    key's live head under the target and under its derived shadow, with its version, label
+    columns and writer alone, in one sequentially consistent read, split by the request's
+    label scope of the target as `key_pair` splits it. A key with no live head under either
+    name is absent."""
     import server.memory.store as memory_repo
 
     target = naming.target_of(identity.namespace)

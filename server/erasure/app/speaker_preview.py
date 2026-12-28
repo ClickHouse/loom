@@ -2205,22 +2205,30 @@ async def _suggestions(
     # The sources with documents not checked, and those whose items no email or id finds,
     # their user directory unread among them.
     unread = ctx.ids.directory_unread.get(ns, ())
-    names = {
+    lined = {
         u.source_name
         for u in unchecked
         if u.documents
         or u.reason == "no_author_ids"
         or (u.reason == "directory_unreadable" and u.source_name in unread)
     }
-    # A source the ids found key in full answers no line, but a second account of the
+    # Every other source of an upstream kind answers no line, but a second account of the
     # person's there, which its user directory holds under no email given, is found by its
-    # label alone.
-    keyed = {s.name for s in ctx.sources_in(ns).served if s.kind in sm.UPSTREAM_KINDS} - names
-    of_unchecked, of_keyed = await asyncio.gather(
-        _resembling(ctx, ns, person, names), _resembling(ctx, ns, person, keyed)
-    )
-    candidates |= of_unchecked
-    others = of_keyed - candidates
+    # label alone. A label of only such sources whose every item keys its author by id is
+    # dropped when its sampled participant holds an id found: its items are found already.
+    # A source some of whose items name their authors by display name alone, which a name
+    # given leaves with no line, is read as a lined one: its label may name those items too.
+    upstream = [s for s in ctx.sources_in(ns).served if s.kind in sm.UPSTREAM_KINDS]
+    keyed = {
+        s.name
+        for s in upstream
+        if s.name not in lined
+        and (spec := source_kinds.spec(s.kind))
+        and spec.authors_keyed(s.items) == "all"
+    }
+    read = await _resembling(ctx, ns, person, lined | {s.name for s in upstream})
+    candidates |= {label for label, among in read.items() if among - keyed}
+    others = read.keys() - candidates
     candidates |= others
     if not candidates:
         return []
@@ -2229,8 +2237,8 @@ async def _suggestions(
     for row in counted:
         by_label.setdefault(row.label.removeprefix("name:"), []).append(row)
     ranked = sorted(by_label.items(), key=lambda kv: (-sum(r.items for r in kv[1]), kv[0]))
-    # Sampled past the bound and cut after the bots, and the keyed sources' labels of an
-    # account already found, are dropped, so neither among the top labels shortens the list.
+    # Sampled past the bound, then cut once bots and keyed labels of an account already
+    # found are dropped, so neither shortens the list.
     ranked = ranked[:SUGGESTIONS_SAMPLED]
     samples, bots = await _samples(ctx, ns, {label: rows[0] for label, rows in ranked})
     found = set(ctx.ids.item_uids)
@@ -2255,17 +2263,18 @@ async def _suggestions(
 
 
 async def _resembling(
-    ctx: _Ctx, ns: str, person: sm.ClearPerson, names: Collection[str]
-) -> set[str]:
-    """The labels of the sources `names` that resemble a name given or an email's local
-    part and are none of the names given."""
-    if not names:
-        return set()
-    keys = await docs.top_labels(
-        ctx.input.org, ns, source_names=sorted(names), per_source=LABEL_SCAN
+    ctx: _Ctx, ns: str, person: sm.ClearPerson, sources: Collection[str]
+) -> dict[str, set[str]]:
+    """The labels of `sources`, read in one S4t, that resemble a name given or an email's
+    local part and are none of the names given, each with the sources it was read from. A
+    request of upstream or chat member ids alone holds nothing to resemble: none is read."""
+    if not sources or not ctx.given:
+        return {}
+    top = await docs.top_labels(
+        ctx.input.org, ns, source_names=sorted(sources), per_source=LABEL_SCAN
     )
-    labels = (key.removeprefix("name:") for key in keys)
-    return {k for k in labels if k not in person.names and sm.resembles(k, ctx.given)}
+    labels = ((key.removeprefix("name:"), among) for key, among in top.items())
+    return {k: among for k, among in labels if k not in person.names and sm.resembles(k, ctx.given)}
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,10 +1,10 @@
-"""A file deleted at HEAD leaves no live row behind: tombstone_file retires
-its chunks, parser symbols, parser edges, caller guards, declined call sites,
-contract facts, registration facts and file row, each as a newer version of
-the same key, and forgets the file's cached header text. The two disclosure
-tables are best effort: their failure never keeps the file's own rows alive.
-The contract and registration facts are not: their failure fails the delete
-before the file row goes."""
+"""A file deleted at HEAD leaves no live row behind: tombstone_file retires its chunks,
+parser symbols, parser edges, caller guards, declined call sites, contract facts,
+registration facts and file row, each as a newer version of the same key, and forgets the
+file's cached header text. Its calls go to the commit's risk refresh as gone. The two
+disclosure tables are best effort: their failure never keeps the file's own rows alive. The
+contract and registration facts are not: their failure fails the delete before the file row
+goes."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ from typing import Any
 import pytest
 
 from server.code.app.index import ingest, ingest_headers, ingest_stats
+from server.code.app.index.gitrepo import BlobTooLarge
+from server.code.app.unit_risk import CallerMove
+from server.code.store.index import ScipSite
 from server.settings import settings
 
 PATH = "src/gone.cpp"
@@ -54,7 +57,9 @@ class _Repo:
         self, org: str, ns: str, path: str, tier: str
     ) -> list[dict[str, Any]]:
         self.tiers.append(("edges", tier))
-        return [_live(from_symbol_id="s1", to_symbol_id="s9")]
+        ends = {"from_symbol_id": "s1", "to_symbol_id": "s9"}
+        names = {"from_qualified_name": "DB::f", "to_qualified_name": "DB::g"}
+        return [_live(edge_kind="calls", line=4, **ends, **names)]
 
     async def live_call_guards_for_path(self, org: str, ns: str, path: str) -> list[Any]:
         if self.fail == "guards":
@@ -113,8 +118,52 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
     assert (stats.chunks_tombstoned, stats.symbols_tombstoned, stats.edges_tombstoned) == (2, 1, 1)
     assert (stats.guards_tombstoned, stats.misses_tombstoned) == (1, 1)
     assert stats.symbol_names_removed == ["f"] and stats.symbols_tombstoned_ids == ["s1"]
+    # the deleted call leaves its target one caller fewer and its caller one callee fewer
+    assert stats.caller_moves == [CallerMove("s9", (ScipSite("calls", "f", "g", PATH, 4),), ())]
+    assert stats.call_sources == ["s1"]
     # a file with no contract row writes nothing to that table
     assert stats.contracts_tombstoned == 0
+
+
+class _Refuse:
+    def refusal(self, path: str, source: bytes) -> str:
+        return "excluded: vendored path"
+
+
+def test_a_file_the_denylist_now_refuses_hands_its_calls_to_the_risk_refresh() -> None:
+    """The denylist refusal tombstones the file as a delete does, through either reader."""
+    move = CallerMove("s9", (ScipSite("calls", "f", "g", PATH, 4),), ())
+    stats = asyncio.run(
+        ingest.ingest_file(
+            _Repo(),  # type: ignore[arg-type]
+            "o",
+            "n",
+            path=PATH,
+            source=b"int f();",
+            commit_sha="a" * 40,
+            embedding_model="m",
+            denylist=_Refuse(),  # type: ignore[arg-type]
+        )
+    )
+    assert (stats.excluded, stats.caller_moves, stats.call_sources) == (
+        "excluded: vendored path",
+        [move],
+        ["s1"],
+    )
+    too_large = BlobTooLarge(PATH, 10**9, "b" * 40, 10**6, b"int f();")
+    stats = asyncio.run(
+        ingest.record_oversize(
+            _Repo(),  # type: ignore[arg-type]
+            "o",
+            "n",
+            path=PATH,
+            too_large=too_large,
+            commit_sha="a" * 40,
+            embedding_model="m",
+            denylist=_Refuse(),  # type: ignore[arg-type]
+        )
+    )
+    assert (stats.caller_moves, stats.call_sources) == ([move], ["s1"])
 
 
 def test_a_deleted_file_takes_its_contract_rows_before_its_file_row() -> None:

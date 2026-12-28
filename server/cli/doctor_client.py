@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.cli._client import (
     AGENT_SOURCE,
@@ -57,6 +58,7 @@ from server.cli._client import (
     server_stored,
     token_refusal,
 )
+from server.cli._client import post_json as mcp_post
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
     HOOK_PLATFORM_NOTE,
@@ -76,6 +78,7 @@ from server.code.domain.index.remote import checkout_reference, identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_names
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
+from server.operations.agent_connection import CODE, SAVE, connection_tools
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 Check = tuple[str, str, str]
@@ -715,6 +718,7 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
+    hit.sort(key=lambda name: not _guided(servers[name]))
     plugin = claude_plugin_installed(home, project, env)
     recorded = _claude_plugin_ids(home, env)
     if hit:
@@ -737,17 +741,31 @@ def claude_code_checks(
                 base_url,
                 post_json,
                 now,
+                guided=_guided(entry),
                 absent_note=(
                     "no static bearer in the entry (OAuth or a headersHelper supplies it)"
                     if entry.get("headersHelper") or not entry.get("headers")
                     else "no Authorization header in the entry"
                 ),
-                fix=f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
+                fix="replace the entry with the setup from Settings → Tokens → Connect an agent"
+                if _guided(entry)
+                else f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
                 f"`{carried.install('claude-code', hit[0], new_token=True)}`, "
                 "or Settings → Claude Code in the dashboard",
             )
         )
-        if plugin:
+        out.extend(
+            _setup_checks(
+                "claude-code",
+                base_url,
+                entry,
+                _bearer_from_headers(entry.get("headers")),
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(hit),
+            )
+        )
+        if plugin and not _guided(entry):
             out.append(duplicate_registration_check(hit[0], servers[hit[0]]))
     elif plugin:
         # The plugin mounts the server from its own `.mcp.json`
@@ -787,6 +805,8 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
+    if hit and _guided(servers[hit[0]]):
+        return out
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         move = _claude_move(home, project, env, "loom@loom", endpoint)
@@ -1030,6 +1050,7 @@ def codex_checks(
         if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
     ]
     started = [(n, e) for n, e in here if e.get("enabled") is not False]
+    started.sort(key=lambda item: not _guided(item[1]))
     name, entry = next(iter(started), ("", None))
     # A disabled `loom` first: it is the one that replaces the plugin's entry.
     offs = [n for n, e in here if e.get("enabled") is False]
@@ -1054,8 +1075,12 @@ def codex_checks(
                         FAIL,
                         f"~/.codex/config.toml reads the bearer from ${var}, which is not set in "
                         f"this shell — a Codex started here connects without a token. Fix: "
-                        f"`export {var}=…` in the shell profile "
-                        f"(`{carried.install('codex', name)}` prints the line).",
+                        f"`export {var}=…` in the shell profile."
+                        + (
+                            ""
+                            if _guided(entry)
+                            else f" (`{carried.install('codex', name)}` prints the line)."
+                        ),
                     )
                 )
             else:
@@ -1068,11 +1093,27 @@ def codex_checks(
                         post_json,
                         now,
                         absent_note="",
-                        fix=f"re-export {var} with a fresh token "
+                        guided=_guided(entry),
+                        fix=f"set {var} with a token from Settings → Tokens → Connect an agent"
+                        if _guided(entry)
+                        else f"re-export {var} with a fresh token "
                         "(`loom mint-token --save` prints one)",
                     )
                 )
+        out.extend(
+            _setup_checks(
+                "codex",
+                base_url,
+                entry,
+                env.get(var, "").strip() if isinstance(var, str) else "",
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(started),
+            )
+        )
         out.extend(codex_limits_check(started, carried))
+        if _guided(entry):
+            return out
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -1137,17 +1178,28 @@ def codex_limits_check(
     there is the user's). The fix names the entry, as install's `--name` writes it."""
     out: list[Check] = []
     for name, server in entries:
-        missing = [t for t in LARGE_REPLY_TOOLS if t not in _object(server, "tools")]
+        subset = connection_tools(str(server.get("url") or ""))
+        missing = [
+            t
+            for t in LARGE_REPLY_TOOLS
+            if (subset is None or t in subset) and t not in _object(server, "tools")
+        ]
         if missing:
-            cmd = carried.install("codex", name)
+            if subset is not None:
+                tables = ", ".join(f"[mcp_servers.{name}.tools.{tool}]" for tool in missing)
+                fix = f"Add {tables} with output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT}."
+            else:
+                cmd = carried.install("codex", name)
+                fix = (
+                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
+                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each."
+                )
             out.append(
                 (
                     "client:codex:mcp-limits",
                     WARN,
                     f"[mcp_servers.{name}] in ~/.codex/config.toml sets no output_token_limit "
-                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: "
-                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
-                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each.",
+                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: {fix}",
                 )
             )
     return out
@@ -1197,6 +1249,118 @@ def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
     return ""
 
 
+def _guided(entry: dict[str, Any]) -> bool:
+    return connection_tools(str(entry.get("url") or "")) is not None
+
+
+def _setup_checks(
+    client: str,
+    base: str,
+    entry: dict[str, Any],
+    token: str,
+    probe: bool,
+    plugin: bool,
+    entries: int,
+) -> list[Check]:
+    """Check the registration the client uses. Never take the destination from a file."""
+    url = str(entry.get("url") or "")
+    expected = connection_tools(url)
+    if expected is None:
+        return []
+    prefix = f"client:{client}"
+    checks: list[Check] = [
+        (
+            prefix + ":plugin",
+            WARN if plugin else PASS,
+            "A Loom plugin can still run hooks and record conversations. Check its settings."
+            if plugin
+            else "No active Loom plugin detected for this tools-only setup.",
+        )
+    ]
+    if entries > 1:
+        checks.append(
+            (prefix + ":registrations", WARN, "Multiple MCP entries point here. Keep one.")
+        )
+    name = prefix + ":tools"
+    parts = urlsplit(url)
+    if not expected or parts.path != "/mcp" or parts.fragment:
+        checks.append((name, FAIL, "Unexpected connection URL. Check the generated entry."))
+    elif not probe or not token:
+        checks.append((name, WARN, "Could not verify tools with the registered token."))
+    else:
+        checks.append(_check_listing(name, base, parts.query, token, expected))
+    return checks
+
+
+def _check_listing(name: str, base: str, query: str, token: str, expected: frozenset[str]) -> Check:
+    status, body = mcp_post(
+        base.rstrip("/") + "/mcp?" + query,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        token,
+        10.0,
+    )
+    result = _object(body, "result")
+    tools = result.get("tools")
+    names = [t.get("name") for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+    if (
+        status != 200
+        or result.get("nextCursor")
+        or not isinstance(tools, list)
+        or len(tools) != len(expected)
+        or not expected.issubset(n for n in names if isinstance(n, str))
+    ):
+        return (name, FAIL, "Tools differ from setup. Check the server version and MCP entry.")
+    claims = jwt_claims(token)
+    spaces = claims.get("namespaces")
+    save = bool(expected & SAVE)
+    project = bool(expected & CODE)
+    if (
+        not isinstance(spaces, list)
+        or len(spaces) != (2 if project else 1)
+        or not all(isinstance(ns, str) and ns and ns != "*" for ns in spaces)
+    ):
+        return (name, FAIL, "Expected a token limited to the selected namespaces.")
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    actual = [_object(claims, "ns_roles").get(ns, default) for ns in spaces]
+    if actual != (["writer" if save else "viewer"] + (["viewer"] if project else [])):
+        return (name, FAIL, "Token roles differ from setup. Check the token in Settings.")
+    access = "read and save" if save else "read only"
+    code = f", code read only in {_claim_name(spaces[1])}" if project else ""
+    return (
+        name,
+        PASS,
+        f"{len(expected)} tools, memory {access} in {_claim_name(spaces[0])}{code}.",
+    )
+
+
+def _grant_problem(name: str, claims: dict[str, Any], body: dict[str, Any]) -> Check | None:
+    """A signed grant is a ceiling. Its owner can lose access before it expires."""
+    if body.get("token_roles_read") is not True or not isinstance(body.get("rows"), list):
+        return (name, WARN, "The server could not confirm current access. Retry the check.")
+    rows = {
+        r["namespace"]: r
+        for r in body["rows"]
+        if isinstance(r, dict) and isinstance(r.get("namespace"), str)
+    }
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    for i, space in enumerate(_named_namespaces(claims)):
+        row = rows.get(space, {})
+        signed = _object(claims, "ns_roles").get(space, default)
+        if (
+            row.get("kind") != ("code" if i else "memory")
+            or not signed
+            or _hook_role(row, claims, True) != signed
+        ):
+            return (
+                name,
+                FAIL,
+                f"Access to {_claim_name(space)} differs from setup. Check the current grant.",
+            )
+    return None
+
+
 def registration_token_check(
     name: str,
     token: str,
@@ -1207,6 +1371,7 @@ def registration_token_check(
     *,
     absent_note: str,
     fix: str,
+    guided: bool = False,
 ) -> Check:
     """One line for the token a client's MCP registration carries: absent
     (a note, never a failure — OAuth and header helpers exist), not printable
@@ -1245,6 +1410,9 @@ def registration_token_check(
         return (name, WARN, "skipped: the server was not reachable")
     if status != 200:
         return (name, WARN, f"probe answered HTTP {status}: {_detail(body)}")
+    if guided:
+        if problem := _grant_problem(name, claims, body):
+            return problem
     return (name, PASS, f"the bearer in {source} is accepted ({subject})")
 
 

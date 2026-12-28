@@ -508,12 +508,18 @@ Two request headers change how a call resolves:
   (`code.search`, `code.symbol`, `code.outline`, `code.read`, `code.grep`,
   `code.callers`, `code.callees`, `code.enclosing`, `code.edit_context`, `code.impact`),
   `namespace.validate` and the reads that serve a tracker record
-  (`tracker.duplicate_check`, `code.bisect_candidates`). These read their labelled rows
-  on no table that names its writer and count nothing, so such a call is served none of
-  those rows, its own included, and no `include_per_item` entry
-  (`tests/unit/test_per_item_census.py`). Over HTTP, a `memory.get`, `memory.list` or
-  `memory.bulk_get` that names no such build and sends no `include_per_item`, as an
-  earlier release's stores read (`client_build.EARLIER_STORE_READS`), takes the token's
+  (`tracker.duplicate_check`, `code.bisect_candidates`). Of their rows that a label with
+  items carries, those whose table names their writer (`loom.memory.actor`, and the
+  embeddings and chunks keyed to a memory row: a lesson, the personalization of a code
+  search, a check's sample) are served to that writer; the rest, a tracker record among
+  them, are counted in the entry. `namespace.validate`'s `event_stale` check reads a
+  memory's refs under the namespace's own name, so it samples no row of the derived
+  shadow. Each answer carries the `include_per_item` entry,
+  counted from the start of the call (`per_item_scope.counted`,
+  `tests/unit/test_earlier_client_reads.py`). Over HTTP, a
+  `memory.get`, `memory.list` or `memory.bulk_get` that names no such build and sends no
+  `include_per_item`, as an earlier release's stores read
+  (`client_build.EARLIER_STORE_READS`), takes the token's
   own kept rows under any user as an automatic read at `"own"` does (below), unless a
   dashboard session sends it: no store reads through one. No other op takes them that
   way, the reads built on those three (`procedure.list`, a procedure's value) included.

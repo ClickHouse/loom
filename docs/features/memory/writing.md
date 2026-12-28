@@ -2303,16 +2303,18 @@ A key reaches each subscribed receiver, including one whose token may not read t
 so a secret or a fact never goes in a key. Copies into the namespace (`memory.copy_to`,
 `memory.cross_promote`) and `namespace.restore` from a snapshot send no event: after one,
 the receiver reads the namespace again. The full list of writes that send none is below
-the table.
+the table. A webhook can also be told when one of the namespace's document sources starts
+or stops failing (`source.state_changed`, below).
 
-| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                                |
-| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that lowers the confidence or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
-| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                                  |
-| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                                            |
-| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                                 |
+| Event                  | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.written`       | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                                |
+| `memory.revised`       | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that lowers the confidence or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
+| `memory.tombstoned`    | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                                  |
+| `memory.restored`      | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `memory.redacted`      | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                                            |
+| `memory.erased`        | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                                 |
+| `source.state_changed` | a document source shown to every reader of the namespace enters a failing sync state or leaves one; not sent unless `events` names it                                                                                                                                                                                                                                                                                                                                                          |
 
 Ops that write through `memory.set` (procedures, profiles, learnings, decisions) send its
 events. A `memory.set` of the same value with the same type, tags, expiry, confidence,
@@ -2413,12 +2415,63 @@ source's owner webhook takes it, and a registration without `events` leaves it o
 An erasure that reaches the source's copies sends it once, like `memory.erased`, with
 `actor` `-` and no user; webhook.deliveries lists it.
 
-| Operation            | Role  | What it does                                                                                                                                                                                                                                                                                                                               |
-| -------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `webhook.register`   | admin | Registers `url`, `secret_ref` and `events` (default all six). Reusing the URL updates the registration only if the tag filter remains the same. At most `LOOM_MEMORY_WEBHOOK_MAX_PER_NAMESPACE` per namespace (10 by default): two registrations of one new URL at the same moment can make two webhooks, one past the cap; remove either. |
-| `webhook.list`       | admin | Lists the namespace’s webhooks, including `require_tag` (empty for all tags) and `secret_present` (whether this replica holds a usable secret).                                                                                                                                                                                            |
-| `webhook.remove`     | admin | Removes one by `webhook_id`; none of its events is sent after the call, save a POST already in flight.                                                                                                                                                                                                                                     |
-| `webhook.deliveries` | admin | The last 3 days of events by state: `pending`, `delivered`, `dead`, with the last HTTP status or error.                                                                                                                                                                                                                                    |
+`source.state_changed` is sent when a source's sync state moves between `ok` and a failing
+status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked` and the others) or
+from one failing status to another, as a sync turn, a worker source's commit or an edit
+of the source's sync state between turns writes it; a status set by a write outside
+these, such as a governance block, is sent when one of them next writes the source's
+state. A turn that synced, a first import and a turn that never ran read as `ok`. A turn
+that a rate limit or an unanswered upstream budget stopped reads as `ok` when it listed or
+wrote a document first, and otherwise sends nothing: it neither fails nor recovers the
+source. A turn held because the upstream did not answer its fetches sends nothing until
+it writes a document, even when the listing answered. The event follows the status the
+writes record, not the time since the last sync, so Library → Sources and Health →
+Sources can read a source as not syncing while no event says so: a worker source whose
+turns stop at a rate limit before they list anything, and one whose worker has not
+committed for a day. A source whose turns a limit or the upstream's hold stop can read
+current there while its last event said it failed. A token refused as revoked sends
+`credential_invalid`; its status `credential_revoked` a day later is the same state and
+sends nothing. The event names the source by `source_id`, which `knowledge.source.list`
+answers beside its name, and carries the state it left, the one it entered and the
+`actor` of the write that moved it; no name, error text, memory, agent, user or session.
+A source that flaps sends at most one event of each transition within
+`LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends. A
+worker source's move into a status that waits for a person (`needs_reconnect`, `blocked`,
+`revoked`, `upstream_disabled`) is sent within that interval too, since no turn runs until
+the person acts.
+Each move is announced at most once: when its outbox row cannot be written, that event is
+lost, and the source's next move sends the next one. A mirrored source, which not every
+reader of the namespace sees, sends none, and of the others only a shared or worker source
+sends: a connected or crawl source's status is shown only to its owner or a current
+operator.
+
+```json
+{
+  "type": "source.state_changed",
+  "event_id": "9d41…",
+  "org": "acme",
+  "namespace": "docs",
+  "source_id": "6c2f…",
+  "state": "failed",
+  "previous_state": "ok",
+  "actor": "worker:knowledge_source_sync",
+  "request_id": "",
+  "occurred_at": "2026-09-20T12:00:00.000Z"
+}
+```
+
+While a rolling upgrade runs, a `webhook.register` that names `source.state_changed`
+answers 503 `OVERLOADED` with reason `rollout_incomplete` and stores nothing, until every
+server runs the release, and a server of the older release refuses the event type as
+invalid input (422 `VALIDATION_FAILED`). The memory events alone register on either
+release: register them alone, and add the source event after.
+
+| Operation            | Role  | What it does                                                                                                                                                                                                                                                                                                                                             |
+| -------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `webhook.register`   | admin | Registers `url`, `secret_ref` and `events` (default the six memory events). Reusing the URL updates the registration only if the tag filter remains the same. At most `LOOM_MEMORY_WEBHOOK_MAX_PER_NAMESPACE` per namespace (10 by default): two registrations of one new URL at the same moment can make two webhooks, one past the cap; remove either. |
+| `webhook.list`       | admin | Lists the namespace’s webhooks, including `require_tag` (empty for all tags) and `secret_present` (whether this replica holds a usable secret).                                                                                                                                                                                                          |
+| `webhook.remove`     | admin | Removes one by `webhook_id`; none of its events is sent after the call, save a POST already in flight.                                                                                                                                                                                                                                                   |
+| `webhook.deliveries` | admin | The last 3 days of events by state: `pending`, `delivered`, `dead`, with the last HTTP status or error.                                                                                                                                                                                                                                                  |
 
 **Send events for one tag.** For an opt-in feed, open **Settings → Memory → Webhooks**,
 select **Only send events for a specific tag**, and enter a tag such as

@@ -186,12 +186,12 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "for cut.next_live; default false."
     ),
     ("loom_search", "linked_to"): (
-        "Only documents linked to an item: address, namespace, relations (a list), direction "
-        "(read from the address)."
+        "Only documents linked to an item or board: address, namespace, relations (a list), "
+        "direction (from it), attributes."
     ),
     ("loom_search", "not_linked"): (
-        "Only documents with no link of relations (a list) in direction (read from the "
-        "document), both required."
+        "Only documents with no link of relations (a list) in direction (from the document), "
+        "both required."
     ),
     ("loom_search", "facets"): (
         "Only knowledge items whose facets match, by field: a value, a list (any) or "

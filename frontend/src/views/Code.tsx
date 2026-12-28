@@ -69,6 +69,7 @@ import { ListToolbar } from "../components/ui/ListToolbar";
 import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
+import { ConnectAgentButton } from "../components/ConnectAgentButton";
 import { CopyButton } from "../components/CopyButton";
 import {
   codeRepos,
@@ -153,6 +154,7 @@ import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./T
 import { TrackersPanel } from "./TrackersPanel";
 import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
 import { CatchUpTab } from "./code/CatchUp";
+import { SettingsTab } from "./code/SettingsTab";
 import { ReviewBriefDrawer } from "./code/ReviewBriefDrawer";
 import { OpenPrDialog } from "../flows/OpenPrDialog";
 import { prNumberOf } from "../lib/codeWords";
@@ -2261,7 +2263,7 @@ export function AddBranchDialog({
 // Repo detail
 // ---------------------------------------------------------------------------
 
-const CODE_TABS = ["health", "explore", "packs", "catch-up", "access", "agent-use"] as const;
+const CODE_TABS = ["health", "explore", "packs", "catch-up", "settings", "access", "agent-use"] as const;
 type CodeTab = (typeof CODE_TABS)[number];
 
 function RepoDetail({
@@ -2316,9 +2318,12 @@ function RepoDetail({
         <PageHeader
           title={repo.repo}
           actions={
-            <Button type="secondary" htmlType="button" iconLeft="git-merge" onClick={() => setGoToPr(true)}>
-              Go to PR
-            </Button>
+            <>
+              <ConnectAgentButton repository={repo.namespace} />
+              <Button type="secondary" htmlType="button" iconLeft="git-merge" onClick={() => setGoToPr(true)}>
+                Go to PR
+              </Button>
+            </>
           }
         >
           <Mono className="text-sm px-2 py-0.5 rounded bg-surface-2 text-text-muted">{repo.branch}</Mono>
@@ -2389,6 +2394,9 @@ function RepoDetail({
           <TabTrigger value="catch-up" icon="history">
             Catch up
           </TabTrigger>
+          <TabTrigger value="settings" icon="gear">
+            Settings
+          </TabTrigger>
           <TabTrigger value="access" icon="secure">
             Access
           </TabTrigger>
@@ -2411,6 +2419,9 @@ function RepoDetail({
         </Tabs.Content>
         <Tabs.Content value="catch-up">
           <CatchUpTab key={repo.namespace} id={id} onOpenPr={openPr} />
+        </Tabs.Content>
+        <Tabs.Content value="settings">
+          <SettingsTab key={repo.namespace} id={id} />
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab

@@ -7684,7 +7684,10 @@
                 "x"
               ],
               "direction": "out",
-              "authority": "strong"
+              "authority": "strong",
+              "attributes": {
+                "x": "x"
+              }
             }
           }
         },

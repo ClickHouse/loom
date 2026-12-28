@@ -897,6 +897,15 @@ def _registry_snapshot() -> tuple[Any, ...]:
     )
 
 
+def silent_entry(org: str, classification: str) -> RepoConfig:
+    """What the configuration reader makes, on this deployment, of an array entry of
+    `classification` that names nothing but its namespace, org and repository."""
+    entry = {"namespace": "code-silent", "org": org, "repo": "silent/entry"}
+    named = json.dumps([{**entry, "classification": classification}])
+    config = settings.model_copy(update={"code_repos_json": named})
+    return _configured_from_env(config, {})[0]
+
+
 def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
     """Parse explicit operator settings, collecting diagnostics without publishing them.
     The scalar entry stands in where the array does not parse or every entry of it is
