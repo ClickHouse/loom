@@ -353,8 +353,11 @@ and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
-In a Python-only catalog of at least two files totaling at most 1 MiB,
-you can ask about fields of unequal length. Name the class, counts and position.
+In an eligible Python source catalog of at least two files totaling at
+most 1 MiB, you can ask about fields of unequal length. Name the class,
+counts and position. Write numbers as digits from 0 to 9999 or as words
+from zero through twelve. Use single-word field names whose plurals
+add `s`, such as `item` and `items`.
 For example, “When we pass five items and two names, what does RowSet
 use as the name for item four?” The client looks for a method that pads
 the shorter tuple to the length of the first and returns the paired
