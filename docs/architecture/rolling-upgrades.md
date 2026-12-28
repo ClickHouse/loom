@@ -24326,12 +24326,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 984. **The `Server-Timing` header of a marked request has no `ch` and no `pg` part** (no
      migration, no stored form, no wire field): N leaves the two parts out for a request
-     marked as one that touched a mirror, whose answer carries `mirrored: true`, on
-     `POST /v1/{op}`, where the header carries `app`, `handler` and `provider`, and on
-     the `/v1/me/*` routes, whatever its read scope. Rule 552 holds for every other
-     request. No client reads the two parts: the SDKs read `app`. The ledger row carries
-     every store figure. A rollback needs no step. `tests/unit/test_server_timing.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     marked as one that touched a mirror, on `POST /v1/{op}`, where its answer carries
+     `mirrored: true` and the header carries `app`, `handler` and `provider`, and on the
+     `/v1/me/*` routes, whatever its read scope. Rule 552 holds for every other request.
+     No client reads the two parts: the SDKs read `app`. The ledger row carries every
+     store figure. A rollback needs no step. `tests/unit/test_server_timing.py` and
+     `tests/unit/test_me_routes_measured.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

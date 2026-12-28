@@ -29,6 +29,7 @@ from server.auth import bearer
 from server.auth.jwt import AuthInfo
 from server.core import ch, request_work
 from server.identity.app import me_callers, me_service_accounts
+from server.observability import events as ledger_events
 from server.observability import ledger
 from server.settings import settings
 from server.transport import http as http_transport
@@ -126,6 +127,13 @@ def _me_router() -> APIRouter:
     async def dev(request: Request) -> dict[str, str]:
         subject, org = await me_service_accounts.dev_caller(request, request.query_params)
         request_work.note_ch_summary(dict(_SUMMARY))
+        return {"subject": subject, "org": org}
+
+    @router.get("/v1/me/marked")
+    async def marked(request: Request) -> dict[str, str]:
+        subject, org = await me_callers.require_authed_caller(request)
+        request_work.note_ch_summary(dict(_SUMMARY))
+        request_work.mark_mirrored()
         return {"subject": subject, "org": org}
 
     @router.get("/v1/me/unrecorded")
@@ -297,6 +305,33 @@ def test_a_me_route_leaves_the_store_figures_out_for_a_narrowed_token(
     assert (_CH_PART in timing) is figures, timing
     assert ("ch;" in timing) is figures, timing
     (ev,) = events
+    assert ev.args["out_ch_statements"] == "1" and ev.args["out_ch_read_bytes"] == "2400000"
+
+
+def test_a_marked_me_route_leaves_the_store_figures_out_for_a_whole_namespace_token(
+    app: FastAPI, events: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A route that marked its request gets `app` alone, for a token that reads the whole
+    namespace too: the layer stamps the header from the bag its route marked. The row of
+    the marked request, which its tail writes, keeps the figure."""
+    written: list = []
+
+    async def write(event: Any) -> None:
+        written.append(event)
+
+    async def verified(authorization: str | None, **_: Any) -> AuthInfo | None:
+        return _WHOLE if authorization else None
+
+    monkeypatch.setattr(ledger_events, "write_marked_request_event", write)
+    monkeypatch.setattr(bearer, "verify_bearer_header", verified)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    r = TestClient(app).get("/v1/me/marked", headers={"Authorization": "Bearer t"})
+    assert r.status_code == 200, r.text
+    timing = r.headers["Server-Timing"]
+    assert timing.startswith("app;dur=")
+    assert "ch;" not in timing and "pg;" not in timing, timing
+    (ev,) = written
+    assert events == []
     assert ev.args["out_ch_statements"] == "1" and ev.args["out_ch_read_bytes"] == "2400000"
 
 

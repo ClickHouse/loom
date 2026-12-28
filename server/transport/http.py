@@ -260,7 +260,7 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narr
     connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
     leaves `ch` and `pg` out, and so does the mark of a request that touched a mirror, on
     the bound bag or on the HTTP request's owner: the two store parts go to a request that
-    reads the whole namespace and touched no mirror. The mark is read before either store
+    reads the whole namespace and carries no mark. The mark is read before either store
     part is built, so a build that raises there answers neither. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
