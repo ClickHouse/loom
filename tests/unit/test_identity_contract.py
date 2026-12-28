@@ -50,6 +50,8 @@ MAP_NAMES = {
     "server/insights/app/ops.py": ["entity_canonical_map"],
     # the purge's table list
     "server/memory/store/decision_purge.py": ["loom.entity_canonical_map"],
+    # a move's class of the table: its rows copied unread
+    "server/cli/cell_move_inventory.py": ["entity_canonical_map"],
 }
 
 # The name-matching reads, and the aggregate readers that sum names per cluster

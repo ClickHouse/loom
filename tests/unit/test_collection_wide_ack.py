@@ -335,12 +335,12 @@ async def test_a_stale_hash_before_the_fleet_keeps_acknowledgements_stores_the_s
     ]
 
 
-async def test_the_check_after_an_acknowledgement_fails_nothing(
+async def test_readers_unread_after_an_acknowledgement_stamp_the_source_due(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the readers read again after an acknowledged write raises into the call,
-    which answers an error for a source that landed: readers that cannot be read stamp the
-    source due, and a stamp that fails is only logged."""
+    """Fails when readers that cannot be read again after an acknowledged write raise into
+    the call, which answers an error for a source that landed, instead of stamping the
+    source due as a widening would."""
     stamped: list[list[cwa.Stale]] = []
 
     async def unread(*_: Any) -> Readers:
@@ -357,11 +357,48 @@ async def test_the_check_after_an_acknowledgement_fails_nothing(
     [[due]] = stamped
     assert (due.src, due.reader_count, due.reader_count_after) == (src, 3, 3)
 
+
+async def test_a_stamp_that_fails_after_an_acknowledgement_fails_the_call(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a stamp that fails after an acknowledged write is only logged: a grant
+    that landed after the acknowledgement counted its readers, and whose own check after
+    its write ran before the acknowledgement's write landed, stamped nothing, so the call
+    would answer an acknowledgement its readers outgrew."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    _gate(monkeypatch, person=True, keeping=True)
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    src = _native("gdrive", items=[{"type": "folder", "id": "f1", "name": "Team"}])
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return src
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+        readers[0] += 1  # the grant lands after the acknowledgement counted its readers
+
     async def failing(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
         raise ConnectionError("store down")
 
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(cwa, "_write", write)
     monkeypatch.setattr(cwa, "_stamp", failing)
-    await cwa.recheck(src)
+    sent = (await cwa.preview(src, adding=False)).ack_hash
+    with pytest.raises(ConnectionError):
+        await cwa.acknowledge(src, sent=sent, rights=None)
+    [row] = written
+    assert row.collection_wide_ack["reader_count"] == 3 and not row.ack_due_at
 
 
 async def test_an_add_starts_its_index_before_it_reads_its_readers_again(

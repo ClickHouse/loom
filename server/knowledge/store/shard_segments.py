@@ -39,7 +39,7 @@ TEXT_COLUMNS = ("content", "content_preview")
 # how many distinct chunks of its version the shard holds, counted from the key columns
 # alone: a preview opens only its first segments, and still knows whether its version is
 # whole. Both tables are read by their keys, which name the versions. A row stored twice,
-# by a retried insert sealed again, is read once.
+# by a retried insert or a replay, holds the same bytes and is read once.
 _SEGMENTS = """
 SELECT s.doc_key AS doc_key, s.content_version AS content_version, s.chunk AS chunk,
        s.chunk_count AS chunk_count, s.window_start AS window_start,

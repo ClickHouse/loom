@@ -52,6 +52,8 @@ MEMORY_LIMIT_EXCEEDED_CODE = 241  # not a setting: ClickHouse's error code
 UNFINISHED_CODE = 341  # not a setting: ClickHouse's error code
 # A function given a type it cannot read (ILLEGAL_TYPE_OF_ARGUMENT).
 ILLEGAL_TYPE_OF_ARGUMENT_CODE = 43
+# A KILL QUERY that matched no statement, under `kill_throw_if_noop` (NOTHING_TO_KILL).
+NOTHING_TO_KILL_CODE = 785  # not a setting: ClickHouse's error code
 
 
 def is_transient_network_error(e: BaseException) -> bool:

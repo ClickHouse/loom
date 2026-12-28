@@ -214,10 +214,12 @@ async def forward_vectors(
     return [bool(x) for x in found["landed"]]
 
 
-async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int | None:
-    """Ask the holder at `address` to hand its lease to `lease`: the token it drew, None
-    when it did not answer within the TTL, no longer holds it, or answered an error
-    because its stop failed."""
+async def ask_hand_over(
+    address: str, lease: RowLease, own_address: str
+) -> tuple[int, float] | None:
+    """Ask the holder at `address` to hand its lease to `lease`: the token it drew and the
+    seconds to wait before the first insert, None when it did not answer within the TTL, no
+    longer holds it, or answered an error because its stop failed."""
     body = {
         "name": lease.name,
         "holder": lease.holder,
@@ -229,7 +231,11 @@ async def ask_hand_over(address: str, lease: RowLease, own_address: str) -> int 
             f"http://{address}", timeout=_timeout(float(lease.ttl_s)), trust_env=False
         ) as client:
             answer = await client.post(HAND_OVER_PATH, json=body, headers=headers())
-        token = answer.json().get("token") if answer.status_code == 200 else None
-    except (httpx.HTTPError, ValueError, AttributeError):
+        if answer.status_code != 200:
+            return None
+        handed = answer.json()
+        if handed.get("token") is None:
+            return None
+        return int(handed["token"]), float(handed["wait_s"])
+    except (httpx.HTTPError, ValueError, AttributeError, KeyError, TypeError):
         return None
-    return None if token is None else int(token)
