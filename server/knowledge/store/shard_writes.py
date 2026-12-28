@@ -1,6 +1,7 @@
 """The statements a content writer sends to its namespace's shard
 (docs/architecture/content-writers.md): the heads its batch checks, the bucket's epochs,
-the inserts of a batch's rows and the reads its closing record makes.
+the inserts of a batch's rows and the reads its closing record makes. The recount's
+`term_df` corrections go through `insert` too, so every `term_df` insert takes its settings.
 
 Each statement goes through the shard's client (`ch.ContentShardClient`), which sends it
 with the decision settings and under sequential consistency, so a read sees every row an
@@ -17,7 +18,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core import ch, ch_params
+from server.core.ch_writes import mirrored_insert_settings
 from server.knowledge.domain.content_batch import StoredHead, stored_head
+
+# The shard tables a materialized view reads at insert: `term_changes_mv` reads `term_df`.
+VIEW_SOURCES: Final = frozenset({"term_df"})
 
 # Every `heads` column a metadata change copies, as a statement reads it; `ins_time` is the
 # server's.
@@ -156,11 +161,13 @@ async def insert(
     token: str = "",
 ) -> None:
     """One table's rows of a batch, under `token` when given: a retry within the table's
-    deduplication window adds nothing."""
+    deduplication window adds nothing. A table in `VIEW_SOURCES` is sent with
+    `mirrored_insert_settings`: a retried block the table drops still reaches the view, and
+    the view's target drops it within its own window, whatever the server's profile or
+    `compatibility` level says."""
     if not rows:
         return
-    await c.insert(
-        table,
-        [dict(r) for r in rows],
-        settings={"insert_deduplication_token": token} if token else None,
-    )
+    settings = mirrored_insert_settings() if table in VIEW_SOURCES else {}
+    if token:
+        settings["insert_deduplication_token"] = token
+    await c.insert(table, [dict(r) for r in rows], settings=settings or None)

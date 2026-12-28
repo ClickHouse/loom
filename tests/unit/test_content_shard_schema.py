@@ -19,6 +19,7 @@ from server.core.schema.journal import split_statements
 from server.erasure.store import census
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import content_postings as postings_store
+from server.knowledge.store import shard_writes
 from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
@@ -505,6 +506,14 @@ def test_term_changes_hold_each_hours_changed_terms_from_a_view_on_term_df() -> 
             "AS SELECT org_id, ns_id, term, toStartOfHour(now()) AS hour FROM term_df;\n"
         )
     }
+
+
+def test_every_table_a_view_reads_is_a_view_source_of_the_shard_inserts() -> None:
+    """An insert into a table a view reads pins the view's deduplication
+    (`shard_writes.insert`): a new view on another table adds it to `VIEW_SOURCES`."""
+    found = [re.search(r"\bFROM\s+(\w+)", sql) for sql in content_schema.views().values()]
+    assert found and all(found)
+    assert shard_writes.VIEW_SOURCES == {m[1] for m in found if m} == {"term_df"}
 
 
 def test_document_blobs_hold_an_original_in_parts() -> None:

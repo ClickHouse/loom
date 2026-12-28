@@ -15,6 +15,7 @@ import random
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import asyncpg
 import pytest
@@ -58,6 +59,9 @@ class Shards:
 
 # The test ClickHouse's other name, the pooled warehouse's search service.
 _LOOPBACK = {"127.0.0.1": "localhost", "localhost": "127.0.0.1"}
+# The newest `compatibility` level at which the server's default for
+# `deduplicate_blocks_in_dependent_materialized_views` is 0.
+LEVEL_WITH_THE_VIEW_SETTING_OFF = "26.1"
 
 
 @contextlib.asynccontextmanager
@@ -144,6 +148,39 @@ async def settle_term_changes(shard_ids: Sequence[int]) -> None:
         )
         for row in recent:
             await term_stats_store.drop_hour(c, term_stats_store.Hour(str(row["p"]), row["start"]))
+
+
+def inserts_at_level(c: ch.ContentShardClient, monkeypatch: pytest.MonkeyPatch, level: str) -> None:
+    """Make each of `c`'s inserts name `compatibility = level`, as a server profile at that
+    level would; a setting the insert names itself wins over the level."""
+    send = c.insert
+
+    async def insert(
+        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        await send(table, rows, {**(settings or {}), "compatibility": level}, **kw)
+
+    monkeypatch.setattr(c, "insert", insert)
+
+
+@contextlib.asynccontextmanager
+async def term_changes_unmerged(c: ch.ContentShardClient) -> AsyncIterator[None]:
+    """No merge of the shard's `term_changes` runs inside, so a second row of a key stays."""
+    await c.execute("SYSTEM STOP MERGES term_changes")
+    try:
+        yield
+    finally:
+        await c.execute("SYSTEM START MERGES term_changes")
+
+
+async def term_changes(c: ch.ContentShardClient, org_id: int, ns_id: int) -> set[tuple[int, int]]:
+    """The namespace's `term_changes` rows, as each term with its rows in one hour."""
+    rows = await c.query_all(
+        "SELECT term, count() AS n FROM term_changes "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY hour, term",
+        {"org_id": org_id, "ns_id": ns_id},
+    )
+    return {(int(r["term"]), int(r["n"])) for r in rows}
 
 
 async def refresh_term_stats(shard_ids: Sequence[int]) -> None:
