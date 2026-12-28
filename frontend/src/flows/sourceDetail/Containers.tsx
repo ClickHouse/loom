@@ -31,7 +31,10 @@ export function Containers({ detail }: { detail: KnowledgeSourceDetail }) {
   const containers = detail.sync.containers ?? [];
   if (containers.length === 0) return null;
   const total = Math.max(detail.sync.containers_total ?? 0, containers.length);
-  const hasBoards = detail.kind === "github" && containers.some((c) => c.id.startsWith(BOARD_ID));
+  // Each selected board is a container, so `boards` names every one, those past the 50
+  // shown too; a board deselected since the last turn is a shown container until it drops.
+  const hasBoards =
+    detail.kind === "github" && ((detail.boards?.length ?? 0) > 0 || containers.some((c) => c.id.startsWith(BOARD_ID)));
   const noun = hasBoards ? BOARDS : (NOUNS[detail.kind] ?? CHANNELS);
   const more = containersShownLine(containers.length, total);
   return (

@@ -26040,20 +26040,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_cross_principal_leakage.py` its reads; the mixed-version
       gate does not check this rule.
 
-1044. **A GitHub source records each selected board as a container, and lists a board at
-      the sync interval, at most 900 seconds apart** (no migration; no wire field added or
-      removed; a stored container entry keeps its shape). N records each selected board as
-      `board:<owner>/<number>` in the source's containers and names it among the source's
-      containers at the start of every turn; N-1 names only repositories, so a turn N-1
-      runs drops every board entry. N's next turn adds back each board it does not list as
-      first seen, `ok` and never read, and each board it lists as first seen with its
-      listing's health. While both builds serve, a board that keeps failing can read less
-      behind than it is, and `sync.lagging_container`, the behind gauge and
-      `LoomSourceSyncBehind` name it only once N has run the source's turns for the behind
-      bound. N lists a board when its last listing is
-      `min(900, knowledge_source_sync_interval_seconds)` seconds old and N-1 when it is
-      900 seconds old; both read the same `tried_at`, so a board is listed at most once a
-      turn on either build. A failing board marks no turn incomplete on N; N-1 records no board
+1044. **A GitHub source records each selected board as a container, and lists each
+      selected board at every turn** (no migration; no wire field added or removed; a
+      stored container entry and a board's state keep their shape). N records each
+      selected board as `board:<owner>/<number>` in the source's containers and names it
+      among the source's containers at the start of every turn; N-1 names only
+      repositories, so a turn N-1 runs drops every board entry. N's next turn adds back
+      each board it does not list as first seen, `ok` and never read, and each board it
+      lists as first seen with its listing's health. While both builds serve, a board that
+      keeps failing can read less behind than it is, and `sync.lagging_container`, the
+      behind gauge and `LoomSourceSyncBehind` name it only once N has run the source's
+      turns for the behind bound. N lists each selected board at every turn, and N-1 a
+      board whose last listing started at least 900 seconds before; both read and write
+      the board's `tried_at`, so neither build lists a board more often than its own rule,
+      and a turn of N-1 after a listing of N lists that board 900 seconds after it at the
+      earliest. A failing board marks no turn incomplete on N; N-1 records no board
       container at all. A rollback to N-1 leaves the board entries until its first turn of
       each source drops them. `tests/unit/test_github_boards_turn.py` checks that a turn
       ended early keeps a board's entry and a deselected board's entry is dropped; the

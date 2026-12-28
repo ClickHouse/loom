@@ -7181,33 +7181,33 @@ either. For a stored source whose installation lost it, `knowledge.source.check`
 board `no_permission`; it removes nothing but the links of a board no item selects any
 more.
 
-A sync turn lists a selected board whole at the first turn at least its refresh time
-after its last listing started, whether or not that listing ended, the board whose last
-listing started longest ago first. The refresh time is the sync interval
-(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`), at most 900 seconds, so a change of a
-board's status or fields reaches Loom within that time and the wait for the next turn,
-and a board whose listings end `ok` keeps its source within the freshness bound; a turn a
-sync request starts between passes lists the boards that are due too. Board listings
-share the installation's GraphQL budget (5,000 queries an hour) with the source's
-comment, issue event and pull request reads: a listing costs one query per 100 of the
-board's items, so 50 boards of 500 items take 3,000 queries an hour listed every 300
-seconds and 15,000 listed every 60. A query past the budget is not sent: the listing it
-stops ends the turn `rate_limited`, its board's container reads `rate_limited`, and the
-source's turns wait until the budget's pause ends
+A sync turn lists each selected board whole at every turn of its source, as it reads the
+source's repositories, the board whose last listing started longest ago first, so one a
+pass ran out of time before is listed first at the next turn. A pass reaches each source
+once a sync interval (`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`), and a turn a sync
+request starts between passes lists the boards too, so a change of a board's status or
+fields reaches Loom at the next turn, and a board whose listings end `ok` lags no more
+than the source's repositories. Board listings share the installation's GraphQL budget
+(5,000 queries an hour) with the source's comment, issue event and pull request reads: a
+listing costs one query per 100 of the board's items, so 50 boards of 500 items take 3,000
+queries an hour at a 300-second interval and 15,000 at a 60-second one. A query past the
+budget is not sent: the listing it stops ends the turn `rate_limited`, its board's
+container reads `rate_limited`, and the source's turns wait until the budget's pause ends
 ([upstream budgets](../architecture/upstream-budgets.md)). Under a short sync interval,
-select fewer boards or lengthen the interval to stay within the budget. The owners'
-boards for proposals are listed every hour at most and at the first turn after the rules
-change; an owner whose board list fails keeps the boards it proposed. Each board item the source stores as a document gets one strong `member_of`
-link from the item to the board, `github://<owner>/projects/<n>`, whose attributes are
-the board's status (`status`, the value of its Status field) and each other set value of
-a single select, number, date or iteration field, keyed by the field's id (`field.<id>`),
-so a renamed field keeps its key; a text field is never carried. A board's fields beyond
+select fewer boards or lengthen the interval to stay within the budget. The owners' boards
+for proposals are listed every hour at most and at the first turn after the rules change;
+an owner whose board list fails keeps the boards it proposed. Each board item the source
+stores as a document gets one strong `member_of` link from the item to the board,
+`github://<owner>/projects/<n>`, whose attributes are the board's status (`status`, the
+value of its Status field) and each other set value of a single select, number, date or
+iteration field, keyed by the field's id (`field.<id>`), so a renamed field keeps its key;
+a text field is never carried. A board's fields beyond
 `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
 link's attributes, and an item gone from the board has its link removed, but only after a
 complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items or
 the pass's time writes nothing and removes nothing, and an item listed but not stored yet
-keeps its link. A board whose item count is past 10,000 is not read past its first page.
-A board no item selects any more has its links removed at the next turn, and a source's
+keeps its link. A board whose item count is past 10,000 is not read past its first page. A
+board no item selects any more has its links removed at the next turn, and a source's
 removal removes every board link it wrote and its boards' state. A source writes and
 removes only its own links: two sources of a namespace that select one board each link
 their own items, and neither's listing, deselection or removal removes the other's.

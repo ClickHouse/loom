@@ -5605,7 +5605,7 @@
           "default": 900,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long. A github source lists each selected board at this interval, at most 900 seconds apart; board listings share the installation's GraphQL budget with its comment and pull request reads."
+          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long. A github source lists each selected board at every turn, as it reads its repositories; board listings share the installation's GraphQL budget with its comment and pull request reads."
         },
         "knowledge_source_sync_max_file_bytes": {
           "default": 67108864,

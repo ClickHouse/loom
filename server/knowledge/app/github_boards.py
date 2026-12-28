@@ -3,10 +3,11 @@ its repository items select become `member_of` links from each board item the so
 stores to the board, and its board rules' matches are proposed for approval
 (`server.knowledge.domain.kinds.github_boards`).
 
-Each turn proposes boards when due (`_propose`), then lists whole each selected board due
-a listing (`_list`, `_refresh`): at the first turn at least its refresh time after its
-last listing started, the sync interval, at most 900 seconds (`github_boards.refresh_s`).
-It writes the members' links as the source's asserter of that board, which owns neither
+Each turn proposes boards when due (`_propose`), then lists whole each selected board
+(`_list`, `_refresh`), the one whose last listing started longest ago (`tried_at`) first,
+while the pass has time: a board is listed at every turn of its source, as its
+repositories are read, so a board whose listings end `ok` lags no more than they do. It
+writes the members' links as the source's asserter of that board, which owns neither
 another board's rows nor those another source of the namespace writes for the same board
 (`item_links_write.assert_batch`). A board no item selects any more has its links
 retracted and its entry dropped, so a board's entry is stored before its first listing.
@@ -65,7 +66,6 @@ from server.knowledge.domain.item_links import (
 )
 from server.knowledge.domain.kinds import github, github_boards
 from server.knowledge.domain.kinds.github_boards import BoardId
-from server.knowledge.domain.source_containers import ContainerHealth
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import source_boards
@@ -189,20 +189,19 @@ async def _list(
     *,
     complete: bool,
 ) -> None:
-    """Refresh each board of `listed`, the selected boards whose entry is stored, due a
-    listing (`github_boards.refresh_s`), the one whose last listing started longest ago
-    first, while the pass has time and no rate limit ended the step."""
-    now = utc_now()
-    every_s = github_boards.refresh_s(settings.knowledge_source_sync_interval_seconds)
+    """Refresh each board of `listed`, the selected boards whose entry is stored, the one
+    whose last listing started longest ago (`tried_at`) first, while the pass has time and
+    no rate limit ended the step. A board the pass did not reach keeps its `tried_at`, so
+    the next turn lists it before every board this one listed."""
     boards = state["boards"]
     order = sorted(listed, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
     for b in order:
         if run.cut_by():
             return
-        if due(boards[b.text()].get("tried_at"), every_s, now):
-            entry = boards[b.text()]
-            if not await _refresh(src, inst, b, inside, entry, run, result, complete=complete):
-                return
+        if not await _refresh(
+            src, inst, b, inside, boards[b.text()], run, result, complete=complete
+        ):
+            return
 
 
 async def _propose(
@@ -355,18 +354,18 @@ async def _refresh(
     complete: bool,
 ) -> bool:
     """List the board whole and write its members' links (`_written`); False when a rate
-    limit ended the step, or when the source was removed while it wrote: its links are
-    then retracted, as the removal's own pass may have run before they landed
-    (`retract_removed`). The listing's start is the entry's `tried_at` however it ends,
-    so a board whose listing never completes is asked for no more often than one that
-    does. A repository not `inside` is outside the installation when its list was
-    `complete`; after a list that stopped early, only one the board's last listing
-    counted so is, and the others are `not_indexed`, so the counts do not move between
-    turns that read the list whole and turns that do not. The heads of the board's items
-    and of its live links' owners are read once, for what the source stores and the label
-    columns each link carries. A listing that ended, a rate limit's too, records the board
-    as a container of its source (`_record_container`); one the pass cut, a closed write
-    gate or the source's removal records none, and the board keeps its stored entry."""
+    limit ended the step, or when the source was removed while it wrote: its links are then
+    retracted, as the removal's own pass may have run before they landed
+    (`retract_removed`). The listing's start is the entry's `tried_at` however it ends, so a
+    board whose listing the pass cut is listed last at the next turn, after the boards
+    listed before it at this one. A repository not `inside` is outside the installation when
+    its list was `complete`; after a list that stopped early, only one the board's last
+    listing counted so is, and the others are `not_indexed`, so the counts do not move
+    between turns that read the list whole and turns that do not. The heads of the board's
+    items and of its live links' owners are read once, for what the source stores and the
+    label columns each link carries. A listing that ended, a rate limit's too, records the
+    board as a container of its source (`_record_container`); one the pass cut, a closed
+    write gate or the source's removal records none, and the board keeps its stored entry."""
     started = utc_now()
     entry["tried_at"] = started.isoformat()
     try:
@@ -375,7 +374,7 @@ async def _refresh(
         return True
     except github_issues.RateLimited:
         result.fail("rate_limited", "rate_limited")
-        _record_container(result, b, "rate_limited", health="rate_limited")
+        _record_container(result, b, "rate_limited")
         return False
     if page is None:
         _record_container(result, b, entry["status"])
@@ -427,7 +426,10 @@ async def _refresh(
         counts=dict(planned.counts),
         withheld_by_repository=dict(planned.withheld_by_repository),
     )
-    _record_container(result, b, entry["status"], started=started)
+    # An `ok` listing is synced through its start less the stamp's margin, as a
+    # repository's is; a refused one keeps the time its last `ok` listing reached.
+    synced = None if refused else (started - timedelta(seconds=sync.STAMP_SKEW_S)).isoformat()
+    _record_container(result, b, entry["status"], synced_through=synced)
     record_board_items("member", planned.counts["member"])
     record_board_items("withheld", planned.counts["withheld"])
     log.info(
@@ -445,29 +447,20 @@ async def _refresh(
 
 
 def _record_container(
-    result: sync.TurnResult,
-    b: BoardId,
-    code: str,
-    *,
-    health: ContainerHealth | None = None,
-    started: datetime | None = None,
+    result: sync.TurnResult, b: BoardId, code: str, *, synced_through: str | None = None
 ) -> None:
-    """Record the board as a container of its source with `health`, by default the one its
-    status `code` maps to (`github_boards.CONTAINER_HEALTH`), and `code` as why it is not
-    `ok`: an `ok` one synced through its listing's `started` less the stamp's margin, as a
-    repository is, and any other keeping its time. Its failure holds only its own entry
-    (`marks_turn`) and adds nothing to the turn's note: the listing writes links, never a
-    document, so the stamp, the retirements and the listing of the source's documents do
-    not wait on it."""
-    health = health or github_boards.CONTAINER_HEALTH[code]
-    synced = None
-    if health == "ok" and started is not None:
-        synced = (started - timedelta(seconds=sync.STAMP_SKEW_S)).isoformat()
+    """Record the board as a container of its source with the health its status or
+    `rate_limited` maps to (`github_boards.CONTAINER_HEALTH`), and `code` as why it is not
+    `ok`. One recorded with no `synced_through` keeps its time. Its failure holds only its
+    own entry (`marks_turn`) and adds nothing to the turn's note: the listing writes links,
+    never a document, so the stamp, the retirements and the listing of the source's
+    documents do not wait on it."""
+    health = github_boards.CONTAINER_HEALTH[code]
     result.container(
         github_boards.container_id(b),
         name=github_boards.container_name(b),
         health=health,
-        synced_through=synced,
+        synced_through=synced_through,
         error="" if health == "ok" else code,
         marks_turn=False,
     )

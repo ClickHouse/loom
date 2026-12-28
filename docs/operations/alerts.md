@@ -2775,7 +2775,8 @@ A source's last successful turn is older than its freshness bound: the sync inte
 the time its copies may go unverified. A source that never succeeded counts from when it
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
 source last succeeded is kept apart (`last_ok_at` in its sync state). A source that reads
-channels, projects, repositories or boards is no later than the earliest of them that still reads
+channels, projects, repositories or boards is no later than the earliest of them that
+still reads
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)), so it
 is behind once one of them passes the bound, though its turns end `ok`. The sync pass
 publishes the count per kind from the states it reads; sources an admin paused are left
@@ -2815,20 +2816,29 @@ Causes and remedies:
   it. `rate_limited`: the installation's GraphQL budget ran out, which board listings
   share with comment and pull request reads, and the turn ends `rate_limited`
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); if it recurs, select fewer boards
-  across the installation's sources, or raise `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`,
-  the time between a board's listings up to 900 seconds.
+  across the installation's sources, or raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, as a board is listed at every turn of its
+  source.
 - Behind through a GitHub board with no code (health `ok`): no turn recorded the board
-  since its last `ok` listing, or since it was selected. `knowledge.source.inspect`
-  answers it `pending` in `boards` while the link writers' gate stays closed: a live
-  replica does not run migration 324 yet, or the replicas' heartbeats cannot be read,
-  which reads closed ([links](../architecture/links.md#rolling-upgrade)). Each process
-  logs `github boards: links are not written until every replica runs their writers` once.
-  The listing then writes no link and records no container; finish the rolling upgrade,
-  and the next listing due writes the board. A board step that raises on every turn
-  records none of the boards it did not reach before it raised: the turn's status stays
-  `ok`, its `sync.error` names `boards: <error type>`, and the server logs
+  since its last `ok` listing, or since it was selected. The pass's time, or the turn's
+  document bound (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`), ran out before or
+  during its listing: the board step records nothing for it and marks no
+  `pass bound reached` on the turn. A board the pass did not reach keeps its `tried_at`
+  and is listed first at the next turn; one whose listing the pass cut has its `tried_at`
+  moved to that listing's start and is listed last at the next turn, so a board whose
+  listing alone outlasts what the pass leaves it is cut at every turn. Raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or remove the board from its item's
+  `boards`. `knowledge.source.inspect` answers a board `pending` in `boards` while the
+  link writers' gate stays closed: a live replica does not run migration 324 yet, or the
+  replicas' heartbeats cannot be read, which reads closed
+  ([links](../architecture/links.md#rolling-upgrade)). Each process logs
+  `github boards: links are not written until every replica runs their writers` once. The
+  listing then writes no link and records no container; finish the rolling upgrade, and
+  the next turn writes the board. A board step that raises on every turn records none of
+  the boards it did not reach before it raised: the turn's status stays `ok`, its
+  `sync.error` names `boards: <error type>`, and the server logs
   `github source <namespace>/<name>: board step failed: <error type>`. Fix what the error
-  names, such as a ClickHouse error; the next turn lists each board due.
+  names, such as a ClickHouse error; the next turn lists each board.
 - `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
   namespace admin updates the source or asks for a sync, or a check of the source that
   reads the upstream API passes (`loom knowledge source check`). Ask an admin of the

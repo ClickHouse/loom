@@ -2963,13 +2963,19 @@ describe("a source's containers", () => {
     failing_items: 0,
     failing_item_ids: [],
   });
-  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
+  const open = (
+    containers: KnowledgeSourceContainer[],
+    total: number,
+    kind = "linear",
+    more: Partial<KnowledgeSourceDetail> = {},
+  ) => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       name: "tracker",
       kind,
       config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
       sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+      ...more,
     });
     return render(
       <SourceDetailsDialog
@@ -3028,6 +3034,25 @@ describe("a source's containers", () => {
     const table = await screen.findByRole("table", { name: "Repositories and boards of tracker" });
     expect(within(table).getByText("acme/api")).toBeInTheDocument();
     expect(within(table).getByText("acme/projects/7")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
+  });
+
+  // Fails when a GitHub source whose boards all fall past the 50 containers shown heads
+  // its table as repositories alone, though the count it shows holds the boards.
+  it("heads a GitHub source's table as its repositories and boards when no board is shown", async () => {
+    const repositories = Array.from({ length: 50 }, (_, i) => ({ ...entry(i), id: `acme/r${i}`, name: `acme/r${i}` }));
+    const board = {
+      board: "acme/7",
+      title: "Roadmap",
+      status: "ok" as const,
+      error: "",
+      listed_at: "2026-03-01T12:00:00+00:00",
+      fields: {},
+      counts: {},
+      withheld_by_repository: {},
+    };
+    open(repositories, 51, "github", { boards: [board] });
+    await screen.findByRole("table", { name: "Repositories and boards of tracker" });
     expect(screen.getByRole("heading", { name: "Repository and board health" })).toBeInTheDocument();
   });
 
