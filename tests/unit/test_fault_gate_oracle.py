@@ -32,10 +32,12 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     judge,
     judge_rung,
     request_ref,
+    rewritten,
     rung_writes,
     settle,
     unfound,
 )
+from server.core import pg_code_repos, pg_registry, seal
 from server.erasure.app import saga_steps
 from server.erasure.store import census, mutations
 from tests.integration import _stores
@@ -239,19 +241,37 @@ def test_only_the_extractors_rewrite_of_the_last_version_explains_a_later_one() 
     _fails(world, "I1", "request 3")
 
 
-def test_the_extractors_rewrites_are_the_first_marked_versions_of_a_text(
+def test_only_a_key_read_back_above_its_acknowledged_versions_has_its_history_read() -> None:
+    world = _world()
+    assert rewritten(world.writes, world.readback) == []
+    last = _set(3, "k-3", version=300)
+    world.writes += [_set(4, "k-3", version=200), last]
+    world.stored(last, version=500)
+    assert rewritten(world.writes, world.readback) == [_ident("k-3")]
+    # One merged into another key answers a version, and stored none here.
+    world.writes.append(replace(_set(5, "k-3", version=900), merged_into="k-1"))
+    assert rewritten(world.writes, world.readback) == [_ident("k-3")]
+
+
+def test_the_extractors_rewrites_are_the_first_versions_of_a_text_with_entities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A write of the same text over a marked version keeps the mark, and one of another
-    text may carry it over: neither is a rewrite."""
+    """A write of the same text over a version with entities keeps them, and one of another
+    text may carry them over: neither is a rewrite."""
     history = [(1, "x", 0), (2, "x", 1), (3, "x", 1), (4, "y", 1), (5, "z", 0), (6, "z", 1)]
-    client = SimpleNamespace(
-        query=lambda sql, parameters: SimpleNamespace(result_rows=[(*_ident("k-1"), history)]),
-        close=lambda: None,
-    )
+    asked: list[bytes] = []
+
+    def query(sql: str, external_data: Any) -> Any:
+        asked.extend(f[1] for f in external_data.form_data.values())
+        return SimpleNamespace(result_rows=[(*_ident("k-1"), history)])
+
+    client = SimpleNamespace(query=query, close=lambda: None)
     monkeypatch.setattr(child, "_ch", lambda port: client)
-    assert child._extracted(0, [A]) == {_ident("k-1"): {2: 1, 6: 5}}
-    snap = Snapshot(extracted=child._extracted(0, [A]))
+    assert child._extracted(0, []) == {} and asked == []  # nothing to explain, nothing read
+    extracted = child._extracted(0, [_ident("k-1")])
+    assert extracted == {_ident("k-1"): {2: 1, 6: 5}}
+    assert [json.loads(line) for line in asked[0].splitlines()] == [list(_ident("k-1"))]
+    snap = Snapshot(extracted=extracted)
     assert child.load(json.loads(json.dumps(child.dump(snap)))).extracted == snap.extracted
 
 
@@ -963,3 +983,52 @@ async def test_a_quiet_users_census_counts_as_the_sagas_verify_does(
     # The census counts a list as the namespaces it names, not as a user called that.
     assert lists[0] == (A, "namespace", ["ns-3", "ns-4"])
     assert scan.snap.residue == {"4": {"loom.memory": 2}, "5": {"loom.memory": 2}}
+
+
+class _Rows:
+    """A Postgres connection that answers one row for every table read, and keeps the
+    statements."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.asked.append(sql)
+        if "information_schema" in sql:
+            return [{"column_name": "org"}] if args == ("loom", "knowledge_published") else []
+        row = {"org": A, "namespace": "ns-1", "row": {"sealed": "text"}}
+        return [{**row, "r": row, "s": row["row"], "k": b"key"}]
+
+
+async def test_the_scan_opens_the_sealed_text_of_a_published_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The boot's list of sealed tables leaves the published copies out."""
+    monkeypatch.setattr(seal, "SEALED", "sealed")
+    monkeypatch.setattr(seal, "open_fields", lambda stored, key: {"text": "fg:fg-a:7"})
+    scan = child.Scan({"orgs": [A], "watched": ["fg:fg-a:7"], "erasures": []})
+    await child._pg_scan(_Rows(), scan)
+    assert "fg:fg-a:7" in scan.snap.present and scan.snap.unreadable == []
+
+
+async def test_a_code_repos_mirror_is_compared_without_the_token_postgres_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"org": A, "namespace": "ns-1", "repo": "acme/api"}
+
+    async def read(conn: Any, keys: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    def query(sql: str, parameters: Any) -> Any:
+        asked.append(sql)
+        return SimpleNamespace(named_results=lambda: [row])
+
+    asked: list[str] = []
+    for module in (pg_registry, pg_code_repos):
+        monkeypatch.setattr(module, "MIRROR", SimpleNamespace(table=module.MIRROR.table, read=read))
+    client = SimpleNamespace(query=query, close=lambda: None)
+    monkeypatch.setattr(child, "_ch", lambda port: client)
+    scan = child.Scan({"orgs": [A]})
+    await child._mirrors(_Rows(), [1], scan)
+    assert scan.snap.mirror_mismatches == [] and len(asked) == 2
+    assert "`repo`" in asked[1] and pg_code_repos.TOKEN not in asked[1]

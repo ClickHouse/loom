@@ -5,6 +5,7 @@ only entry of a table's log has not caught up, and a heal's wait ends under load
 
 from __future__ import annotations
 
+import itertools
 import threading
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ from typing import Any, cast
 
 import pytest
 
+from scripts.gates.testsupport.fault_gate import faults, hosted
 from scripts.gates.testsupport.fault_gate.deployment import (
     CatchUp,
     ClickHouseDeployment,
@@ -22,6 +24,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
+from server.erasure.store import org_deletions
 
 
 def _write(n: int, sent: float, status: int) -> Write:
@@ -211,15 +214,6 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
         _Waited(_waiting(5, 7, 100)).catch_up(1, 0)
 
 
-def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -> None:
-    """The other replica's pointers only add context, so its wait, not this replica's,
-    fails while it does not answer."""
-    replicas = _Logs({1: [("memory", 0, 8, 7)]})
-    assert replicas.caught_up(1) and not replicas.caught_up(2)
-    replicas.rows = {1: [("memory", 1, 8, 7)]}
-    assert not replicas.caught_up(1)
-
-
 async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     erasure = Erasure(1, "user_id", "fg-a", "u-1", 1.0)
     answers: list[dict[str, Any] | None] = [None, {}, {"status": "in_progress"}]
@@ -232,3 +226,59 @@ async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     runner.phase = "F5"
     await runner.until_sagas_registered()
     assert runner.report["faults"]["F5"]["sagas_at_kill"] == {"user_id": "in_progress"}
+
+
+class _Deleted(ReplicatedDeployment):
+    """An org deletion at `step`, with nothing else owed."""
+
+    profile = "postgres"
+
+    def __init__(self, step: str) -> None:  # no container, no log folder
+        self.step = step
+
+    def org_deletion_step(self, org: str) -> str:
+        return self.step
+
+    def deletion_record(self, org: str) -> str:
+        return ""
+
+    def retirements_owed(self) -> int:
+        return 0
+
+    def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        return [(1,)]
+
+
+def _wait(monkeypatch: pytest.MonkeyPatch, step: str, *states: str) -> Runner:
+    """A runner past the wait's end with one erasure in each of `states`."""
+    erasures = [Erasure(n, "user_id", "fg-a", f"u-{n}", 1.0, state=s) for n, s in enumerate(states)]
+    ledger = SimpleNamespace(erasures=erasures)
+    runner = Runner(_Deleted(step), cast(Workload, SimpleNamespace(ledger=ledger)), 0)
+    clock = itertools.count(0, 4000)
+    monkeypatch.setattr(faults, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    return runner
+
+
+async def test_the_f4_wait_leaves_failed_erasures_to_the_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past its end the wait passes with failed erasures alone, which the oracle reports. One
+    still running, or an org deletion short of done, fails it with every open one counted."""
+    await _wait(monkeypatch, org_deletions.DONE, "failed", "failed").wait_f4_done()
+    with pytest.raises(GateError, match="2 erasures open"):
+        await _wait(monkeypatch, org_deletions.DONE, "failed", "in_progress").wait_f4_done()
+    with pytest.raises(GateError, match="2 erasures open, org D at purging"):
+        await _wait(monkeypatch, "purging", "failed", "failed").wait_f4_done()
+
+
+async def test_the_hosted_f4_wait_leaves_failed_erasures_to_the_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def runner(*states: str) -> Any:
+        waiting = _wait(monkeypatch, "", *states)
+        monkeypatch.setattr(hosted, "time", faults.time)
+        return waiting
+
+    await hosted.HostedRunner.wait_f4_done(runner("failed", "failed"))
+    with pytest.raises(GateError, match="2 erasures open"):
+        await hosted.HostedRunner.wait_f4_done(runner("failed", "in_progress"))

@@ -923,6 +923,7 @@ class HostedRunner(Runner):
             "erasures": [e.scope() for e in wl.ledger.erasures],
             "ch_ports": list(self.d.ch_ports),
             "keys": oracle.unfound(judged, readback),
+            "rewritten": oracle.rewritten(judged, readback),
         }
         snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
         for e in wl.ledger.erasures:

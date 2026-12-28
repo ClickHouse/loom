@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any
 import asyncpg
 import clickhouse_connect
 from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.external import ExternalData
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 
@@ -127,6 +128,8 @@ class Scan:
         self.rung = bool(payload.get("rung"))
         # At a rung, the memory keys whose Postgres heads I1 reads (oracle.unfound).
         self.keys: list[oracle.Ident] = [tuple(k) for k in payload.get("keys", ())]
+        # The memory keys whose version history I1 reads (oracle.rewritten).
+        self.rewritten: list[oracle.Ident] = [tuple(k) for k in payload.get("rewritten", ())]
         self.scan_orgs = sorted({e["org"] for e in self.scopes}) if self.rung else self.orgs
         self.snap = oracle.Snapshot()
 
@@ -491,31 +494,42 @@ def _heads(
     return heads, embeddings, docs
 
 
-def _extracted(port: int, orgs: list[str]) -> dict[oracle.Ident, dict[int, int]]:
-    """The entity extractor's rewrites of the memory heads, from a replica's version history
-    (`Snapshot.extracted`): the first version of a text that holds a mark of the extractor,
-    over one of the same text that holds none. A write of the text again keeps the mark, so
-    it is no rewrite."""
-    from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
-
+def _extracted(port: int, keys: list[oracle.Ident]) -> dict[oracle.Ident, dict[int, int]]:
+    """The entity extractor's rewrites of `keys`, from a replica's version history
+    (`Snapshot.extracted`): the first version of a text that holds entities, or the
+    extractor's mark for none, over one of the same text that holds nothing. The workload's
+    writes send no entities, and a write of the text again keeps them, so it is no rewrite."""
     out: dict[oracle.Ident, dict[int, int]] = {}
+    if not keys:
+        return out
+    # Sent as a table: as many keys as the workload wrote do not fit a query parameter.
+    wanted = ExternalData(
+        file_name="wanted",
+        data="\n".join(json.dumps(k) for k in keys).encode(),
+        fmt="JSONCompactEachRow",
+        structure=[
+            f"{c} String"
+            for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+        ],
+    )
     client = _ch(port)
     try:
         rows = client.query(
             "SELECT org, namespace, agent, user_id, session_id, memory_key,"
-            " arraySort(groupArray((version, content_sha256, marked))) FROM ("
-            " SELECT *, hasAny(entities, {marks:Array(String)}) AS marked"
-            " FROM loom.memory_versions FINAL WHERE org IN {orgs:Array(String)}"
-            ") GROUP BY 1, 2, 3, 4, 5, 6 HAVING max(marked)",
-            parameters={"orgs": orgs, "marks": sorted(SENTINEL_ENTITIES)},
+            " arraySort(groupArray((version, content_sha256, named))) FROM ("
+            " SELECT *, notEmpty(entities) AS named"
+            " FROM loom.memory_versions FINAL"
+            " WHERE (org, namespace, agent, user_id, session_id, memory_key) IN wanted"
+            ") GROUP BY 1, 2, 3, 4, 5, 6 HAVING max(named)",
+            external_data=wanted,
         ).result_rows
     finally:
         client.close()
     for *key, versions in rows:
         out[tuple(key)] = {
             int(new): int(old)
-            for (old, text, marked), (new, again, marks) in itertools.pairwise(versions)
-            if marks and not marked and again == text
+            for (old, text, before), (new, again, named) in itertools.pairwise(versions)
+            if named and not before and again == text
         }
     return out
 
@@ -847,7 +861,7 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
     else:
         oracle.settle(scan.snap, lambda snap: _read_heads(snap, ports, scan.orgs, sync=True))
     # Read after the workload's readback, so the history holds each version it answered.
-    scan.snap.extracted = _extracted(ports[0], scan.orgs)
+    scan.snap.extracted = _extracted(ports[0], scan.rewritten)
     for replica, port in enumerate(ports, start=1):
         _ch_scan(port, replica, scan)
     await _residue(scan)

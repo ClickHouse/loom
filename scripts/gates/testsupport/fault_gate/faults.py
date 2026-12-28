@@ -647,9 +647,11 @@ class Runner:
                 " AND status IN ('ok', 'idle')"
                 f" AND pass_finished > toDateTime({int(self.reclaim_from)})",
             )
-            if time.monotonic() > end and all(e.state == "failed" for e in pending):
-                pending = []  # the oracle reports each as an I2 violation
-            if not pending and step == org_deletions.DONE and owed == 0 and passes:
+            # Past the wait, the oracle reports each failed erasure as an I2 violation.
+            erased = not pending or (
+                time.monotonic() > end and all(e.state == "failed" for e in pending)
+            )
+            if erased and step == org_deletions.DONE and owed == 0 and passes:
                 break
             if step in (org_deletions.STUCK, org_deletions.CANCELLED):
                 # A defect the gate found, not a harness failure: the run goes on to its
@@ -716,6 +718,7 @@ class Runner:
             "watched": sorted(covered),
             "erasures": [e.scope() for e in wl.ledger.erasures],
             "ch_ports": list(self.d.ch_ports),
+            "rewritten": oracle.rewritten(wl.ledger.writes, readback),
         }
         snap = child.load(await self.blocking(self.d.child, "snapshot", payload))
         for e in wl.ledger.erasures:
