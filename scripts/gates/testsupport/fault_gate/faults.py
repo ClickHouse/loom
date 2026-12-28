@@ -30,7 +30,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     answers,
     wait_for,
 )
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.erasure.store import org_deletions
 
 T = TypeVar("T")
@@ -624,7 +624,7 @@ class Runner:
 
     async def erase_f4(self) -> None:
         """The erasures, sent to the workers-lease holder, which the kill ends. Under the
-        Postgres authority a server runs its sagas one at a time, so there the second
+        Postgres authority a web process runs its sagas one at a time, so there the second
         contended erasure goes to another server."""
         holder = await self.blocking(self.d.holder)
         second = holder
@@ -730,10 +730,12 @@ class Runner:
 
     async def quiesce(self) -> None:
         await self.wl.stop()
+        # A request its client gave up on may commit until its own timeout.
+        stopped = time.time() + TIMEOUT_S
         bound = await self.quiesce_bound()
         start = time.monotonic()
         while True:
-            owed = await self.blocking(self.d.owed, self.wl.orgs)
+            owed = await self.blocking(self.d.owed, self.wl.orgs, stopped)
             open_sagas = [t for t in self.background if not t.done()]
             if owed == 0 and not open_sagas:
                 break

@@ -1778,20 +1778,21 @@ unconfirmed loss, a publication insert outage and late landing, duplicate delive
 process loss, a workers-lease takeover with the old term's statements released afterwards,
 an embedder outage, the loss of one ClickHouse replica and then both, and, last,
 concurrent erasures of every scope type with an org deletion and the kill of the server
-running all but one of them (a server runs its sagas one at a time, so the second erasure
-of a scope still written goes to another). Erasures also run during the failover, the
-insert outage, the duplicate delivery and the replica loss. ClickHouse-only runs the
-faults its mode has: the insert outage against the write fence and its KeeperMap keys,
-process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and then
-of both, each heal waiting until both replicas caught up, and the erasures with the org
-deletion, whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)).
-Lite kills its one process during a bulk write once the erasures sent with it have their
-saga rows, then starts it again on its directory. In the profiles that delete an org,
-setup holds every enabled worker's pass deadline at 900 s, lowering its max-pass setting
-or turning it off, so the org stop wait ends within the run. The `content` profile runs
-setup, the preload, each registered content case (below), a quiesce and the oracle, then
-the leakage file, with the shards the cases left, and the oracle again. The gate's own
-faults run in the `postgres` profile, and none reaches a shard.
+that all but one were sent to (a web process runs its sagas one at a time, so the second
+erasure of a scope still written goes to another server). Erasures also run during the
+failover, the insert outage, the duplicate delivery and the replica loss. ClickHouse-only
+runs the faults its mode has: the insert outage against the write fence and its KeeperMap
+keys, process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and
+then of both, each heal waiting until both replicas caught up, and the erasures with the
+org deletion, whose worker runs with no router ([deleting an
+org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
+erasures sent with it have their saga rows, then starts it again on its directory. In the
+profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
+lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
+The `content` profile runs setup, the preload, each registered content case (below), a
+quiesce and the oracle, then the leakage file, with the shards the cases left, and the
+oracle again. The gate's own faults run in the `postgres` profile, and none reaches a
+shard.
 
 The gate passes on zero violations of these checks:
 

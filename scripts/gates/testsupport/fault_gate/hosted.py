@@ -10,7 +10,7 @@ its own, which the cell's embedding base URL names, so F7 can take it down. It r
 cell's web Service, the stores (for the oracle), the provider's failover call and the
 Kubernetes API, and refuses to start without any of them (REQUIRED). Setup reads the cell's
 workers-lease term, which the F1b and F6 timings follow, and its documents, and checks that
-F1 can see a standby rebuilt.
+F1 can see a standby rebuilt and that F4 has its two web pods.
 
 F1 goes through the provider's failover call and waits until another primary answers; F1b's
 procedure stops and starts the cell's workloads and runs the reconcile as a Job built from
@@ -38,11 +38,11 @@ import httpx
 from scripts.gates.testsupport.fault_gate import child, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.control import Control
 from scripts.gates.testsupport.fault_gate.deployment import (
-    _OWED,
     ROOT,
     Deployment,
     GateError,
     _quietly,
+    owed_sql,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
@@ -381,11 +381,8 @@ class HostedDeployment(Deployment):
         except _PG_ERRORS:
             return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        counts = " + ".join(
-            f"(SELECT count(*) FROM {t} WHERE org = ANY($1::text[]))" for t in _OWED
-        )
-        return int(self.pg(f"SELECT {counts}", list(orgs)) or 0)
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        return int(self.pg(owed_sql("= ANY($1::text[])", stopped), list(orgs)) or 0)
 
     # -- setup and teardown -----------------------------------------------------------------
 
