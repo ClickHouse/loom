@@ -417,11 +417,19 @@ def _changes(
                 | ast.NamedExpr(ast.Name(local), lookup)
             ):
                 match lookup:
-                    case ast.Call(
-                        ast.Attribute(ast.Name(receiver), "get"), [ast.Constant(key), *_], _
-                    ) | ast.Subscript(ast.Name(receiver), ast.Constant(key)) if (
-                        receiver == mapping and key == field
-                    ):
+                    case (
+                        ast.Call(
+                            ast.Attribute(ast.Name(receiver), "get" | "__getitem__"),
+                            [ast.Constant(key), *_],
+                            _,
+                        )
+                        | ast.Call(
+                            ast.Attribute(ast.Name("dict"), "get" | "__getitem__"),
+                            [ast.Name(receiver), ast.Constant(key), *_],
+                            _,
+                        )
+                        | ast.Subscript(ast.Name(receiver), ast.Constant(key))
+                    ) if receiver == mapping and key == field:
                         captured.add(local)
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other

@@ -572,7 +572,16 @@ def test_a_validator_can_use_the_key_without_comparing_it() -> None:
     _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
 
 
-@pytest.mark.parametrize("lookup", ["options.get('fragment')", "options['fragment']"])
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        "options.get('fragment')",
+        "options['fragment']",
+        "dict.get(options, 'fragment')",
+        "dict.__getitem__(options, 'fragment')",
+        "options.__getitem__('fragment')",
+    ],
+)
 @pytest.mark.parametrize("local", ["fragment", "supplied"])
 def test_a_guard_can_reject_a_component_read_from_options(lookup: str, local: str) -> None:
     writer = _FORWARD.replace(
