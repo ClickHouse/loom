@@ -29,6 +29,7 @@ from server.core.read_envelope import LegCoverage
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis, doc_sets
 from server.insights.domain import analysis as boundary
+from server.insights.domain.report import parse
 from server.knowledge.domain.date_range import date_range
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
@@ -314,7 +315,7 @@ def _doc_set_unsupplied() -> dict[str, Any]:
         {"org": "acme", "namespace": "acme-handbook", **_UNSUPPLIED}
     )
     with pytest.raises(DocSetRefusedError) as refused:
-        doc_sets.checked(call)
+        doc_sets.checked(call, parse(call.sql))
     assert refused.value.extra["reason"] == "doc_set_unsupplied"
     return _handler_refusal(refused.value)
 
@@ -356,8 +357,9 @@ def test_an_argument_the_op_refuses_comes_back_to_the_model_as_one_call(
 def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The model reads the database's own refusal of a column the table lacks, runs the
-    corrected statement, and a citation of that statement verifies."""
+    """The model reads that the database refused a column the table lacks, by the error's
+    name and never its text, runs the corrected statement, and a citation of that
+    statement verifies."""
     monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     # Loaded before any statement runs, as `load_secrets` loads it.
     monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
@@ -397,7 +399,8 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     assert answer.state is not None
     first, second = [c for c in answer.state.calls if c.op == "insights.query"]
     message = refusal["structuredContent"]["message"]
-    assert message.startswith("ClickHouse refused the statement: ") and "`owner`" in message
+    assert message.startswith("ClickHouse refused the report with ")
+    assert "UNKNOWN_IDENTIFIER" in message and "`owner`" not in message
     assert first.result == {"error": {"code": "VALIDATION_FAILED", "message": message}}
     assert (second.outcome, second.arguments["sql"]) == ("ok", right)
     (cited,) = [c for c in answer.citations if c.kind == "sql"]

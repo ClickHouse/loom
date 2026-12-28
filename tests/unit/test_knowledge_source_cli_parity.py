@@ -90,7 +90,8 @@ def test_the_cli_and_an_http_body_configure_one_github_source_alike(
     entries = _entries(world)
     by_cli, by_http = entries["cli"], entries["http"]
     differ = {k for k in by_cli.keys() | by_http.keys() if by_cli.get(k) != by_http.get(k)}
-    assert differ == {"name"}, differ
+    assert differ == {"name", "source_id"}, differ
+    assert by_cli["source_id"] and by_http["source_id"]
     assert [i["id"] for i in by_cli["items"]] == [API, SECRET]
     assert by_cli["kind_options"]["private_repositories_attested"] is True
 

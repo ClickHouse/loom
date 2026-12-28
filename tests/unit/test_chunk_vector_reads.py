@@ -40,7 +40,7 @@ _KEYED_READ = re.compile(r"\b(?:chunks_at|rows_at)\(")
 _DISTANCE = re.compile(r"\bcosineDistance\(\s*embedding\b")
 _ANY_FROM = re.compile(r"\bFROM\b", re.IGNORECASE)
 
-_SHADOW = "reads the chunks' own vectors of a readable shadow, which has no copy"
+_SHADOW = "reads the chunks' own vectors of a shadow, which has no copy"
 _COPY_MOVE = (
     "an INSERT ... SELECT that copies a revision's vectors into the copy from the copy rows "
     "of the chunk rows it picks"
@@ -76,9 +76,9 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_section_chunks"): _SHADOW,
-    # The vector leg's scan, the rewrite leg's among them, and the audience count's.
+    # The vector leg's scan, the rewrite leg's among them, and the audience counts'.
     ("server/knowledge/app/search.py", "nearest_rows"): _SHADOW,
-    ("server/knowledge/app/search.py", "_cut_scan"): _SHADOW,
+    ("server/knowledge/app/search.py", "_nearest_keys"): _SHADOW,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,

@@ -620,11 +620,14 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     """Fails when a function of `search.py` that holds a statement over `loom.chunks`
     does not take its WHERE from `_where`, or from `_held_where` and `_leaving_out`
     together, or when the unchecked `_common_where` is named anywhere but in `_held_where`,
-    in the mirrored search, whose namespaces hold no assigned source, in `cut_where`, the
-    scope of the read that counts the namespaces an audience cut, which serves no row and
-    counts each whatever the state of its copies, and in `_copy_where`, the same scope over
-    the copy rows, which `_scanned` leaves the withheld documents out of as it does the
-    chunks' and `_cut_scan` does not: a leg added later cannot read without the check."""
+    in the mirrored search's two statements, whose namespaces hold no assigned source, in
+    `cut_where`, the scope of the read that counts the namespaces an audience cut, in
+    `_label_nearest`, which counts the shadow rows it withheld for their label, and in
+    `_copy_where`, the same scope over the copy rows, which `_scanned` leaves the withheld
+    documents out of as it does the chunks' and `_cut_scan` does not. The two counts scan through
+    `_nearest_keys`, which answers keys and distances alone and which nothing else calls:
+    they serve no row and count each whatever the state of its copies. A leg added later
+    cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node
@@ -643,9 +646,11 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scanned", "_cut_scan"}
+    assert reading == {"_scanned", "_nearest_keys"}
+    counts = {name for name, node in functions.items() if "_nearest_keys" in _called(node)}
+    assert counts == {"_cut_scan", "_label_nearest"}
     assert "cut_where" in _called(functions["_cut_scan"])
-    for name in reading - {"_cut_scan"}:
+    for name in reading - {"_nearest_keys"}:
         called = _called(functions[name])
         assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
     assert "_copy_where" in _called(functions["_scanned"]) & _called(functions["_cut_scan"])
@@ -656,6 +661,8 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         if "_common_where" not in text:
             continue
         tree = ast.parse(text)
+        if "_common_where" not in _called(tree):
+            continue  # named in prose alone
         inside = {
             node.name
             for node in ast.walk(tree)
@@ -664,8 +671,13 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
         }
         unchecked[path.relative_to(APP.parent.parent).as_posix()] = inside
     assert unchecked == {
-        "knowledge/app/search.py": {"_held_where", "cut_where", "_copy_where"},
-        "knowledge/app/source_search.py": {"_statement"},
+        "knowledge/app/search.py": {
+            "_held_where",
+            "cut_where",
+            "_copy_where",
+            "_label_nearest",
+        },
+        "knowledge/app/source_search.py": {"_statement", "rows"},
     }
 
 

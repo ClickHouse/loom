@@ -30,7 +30,6 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Literal, NamedTuple, Protocol
 
-from server.clients import upstream_draw
 from server.core.ch import query_step_tag
 from server.core.datetimes import as_aware_utc
 from server.core.datetimes import utc_now as _now
@@ -174,7 +173,7 @@ async def run_phase(
     included."""
     rv = revalidator_for(src.kind)
     limit = settings.knowledge_revalidate_items_per_pass
-    if rv is None or limit == 0 or source_sync._mirrored(src) or not _ends_ok(turn):
+    if rv is None or limit == 0 or source_sync._mirrored(src) or not source_sync.ends_ok(turn):
         return
     if not rv.reads(src) or run.cut_by():
         return
@@ -235,13 +234,6 @@ async def run_phase(
         result.skipped,
         outcome,
     )
-
-
-def _ends_ok(turn: TurnResult) -> bool:
-    """Whether the turn ends ok: its status says so, and its draw scope met no budget
-    store outage, which ends it `upstream_budget_unavailable` (`source_sync._budget_ending`)."""
-    draws = upstream_draw.current()
-    return turn.status == "ok" and not (draws is not None and draws.unavailable)
 
 
 class _Scan(NamedTuple):

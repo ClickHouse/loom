@@ -1935,6 +1935,13 @@ def _stored_hold(detail: dict[str, Any]) -> dependency_holds.Hold | None:
     return dependency_holds.Hold("upstream", since, until, float(backoff))
 
 
+def ends_ok(turn: TurnResult) -> bool:
+    """Whether the turn ends ok: its status says so, and its draw scope met no budget
+    store outage, which ends it `upstream_budget_unavailable` (`_budget_ending`)."""
+    draws = upstream_draw.current()
+    return turn.status == "ok" and not (draws is not None and draws.unavailable)
+
+
 def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.DrawScope) -> None:
     """What the turn's draws say about its ending. Once the budget store did not answer,
     the scope sent nothing more, whether a kind's own handler swallowed the error or the

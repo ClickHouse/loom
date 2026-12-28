@@ -69,7 +69,7 @@ log = logging.getLogger(__name__)
 
 # The lease kinds this module takes (the fault gate's census).
 LEASE_KINDS: Final = ("content-writer",)
-# Not a setting: one shutdown step, well inside the lifespan drains' budget. A lease still
+# not a setting: one shutdown step, well inside the lifespan drains' budget. A lease still
 # being released then expires on its own.
 SHUTDOWN_RELEASE_S: Final = 10.0
 
