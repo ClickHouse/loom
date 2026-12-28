@@ -370,9 +370,11 @@ async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     orgs = [f"o-{n}" for n in range(500)]
     load = Workload(7, {"A": "http://a"}, tmp_path, orgs=orgs)
     sent: list[int] = []
+    placed: set[tuple[str, str]] = set()
 
-    async def docs(_org: str, _ns: str, keys: list[str], _gate: Any) -> int:
+    async def docs(org: str, ns: str, keys: list[str], _gate: Any) -> int:
         sent.append(len(keys))
+        placed.add((org, ns))
         return len(keys) * workload.CHUNKS_PER_DOC
 
     async def nothing(*_: Any) -> Answer:
@@ -385,6 +387,14 @@ async def test_a_round_of_the_preload_does_not_pass_its_chunks(
     out = await load.preload(0, 20_000, 0, lambda plan: ["uri"] * len(plan))
     await load.client.close()
     assert out["chunks"] == 20_000 and len(sent) == len(orgs)
+    # Every org has documents in each namespace, whose names the orgs share.
+    placed.clear()
+    small = Workload(7, {"A": "http://a"}, tmp_path)
+    for name in ("_docs", "_taken", "_seed_quiet", "_check_preload"):
+        monkeypatch.setattr(small, name, getattr(load, name))
+    await small.preload(0, 4_000, 0, lambda plan: ["uri"] * len(plan))
+    await small.client.close()
+    assert placed == {(o, ns) for o in small.orgs for ns in schedule.NAMESPACES}
 
 
 @pytest.mark.parametrize("refusals", [2, 1_000])

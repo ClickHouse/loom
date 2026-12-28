@@ -692,7 +692,7 @@ class Workload:
         no connection) is sent again once erasure.list answers that the row is absent; one
         whose outcome is unknown is not, since the server may still register it. A request
         refused for good, or whose row erasure.list went on missing for RESEND_S, leaves `e`
-        refused."""
+        refused. While erasure.list does not answer nothing is known: F4's wait bounds that."""
         missing: float | None = None  # when erasure.list first answered without the row
         send = True
         while True:
@@ -707,7 +707,9 @@ class Workload:
                 )
                 if 400 <= a.status < 500 and a.status != 429:
                     break
-                if a.unknown:  # a server may be at it from now on, whatever the list said
+                if (
+                    a.unknown and not a.unsent
+                ):  # a server may be at it from now on, whatever the list said
                     missing = None
             # A row the refused request still wrote is there by the time it is sent again.
             await asyncio.sleep(2.0)
@@ -941,17 +943,17 @@ class Workload:
             )
         )
         self._check_preload()
-        made = documents = calls = 0
+        made = documents = rounds = 0
         while made < chunks:
             batch = []
             # A round is a call an org, and at a hosted rung the orgs are many.
             left = math.ceil((chunks - made) / (CHUNKS_PER_DOC * len(self.orgs)))
             size = min(DOCS_PER_CALL, left)
-            for org in self.orgs:
-                calls += 1
-                keys = [f"doc-{n}" for n in range(documents, documents + size)]
+            rounds += 1
+            for n, org in enumerate(self.orgs, start=rounds):
+                keys = [f"doc-{i}" for i in range(documents, documents + size)]
                 documents += size
-                batch.append(self._docs(org, schedule.NAMESPACES[calls % 4], keys, gate))
+                batch.append(self._docs(org, schedule.NAMESPACES[n % 4], keys, gate))
             made += sum(await asyncio.gather(*batch))
             self._check_preload()
             if documents > chunks:  # a chunker that makes none would loop for ever
