@@ -113,7 +113,7 @@ _MEMBER_VALUE_CHARS = 600
 
 
 def _consolidation_compatible(row: Mapping[str, Any], seed: Mapping[str, Any]) -> bool:
-    """Whether two candidate memories may be consolidated into one cluster.
+    """Whether two candidate memories agree on type and polarity.
 
     Guards applied before the cosine/entity-overlap test: same memory_type, and
     same polarity — a suppression/negative memory must never merge into a positive
@@ -660,21 +660,64 @@ def _entities_of(row: Mapping[str, Any], names: identity.EntityIdentity | None) 
     return {names.display(n) for n in written if not names.hidden(n)}
 
 
+class _MergeScope(NamedTuple):
+    files: frozenset[str]
+    repos: frozenset[str]
+
+    def fits(self, scopes: set[_MergeScope]) -> bool:
+        """An unscoped seed can match two rows that cannot merge with each other."""
+        if self in scopes:
+            return True
+        for other in scopes:
+            if self.files and other.files and self.files.isdisjoint(other.files):
+                return False
+            if self.repos and other.repos and self.repos.isdisjoint(other.repos):
+                return False
+        return True
+
+
+def _merge_scope(row: Mapping[str, Any]) -> _MergeScope:
+    tags = row.get("tags") or ()
+    return _MergeScope(
+        frozenset(row.get("files") or ()),
+        frozenset(tag for tag in tags if tag.startswith(fact_scope.REPO_PREFIX)),
+    )
+
+
+def _compatible_cluster(
+    rows: list[dict[str, Any]], *, stored: Mapping[str, Any] | None = None
+) -> bool:
+    """Check the current scopes of a preview without rerunning similarity scoring."""
+    # A retry cannot add a member's new files or repositories to an existing summary.
+    covered = _merge_scope(stored) if stored is not None else None
+    scopes: set[_MergeScope] = set()
+    for row in rows:
+        scope = _merge_scope(row)
+        if covered is not None and (
+            not scope.files <= covered.files or not scope.repos <= covered.repos
+        ):
+            return False
+        if not _consolidation_compatible(row, stored or rows[0]) or not scope.fits(scopes):
+            return False
+        scopes.add(scope)
+    return True
+
+
 def _cluster_rows(
     rows: list[dict[str, Any]],
     threshold: float,
     names: identity.EntityIdentity | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Greedy single-link agglomeration: each row joins the first cluster whose
-    seed it's close to, else starts a new singleton. Entity overlap is read through
-    the namespace's identity `names`."""
-    clusters: list[list[dict[str, Any]]] = []
+    seed it's close to and whose scopes it fits, else starts a new singleton.
+    Entity overlap is read through the namespace's identity `names`."""
+    clusters: list[tuple[list[dict[str, Any]], set[_MergeScope]]] = []
     for row in rows:
+        scope = _merge_scope(row)
         row_entities = _entities_of(row, names)
-        merged_into = False
-        for cluster in clusters:
+        for cluster, scopes in clusters:
             seed = cluster[0]
-            if not _consolidation_compatible(row, seed):
+            if not _consolidation_compatible(row, seed) or not scope.fits(scopes):
                 continue
             seed_entities = _entities_of(seed, names)
             # Require entity overlap OR very-high similarity, so memories that
@@ -683,12 +726,12 @@ def _cluster_rows(
             if sim >= threshold and (
                 (row_entities & seed_entities) or sim >= max(threshold + 0.05, 0.92)
             ):
+                scopes.add(scope)
                 cluster.append(row)
-                merged_into = True
                 break
-        if not merged_into:
-            clusters.append([row])
-    return clusters
+        else:
+            clusters.append(([row], {scope}))
+    return [cluster for cluster, _ in clusters]
 
 
 _MERGE_SYSTEM = (
@@ -870,13 +913,12 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
         raise _LabelTooWide() from e
 
 
-def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
-    """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
-    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is
-    judged alone, scoped or holds a reserved tag now (a type-only or tags-only rewrite
-    keeps the hash too)."""
+def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
+    """A member can change files or repository tags without changing its text hash.
+    Neither overwriting its key nor retiring it may discard that change."""
     return (
-        hash_text(row.content_sha256) != read_sha
+        hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))
+        or _merge_scope({"files": row.files, "tags": row.tags}) != _merge_scope(member)
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -936,7 +978,7 @@ async def _summary_target(
             head is None
             or head.tombstoned_at is not None
             or str(head.memory_id) != str(over["memory_id"])
-            or _held_since(head, hash_text(over.get("content_sha256")))
+            or _held_since(head, over)
         ):
             raise _HeldSince(key)
         if any(
@@ -1186,10 +1228,8 @@ async def _retire_merged(
         # Each row is retired under the name it is stored under.
         by_name.setdefault(str(r["namespace"]), []).append(str(r["memory_id"]))
 
-    # Each above the head it reads, as a delete's tombstone, and only while that head holds
-    # the text the merge read, unpinned and unlocked: a value written, a pin or a lock since
-    # is not the merge's to undo. Its vector retire carries the tombstone's version.
-    merged = {str(r["memory_id"]): hash_text(r.get("content_sha256")) for r in cluster}
+    # Compare each fresh head with the member the merge checked, even on a retry.
+    merged = {str(r["memory_id"]): r for r in merged_rows}
 
     versions: dict[str, int] = {}
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone

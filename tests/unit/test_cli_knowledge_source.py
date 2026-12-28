@@ -220,6 +220,7 @@ def test_a_failed_call_prints_one_line_and_exits_1(
         server_url="http://x",
         progress=False,
         unread=False,
+        unresolved=False,
     )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
@@ -246,6 +247,7 @@ def test_list_prints_the_rule_the_server_answered(
         server_url="http://x",
         progress=False,
         unread=False,
+        unresolved=False,
     )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
