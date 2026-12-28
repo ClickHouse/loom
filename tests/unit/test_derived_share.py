@@ -1,6 +1,6 @@
 """The deleted-row share of the derived tables: the closed table list against the schema,
 the pass that reads each table and publishes its share, and the gauges that report the
-readings only from the workers' lease holder, by table alone. No ClickHouse."""
+readings only under a fresh workers' lease, by table alone. No ClickHouse."""
 
 from __future__ import annotations
 
@@ -156,7 +156,13 @@ def meter(monkeypatch: pytest.MonkeyPatch) -> _Meter:
     return made
 
 
-def test_fresh_readings_are_reported_only_by_the_lease_holder(
+def _lease(*, held: bool, fresh: bool) -> SimpleNamespace:
+    """`leader.current()`: a holder is held and fresh, a workers child fresh while its
+    parent's lease is, and a process that lost the lease neither."""
+    return SimpleNamespace(held=held, fresh=lambda: fresh)
+
+
+def test_fresh_readings_are_reported_only_under_a_fresh_lease(
     meter: _Meter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = ManualClock(t=1000.0)
@@ -165,16 +171,29 @@ def test_fresh_readings_are_reported_only_by_the_lease_holder(
     assert [meter.read(name) for name in GAUGES] == [[], [], []]  # nothing read yet
     metrics_gauges.set_derived_share("item_links", 0.15, 200_000)
 
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(held=True))
+    monkeypatch.setattr(leader, "_CURRENT", _lease(held=True, fresh=True))
     assert meter.read(GAUGES[0]) == [(0.15, {"table": "item_links"})]
     assert meter.read(GAUGES[1]) == [(200_000, {"table": "item_links"})]
     assert meter.read(GAUGES[2]) == [(0.25, {})]
 
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(held=False))
+    monkeypatch.setattr(leader, "_CURRENT", _lease(held=False, fresh=False))
     assert [meter.read(name) for name in GAUGES] == [[], [], []]
 
-    monkeypatch.setattr(leader, "_CURRENT", SimpleNamespace(held=True))
+    monkeypatch.setattr(leader, "_CURRENT", _lease(held=True, fresh=True))
     clock.advance(3 * 3600 + 1)
+    assert [meter.read(name) for name in GAUGES] == [[], [], []]
+
+
+def test_a_workers_child_reports_its_readings_while_its_parent_s_lease_is_fresh(
+    meter: _Meter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass runs in the workers child by default, which never holds the lease."""
+    metrics_gauges.set_derived_share("item_links", 0.15, 200_000)
+    monkeypatch.setattr(leader, "_CURRENT", _lease(held=False, fresh=True))
+    assert meter.read(GAUGES[0]) == [(0.15, {"table": "item_links"})]
+    assert meter.read(GAUGES[1]) == [(200_000, {"table": "item_links"})]
+
+    monkeypatch.setattr(leader, "_CURRENT", _lease(held=False, fresh=False))
     assert [meter.read(name) for name in GAUGES] == [[], [], []]
 
 

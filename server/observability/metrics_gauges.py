@@ -3040,13 +3040,14 @@ def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
 
 
 def _lost_workers_lease() -> bool:
-    """True on a process that runs under the workers' lease without holding it: it no
-    longer runs the workers' passes, so their last readings here are not the deployment's,
-    and the holder's are the ones that count."""
+    """True on a process whose workers' lease is no longer fresh: it runs no more passes,
+    so their last readings here are not the deployment's, and the holder's are the ones
+    that count. `fresh`, not `held`: a workers child, where the passes run by default,
+    never holds the lease, and runs them while its parent's is fresh."""
     from server.workers import leader
 
     lease = leader.current()
-    return lease is not None and not lease.held
+    return lease is not None and not lease.fresh()
 
 
 def _capture_inbox_readings() -> list[tuple[int, float | None, float]]:
@@ -3294,8 +3295,8 @@ def _oldest_steps(_options: Any) -> Any:
 
 
 def _fresh_derived_shares() -> list[tuple[str, float, int]]:
-    """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S, on a process that
-    holds the workers' lease or runs without one; nothing on a process that lost it."""
+    """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S, on a process whose
+    workers' lease is fresh or that runs without one; nothing on a process that lost it."""
     if _lost_workers_lease():
         return []
     now = time.time()
@@ -3330,7 +3331,8 @@ def _register_derived_share_gauges(meter: Any) -> None:
         description="Share of a link, alias, facet or entity table's rows that are tombstones "
         "(a retracted link, a removed alias or facet, a retired entity record), over every row "
         "in its active parts, by table, as the knowledge_derived_share pass last read it. "
-        "Reported by the workers' lease holder for three hours after that pass.",
+        "Reported for three hours after that pass by the process that ran it, while the "
+        "workers' lease is fresh.",
         # an annotation unit: an OTLP-to-Prometheus export names it loom_derived_table_deleted_share
         unit="{share}",
     )

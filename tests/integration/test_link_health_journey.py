@@ -5,7 +5,8 @@ output model (`server.operations.registry`):
 1. Container freshness. tracker_b of the linked corpus (`tests/fixtures/linked_corpus.py`)
    records three channels over two turns, the second with one channel failing. A reader
    of `eng` lists the source with that channel first, still at the first turn's time, and
-   named as its lagging container.
+   named as its lagging container, and an org admin's org-wide list names it on the
+   source's row.
 2. Derived-table health. Tombstone links of the org are written into `loom.item_links`
    until its tombstone share passes `knowledge_derived_deleted_share_alert`, and the
    deleted-share pass runs. The workers status read (`/v1/admin/workers.status`) shows the
@@ -18,7 +19,7 @@ output model (`server.operations.registry`):
    read below the precision floor, and the audit's status says they serve as leads.
 
 The last block holds the four answers together. A defect these fail on: a lagging
-container missing from the list, a share the pass reads otherwise than the table holds or
+container missing from either list, a share the pass reads otherwise than the table holds or
 leaves off its status row, a CLI report that differs from the list's, an extractor below
 the floor that still serves strong. Each surface's other cases are its own tests'. Skips
 without LOOM_CH_HOST."""
@@ -86,6 +87,17 @@ def _admin(org: str) -> AuthInfo:
         org=org,
         namespaces=(corpus.ENG,),
         roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+
+
+def _org_admin(org: str) -> AuthInfo:
+    """A person who administers the org, as the org-wide source list requires."""
+    return AuthInfo(
+        subject="olu@example.com",
+        org=org,
+        namespaces=("*",),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
 
@@ -231,6 +243,14 @@ async def test_an_operator_sees_container_freshness_the_derived_deleted_share_un
             assert (first.id, first.health, first.error) == (FAILING, "failing", "http_503")
             assert first.synced_through == then == min(c.synced_through for c in sync.containers)
             assert sync.lagging_container == CHANNELS[FAILING]
+            # The same source's row on the org-wide list, as an org admin reads every source.
+            org_page = await _call("knowledge.source.list_org", _org_admin(org), org=org)
+            (org_row,) = [
+                r
+                for r in org_page.sources
+                if (r.namespace, r.name) == (corpus.ENG, corpus.TRACKER_B)
+            ]
+            assert org_row.lagging_container == CHANNELS[FAILING]
 
             # Derived-table health, as the workers status read serves the pass's row.
             threshold = settings.knowledge_derived_deleted_share_alert
@@ -279,15 +299,15 @@ async def test_an_operator_sees_container_freshness_the_derived_deleted_share_un
     finally:
         _drop_tombstones(ch_client, org)
 
-    # The four answers together: the channel behind, the deleted share past its threshold,
-    # the unresolved and declared links, and the extractor serving as leads.
+    # The four answers together: the channel behind on both lists, the deleted share past
+    # its threshold, the unresolved and declared links, and the extractor serving as leads.
     assert {
-        "lagging_container": sync.lagging_container,
+        "lagging_container": (sync.lagging_container, org_row.lagging_container),
         "item_links_over_threshold": shown["item_links_share"] > threshold,
         "unresolved": (b.unresolved, b.unresolvable),
         "extractor": (audit.verdict, audit.serving),
     } == {
-        "lagging_container": CHANNELS[FAILING],
+        "lagging_container": (CHANNELS[FAILING], CHANNELS[FAILING]),
         "item_links_over_threshold": True,
         "unresolved": (5, 30),
         "extractor": ("below_floor", "lead"),

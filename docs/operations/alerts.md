@@ -1828,9 +1828,9 @@ two hours (gauges `loom.derived_table.deleted_share` and `loom.derived_table.del
 by `table`). A retracted link, a removed alias or facet and a retired entity record are
 tombstone rows: a merge keeps the newest version of each key, the tombstone included, so
 they stay, and every scan and `FINAL` read of the table reads them. The
-`knowledge_derived_share` worker reads each table once an hour on the process that holds the
-workers' lease, which alone reports the gauges; its last pass's shares are in
-`loom workers status`.
+`knowledge_derived_share` worker reads each table once an hour under the workers' lease, and
+the process that runs it (the workers child by default, else the workers-lease holder) alone
+reports the gauges; its last pass's shares are in `loom workers status`.
 
 Causes: a source whose items are retracted and asserted again on every pass (a reference or
 facet rule whose output changes between passes, an upstream that renames its items); a
