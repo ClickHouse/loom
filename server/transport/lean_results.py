@@ -524,24 +524,48 @@ WORKLIST_KIND_TEXT: frozenset[str] = frozenset(
 )
 
 
-def other_kinds_as_counts(answer: dict[str, Any]) -> dict[str, Any]:
-    """A worklist answer that lists rows, with each kind it lists no row of as its counts:
-    that kind's entry leaves out its text (`WORKLIST_KIND_TEXT`) and each count that is null,
-    and keeps `kind`, `total`, `truncated`, `capped` and each of `groups_total`,
-    `open_conflicts` and `paused_reason` that is set. A kind's text is about 500 characters,
-    and for every kind together it takes the room the listed rows need under the tool
-    result bound. The entry of a kind the answer lists rows of is whole, and so is an
-    answer that lists no rows."""
+def _kind_counts(kind: dict[str, Any]) -> dict[str, Any]:
+    """A worklist kind's entry as its counts: `kind`, `total`, `truncated`, `capped` and
+    each of `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is
+    set, without the kind's text (`WORKLIST_KIND_TEXT`) and each count that is null."""
+    return {k: v for k, v in kind.items() if v is not None and k not in WORKLIST_KIND_TEXT}
+
+
+def lean_worklist_kinds(answer: dict[str, Any]) -> dict[str, Any]:
+    """A worklist answer with its kinds as an assistant connection carries them. An answer
+    that lists rows carries each kind it lists no row of as its counts (`_kind_counts`). A
+    kind's text is about 400 characters, and for every kind together it takes the room the
+    listed rows need under the tool result bound. The entry of a kind the answer lists
+    rows of is whole. An answer that lists no rows keeps the text of every kind and leaves
+    out each count that is null: a count is set under one or two kinds, and the nulls of
+    every kind together are about 3,000 characters of the bound."""
     listed = {row.get("kind") for key in ("items", "entries") for row in answer.get(key) or []}
-    if not listed:
-        return answer
     kinds = [
         kind
         if kind.get("kind") in listed
-        else {k: v for k, v in kind.items() if k not in WORKLIST_KIND_TEXT and v is not None}
+        else _kind_counts(kind)
+        if listed
+        else {k: v for k, v in kind.items() if v is not None}
         for kind in answer.get("kinds") or []
     ]
     return {**answer, "kinds": kinds}
+
+
+def _kinds_within(answer: dict[str, Any], bound: int) -> list[dict[str, Any]]:
+    """The kinds of a worklist answer that lists no rows, cut toward `bound` characters: a
+    kind at a time is carried as its counts (`_kind_counts`) until the answer fits, the
+    kinds with nothing waiting from the last, then the others from the last. Nothing waits
+    under a `total` of 0 that no scan cap cut (`capped`). A kind's text says why its rows
+    wait and who settles them, which a reader needs of the kinds that wait before the
+    others, and the text of every kind together grows with the catalogue, where the bound
+    does not."""
+    kinds = list(answer.get("kinds") or [])
+    waits = [bool(k.get("total") or k.get("capped")) for k in kinds]
+    for at in sorted(range(len(kinds)), key=lambda i: (waits[i], -i)):
+        if len(json.dumps({**answer, "kinds": kinds}, ensure_ascii=False)) <= bound:
+            break
+        kinds[at] = _kind_counts(kinds[at])
+    return kinds
 
 
 def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
@@ -551,7 +575,8 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
     still says how many wait. `limit` bounds the rows, not a row's own fields: an upstream
     change, or the open drafts of a stale section's document. A cut is noted as the span of
     the rows the reply carries, which the fit narrows and the ledger row counts
-    (`request_work.note_reply_carried`)."""
+    (`request_work.note_reply_carried`). An answer with no row left that is over `bound`
+    carries kinds as their counts until it fits (`_kinds_within`)."""
     rows_key = "entries" if answer.get("entries") else "items"
     rows = list(answer.get(rows_key) or [])
     held = len(rows)
@@ -565,20 +590,23 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
         ]
     if len(rows) < held:
         request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), held)})
+    if not rows:
+        out["kinds"] = _kinds_within(out, bound)
     return out
 
 
 def fit_for_assistant(op_name: str, answer: Any) -> Any:
     """`answer` as the connection returns it: on an assistant connection a
-    `namespace.worklist` answer with the kinds it lists no row of as counts
-    (`other_kinds_as_counts`), then cut to `assistant_max_tool_result_chars`
+    `namespace.worklist` answer with the kinds it lists no row of as counts, or with no
+    null count where it lists no rows (`lean_worklist_kinds`), then cut to
+    `assistant_max_tool_result_chars`, by its rows and, with none left, by its kinds' text
     (`fit_worklist`); any other as given. A served answer and its idempotent replay both
     pass through it."""
     if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
         return answer
     from server.settings import settings
 
-    return fit_worklist(other_kinds_as_counts(answer), settings.assistant_max_tool_result_chars)
+    return fit_worklist(lean_worklist_kinds(answer), settings.assistant_max_tool_result_chars)
 
 
 # What a duplicate check tells the model. About half of an untrimmed
