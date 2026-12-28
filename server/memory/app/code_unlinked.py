@@ -84,7 +84,7 @@ class _Pass:
 class _Revisions:
     """Under Postgres, how far the link pass has read a namespace: its cursor, the rescan
     entries of the namespace and of its org, the cell-wide backfill, and the seq of the
-    head of each memory asked about."""
+    head of each memory asked about that lives in it."""
 
     def __init__(
         self,
@@ -107,7 +107,9 @@ class _Revisions:
             SeqCursor.from_json(seq) if seq else SeqCursor(),
             [rescan_after(found[n]) for n in names[1:3] if n in found],
             json.loads(found.get("backfill") or "{}"),
-            await pg_memory.head_seqs(org, namespace, [str(h["mid"]) for h in heads]),
+            await pg_memory.head_seqs(
+                org, namespace, [str(h["mid"]) for h in heads if h["namespace"] == namespace]
+            ),
         )
 
     def has_read(self, org: str, memory: dict[str, Any]) -> bool:
@@ -144,13 +146,14 @@ async def unlinked(
     heads = await asyncio.to_thread(lambda: [h for h in linkable if _names_code(h)])
     if not heads:
         return out
+    # The link pass resolves a row's repository, links it and reads it under the name the
+    # row lives in: a served row of the namespace's derived shadow under the shadow's.
     with derived_once():  # each memory is asked for its trunk, and the gate for each trunk
         named = {
-            h["mid"]: code_namespace_for(org, namespace, list(h.get("tags") or [])) for h in heads
+            h["mid"]: code_namespace_for(org, str(h["namespace"]), list(h.get("tags") or []))
+            for h in heads
         }
         readable = await readable_namespaces(org, set(named.values()) - {""})
-    # A served row of the namespace's derived shadow is linked, and read by the link pass,
-    # under the shadow's name.
     names = sorted({str(h["namespace"]) for h in heads})
     made: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for a in await store.link_states(org, names, [m for m, c in named.items() if c in readable]):

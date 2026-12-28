@@ -1118,9 +1118,9 @@ async def stale_of_served(
     }
     # The links hold no label column: they are read by the namespace's names, and each
     # is served only with its memory, whose read takes the whole condition after FINAL.
-    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
-    names = label_scope.namespaces_sql(label, params, table="loom.memory")
-    key = label_scope.key_sql(label, params, table="loom.memory")
+    names, key = await label_scope.terms(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     narrow = f"org = {{org:String}} AND {key} AND state IN {{states:Array(String)}} {keys}"
     cns_now = (
         "if({trunk:String} != '', {trunk:String}, arrayElement({tag_cns:Array(String)}, "
@@ -1176,8 +1176,9 @@ async def linkable_of_namespace(
     version an open publication request lets in (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
-    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
-    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     return await (ch or _default_client()).query_all(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
         "toString(memory_id) AS mid, value, tags, files, "

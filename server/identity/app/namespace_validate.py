@@ -720,7 +720,9 @@ _EVENT_STALE_COUNTED = 1000
 
 
 async def _event_stale(params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`event_stale`'s rows, newest event first, in the shape the SQL checks give."""
+    """`event_stale`'s rows, newest event first, in the shape the SQL checks give. The refs
+    are read under the namespace's own name (`event_refs.cued_in_namespace`), so no row of
+    its derived shadow is sampled."""
     marked, _more = await event_ref_reads.marked_memories(
         params["org"], params["ns"], keys=params["keys"], limit=_EVENT_STALE_COUNTED
     )

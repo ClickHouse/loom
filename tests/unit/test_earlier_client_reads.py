@@ -30,7 +30,7 @@ import pytest
 
 from server.auth import authz, fail_closed, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
-from server.code.app import result_lessons
+from server.code.app import memory_links, result_lessons
 from server.code.app.bisect import handle_code_bisect_candidates
 from server.code.app.grep import handle_code_grep
 from server.code.app.read import handle_code_read
@@ -52,7 +52,8 @@ from server.core.label_scope import ItemRef, ItemsChecked, LabelScope, Requested
 from server.core.per_item_scope import Applied, CensusClass, Items, RequestFacts, Rows
 from server.identity.app import namespace_validate
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.app import code_unlinked
+from server.memory.app import code_link_reads, code_unlinked, for_file
+from server.memory.app import code_plane_reads as lessons
 from server.memory.app.code_link_reads import inputs_hash
 from server.memory.store import code_links, code_plane_reads, dedup
 from server.memory.store.reads import live_revisions
@@ -348,12 +349,51 @@ async def test_a_counted_answer_carries_the_entry_whatever_its_read_found(world:
 
 
 @needs_clickhouse
-async def test_a_symbols_lessons_serve_the_callers_own_labelled_row(world: None) -> None:
-    linked = [(ns, "a", USER, "-", key, mid) for mid, (key, ns, _, _) in ROWS.items()]
-    rows, entry = await _served(
-        lambda: code_plane_reads.served_excerpts(ORG, [NS], linked, limit=10, ch=_rows())
+async def test_a_symbols_lessons_serve_the_callers_own_labelled_row(
+    world: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`code.symbol` and `code.edit_context` read a symbol's lessons from its links, which
+    a shadow row holds under the shadow's name. Fails when the links are read under the
+    namespace's name alone, where the caller's own labelled row has none, or another
+    writer's row of the set is served: each row has a changed link to `f` in its file,
+    and trunk's state is served (no branch file is read)."""
+    ch = _rows()
+
+    async def guided(org: str, rows: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
+        for row in rows:
+            row["use_guidance"] = SimpleNamespace(model_dump=dict)
+        return {}
+
+    async def no_definitions(*_: Any) -> None:
+        return None
+
+    async def head(org: str, cns: str) -> str:
+        return "h"
+
+    async def readable(org: str, names: set[str]) -> set[str]:
+        return names
+
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    monkeypatch.setattr(code_plane_reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns if ns == CODE else "")
+    monkeypatch.setattr(
+        memory_links, "namespace_for_tags", lambda org, tags: CODE if f"repo:{CODE}" in tags else ""
     )
-    assert sorted(r["memory_key"] for r in rows) == ["mine", "plain"]
+    monkeypatch.setattr(memory_links, "indexed_head", head)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(lessons, "_definitions_at", no_definitions)
+    monkeypatch.setattr(for_file, "guided_file_rows", guided)
+    paths = [_files(key)[0] for key, _, _, _ in ROWS.values()]
+    rows, entry = await _served(
+        lambda: lessons.lessons_for_symbol(
+            ORG, CODE, qualified_name="f", paths=paths, namespaces=[NS]
+        ),
+        "code.symbol",
+    )
+    assert sorted((r["memory_key"], r["code_state"]) for r in rows) == [
+        ("mine", "changed"),
+        ("plain", "changed"),
+    ]
     _counted_both(entry)
 
 

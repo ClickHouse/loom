@@ -207,7 +207,10 @@ async def test_a_shadow_rows_links_and_pass_are_read_under_the_shadows_name(
     async def named_cursors(names: list[str], *, namespace: str) -> dict[str, str]:
         return {n: cursors[n] for n in names if n in cursors}
 
+    asked: dict[str, list[str]] = {}
+
     async def head_seqs(org: str, namespace: str, mids: list[str]) -> dict[str, int]:
+        asked[namespace] = mids
         seqs = {shadow: {unlinked["mid"]: 2}, "ns": {plain["mid"]: 3}}[namespace]
         return {mid: seq for mid, seq in seqs.items() if mid in mids}
 
@@ -215,6 +218,30 @@ async def test_a_shadow_rows_links_and_pass_are_read_under_the_shadows_name(
     monkeypatch.setattr(code_unlinked.code, "named_worker_cursors", named_cursors)
     monkeypatch.setattr(code_unlinked.pg_memory, "head_seqs", head_seqs)
     assert await world.causes() == {"name_unresolved": ["unlinked"], "pending": ["plain"]}
+    # each name's progress binds the ids of its own rows alone
+    assert asked == {shadow: [linked["mid"], unlinked["mid"]], "ns": [plain["mid"]]}
+
+
+async def test_an_untagged_row_of_a_code_namespaces_shadow_names_no_repository(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link pass resolves a row's repository from the name the row lives in, and a
+    code namespace's derived shadow indexes none: an untagged row there is never linked.
+    Fails when its repository is resolved from the namespace's name, where it reads as a
+    memory the pass read and found no definition for."""
+    from server.memory.app import code_link_reads
+
+    plain = _memory("plain", "`Reader.close` flushes.", tags=[])
+    shadowed = _memory("shadowed", "`Reader.seek` rewinds.", tags=[])
+    shadowed["namespace"] = "ns~derived"
+    world.memories = [plain, shadowed]
+    # `ns` indexes a repository, by its exact name, as `memory_links.repo_for_namespace` reads it
+    monkeypatch.setattr(code_unlinked, "code_namespace_for", code_link_reads.code_namespace_for)
+    monkeypatch.setattr(
+        code_link_reads.code, "trunk_namespace", lambda org, ns: "code-a" if ns == "ns" else ""
+    )
+    monkeypatch.setattr(code_link_reads.code, "namespace_for_tags", lambda org, tags: "")
+    assert await world.causes() == {"no_repository": ["shadowed"], "name_unresolved": ["plain"]}
 
 
 # ---- the statements, on clickhouse-local ------------------------------------------------

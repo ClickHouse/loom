@@ -396,13 +396,13 @@ def newest_label(order: str = "version") -> str:
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
 
 
-def newest_writer(table: str, order: str = "version") -> str:
-    """The writer of a group's row with the greatest `order` on `table`, which names it
+def newest_writer(table: str) -> str:
+    """The writer of a group's newest version on `table`, which names it
     (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
     condition rendered on `table` selects it beside `newest_label`, where an own-row term
     tests it."""
     column = OWN_ACTOR_COLUMNS[table]
-    return f"argMax({column}, {order}) AS {column}"
+    return f"argMax({column}, version) AS {column}"
 
 
 def head_defaults() -> dict[str, Any]:
@@ -2316,10 +2316,15 @@ async def where(
     own_actor: str = "",
     table: str = "",
     per_item: Rows = Rows.ADMITTED,
+    requested: bool = True,
 ) -> str:
-    """`namespaces_sql` of the current request's `scope(org, targets)`."""
+    """`namespaces_sql` of the current request's `scope(org, targets)`; with `requested`
+    False, of that scope with no requested version (`without_requested`)."""
+    current = await scope(org, targets)
+    if not requested:
+        current = without_requested(current)
     return namespaces_sql(
-        await scope(org, targets),
+        current,
         params,
         column=column,
         alias=alias,
@@ -2339,14 +2344,18 @@ async def terms(
     alias: str = "",
     table: str = "",
     per_item: Rows = Rows.ADMITTED,
+    requested: bool = True,
 ) -> tuple[str, str]:
     """The whole condition and the names alone of the current request's `scope(org,
     targets)`, as `fill` renders them at `/*label*/` and `/*key*/`: the first
     (`namespaces_sql`) for the labelled rows a statement reads where versions are resolved,
     the second (`key_sql`) for a step before version resolution or a table beside them that
     holds no label column (a ledger, a projection, a link table). `table` renders both as
-    `namespaces_sql` does."""
+    `namespaces_sql` does, and `requested` False renders them with no requested version
+    (`without_requested`)."""
     current = await scope(org, targets)
+    if not requested:
+        current = without_requested(current)
     return (
         namespaces_sql(current, params, column=column, alias=alias, table=table, per_item=per_item),
         key_sql(current, params, column=column, alias=alias, table=table, per_item=per_item),

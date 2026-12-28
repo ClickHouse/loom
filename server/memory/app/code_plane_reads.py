@@ -120,10 +120,7 @@ async def lessons_for_symbol(
     trunk = code.trunk_namespace(org, code_namespace) or code_namespace
     on_trunk = code_namespace == trunk
     stored, head = await asyncio.gather(
-        links_store.for_paths(
-            org, [trunk], list(paths), include_former=True, namespaces=list(namespaces)
-        ),
-        code.indexed_head(org, code_namespace),
+        _lesson_links(org, trunk, paths, namespaces), code.indexed_head(org, code_namespace)
     )
     if fresh_at_commit and head != fresh_at_commit:
         return []
@@ -167,6 +164,8 @@ async def lessons_for_symbol(
     served, _dropped = await current_file_rows(org, served)
     _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
+    # a link of a row the read left out (another writer's in a shadow) names nothing
+    matched = [m for m in matched if m[0]["memory_id"] in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -175,8 +174,8 @@ async def lessons_for_symbol(
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
-        row = rows.get(a["memory_id"])
-        if row is None or row["mid"] in out:
+        row = rows[a["memory_id"]]
+        if row["mid"] in out:
             continue
         if inputs_now(org, row | {"sha": hash_text(row["content_sha256"])}) != a["inputs_hash"]:
             continue
@@ -213,6 +212,23 @@ async def lessons_for_symbol(
     return [
         lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
     ]
+
+
+async def _lesson_links(
+    org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
+) -> list[LinkRow]:
+    """The live links of `trunk` on `paths`, those there before a move or made there
+    included, of the memories of `namespaces` and of each shadow of them whose rows the
+    lesson read (`served_excerpts`) may serve: a shadow row's links carry the shadow's
+    name."""
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    return await links_store.for_paths(
+        org,
+        [trunk],
+        list(paths),
+        include_former=True,
+        namespaces=label_scope.read_names(label, table="loom.memory"),
+    )
 
 
 def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:

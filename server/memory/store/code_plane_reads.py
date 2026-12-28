@@ -51,8 +51,9 @@ async def served_excerpts(
         "changed": sorted(set(changed)),
         "limit": limit,
     }
-    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
-    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     return await query_all_sliced(
         ch or _default_client(),
         f"""
@@ -95,8 +96,9 @@ async def user_file_paths(
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uid": user_id, "lim": int(limit)}
-    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
-    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""

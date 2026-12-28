@@ -512,7 +512,9 @@ Two request headers change how a call resolves:
   items carries, those whose table names their writer (`loom.memory.actor`, and the
   embeddings and chunks keyed to a memory row: a lesson, the personalization of a code
   search, a check's sample) are served to that writer; the rest, a tracker record among
-  them, are counted in the entry. Each answer carries the `include_per_item` entry,
+  them, are counted in the entry. `namespace.validate`'s `event_stale` check reads a
+  memory's refs under the namespace's own name, so it samples no row of the derived
+  shadow. Each answer carries the `include_per_item` entry,
   counted from the start of the call (`per_item_scope.counted`,
   `tests/unit/test_earlier_client_reads.py`). Over HTTP, a
   `memory.get`, `memory.list` or `memory.bulk_get` that names no such build and sends no
