@@ -435,8 +435,8 @@ async def close_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
       gets its `withdrawn` heads at batch 0 of `b`'s epoch, then its closing record;
     - none: the rows expired (the table's TTL), so whether the last batch landed is unknown.
 
-    The last two first mark the namespace for the recount: a batch's `term_df` deltas may
-    have landed without its heads, or its heads without its mark."""
+    The last two mark the namespace for the recount before anything else: a batch's
+    `term_df` deltas may have landed without its heads, or its heads without its mark."""
     cell = ch.get_client()
     below = cb.head_version(b.epoch, 0)
     last = await batch_logs.newest_below(cell, b.entry.org_id, b.entry.ns_id, b.bucket, below)
