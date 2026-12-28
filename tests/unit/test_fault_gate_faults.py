@@ -143,8 +143,8 @@ def test_a_catch_up_sees_an_entry_copied_from_the_log_while_it_reads() -> None:
     copied = iter([False, True, True])
 
     def query(sql: str) -> list[tuple[Any, ...]]:
-        now = _waiting(8, 7, 100, entry) if next(copied) else _waiting(7, 7, 100)
-        return now(sql)
+        replica = _waiting(8, 7, 100, entry) if next(copied) else _waiting(7, 7, 100)
+        return replica(sql)
 
     assert CatchUp().left(query, {"memory": 0}) != []
 
