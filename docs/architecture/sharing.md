@@ -565,11 +565,13 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
-- a link's edge, in a graph and on a search hit, by the values of its two ends and of
-  every item that asserts the link, one of which stored its attributes, taken together,
-  each under the namespace that stores it: an attribute under a name hidden in any of them
-  reads `masked`, and its text is masked in one pass, so a value of one item inside a
-  longer value of another is replaced whole. A derived link's edge carries no attribute;
+- a link's edge, in a graph and on a search hit, by the values of its two ends, of every
+  other item the link found at its other end's address, where an answer shows one item,
+  and of every item that asserts the link, one of which stored its attributes, taken
+  together, each under the namespace that stores it: an attribute under a name hidden in
+  any of them reads `masked`, and its text is masked in one pass, so a value of one item
+  inside a longer value of another is replaced whole. A derived link's edge carries no
+  attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
