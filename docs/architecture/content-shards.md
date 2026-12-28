@@ -234,9 +234,9 @@ of a namespace, so two buckets of one slice never share a range, and an index de
 bucket number alone, so a split keeps every index. A writer that takes a bucket's lease
 reads the bucket's largest index on the shard (`access_groups.largest_index`), before it
 closes a batch the holder before it left open, and interns above it; a batch whose new
-groups would pass the bucket's 2^26 indexes is refused whole (`IndexesExhausted`). The sequence is
-cumulative: a deleted group's index comes back only when it was the bucket's largest, after
-the pass that deleted the group rebuilt the bitmaps under the bucket's lease.
+groups would pass the bucket's 2^26 indexes is refused whole (`IndexesExhausted`). The
+sequence is cumulative: a deleted group's index comes back only when it was the bucket's
+largest, after the pass that deleted the group rebuilt the bitmaps under the bucket's lease.
 
 A group's members are the principals its list names, each the first 16 bytes of the SHA-256
 of a key: `e:<email>` and `d:<domain>` as `access_list.key_spelling` spells them;
