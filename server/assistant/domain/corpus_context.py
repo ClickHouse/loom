@@ -67,9 +67,9 @@ _CATALOGUE_FRAME: Final = len(CATALOGUE_HEADING) + len(fence_data(_CATALOGUE_LAB
 _GUIDE_SUBHEADING: Final = "\n### {}\n"
 # A guide's fence, within the guides' bound.
 _GUIDE_FENCE: Final = len(fence(GUIDE_LABEL, "", _NO_NONCE))
-# The least guide bound that holds the heading and a character of the guide of a
-# namespace whose name is one character, with its cut note: a smaller one, 0 among them,
-# leaves the guides out.
+# The least guide bound that reads the guides: the heading, a namespace whose name is one
+# character, a fence, the cut note and a character. A smaller one, 0 among them, leaves
+# the guides out.
 GUIDE_MIN_CHARS: Final = (
     len(GUIDE_HEADING)
     + len(_GUIDE_SUBHEADING.format(quoted_name("x")))
@@ -83,6 +83,10 @@ _CUT_RESERVE: Final = 240
 # A guide cut at a line break keeps at least this share of its room, else it is cut at
 # the bound.
 _GUIDE_BREAK_SHARE: Final = 0.8
+# The characters of its text a guide kept has room for at least, its whole text when
+# shorter, so a guide shown carries text an answer can use: when the bound cannot give
+# each guide this, the last are left out and counted.
+_GUIDE_FLOOR: Final = 200
 # The card states a source's line names, in words.
 _STALE: Final = {"behind": "behind", "not_syncing": "not syncing", "paused": "paused"}
 _ELLIPSIS: Final = "…"
@@ -135,9 +139,11 @@ class _Guide:
 
     @property
     def least(self) -> int:
-        """The fewest characters it renders in: its frame, then a character of its text
-        and the cut note, or the whole text when that is shorter."""
-        return self.frame + (0 if self.text is None else min(len(self.text), len(GUIDE_CUT) + 1))
+        """The fewest characters it renders in: its frame, then `_GUIDE_FLOOR` characters
+        of its text and the cut note, or the whole text when that is shorter."""
+        if self.text is None:
+            return self.frame
+        return self.frame + min(len(self.text), _GUIDE_FLOOR + len(GUIDE_CUT))
 
 
 def render_catalogue(
@@ -206,8 +212,9 @@ def render_guides(
 
     Guides over the bound share it: each text takes at most an equal share of what the
     shorter ones left, and one over its share is cut (`_shared`) and ends with `GUIDE_CUT`
-    after its fence. When the bound cannot hold a character of each, the last in order
-    are left out and a last line counts them."""
+    after its fence. When the bound cannot hold `_GUIDE_FLOOR` characters of each with
+    the note, or the whole of a shorter one, the last in order are left out and a last
+    line counts them."""
     if limit_chars < GUIDE_MIN_CHARS or not guides:
         return ""
     home, *others = guides
@@ -318,8 +325,8 @@ def _clipped(descriptions: Sequence[str], room: int) -> tuple[str, ...]:
 
 
 def _kept(guides: Sequence[_Guide], limit_chars: int) -> int:
-    """How many of `guides`, from the first, `limit_chars` holds a character of each of,
-    with the heading and the line counting the guides left out."""
+    """How many of `guides`, from the first, `limit_chars` holds the least of each of
+    (`_Guide.least`), with the heading and the line counting the guides left out."""
     kept = len(guides)
     while kept and (
         len(GUIDE_HEADING)
@@ -335,8 +342,9 @@ def _shared(texts: Sequence[str], room: int) -> list[str]:
     """`texts` within `room` characters in all, the note of each one cut counted: each
     takes at most an equal share of what the shorter ones left, and one over its share is
     cut to the share less `GUIDE_CUT`, at its last line break there when that keeps at
-    least `_GUIDE_BREAK_SHARE` of it, else at the end. `room` holds a character of each
-    with the note, or the whole text when shorter (`_kept`), so every share does too."""
+    least `_GUIDE_BREAK_SHARE` of it, else at the end. `room` holds `_GUIDE_FLOOR`
+    characters of each with the note, or the whole text when shorter (`_kept`), so every
+    share does too."""
     out = list(texts)
     left = room
     waiting = sorted((len(t), i) for i, t in enumerate(texts))

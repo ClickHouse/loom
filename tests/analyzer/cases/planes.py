@@ -3650,6 +3650,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         proposal_id=_UUID,
         base_record_id=_UUID,
         record_json='{"outcome": "x"}',
+        source_class="derived",
         said_at=_DT,
         doc_namespace=NS,
         source_uri="a.md",
@@ -3662,6 +3663,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         version=5,
     )
     await store.insert(ORG, proposal, ch=ch)
+    await store.by_id(ORG, proposal.key, _UUID, ch=ch)
     await store.set_state(ORG, proposal, "superseded", ch=ch)
 
 

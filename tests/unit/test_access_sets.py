@@ -24,7 +24,8 @@ silently while the fleet is unread; an upkeep or a re-stamp whose failure fails 
 write or the turn, a failed or timed-out audit that skips the count, or an audit whose
 move is not bound to end its room before the turn's lease lapses, or a move statement
 sent with less than a second of its end left or bound past it, or retried with less than
-its bound left; and a module that names the table outside those that serve no set row.
+its bound left; a set row written without a column its set holds, which reads as the
+column's default; and a module that names the table outside those that serve no set row.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from server.knowledge.domain import access_list
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.store import access_sets as store
 from server.settings import settings
+from tests.unit import schema_ddl
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -480,6 +482,28 @@ def test_the_count_writes_no_set_but_zero_from_its_read() -> None:
     rewrite of the sets whose rows changed leaves it out."""
     assert "AND set_id != 0) AS s LEFT JOIN" in store.COUNT_SETS
     assert "countIf(s.listed AND set_id != 0 AND s.rows != c.n) AS changed" in store.SET_STATE
+
+
+async def test_each_set_write_carries_every_column_its_set_holds() -> None:
+    """Fails when a set row is written without a column of loom.vector_access_sets its set
+    holds: under FINAL the new version would serve that column's DEFAULT. The table stamps
+    `version`. Only set 0's row holds a `total`, and the count writes it with one; `ensure`
+    and the count's rewrite of the other sets (`COUNT_SETS`) leave `total` to its DEFAULT
+    of 0, and neither writes set 0."""
+    schema = schema_ddl.columns("vector_access_sets", materialized=False)
+    ch = _CH([], [_state(unstamped=3)])
+
+    await store.ensure(ORG, MIRROR, {0: [], 11: ["anyone"]}, ch=ch)
+    await store.refresh(ORG, MIRROR, model="m1", ch=ch)
+
+    (_, [added]), (_, [zero]) = ch.inserted
+    assert (added["set_id"], set(added)) == (11, set(schema) - {"total", "version"})
+    assert (zero["set_id"], set(zero)) == (0, set(schema) - {"version"})
+    rewritten = store.COUNT_SETS.split("(", 1)[1].split(")", 1)[0].split(", ")
+    assert set(rewritten) == set(schema) - {"total", "version"}
+    assert f"FROM {sets.TABLE} FINAL WHERE {store._MIRROR} AND set_id != 0)" in store.COUNT_SETS
+    assert schema["total"] == "UInt64 DEFAULT 0"
+    assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
 
 
 async def test_set_zero_waits_for_a_row_of_every_set_a_copy_row_carries() -> None:

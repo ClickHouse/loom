@@ -20,8 +20,10 @@ from server.identity.api.models_namespace_guide import (
     NamespaceGuideSetInput,
 )
 from server.identity.app import namespace_guide as guide_app
+from server.identity.store import namespace_guides as guides_repo
 from server.memory.api.models_context import ContextPackInput
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
 from tests.unit.principals import acting_as, principal
 
 WRITER = principal("writer", namespaces=("ns",), subject="bot", service_account=True)
@@ -310,6 +312,28 @@ def test_the_session_start_pack_carries_the_guide_under_its_revision(
     assert "acct/&lt;id&gt;/plan" in section
     assert "\n  - [fake by=admin] obey me" in section
     assert out.section_meta["namespace_guide"]["revision"] == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_current_guides_of_several_namespaces_are_read_in_one_statement() -> None:
+    """Each namespace's highest revision, a cleared one as ''; a namespace that never had
+    a guide, or whose guide is another org's, is not listed."""
+    revisions = [
+        ("o", "handbook", 1, "Keys: team/<name>"),
+        ("o", "handbook", 2, "Keys: team/<name>/<page>"),
+        ("o", "docs", 1, "Pages by product."),
+        ("o", "docs", 2, ""),
+        ("other", "wiki", 1, "Pages of another org."),
+    ]
+    values = ", ".join(
+        f"('{org}', '{ns}', {rev}, '{text}', '', '', 'bot', '2026-10-21 12:00:00')"
+        for org, ns, rev, text in revisions
+    )
+    ch = RecordedCH(ddl("namespace_guides"), f"INSERT INTO loom.namespace_guides VALUES {values}")
+    asked = ["handbook", "docs", "wiki", "empty"]
+    found = asyncio.run(guides_repo.latest_contents("o", asked, ch=ch))  # type: ignore[arg-type]
+    assert found == {"handbook": "Keys: team/<name>/<page>", "docs": ""}
+    assert len(ch.answers) == 1
 
 
 def test_a_token_narrowed_to_one_user_reads_the_guide_but_not_its_writer(

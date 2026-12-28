@@ -322,6 +322,7 @@
   "context.pack::exclude_keys": 1,
   "context.pack::history_cue": 1,
   "context.pack::include_runs": 1,
+  "context.pack::kept_count": 1,
   "context.pack::procedure_explore_rate": 1,
   "context.pack::read_scope": 1,
   "context.pack::reply_chars": 1,

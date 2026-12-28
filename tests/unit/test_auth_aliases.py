@@ -83,6 +83,67 @@ async def test_under_postgres_spellings_read_on_the_caller_s_connection(monkeypa
     assert conn.sent == [("acme", "jdoe")]
 
 
+def _accounts_at(address: str, count: int) -> list[dict[str, str]]:
+    """`count` accounts whose verified email is `address`."""
+    return [{"owner_email": f"handle-{i}", "contact_email": address} for i in range(count)]
+
+
+@pytest.mark.asyncio
+async def test_a_tie_read_at_its_bound_raises_where_every_spelling_counts() -> None:
+    """Fails when a reader that checks a revocation under each spelling it reads
+    (`whole_ties`) is answered from a tie read that returned `TIE_ROWS` accounts. The
+    statement takes any `TIE_ROWS` of the accounts that name the subject, so a spelling
+    may be left out. One account fewer answers, and so does the same read outside the
+    block, as every other reader takes it."""
+    address = "avery@example.com"
+    cut = _ch(_accounts_at(address, al.TIE_ROWS))
+    with al.whole_ties(), pytest.raises(al.TieCut):
+        await al.account_spellings("acme", address, fresh=True, ch=cut)
+    assert len(await al.account_spellings("acme", address, fresh=True, ch=cut)) == al.TIE_ROWS + 1
+    whole = _ch(_accounts_at(address, al.TIE_ROWS - 1))
+    with al.whole_ties():
+        spellings = await al.account_spellings("acme", address, fresh=True, ch=whole)
+    assert spellings == [address, *(f"handle-{i}" for i in range(al.TIE_ROWS - 1))]
+
+
+@pytest.mark.asyncio
+async def test_the_bound_counts_the_accounts_a_tie_read_then_leaves_out() -> None:
+    """Fails when the count of a tie read inside `whole_ties` leaves out an account the
+    read then drops, which took a place of the statement's bound: an account that keeps
+    `public` as its address, in the read of the account stored under that handle, and a
+    row whose stored address spells another subject. A verified alias is no account and
+    takes no place."""
+    named = [{"owner_email": f"handle-{i}", "contact_email": "public"} for i in range(1, 8)]
+    own = {"owner_email": "public", "contact_email": "pat@example.com"}
+    with al.whole_ties(), pytest.raises(al.TieCut):
+        await al.account_spellings("acme", "public", fresh=True, ch=_ch([own, *named]))
+    with al.whole_ties():
+        got = await al.account_spellings("acme", "public", fresh=True, ch=_ch([own, *named[1:]]))
+    assert got == ["public", "pat@example.com"]
+    spelled = [{"owner_email": f"handle-{i}", "contact_email": "sa:bot"} for i in range(8)]
+    with al.whole_ties(), pytest.raises(al.TieCut):
+        await al._rows("acme", "sa:bot", _ch(spelled))
+    aliases = [
+        {"owner_email": "handle-0", "contact_email": f"a{i}@example.com", "alias": 1}
+        for i in range(al.TIE_ROWS)
+    ]
+    with al.whole_ties():
+        rows = await al._rows("acme", "handle-0", _ch(aliases), with_aliases=True)
+    assert len(rows) == al.TIE_ROWS
+
+
+@pytest.mark.asyncio
+async def test_a_tie_read_after_the_block_answers_at_its_bound() -> None:
+    """Fails when `whole_ties` stays set after its block, a failed one included: a
+    reader outside it would refuse a read every other reader takes."""
+    address = "avery@example.com"
+    cut = _ch(_accounts_at(address, al.TIE_ROWS))
+    with pytest.raises(al.TieCut):
+        with al.whole_ties():
+            await al._rows("acme", address, cut)
+    assert len(await al._rows("acme", address, cut)) == al.TIE_ROWS
+
+
 @pytest.mark.asyncio
 async def test_aliases_of_raises_on_a_failed_read_and_caches_a_good_one() -> None:
     """A caller that matches a person by their verified emails is told the read failed,

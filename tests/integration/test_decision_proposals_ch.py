@@ -7,10 +7,11 @@ sensitive decision's revision carries no words on the queue nor on `memory.get_b
 `omit_high_value`, which writes no sensitive-read audit row, while the audited reads by id
 and by key serve them with the hash an accept names.
 
-A defect these fail on: an accept that writes the version at the review's time or leaves a
-person unconfirmed, a decline that writes a version or a review record, a stale revision
-accepted over a correction, a revision's words served where the decision's value is not,
-an omitted read audited, or a `fields` list that cannot leave the revision out.
+A defect these fail on: an accept that writes the version at the review's time, leaves a
+person unconfirmed or stores an `external` statement's words with the decision's class
+alone, a decline that writes a version or a review record, a stale revision accepted over a
+correction, a revision's words served where the decision's value is not, an omitted read
+audited, or a `fields` list that cannot leave the revision out.
 
 Decisions, edges, reviews and proposals are written and read in-process with every fleet
 mark open. Skips without LOOM_CH_HOST.
@@ -104,6 +105,22 @@ async def test_accept_writes_the_revision_and_decline_leaves_the_decision(org: s
     assert (await _proposal(org, key, pid)).state == "declined"
     rows, _counts = await rv.queue(org, NS, kind="proposed_revision")
     assert rows == []
+
+
+async def test_an_accepted_revision_stores_the_class_of_its_statement(org: str) -> None:
+    """The proposal keeps the class its statement declared, and an accept of a revision
+    an `external` statement proposed stores the version, its row and its record,
+    `external`. Fails when one of them stores the class of the mined decision alone
+    (`derived`)."""
+    key, mid = await _confirmed(org)
+    pid = await rv.propose(org, NS, key, MONDAY, said=_days_ago(1), source_class="external")
+    assert (await _proposal(org, key, pid)).source_class == "external"
+    assert (await rv.review(org, NS, mid, "accept", proposed_revision_id=pid)).changed
+    assert (await rv.head(org, NS, mid)).source_class == "external"
+    record = await _active(org, key)
+    assert (record["record"]["outcome"], record["source_class"]) == (MONDAY, "external")
+    settled = await _proposal(org, key, pid)
+    assert (settled.state, settled.source_class) == ("accepted", "external")
 
 
 async def test_a_revision_of_a_corrected_version_is_stale_and_only_declines(org: str) -> None:

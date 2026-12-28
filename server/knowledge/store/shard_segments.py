@@ -1,14 +1,14 @@
 """A content namespace's document text, read from its shard's segments under the Postgres
 authority (docs/architecture/content-shards.md#segments).
 
-`segments_at` reads the segments of each document version asked, beside the wrapped
-document key of the version's newest head row, in one keyed statement on each shard that
-holds them (more when their keys pass what one statement's parameters carry), and the source
-keys those heads name in one Postgres statement; it unwraps each document key and opens the
-segments. `text_at` joins them. A version the shard does not hold, whose newest head holds
-no key (an erased one), whose source key was deleted, or whose segments are not all there,
-even past the ones a preview opens, is left out, and its caller answers it as missing. A
-wrapped key or a segment that does not open is an internal error
+`segments_at` reads the segments of each document version asked, beside the wrapped document
+key of the version's newest head row, in one keyed statement on each shard that holds them
+(more when their keys pass what one statement's parameters carry), on the shard's search
+service, and the source keys those heads name in one Postgres statement; it unwraps each
+document key and opens the segments. `text_at` joins them. A version the shard does not
+hold, whose newest head holds no key (an erased one), whose source key was deleted, or whose
+segments are not all there, even past the ones a preview opens, is left out, and its caller
+answers it as missing. A wrapped key or a segment that does not open is an internal error
 (`content_seal.SealBroken`). ClickHouse-only and Loom Lite never call this module.
 
 `text_at` answers the text and its preview only. It takes the arguments of
@@ -79,7 +79,7 @@ _Version = tuple[bytes, int]
 async def _rows(
     shard: int, entry: Entry, versions: list[_Version], before: int
 ) -> list[dict[str, Any]]:
-    client = await content_directory.client(shard)
+    client = await content_directory.search_client(shard)
     found: list[dict[str, Any]] = []
     for part in ch_params.chunks(versions):
         params = {"org_id": entry.org_id, "ns_id": entry.ns_id, "versions": part, "before": before}

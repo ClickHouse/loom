@@ -1870,6 +1870,58 @@ is not what the reports give, or when the gate's verdict or interval at 1,024 di
 on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
 are in the running page.
 
+### Vectors of record and sign codes
+
+`bench/beir_knowledge.py --sign-codes 1024` asks whether the form a content shard stores a
+document vector in keeps a search's nearest windows. It reads the windows and the
+`text-embedding-3-large` vectors of the [1,024-dimension prefix
+run](#document-search-at-a-1024-dimension-prefix) and embeds nothing. Each window's 1,024
+prefix becomes what a writer stores: its int8 vector of record with one scale, and its
+1,024-bit sign code. Each test query, cut the same way, is scored three ways:
+
+- an exact float scan of every window, the reference for the int8 scan;
+- an exact int8 scan, the query's dot product with each int8 vector times its scale, the
+  reference for the codes, since no float copy is kept;
+- the query at signed 4-bit levels scored against every sign code, its best 1,000 and its
+  best 200 windows rescored by int8.
+
+Each figure is recall@10 averaged over the set's judged test queries: the share of the
+reference's top 10 the scan returns in its top 10. The gate holds the int8 scan at 0.986
+or above, 0.005 below the 0.991-0.994 measured on other corpora, and the codes' best 1,000
+at 0.995 or above:
+
+| Set      | Queries | Windows | int8 against float | Codes' top 1,000 against int8 | Codes' top 200 against int8 |
+| -------- | ------: | ------: | -----------------: | ----------------------------: | --------------------------: |
+| SciFact  |     300 |   7,335 |             0.9953 |                        1.0000 |                      1.0000 |
+| NFCorpus |     323 |   5,578 |             0.9957 |                        1.0000 |                      0.9997 |
+| ArguAna  |   1,406 |   9,875 |             0.9964 |                        1.0000 |                      1.0000 |
+| FiQA     |     648 |  64,929 |             0.9938 |                        1.0000 |                      1.0000 |
+| SCIDOCS  |   1,000 |  30,737 |             0.9960 |                        1.0000 |                      0.9999 |
+
+Every set passes. The int8 scan misses about one window in 200 of the float top 10, and the
+codes miss nothing at 1,000 candidates and at most one window in 3,000 at 200.
+
+**The treatment ran.** Each report names its width and depths in `params` and its model,
+corpus and query digests and window count in `instrument`. The vector of record, the sign
+code, the 4-bit levels and the code score are the server's own functions
+(`server/knowledge/domain/content_vectors.py`), which `tests/unit/test_bench_sign_codes.py`
+checks against a numpy reference.
+
+**What the result does not show.**
+
+- These corpora hold 5,578 to 64,929 windows. A code's ranking ties more often as a
+  namespace grows, so a larger one needs more candidates for the same recall.
+- The scans are exhaustive: no IVF list narrows the codes a search scores.
+- Recall against the exact scans is measured, not answer quality, which the prefix run
+  measures at the float width.
+
+**Cost.** None: the run read the vectors the prefix run kept.
+
+**Artifacts and reproduction.** `bench/results/sign_codes_<set>.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged, and
+`tests/unit/test_bench_sign_codes.py` fails when a row of the table is not what they
+give. The [run commands](./running.md#vector-width) are in the running page.
+
 ### Memory at scale
 
 `bench/scale_load.py` loads synthetic memories straight into the stores and then runs the

@@ -33,8 +33,9 @@ document namespace configured `hnsw` below the minimum serves the scan, as it sh
 Nor is a scope no set writes (`READ_ONLY`), memory's `chunks`: its graph is built while
 either memory scope asks for one, and only a set of those scopes changes it.
 
-The methods recommended are the class's scan (`codes_first` where its base column carries
-a codec, else `exact`), `hnsw` and `ivf`, cheapest first, each where the class serves it.
+The methods recommended are the scope's scan (the class's, `codes_first` where its base
+column carries a codec, else `exact`; a derived shadow's own), `hnsw` and `ivf`, cheapest
+first, each where the class serves it.
 A graph or clusters that would help but that the deployment refuses now are withheld,
 and the judgement names the refusal (`GraphRefusal`). Whether a new graph would help
 weighs its own modelled bytes against the org's share of the memory budget; the budget's
@@ -145,8 +146,9 @@ class ScopeFacts:
     kind: ScopeKind
     configured: Method
     serving: Method
-    # The class's scan, which a set of `brute_force` serves: `codes_first` where its base
-    # column carries a Quantized codec, else `exact`.
+    # The scope's scan, which a set of `brute_force` serves (`methods.scope_scan`): the
+    # class's, `codes_first` where its base column carries a Quantized codec, else
+    # `exact`; a derived shadow's, that of the base table that holds its rows.
     scan: Method
     # A set can give the scope a graph: its class serves `hnsw`. Memory's `chunks` scope
     # has a graph of its own, which follows the private and shared scopes, and no set of
@@ -379,7 +381,7 @@ def rarely_served(f: ScopeFacts, t: Thresholds) -> bool:
 
 def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: bool) -> list[Method]:
     """The methods that would change the scope and bring it back under the report share,
-    cheapest first: the class's scan (`ScopeFacts.scan`) where its share at the scope's
+    cheapest first: the scope's scan (`ScopeFacts.scan`) where its share at the scope's
     rows is below the report share, then `hnsw` where a new graph would help
     (`_graph_helps`), refused or not: `judge` withholds a refused one, then `ivf` where
     its clusters would (`_ivf_helps`). A not-helping scope whose threshold is clear lists

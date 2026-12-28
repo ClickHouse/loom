@@ -245,6 +245,7 @@ NOT_STORING: dict[str, str] = {
     "knowledge.suites.publish": "stores a regression suite, an unlabelled table",
     "knowledge.suites.submit_results": _SUITE,
     "knowledge.synthesize": "answers a synthesis of documents it reads; stores none",
+    "knowledge.vector_search_report": _READS,
     "knowledge.vector_search_set": "stores a namespace's vector search method",
     "live.catalogue.confirm": (
         "confirms a held catalogue partition in the catalogue's state row and an audit row; "
@@ -266,6 +267,10 @@ NOT_STORING: dict[str, str] = {
     "memory.lock": _REWRITES,
     "memory.outcome": "counts an outcome; a quarantine rewrites the row with its columns",
     "memory.outcome_run": "counts a run's outcomes in loom.memory_usage_events",
+    "memory.publish_request": (
+        "records the kept memory's id, label set, hash and proposed destination "
+        "in loom.publication_requests without copying the text"
+    ),
     "memory.redact": "scrubs text out of stored versions in place; adds no text",
     "memory.reindex": "embeds stored rows again; each vector row takes its row's label set",
     "memory.restore": "writes a version back with every column it had, label columns included",
@@ -407,7 +412,8 @@ UNLABELLED: dict[str, str] = {
     "learnings.review": "stores an accepted learning as a memory in the namespace",
     "memory.amend": "rewrites a memory in place under its row's label",
     "memory.append_batch": (
-        "appends memories in the namespace; a batch per-item reads attribute is refused"
+        "appends memories in the namespace; a batch per-item reads attribute is stored whole "
+        "in its derived shadow, labelled with their items or kept in its person's own scope"
     ),
     "memory.change_request_decide": (
         "an accept revises the memory with the asked text as the person, as "
@@ -452,6 +458,10 @@ UNLABELLED: dict[str, str] = {
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
     "skill.save": "stores a skill in the namespace",
+    "working_memory.compact": (
+        "refuses labelled blocks and labelled writes before offloading to unlabelled "
+        "loom.context_blobs"
+    ),
 }
 
 # Ops that compute their write's label from the writer's reads and declarations, as an op

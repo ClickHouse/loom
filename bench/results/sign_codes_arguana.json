@@ -1,0 +1,26 @@
+{
+ "instrument": {
+  "dataset": "arguana",
+  "corpus": "57a634d552ad",
+  "queries": "8bd5d7d26304",
+  "embedding_model": "text-embedding-3-large",
+  "embedding_dim": 3072,
+  "chunks": 9875,
+  "questions": 1406
+ },
+ "params": {
+  "dims": 1024,
+  "candidates": 1000,
+  "narrow": 200
+ },
+ "gate": {
+  "int8_floor": 0.986,
+  "codes_floor": 0.995
+ },
+ "metrics": {
+  "int8_recall_at_10": 0.9964,
+  "codes_1000_recall_at_10": 1.0,
+  "codes_200_recall_at_10": 1.0
+ },
+ "passed": true
+}

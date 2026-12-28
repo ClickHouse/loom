@@ -119,10 +119,15 @@ from server.memory.domain.decision_people import (
     unconfirmed,
 )
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
+from server.memory.domain.lineage import LineageEdge, MemoryKey, is_pr_address, parse_citation
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.protection import MemoryProtectedError
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import (
+    DeclaredSourceClass,
+    copied_of,
+    fenced_class,
+    is_declarable,
+)
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, refusal_text
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
@@ -1319,10 +1324,13 @@ async def _write_reviewed(
     participant: bool,
     mark: str,
     valid_at: datetime | None = None,
+    own_class: DeclaredSourceClass | None = None,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """Write `payload` as the decision's next version by the reviewer, under its writer
     `writer`'s identity, only over the content they read (`sha`), taking effect at
-    `valid_at` (None: when the decision did); then their `correct` record naming `fields`,
+    `valid_at` (None: when the decision did), stored with the class of the source's
+    statement it writes (`own_class`, None for a correction, which writes none) beside
+    the decision's (`rewrite_decision`); then their `correct` record naming `fields`,
     marked when an agent acts for the reviewer (`mark`, `provenance.hold_mark`), which
     confirms the new content. The version comes first: its hash is what the record
     confirms."""
@@ -1331,7 +1339,13 @@ async def _write_reviewed(
     tags = [t for t in head.tags if not t.startswith(_SERVER_LABELS)]
     try:
         written = await rewrite_decision(
-            head, writer, payload, tags=tags, if_match_sha256=sha, valid_at=valid_at
+            head,
+            writer,
+            payload,
+            tags=tags,
+            if_match_sha256=sha,
+            valid_at=valid_at,
+            own_class=own_class,
         )
     except NoActiveDecisionError:
         # The writer's record was retired since it was read.
@@ -1519,6 +1533,18 @@ async def _review_revision(
     return await _answer(after or head, stored, record, changed=True, sha=sha, action=action)
 
 
+def _stated_class(p: Proposal) -> str:
+    """The class the proposal's statement declared: the one it stores, a class Loom does
+    not know read as `imported` (`fenced_class`). A proposal that stores none was written
+    by a build that kept none, or its statement declared none: one at a pull request's
+    address (`is_pr_address`, a document stored at such an address included) is then read
+    as `external`, the strictest class a pull request's statement declares
+    (`pr_source_class`), and any other adds none."""
+    if p.source_class:
+        return fenced_class(p.source_class)
+    return "external" if is_pr_address(p.source_uri) else ""
+
+
 async def _accept(
     input: DecisionReviewInput,
     head: MemoryRow,
@@ -1534,9 +1560,14 @@ async def _accept(
     identity, said when its statement was, its people fields no person confirmed turned
     `reviewed`, only over the content and record the caller read; then their `correct`
     record naming the fields it changed, which confirms the new content. The edges that
-    name no version name the version it replaces first, as a source's own version does."""
+    name no version name the version it replaces first, as a source's own version does.
+    The version is the proposal's record as stored, the words of its source, so it is
+    written with the class its statement declared (`_stated_class`) when a write may
+    declare it, as the version that statement writes directly is; the row's class and
+    the record's join it (`decision.kept_class`)."""
     await _refuse_drawn_text(input, head)
     p = revision.proposal
+    stated = _stated_class(p)
     writer = await _live_writer(head)
     if revision.active is None:
         raise await _correction_refused(head, no_record=True)
@@ -1560,6 +1591,7 @@ async def _accept(
         participant=offer.participant,
         mark=mark,
         valid_at=p.said_at,
+        own_class=stated if is_declarable(stated) else None,
     )
 
 

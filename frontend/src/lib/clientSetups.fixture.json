@@ -21,7 +21,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding",
+              "url": "http://x/mcp?toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -30,7 +30,7 @@
           }
         },
         "config_toml": "",
-        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=coding\" -H \"Authorization: Bearer T\" -s user",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=coding&schema_profile=compact\" -H \"Authorization: Bearer T\" -s user",
         "env": {}
       },
       "codex": {
@@ -38,7 +38,7 @@
         "config": {
           "mcp_servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding",
+              "url": "http://x/mcp?toolset=coding&schema_profile=compact",
               "bearer_token_env_var": "LOOM_API_KEY",
               "tools": {
                 "loom_code_read": {
@@ -54,8 +54,8 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
-        "command": "codex mcp add loom --url \"http://x/mcp?toolset=coding\" --bearer-token-env-var LOOM_API_KEY",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding&schema_profile=compact\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?toolset=coding&schema_profile=compact\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
         }
@@ -65,7 +65,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding",
+              "url": "http://x/mcp?toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -81,7 +81,7 @@
         "config": {
           "servers": {
             "loom": {
-              "url": "http://x/mcp",
+              "url": "http://x/mcp?toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -112,7 +112,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp",
+              "url": "http://x/mcp?toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -128,7 +128,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp",
+              "url": "http://x/mcp?toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -160,7 +160,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "httpUrl": "http://x/mcp?toolset=coding",
+              "httpUrl": "http://x/mcp?toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -178,7 +178,7 @@
             "servers": {
               "loom": {
                 "type": "remote",
-                "url": "http://x/mcp?toolset=coding",
+                "url": "http://x/mcp?toolset=coding&schema_profile=compact",
                 "headers": {
                   "Authorization": "Bearer T"
                 }
@@ -214,7 +214,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?a=1&toolset=coding",
+              "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -223,7 +223,7 @@
           }
         },
         "config_toml": "",
-        "command": "claude mcp add --transport http loom \"http://x/mcp?a=1&toolset=coding\" -H \"Authorization: Bearer T\" -s user",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?a=1&toolset=coding&schema_profile=compact\" -H \"Authorization: Bearer T\" -s user",
         "env": {}
       },
       "codex": {
@@ -231,7 +231,7 @@
         "config": {
           "mcp_servers": {
             "loom": {
-              "url": "http://x/mcp?a=1&toolset=coding",
+              "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "bearer_token_env_var": "LOOM_API_KEY",
               "tools": {
                 "loom_code_read": {
@@ -247,8 +247,8 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?a=1&toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
-        "command": "codex mcp add loom --url \"http://x/mcp?a=1&toolset=coding\" --bearer-token-env-var LOOM_API_KEY",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?a=1&toolset=coding&schema_profile=compact\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?a=1&toolset=coding&schema_profile=compact\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
         }
@@ -258,7 +258,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?a=1&toolset=coding",
+              "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -274,7 +274,7 @@
         "config": {
           "servers": {
             "loom": {
-              "url": "http://x/mcp?a=1",
+              "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -305,7 +305,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?a=1",
+              "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -321,7 +321,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?a=1",
+              "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -353,7 +353,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "httpUrl": "http://x/mcp?a=1&toolset=coding",
+              "httpUrl": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -371,7 +371,7 @@
             "servers": {
               "loom": {
                 "type": "remote",
-                "url": "http://x/mcp?a=1&toolset=coding",
+                "url": "http://x/mcp?a=1&toolset=coding&schema_profile=compact",
                 "headers": {
                   "Authorization": "Bearer T"
                 }
@@ -414,7 +414,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?mytoolset=x&toolset=coding",
+              "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -423,7 +423,7 @@
           }
         },
         "config_toml": "",
-        "command": "claude mcp add --transport http loom \"http://x/mcp?mytoolset=x&toolset=coding\" -H \"Authorization: Bearer T\" -s user",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact\" -H \"Authorization: Bearer T\" -s user",
         "env": {}
       },
       "codex": {
@@ -431,7 +431,7 @@
         "config": {
           "mcp_servers": {
             "loom": {
-              "url": "http://x/mcp?mytoolset=x&toolset=coding",
+              "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "bearer_token_env_var": "LOOM_API_KEY",
               "tools": {
                 "loom_code_read": {
@@ -447,8 +447,8 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?mytoolset=x&toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
-        "command": "codex mcp add loom --url \"http://x/mcp?mytoolset=x&toolset=coding\" --bearer-token-env-var LOOM_API_KEY",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
         }
@@ -458,7 +458,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?mytoolset=x&toolset=coding",
+              "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -474,7 +474,7 @@
         "config": {
           "servers": {
             "loom": {
-              "url": "http://x/mcp?mytoolset=x",
+              "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -512,7 +512,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?mytoolset=x",
+              "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -528,7 +528,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?mytoolset=x",
+              "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -560,7 +560,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "httpUrl": "http://x/mcp?mytoolset=x&toolset=coding",
+              "httpUrl": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -578,7 +578,7 @@
             "servers": {
               "loom": {
                 "type": "remote",
-                "url": "http://x/mcp?mytoolset=x&toolset=coding",
+                "url": "http://x/mcp?mytoolset=x&toolset=coding&schema_profile=compact",
                 "headers": {
                   "Authorization": "Bearer T"
                 }
@@ -621,7 +621,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=context",
+              "url": "http://x/mcp?toolset=context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -630,7 +630,7 @@
           }
         },
         "config_toml": "",
-        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=context\" -H \"Authorization: Bearer T\" -s user",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=context&schema_profile=compact\" -H \"Authorization: Bearer T\" -s user",
         "env": {}
       },
       "codex": {
@@ -638,7 +638,7 @@
         "config": {
           "mcp_servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=context",
+              "url": "http://x/mcp?toolset=context&schema_profile=compact",
               "bearer_token_env_var": "LOOM_API_KEY",
               "tools": {
                 "loom_code_read": {
@@ -654,8 +654,8 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=context\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
-        "command": "codex mcp add loom --url \"http://x/mcp?toolset=context\" --bearer-token-env-var LOOM_API_KEY",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=context&schema_profile=compact\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?toolset=context&schema_profile=compact\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
         }
@@ -665,7 +665,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=context",
+              "url": "http://x/mcp?toolset=context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -681,7 +681,7 @@
         "config": {
           "servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=context",
+              "url": "http://x/mcp?toolset=context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -719,7 +719,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=context",
+              "url": "http://x/mcp?toolset=context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -735,7 +735,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=context",
+              "url": "http://x/mcp?toolset=context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -767,7 +767,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "httpUrl": "http://x/mcp?toolset=context",
+              "httpUrl": "http://x/mcp?toolset=context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -785,7 +785,7 @@
             "servers": {
               "loom": {
                 "type": "remote",
-                "url": "http://x/mcp?toolset=context",
+                "url": "http://x/mcp?toolset=context&schema_profile=compact",
                 "headers": {
                   "Authorization": "Bearer T"
                 }
@@ -811,7 +811,7 @@
               "args": [
                 "-y",
                 "mcp-remote",
-                "http://x/mcp?toolset=coding+context",
+                "http://x/mcp?toolset=coding+context&schema_profile=compact",
                 "--allow-http",
                 "--header",
                 "Authorization: Bearer T"
@@ -828,7 +828,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -837,7 +837,7 @@
           }
         },
         "config_toml": "",
-        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=coding+context\" -H \"Authorization: Bearer T\" -s user",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=coding+context&schema_profile=compact\" -H \"Authorization: Bearer T\" -s user",
         "env": {}
       },
       "codex": {
@@ -845,7 +845,7 @@
         "config": {
           "mcp_servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "bearer_token_env_var": "LOOM_API_KEY",
               "tools": {
                 "loom_code_read": {
@@ -861,8 +861,8 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding+context\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
-        "command": "codex mcp add loom --url \"http://x/mcp?toolset=coding+context\" --bearer-token-env-var LOOM_API_KEY",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding+context&schema_profile=compact\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?toolset=coding+context&schema_profile=compact\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
         }
@@ -872,7 +872,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -888,7 +888,7 @@
         "config": {
           "servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               },
@@ -909,7 +909,7 @@
               "args": [
                 "-y",
                 "mcp-remote",
-                "http://x/mcp?toolset=coding+context",
+                "http://x/mcp?toolset=coding+context&schema_profile=compact",
                 "--allow-http",
                 "--header",
                 "Authorization: Bearer T"
@@ -926,7 +926,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -942,7 +942,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -958,7 +958,7 @@
         "config": {
           "context_servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -974,7 +974,7 @@
         "config": {
           "mcpServers": {
             "loom": {
-              "httpUrl": "http://x/mcp?toolset=coding+context",
+              "httpUrl": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }
@@ -992,7 +992,7 @@
             "servers": {
               "loom": {
                 "type": "remote",
-                "url": "http://x/mcp?toolset=coding+context",
+                "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
                 "headers": {
                   "Authorization": "Bearer T"
                 }

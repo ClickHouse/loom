@@ -8,12 +8,16 @@ read `r1` and copies the same way, under the run, and its token `wr` writes into
 and reads `r1`. `eng` is read by x, l and r; `P`'s list names x and l, `Q`'s names x
 alone. The cases read the stored rows from ClickHouse, so they skip under the Postgres
 authority, as `served` does.
+
+`Bulk` makes a reader's bulk reads of `eng`, over the rows bot w stored and x's kept row
+(`PER_ITEM_KEYS`), which `Writes.link` links to a key no row holds; `administer` gives a
+person an admin grant on `eng` and a token of it, as a snapshot asks.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,11 +29,13 @@ from server.core.label_scope import ItemRef
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.domain.run_reads import ITEM, ITEM_INCOMPLETE
+from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import grant_rows
 from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
     R1,
+    ROWS,
     SHADOW,
     WRITER,
     PerItemWorld,
@@ -43,6 +49,12 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
 SESSION = "s-per-item-writer"
 KEY = f"wid:ses:{SESSION}"
 X = principal_of(Claims("x", token_id="jti-x-writer", person="x"))
+# The per-item rows of `eng` by the user each is stored under: bot w's, which carry `P`'s
+# item set, and `kept-note`, which x writes after reading `P`, kept for x.
+PER_ITEM_KEYS = {**dict.fromkeys(ROWS, "-"), "kept-note": "x"}
+# The key x's links lead to, which no row holds: an exported link follows the rows at its
+# ends, so a link stands for the row at its start.
+ANCHOR = "anchor"
 
 
 @dataclass
@@ -97,6 +109,12 @@ class Writes:
         held = (await self.w.ok("wr", "memory.set", body, **sent))["withheld"]
         assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), held
 
+    async def link(self, *keys: str) -> None:
+        """x's typed links from each of `keys` in `eng` to `ANCHOR`."""
+        for key in keys:
+            body = {"namespace": ENG, "from_key": key, "to_key": ANCHOR, "relation": "related_to"}
+            await self.w.ok("xw", "memory.link", body)
+
     async def served(self, who: str, key: str, **more: Any) -> bool:
         """Whether `who`'s `memory.get` of `key` in `eng` serves it."""
         body = {"namespace": ENG, "agent": AGENT, "memory_key": key, **more}
@@ -146,6 +164,94 @@ class Writes:
             {"org": self.w.org, "id": item_set_id},
         )
         return {ItemRef(str(r["mirror"]), str(r["source_uri"])) for r in rows}
+
+
+class Bulk:
+    """`who`'s bulk reads of `eng` (x's writer token's unless named), each sending
+    `include_per_item` as `asked` (None: left out) with `headers`, over HTTP, or with `mcp`
+    as `loom_op` tool calls, which serve `memory.list` and `memory.export_evidence` alone.
+    Each read answers its `include_per_item` entry less its unset values, as an MCP reply
+    sends it."""
+
+    def __init__(
+        self,
+        w: PerItemWorld,
+        asked: Any,
+        headers: Mapping[str, str],
+        *,
+        who: str = "xw",
+        mcp: bool = False,
+    ) -> None:
+        self.w, self.asked, self.headers, self.who, self.mcp = w, asked, headers, who, mcp
+
+    async def ok(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        sent = body if self.asked is None else {**body, "include_per_item": self.asked}
+        return await self.w.call(
+            self.who, op, {"namespace": ENG, **sent}, self.headers, mcp=self.mcp
+        )
+
+    async def listed(self) -> set[str]:
+        """The per-item keys `memory.list` serves with every identity at `*`."""
+        body = {"agent": "*", "user_id": "*", "session_id": "*"}
+        entries = (await self.ok("memory.list", body))["entries"]
+        return {e["memory_key"] for e in entries} & PER_ITEM_KEYS.keys()
+
+    async def keyed(self) -> tuple[set[str], dict[str, Any] | None]:
+        """The per-item keys `memory.keys` names, and its entry."""
+        answer = await self.ok("memory.keys", {})
+        keys = {k["memory_key"] for k in answer["keys"]} & PER_ITEM_KEYS.keys()
+        return keys, _entry(answer)
+
+    async def bulk(self) -> tuple[set[str], set[str], list[dict[str, Any] | None]]:
+        """The per-item keys `memory.bulk_get` serves and answers missing, one call for the
+        keys of each user they are stored under, and each answer's entry."""
+        found: set[str] = set()
+        missing: set[str] = set()
+        entries = []
+        for user in sorted(set(PER_ITEM_KEYS.values())):
+            keys = [k for k, u in PER_ITEM_KEYS.items() if u == user]
+            body = {"agent": AGENT, "user_id": user, "memory_keys": keys}
+            answer = await self.ok("memory.bulk_get", body)
+            found |= set(answer["results"])
+            missing |= set(answer["missing"])
+            entries.append(_entry(answer))
+        return found, missing, entries
+
+    async def edges(self) -> tuple[set[tuple[str, str]], dict[str, Any] | None]:
+        """The exported links, by the keys at their ends, and the page's entry."""
+        answer = await self.ok("memory.export_evidence", {"kind": "edges"})
+        return {(e["from_key"], e["to_key"]) for e in answer["edges"]}, _entry(answer)
+
+    async def chunked(self) -> tuple[set[str], dict[str, Any] | None]:
+        """The rows the exported chunks were cut from, by key, and the page's entry."""
+        answer = await self.ok("memory.export_evidence", {"kind": "chunks"})
+        return {c["parent_memory_key"] for c in answer["chunks"]}, _entry(answer)
+
+    async def digested(self) -> dict[str, Any] | None:
+        """The entry of the digest page: a digest stands on no labelled row, so the page
+        holds none of these rows' digests, and counts what its label scope left out."""
+        return _entry(await self.ok("memory.export_evidence", {"kind": "digests"}))
+
+
+def _entry(answer: dict[str, Any]) -> dict[str, Any] | None:
+    return per_item_entry(answer, unset_dropped=True)
+
+
+async def administer(w: PerItemWorld, mint_test_token: Any, who: str, session: str) -> None:
+    """`who`'s admin grant on `eng`, above its viewer and writer ones, and its admin token
+    (`<who>a`) of the sign-in session `session`."""
+    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
+    admin = {"org": w.org, "namespace": ENG, "subject": who, "role": "admin", "version": 3}
+    await grant_rows(w.store, [{**admin, "revoked_at": None, **granted}])
+    w.tokens[f"{who}a"] = mint_test_token(
+        org=w.org,
+        namespaces=["*"],
+        roles=["writer", "admin"],
+        subject=who,
+        is_service_account=False,
+        session_id=session,
+        first_party=True,
+    )
 
 
 async def around_a_read(writes: Writes) -> list[str]:

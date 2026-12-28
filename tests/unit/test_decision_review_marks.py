@@ -131,10 +131,13 @@ class _Marks:
                 "derived",
             )
 
-        async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256, valid_at):
+        async def rewrite_decision(
+            row, writer, payload, *, tags, if_match_sha256, valid_at, own_class
+        ):
             head = op.head
             assert row.memory_id == head.memory_id
             assert valid_at is None  # a correction keeps when the decision took effect
+            assert own_class is None  # and adds no source's text
             if served_content_sha256(head.value) != if_match_sha256:
                 raise HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
             marks.rewrites.append({"payload": payload, "tags": tags, "sha": if_match_sha256})
