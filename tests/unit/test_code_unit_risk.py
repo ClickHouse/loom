@@ -680,13 +680,14 @@ async def _edit_the_page(
     after: list[int],
     *,
     elsewhere: tuple[int, ...] = (),
+    overload: tuple[int, ...] = (),
     rule_one_only: bool = False,
 ) -> tuple[_Repo, FileIngestStats, set[str]]:
     """The page calls the card at the lines `before`, and the table is built over every
     file; then a commit edits the page, which leaves its calls at `after`, and the commit's
     risk refresh runs. The compiler tier indexed the calls to the card at the lines
-    `compiler`, binds the ones at `elsewhere` to a library's `Card`, and has not seen the
-    commit. Returns the repository, the page's stats and the files the refresh wrote.
+    `compiler`, binds the ones at `elsewhere` to a library's `Card` and the ones at
+    `overload` to a second `Card` the card's file defines, and has not seen the commit. Returns the repository, the page's stats and the files the refresh wrote.
     `rule_one_only` keeps only the moves whose rows appeared or went, as if a target counted
     only when a caller pair came or went."""
     from server.code.app.index import ingest_reconcile as reconcile
@@ -694,12 +695,13 @@ async def _edit_the_page(
     from server.code.app.index import pass_commit as ingest_commit
 
     repo = _Repo()
-    repo.symbols.append(_sym("card", _CARD, 1, 50))
+    repo.symbols += [_sym("card", _CARD, 1, 50), _sym("card-2", _CARD, 1, 50)]
     repo.chunks += [_chunk("chPage", _PAGE, 600, 700), _chunk("chCard", _CARD, 1, 50)]
     names = {"from_qualified_name": f"{_PAGE}::Page.render", "to_qualified_name": f"{_CARD}::Card"}
     repo.callers += [_edge("render", "card", _PAGE, line) | names for line in compiler]
     library = names | {"to_qualified_name": "lib::Card"}
     repo.callers += [_edge("render", "lib-card", _PAGE, line) | library for line in elsewhere]
+    repo.callers += [_edge("render", "card-2", _PAGE, line) | names for line in overload]
     page = FileIngestStats(path=_PAGE)
     calls = [_call_to_card(line) for line in before]
     await reconcile.write_edge_diff(repo, "o", "n", _PAGE, calls, "a" * 40, page)
@@ -736,32 +738,44 @@ async def _rebuilt_values(repo: _Repo) -> dict[str, tuple[Any, ...]]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "before,after,elsewhere,amp_before,amp_after",
+    "before,after,elsewhere,overload,amp_before,amp_after",
     [
-        ([612], [614], (), 1, 2),
-        ([610], [612], (), 2, 1),
-        ([612, 640], [612], (), 2, 1),
-        ([612], [612, 640], (), 1, 2),
-        ([612, 640], [612], (640,), 2, 1),
+        ([612], [614], (), (), 1, 2),
+        ([610], [612], (), (), 2, 1),
+        ([612, 640], [612], (), (), 2, 1),
+        ([612], [612, 640], (), (), 1, 2),
+        ([612, 640], [612], (640,), (), 2, 1),
+        ([640], [640, 650], (), (640,), 1, 2),
     ],
-    ids=["off-the-site", "onto-the-site", "sibling-removed", "sibling-added", "bound-elsewhere"],
+    ids=[
+        "off-the-site",
+        "onto-the-site",
+        "sibling-removed",
+        "sibling-added",
+        "bound-elsewhere",
+        "bound-to-an-overload",
+    ],
 )
 async def test_a_call_that_flips_its_pairing_refreshes_its_target(
     table_on: None,
     before: list[int],
     after: list[int],
     elsewhere: tuple[int, ...],
+    overload: tuple[int, ...],
     amp_before: int,
     amp_after: int,
 ) -> None:
     """The compiler holds the page's call to the card at line 612, and `prefer_scip_edges`
     drops the parser row at the same site: the card's callers count the parser's spelling
     only while one of the page's rows to it is unpaired. The commit moves a call off that
-    line or onto it, or removes or adds a second call beside the paired one; in the last
-    case the compiler bound the second call to a library, so it pairs nothing in the card's
-    file. The page calls the card before and after, so no caller pair comes or goes; the
-    card's amp still moves, and the refresh rewrites its file to what a full rebuild holds."""
-    repo, stats, written = await _edit_the_page([612], before, after, elsewhere=elsewhere)
+    line or onto it, or removes or adds a second call beside the paired one. A second call
+    the compiler bound to a library pairs nothing in the card's file; one it bound to an
+    overload the card's file defines pairs there, though no compiler row there names the
+    card, and a third, unpaired call adds the parser's spelling. The page calls the card
+    before and after, so no caller pair comes or goes; the card's amp still moves, and the
+    refresh rewrites its file to what a full rebuild holds."""
+    kw = {"elsewhere": elsewhere, "overload": overload}
+    repo, stats, written = await _edit_the_page([612], before, after, **kw)
     assert [m.target for m in stats.caller_moves] == ["card"]
     assert written == {_PAGE, _CARD}
     rebuilt = await _rebuilt_values(repo)
@@ -769,9 +783,7 @@ async def test_a_call_that_flips_its_pairing_refreshes_its_target(
     assert rebuilt["chCard"][1] == amp_after
 
     # A target that counts only when a caller pair comes or goes keeps the old amp.
-    repo, _, written = await _edit_the_page(
-        [612], before, after, elsewhere=elsewhere, rule_one_only=True
-    )
+    repo, _, written = await _edit_the_page([612], before, after, **kw, rule_one_only=True)
     assert written == {_PAGE}
     assert _table_values(repo)["chCard"][1] == amp_before
     assert (await _rebuilt_values(repo))["chCard"][1] == amp_after
