@@ -1,20 +1,26 @@
 """Memory.list carries a change watermark.
 
 The Memories view refetches a 100-row page, a total and a today-count under
-FINAL every 8 s. The answer carries the newest version among the rows the request may read;
-a caller that sends it back gets `unchanged` with no rows when none of them moved — one
-small read, and one more for a request that reads rows of the namespace's derived shadow."""
+FINAL every 8 s. The answer carries the newest version among the rows that hold a version
+the request may read; a caller that sends it back gets `unchanged` with no rows when none
+of them moved — one small read, and one more for a request that reads rows of the
+namespace's derived shadow."""
 
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.memory import store as memory_repo
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 SHADOW = "team~derived"
+# A version stays in the table until ClickHouse merges it into its row's newest: a merge
+# here would fold the versions a case writes.
+_NO_MERGE = "ALTER TABLE loom.memory MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
 
 
 class _Calls:
@@ -64,6 +70,35 @@ class _Shadow:
             self.readable = version
         if kept:
             self.kept = version
+
+
+def _stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *sets: int) -> KeptCH:
+    """`loom.memory` on clickhouse-local, read by the store's own two watermark statements
+    for a request whose label scope reads `sets` of `team`'s shadow."""
+    from server.core import label_scope
+    from server.memory.store import reads
+
+    kept = KeptCH(tmp_path, ddl("memory"), _NO_MERGE)
+
+    async def namespace_version(org: str, ns: str, **kw: Any) -> int:
+        return await reads.namespace_version(org, ns, ch=kept)
+
+    async def readable_shadow_version(org: str, label: Any, *, kept_sets: Any = ()) -> int:
+        return await reads.readable_shadow_version(org, label, kept_sets=kept_sets, ch=kept)
+
+    async def scope(org: str, targets: Any, **kw: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("team",), shadows={SHADOW: sets})
+
+    monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+    monkeypatch.setattr(memory_repo, "readable_shadow_version", readable_shadow_version)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    return kept
+
+
+async def _version(kept: KeptCH, namespace: str, key: str, version: int, label: int = 0) -> None:
+    """One version of `key` in `namespace` under the label set `label`, a part of its own."""
+    row = {"org": "acme", "namespace": namespace, "agent": "x", "memory_key": key, "value": "v"}
+    await kept.insert("loom.memory", [row | {"label_set_id": label, "version": version}])
 
 
 @pytest.fixture(autouse=True)
@@ -147,10 +182,10 @@ async def test_a_shadow_write_the_request_reads_moves_the_watermark(
 async def test_a_shadow_write_the_request_may_not_read_leaves_the_watermark(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A write stored in the shadow for other readers moves no watermark of a request that
-    may not read it: its poll answers unchanged. Such a write can still take a row out of
-    the request's list, a revision that adds an entry it does not hold, so a list that
-    reads the page counts again, under the newest version of the whole shadow."""
+    """A write stored in the shadow of a row the request reads no version of moves no
+    watermark of that request: its poll answers unchanged. A list that reads the page
+    counts again all the same, under the newest version of the whole shadow, which covers
+    a revision whose earlier version a merge dropped."""
     from server.memory.app.query import _handle_memory_list
 
     store = _Shadow(monkeypatch, own=4200, shadow=4100)
@@ -239,10 +274,10 @@ def test_the_watermark_read_has_no_final_and_no_value_column() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_shadow_watermark_reads_the_rows_the_label_scope_admits() -> None:
-    """One statement over the shadow's rows of the label sets the scope reads, of the kept
-    sets alone when asked, with no FINAL and no value column: a version of another set
-    never raises the answer."""
+async def test_the_shadow_watermark_reads_the_rows_that_hold_a_version_the_scope_admits() -> None:
+    """One statement with no FINAL and no value column: the newest version among the
+    shadow's rows, whatever their label, whose identity is among the shadow's rows of the
+    label sets the scope reads, of the kept sets alone when asked."""
     from server.core import label_scope
     from server.memory.store import reads
 
@@ -250,22 +285,86 @@ async def test_the_shadow_watermark_reads_the_rows_the_label_scope_admits() -> N
 
     class _Client:
         async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-            seen.append((sql, dict(params)))
+            seen.append((" ".join(sql.split()), dict(params)))
             return {"v": 4300}
 
     label = label_scope.LabelScope(targets=("team",), shadows={SHADOW: (3, 5)})
     client: Any = _Client()
     assert await reads.readable_shadow_version("acme", label, ch=client) == 4300
     assert await reads.readable_shadow_version("acme", label, kept_sets=(3,), ch=client) == 4300
-    (every, bound), (kept, kept_bound) = seen
-    for sql in (every, kept):
-        assert sql.startswith("SELECT max(version) AS v FROM loom.memory WHERE org = {org:String}")
+    row = "org, namespace, agent, user_id, session_id, memory_key"
+    held = f"AND ({row}) IN ( SELECT {row} FROM loom.memory WHERE org = {{org:String}} AND "
+    for sql, bound in seen:
         assert "FINAL" not in sql and "value" not in sql
-    # The shadow's rows of the sets the scope reads, and no row of the namespace itself.
-    assert SHADOW in bound.values() and "team" not in bound.values()
-    assert [3, 5] in [list(v) for v in bound.values() if isinstance(v, list | tuple)]
+        rows, _, readable = sql.partition(held)
+        # The shadow's rows by name alone, and no row of the namespace itself.
+        assert rows == (
+            "SELECT max(version) AS v FROM loom.memory "
+            "WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} "
+        )
+        assert bound["lk_n"] == [SHADOW] and "team" not in bound.values()
+        # The label sets the scope reads decide which rows, in the inner read alone.
+        assert readable.startswith("((namespace = {ls_s0:String} AND label_set_id IN {ls_l0:")
+        assert (bound["ls_s0"], list(bound["ls_l0"])) == (SHADOW, [3, 5])
+    (every, bound), (kept, kept_bound) = seen
     assert "kept_sets" not in bound and "kept_sets" not in every
-    assert "label_set_id IN {kept_sets:Array(UInt64)}" in kept and kept_bound["kept_sets"] == [3]
+    assert kept.endswith("AND label_set_id IN {kept_sets:Array(UInt64)} )")
+    assert kept_bound["kept_sets"] == [3]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_revision_the_request_may_not_read_moves_the_watermark_of_a_row_it_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row the request lists is revised under a label set it does not read, which takes
+    the row out of its list: its poll with the version it knows reads the page again. A
+    write of a row the request reads no version of moves nothing."""
+    from server.memory.app.query import _handle_memory_list
+
+    kept = _stored(tmp_path, monkeypatch, 3)
+    await _version(kept, "team", "plain", 4000)
+    await _version(kept, SHADOW, "listed", 4100, 3)
+    await _version(kept, SHADOW, "others", 4150, 9)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4100"
+    await _version(kept, SHADOW, "listed", 4300, 9)
+    polled = await _handle_memory_list(_listed(known_version="4100"), None)
+    assert polled.unchanged is False and polled.namespace_version == "4300"
+    assert _Calls.lists == 2, "the page is read again"
+    await _version(kept, SHADOW, "others", 4400, 9)
+    same = await _handle_memory_list(_listed(known_version="4300"), None)
+    assert same.unchanged is True and (same.namespace_version, _Calls.lists) == ("4300", 2)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_kept_row_revised_out_of_the_kept_sets_moves_the_kept_lists_watermark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept row's new version under a set that is none of the person's kept sets takes it
+    off the kept list: the list's poll with the version it knows reads the page again. A
+    write of a row that holds no kept version of the person moves nothing, one the request
+    may read included."""
+    from server.memory.app import kept_count
+    from server.memory.app.query import _handle_memory_list
+
+    async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
+        return (3,)
+
+    monkeypatch.setattr(kept_count, "kept_list_sets", kept_list_sets)
+    kept = _stored(tmp_path, monkeypatch, 3, 6)
+    await _version(kept, "team", "plain", 4000)
+    await _version(kept, SHADOW, "mine", 4100, 3)
+    await _version(kept, SHADOW, "labelled", 4150, 6)
+    only = {"kept_only": True}
+    assert (await _handle_memory_list(_listed(**only), None)).namespace_version == "4100"
+    await _version(kept, SHADOW, "mine", 4300, 6)
+    polled = await _handle_memory_list(_listed(**only, known_version="4100"), None)
+    assert polled.unchanged is False and polled.namespace_version == "4300"
+    assert _Calls.lists == 2, "the page is read again"
+    await _version(kept, SHADOW, "labelled", 4400, 6)
+    same = await _handle_memory_list(_listed(**only, known_version="4300"), None)
+    assert same.unchanged is True and (same.namespace_version, _Calls.lists) == ("4300", 2)
 
 
 @pytest.mark.asyncio

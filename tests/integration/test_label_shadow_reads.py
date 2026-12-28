@@ -12,7 +12,8 @@ reads check no label; `memory.promote` refuses to copy it to the shared layer, w
 carries no label (docs/architecture/labels.md); and `memory.instructions_plan` lists it
 for a reader of every namespace it came from and answers any other reader as it does when
 no such memory exists. A `memory.list` poll that sends `known_version` answers changed to
-a reader of the write and `unchanged` to a reader who may not read it.
+a reader of the write and `unchanged` to a reader who may not read it, and changed to a
+reader whose list a revision takes the row out of.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, and on a server that does not enforce auth
 (an auth-off server labels no write). The ClickHouse reads of where a row is stored skip
@@ -246,6 +247,41 @@ def test_a_poll_answers_changed_only_to_a_reader_of_the_labelled_write(world: Wo
     polled = w.ok(every, "memory.list", {**asked, "known_version": moved})
     assert not polled.get("unchanged") and int(polled["namespace_version"]) > int(moved), polled
     assert {"summary", "other"} <= {e["memory_key"] for e in polled["entries"]}, polled
+
+
+@pytest.mark.slow
+def test_a_poll_answers_changed_when_a_revision_takes_a_row_out_of_the_readers_list(
+    world: World,
+) -> None:
+    """A labelled row its reader lists is revised by a run that read `r2` too, so the new
+    version carries both namespaces and a reader of `r1` alone lists the row at no version.
+    That reader's `known_version` poll answers the list without the row, not `unchanged`.
+    The revision is stored in the shadow alone: a reader of the target alone, who reads no
+    row of the shadow, is answered `unchanged`."""
+    w = world
+    w.set(w.token(w.c), w.c, "kitchen", value=PLAIN_VALUE, labels=[])
+    _summary(w)
+    reader, only_c = w.token(w.c, w.r1, role="viewer"), w.token(w.c, role="viewer")
+    asked = {"namespace": w.c, "agent": "x"}
+    listed = w.ok(reader, "memory.list", asked)
+    known = listed["namespace_version"]
+    assert known and {"kitchen", "summary"} <= {e["memory_key"] for e in listed["entries"]}, listed
+    own = w.ok(only_c, "memory.list", asked)["namespace_version"]
+    assert own and int(own) < int(known), (own, known)
+
+    x = w.token(w.r1, w.r2, w.c)
+    w.set(w.token(w.r2), w.r2, "two", labels=[])
+    run = w.begin(x, "x")
+    assert w.get(x, w.r1, "incident", run)["found"] and w.get(x, w.r2, "two", run)["found"]
+    out = w.set(x, w.c, "summary", run, value=CITED_VALUE)
+    assert set(out["input_namespaces"]) == {w.r1, w.r2}, out
+    polled = w.ok(reader, "memory.list", {**asked, "known_version": known})
+    assert not polled.get("unchanged"), polled
+    keys = {e["memory_key"] for e in polled["entries"]}
+    assert "kitchen" in keys and "summary" not in keys, polled
+    assert int(polled["namespace_version"]) > int(known), (known, polled["namespace_version"])
+    same = w.ok(only_c, "memory.list", {**asked, "known_version": own})
+    assert (same.get("unchanged"), same["namespace_version"]) == (True, own), same
 
 
 # A ticket number the labelled row holds: memory.ask's identifier lookup reads the row
