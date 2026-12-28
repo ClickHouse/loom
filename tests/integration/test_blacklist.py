@@ -308,6 +308,23 @@ async def _server(url: str, mint_test_token: Any) -> AsyncIterator[tuple[str, Ca
         yield ns, call
 
 
+async def _set_rule(url: str, mint_test_token: Any, ns: str, rule: str) -> None:
+    """Set the namespace's review rule, as a person must."""
+    tok = mint_test_token(
+        org=ORG,
+        namespaces=[ns],
+        roles=["admin"],
+        subject="ann@example.com",
+        is_service_account=False,
+    )
+    body = {"org": ORG, "namespace": ns, "owner_email": "ann@example.com", "review_policy": rule}
+    async with httpx.AsyncClient(base_url=url, timeout=60) as c:
+        r = await c.post(
+            "/v1/namespace.register", json=body, headers={"Authorization": f"Bearer {tok}"}
+        )
+    assert r.status_code == 200 and r.json()["review_policy"] == rule, r.text
+
+
 async def _live_text(call: Call) -> str | None:
     rows = (await call("memory.list", agent="t"))["entries"]
     texts = [str(row["value"]) for row in rows if row["memory_key"] == "k"]
@@ -601,9 +618,14 @@ async def test_a_copy_in_flight_across_a_deletion_does_not_bring_the_row_back(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("review", ["off", "independent"])
 @pytest.mark.parametrize("deletion", ["sweep", "memory.delete"])
 async def test_a_touch_of_many_keys_leaves_out_the_one_deleted_meanwhile_and_touches_the_rest(
-    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch, deletion: str
+    control_plane_url: str,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    deletion: str,
+    review: str,
 ) -> None:
     """Fails when the deletion of one key refuses the whole batch, or when the touch brings
     the deleted key back."""
@@ -613,6 +635,9 @@ async def test_a_touch_of_many_keys_leaves_out_the_one_deleted_meanwhile_and_tou
             note = {**_NOTE, "memory_key": key}
             # No verdict moves a row between the touch's read and its commit.
             await call("memory.set", **note, value=text, labels=[], wait_for_verdict=True)
+        if review != "off":
+            # The rule judges a write by the head it is over, which the deletion takes away.
+            await _set_rule(control_plane_url, mint_test_token, ns, review)
         insert, deleted = lifecycle.insert_versions_over_heads, []
 
         async def after_a_deletion(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:

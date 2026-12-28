@@ -1138,9 +1138,9 @@ sequenceDiagram
      admitted over the heads it locked (below) and is then told the held answer, before the
      head recheck, so a write the review rule forbids answers the rule's 403 whether or
      not its value is refused, as `checked_write` orders the two under the ClickHouse
-     authority. A copy whose memory was deleted since its read is told that before the
-     held answer (`SourceDeletedError`), since the deletion may refuse the copied value
-     too: a batch reads its heads again and leaves that row out. An erasure's Postgres step
+     authority. A copy whose memory was deleted since its read is told that first, before
+     the review rule and the held answer (`SourceDeletedError`): the rule would judge it as
+     a new row, and the deletion may refuse the copied value too. So a batch reads its heads again and leaves that row out. An erasure's Postgres step
      and a forget take the refusal locks exclusively before they write what these reads
      see, so those locks order the reads
      and need no generation row;

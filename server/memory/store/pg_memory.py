@@ -611,7 +611,8 @@ class Admission:
     # The sources must still be their keys' live heads (a merge's), not old revisions.
     live_sources: bool = False
     # The head each live copy among the rows was read from. One deleted since is told before
-    # a refused value: its deletion may refuse the copied value too (`memory.delete`), which
+    # the review rule and before a refused value: the rule would judge the copy as a new
+    # row, and its deletion may refuse the copied value too (`memory.delete`), and either
     # would fail the rest of the batch.
     copies: Mapping[IdentityKey, Any] = field(default_factory=dict)
 
@@ -1734,8 +1735,8 @@ async def commit_versions(
     `protection`: who the request writes as and the rules read for the rows' namespaces
     before this call, which the admission judges under each head's lock
     (`review_policy.enforce_policy`, `protection.enforce_protection`). What the
-    refused-value check answers is raised after the admission (`_held_refusal`), and after
-    a copy's deleted memory (`_refuse_deleted_copies`)."""
+    refused-value check answers is raised after the admission (`_held_refusal`), and a
+    copy's deleted memory before both (`_refuse_deleted_copies`)."""
     started = time.monotonic()
     stored = [encode_row(r) for r in rows]
     if any(r["namespace"] in POLICY_SCOPE_NAMES for r in stored):
@@ -1779,6 +1780,8 @@ async def commit_versions(
             else:
                 read, current = await _judge(conn, scopes, check_keys, beside)
             judged = {s: generation or 0 for s, generation in read.items()}
+            # First: the admission would judge the copy over a head its writer reads again.
+            _refuse_deleted_copies(admission, current)
             admit(
                 stored,
                 current,
@@ -1787,7 +1790,6 @@ async def commit_versions(
                 protection=protection,
                 suite=required,
             )
-            _refuse_deleted_copies(admission, current)
             if refused is not None:
                 # After the admission, as `checked_write` orders them: the review rule
                 # first. A commit that holds a refusal writes nothing.
