@@ -231,7 +231,7 @@ LISTINGS_AT_ONCE: Final = 4  # not a setting: bounds the requests one source has
 # its listings and standings reads start in: the rest is storing what they listed, whose
 # fetches and retirements stop at the phase's end.
 LISTING_PHASE_SHARE: Final = 0.5  # not a setting: the split of a turn the rate check counts on
-_DAY_S: Final = 86_400
+_DAY_S: Final = 86_400  # not a setting: the seconds in a day
 
 
 def listing_requests(items: int, page_size: int) -> int:

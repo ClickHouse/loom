@@ -26006,6 +26006,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lease under ClickHouse alone. `tests/unit/test_code_tier_round_robin.py` checks N's
       side, and the mixed-version gate does not check this rule.
 
+1043. **A derived shadow's documents scope takes `ivf`, clustered within its label sets,
+      once every live process runs migration 513** (migration 513, a gate with no
+      statement; no setting, no wire field added or removed). N clusters a shadow's copy
+      rows within each of their label sets: the target's `build/documents/derived`,
+      `generation/documents/derived` and `recentre/documents/derived` rows and its
+      centroids of the scope `derived` hold the clusters, and the rows of a clustered set
+      move to cluster ids of that set's run. N-1 reads a `derived` row of `ivf` as a
+      method it does not serve (`method_not_served`) and ranks the shadow's copy rows by
+      their scan within the ranges of set 0 and of each label set the reader holds,
+      every cluster id of a set included, so it serves the rows N serves, by a scan;
+      N-1 writes a shadow's copy rows in the fresh tier, which N's routed read of each
+      set reads. N-1's erasure deletes a shadow's copy rows and leaves the centroids
+      under its target, means of vectors it erased, and its delete outside the clusters
+      lease would record a clustered shadow's clusters under the shadow's own name, where
+      no state row may be written, and fail. So a set of `ivf` on the scope waits for
+      every live process to run 513 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), answering
+      `rollout_incomplete` until then, and N's index worker trains, moves and serves no
+      shadow's clusters while a process below 513 is live (`shadow_clusters.run_once`).
+      A rollback to N-1 after a shadow was clustered needs a step first, before any N-1
+      process starts: set the scope back to a scan and wait for N's index worker to empty
+      the target's `build/documents/derived` row. The retire names no generation in the
+      `generation` row, then moves every row of the shadow a cluster id holds, of any
+      model, back into the fresh tier, and once ClickHouse applied the deletes of their
+      former rows deletes every centroid of the scope and empties the build row; it runs
+      with every index turned off for the deployment as well, and does not run once a
+      process below 513 is live. Without the step N-1's erasure would
+      leave the centroids, and its deletes of the shadow's rows, a write's own chunks of
+      a document an erasure removed among them, would fail on a row under a cluster id.
+      `tests/unit/test_shadow_clusters.py` and
+      `tests/unit/test_vector_search_derived_scope.py` check N's side, and
+      `tests/integration/test_derived_shadow_methods.py` and
+      `tests/integration/test_cross_principal_leakage.py` its reads; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

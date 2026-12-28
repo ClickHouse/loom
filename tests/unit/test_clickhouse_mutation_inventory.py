@@ -1141,6 +1141,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
         # shard's database, none of which carries a projection.
         ("server/knowledge/store/content_vectors.py", ""): 4,
+        # The bitmap rows a deleted access group's index left, a statement
+        # `rebuild_bitmaps` builds for its holders, on `access_principal_groups`, a table
+        # of the shard's database, which carries no projection.
+        ("server/knowledge/store/vector_codes.py", "rebuild_bitmaps"): 1,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.

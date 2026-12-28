@@ -15,7 +15,14 @@ vector the embedder returned lands while its version is live and is dropped once
 and a change of bucket count takes every lease of the namespace, after which each bucket
 starts above the namespace's epochs, closes the epoch of a holder that stopped unheard, and
 leaves a bucket a smaller count dropped untaken, even by a take that read the count before
-the change."""
+the change. A returned vector lands with its code row, in its nearest list of the slice's
+newest complete generation, and with bitmap rows that count it, which the batch log carries
+and its code row not, and which a replay codes again; a narrowing, a widening and a restore
+code the version's stored vectors again under its group's index, and a `hidden_visible` head
+codes nothing; a batch whose heads did not land leaves its landed versions their code rows,
+and its close codes a narrowing again under the kept head's group; the bitmap rebuild after
+a group's deletion leaves no row holding its index, for more holders than one form field
+carries too; and the read of a version's vectors selects only the part holding it."""
 
 from __future__ import annotations
 
@@ -23,22 +30,42 @@ import asyncio
 import hashlib
 import time
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
+import numpy as np
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, election_fence, leases, pg
 from server.core.vectors.prefix import parse_prefix_label
+from server.knowledge.app import content_vectors, writer_client, writer_listener
 from server.knowledge.app import content_writer as cw
-from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain.access_groups import namespace_group
+from server.knowledge.domain import vector_lists
+from server.knowledge.domain.access_groups import (
+    GROUP_ZERO,
+    NIL_SOURCE,
+    PRINCIPAL_ALL,
+    PRINCIPAL_NAMESPACE,
+    Group,
+    Member,
+    bitmap_rows,
+    intern,
+    list_group,
+    namespace_group,
+)
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import access_groups as group_store
 from server.knowledge.store import batch_logs, shard_writes
+from server.knowledge.store import content_vectors as vector_store
+from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import clear_mark, marks
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
@@ -560,6 +587,8 @@ async def test_a_returned_vector_lands_while_its_head_is_live_and_is_dropped_onc
         )
         for r in rows
     ] == [(KEY, 0, entry.models[0], list(_values(entry)), 0.25, b"\x01" * 32, 0, 0)]
+    # It lands with its code row, in the same batch.
+    assert await _rows(entry, "vector_codes", version) == 1
     # A batch of returned vectors alone: its log carries them, and no head.
     logged = cb.rows_of((await _logs(entry))[-1].payload)
     assert [r["content_version"] for r in logged["vectors"]] == [version]
@@ -570,6 +599,7 @@ async def test_a_returned_vector_lands_while_its_head_is_live_and_is_dropped_onc
     batches = len(await _logs(entry))
     assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [False]
     assert await _rows(entry, "vectors", version) == 1 and len(await _logs(entry)) == batches
+    assert await _rows(entry, "vector_codes", version) == 1
 
 
 def _hand_over_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -711,3 +741,472 @@ async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
     assert (entry.org, entry.namespace, 1) not in cw._writers.buckets
     row = await leases.writer_row(cw.lease_name(entry.org_id, entry.ns_id, 1))
     assert row is not None and row.released
+
+
+# -- code rows and bitmap rows ---------------------------------------------------------------
+
+
+async def _shard(entry: content_directory.Entry) -> ch.ContentShardClient:
+    return await content_directory.writer_client(entry.shard_of_bucket(0))
+
+
+async def _codes(entry: content_directory.Entry) -> list[dict[str, Any]]:
+    """The namespace's code rows, the newest of each key, as `code_store.code_row` builds
+    them, with their `ins_time`."""
+    shard = await _shard(entry)
+    rows = await shard.query_all(
+        "SELECT model, list, hex(doc_key) AS doc_key_hex, content_version, chunk, code, "
+        "group_index, ins_time FROM vector_codes FINAL WHERE org_id = {org_id:UInt64} "
+        "AND ns_id = {ns_id:UInt64} ORDER BY content_version, chunk",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    return [
+        {
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "model": r["model"],
+            "list": r["list"],
+            "doc_key": bytes.fromhex(r["doc_key_hex"]),
+            "content_version": r["content_version"],
+            "chunk": r["chunk"],
+            "code": list(r["code"]),
+            "group_index": r["group_index"],
+            "ins_time": r["ins_time"],
+        }
+        for r in rows
+    ]
+
+
+def _sent(code: dict[str, Any]) -> dict[str, Any]:
+    """A stored code row as its batch built it: the server sets `ins_time`."""
+    return {k: v for k, v in code.items() if k != "ins_time"}
+
+
+async def _bitmaps(
+    entry: content_directory.Entry,
+) -> dict[tuple[bytes, UUID], tuple[list[int], int]]:
+    """Each (principal, source) bitmap of the namespace: its indexes and its row count."""
+    shard = await _shard(entry)
+    rows = await shard.query_all(
+        "SELECT hex(principal) AS principal_hex, source, "
+        "bitmapToArray(groupBitmapMergeState(groups)) AS indexes, sum(row_count) AS n "
+        "FROM access_principal_groups WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "GROUP BY principal, source",
+        {"org_id": entry.org_id, "ns_id": entry.ns_id},
+    )
+    return {
+        (bytes.fromhex(r["principal_hex"]), UUID(str(r["source"]))): (
+            sorted(r["indexes"]),
+            int(r["n"]),
+        )
+        for r in rows
+    }
+
+
+async def _index(entry: content_directory.Entry, group: bytes) -> int:
+    shard = await _shard(entry)
+    found = await group_store.stored_indexes(shard, entry.org_id, entry.ns_id, 0, {group})
+    return found[group]
+
+
+def _sign(entry: content_directory.Entry) -> list[int]:
+    return [int(w) for w in sign_code(np.asarray(_values(entry), dtype=np.int8))]
+
+
+async def _centres(
+    entry: content_directory.Entry,
+    generation: int,
+    centres: dict[int, tuple[int, ...]],
+    *,
+    complete: bool,
+) -> None:
+    """Generation `generation`'s fine centres of the namespace's model by list index, each
+    padded to the model's width, and its complete row when `complete`."""
+    width = len(_values(entry))
+    rows = [
+        {
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "model": entry.models[0],
+            "generation": generation,
+            "level": vector_lists.FINE,
+            "list": vector_lists.list_id(generation, index),
+            "centre": list(centre) + [0] * (width - len(centre)),
+            "scale": 0.01,
+            "complete": 0,
+        }
+        for index, centre in centres.items()
+    ]
+    if complete:
+        rows.append({**rows[0], "centre": [], "scale": 0.0, "complete": 1})
+    await shard_writes.insert(await _shard(entry), "vector_centres", rows)
+
+
+async def _replayed(
+    entry: content_directory.Entry, logged: dict[str, Any], before: list[StoredHead]
+) -> list[dict[str, Any]]:
+    """The code rows a replay computes for a logged batch whose heads read `before`."""
+    shard = await _shard(entry)
+    written = logged.get("heads", [])
+    chunks = await content_vectors.to_code(
+        shard,
+        entry.org_id,
+        entry.ns_id,
+        entry.models,
+        logged,
+        vector_lists.recoded(written, before),
+        vector_lists.group_of(written, before),
+    )
+    lists = content_vectors.SliceLists()
+    return await content_vectors.code_rows(lists, shard, entry.org_id, entry.ns_id, chunks)
+
+
+async def test_a_returned_vector_lands_with_its_code_row_and_bitmap_rows_that_count_it(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-codes")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    version = head.content_version
+    zero = await _index(entry, GROUP_ZERO)
+    # The write's batch adds its group's bitmap rows, which count no code row: its chunk
+    # waits for its vector.
+    assert await _codes(entry) == []
+    assert await _bitmaps(entry) == {
+        (PRINCIPAL_NAMESPACE, DIRECT): ([zero], 0),
+        (PRINCIPAL_ALL, DIRECT): ([zero], 0),
+    }
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
+    [code] = await _codes(entry)
+    # A slice with no complete generation has one list.
+    assert _sent(code) == {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "model": entry.models[0],
+        "list": vector_lists.UNTRAINED_LIST,
+        "doc_key": KEY,
+        "content_version": version,
+        "chunk": 0,
+        "code": _sign(entry),
+        "group_index": zero,
+    }
+    assert isinstance(code["ins_time"], datetime)
+    assert await _bitmaps(entry) == {
+        (PRINCIPAL_NAMESPACE, DIRECT): ([zero], 1),
+        (PRINCIPAL_ALL, DIRECT): ([zero], 1),
+    }
+    # The log carries the bitmap rows and no code row.
+    logged = cb.rows_of((await _logs(entry))[-1].payload)
+    assert "vector_codes" not in logged
+    ids = {"org_id": entry.org_id, "ns_id": entry.ns_id}
+    assert logged["access_principal_groups"] == [
+        {**ids, "principal": p, "source": DIRECT, "indexes": [zero], "row_count": 1}
+        for p in (PRINCIPAL_NAMESPACE, PRINCIPAL_ALL)
+    ]
+    # A replay codes the logged batch again from its rows and the heads it read.
+    assert await _replayed(entry, logged, [head]) == [_sent(code)]
+
+
+async def test_a_code_row_joins_its_nearest_list_of_the_newest_complete_generation(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-lists")
+    # Generation 1 is complete; generation 2 trains, its complete row not stored yet. The
+    # vector (3, -1, 0, 127, -128, 0, …) is nearest the centre along its fourth coordinate.
+    await _centres(entry, 1, {0: (0, 0, 0, 100), 1: (0, 0, 0, 0, 100)}, complete=True)
+    await _centres(entry, 2, {0: (0, 0, 0, 100)}, complete=False)
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, head.content_version)]) == [True]
+    [code] = await _codes(entry)
+    assert code["list"] == vector_lists.list_id(1, 0)
+    # A recompute left list 0 empty, with a zero centre: the next batch loads the
+    # generation's centres again, and no vector joins it.
+    await _centres(entry, 1, {0: ()}, complete=False)
+    other = "doc://other-report"
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "other", uri=other)]) == [
+        None
+    ]
+    [second] = await _heads(entry, other)
+    vector = _vector(entry, other, second.content_version)
+    assert await cw.submit_vectors(entry, [vector]) == [True]
+    lists = {c["doc_key"]: c["list"] for c in await _codes(entry)}
+    assert lists == {
+        KEY: vector_lists.list_id(1, 0),
+        doc_address(other): vector_lists.list_id(1, 1),
+    }
+
+
+def _narrow(entry: content_directory.Entry) -> Group:
+    return list_group(entry.ns_id, DIRECT, AccessList(emails=("ana@example.com",)))
+
+
+async def test_a_narrowing_and_a_widening_code_the_versions_vectors_under_the_new_index(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-narrow")
+    org, namespace = entry.org, entry.namespace
+    assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    version = head.content_version
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
+    [coded] = await _codes(entry)
+    zero = coded["group_index"]
+
+    narrow = _narrow(entry)
+    over = Read(version, head.head_version)
+    change = Entry(URI, Op.METADATA, over=over, content_version=version, group=narrow)
+    assert await cw.write(org, namespace, 0, [change]) == [None]
+    index = await _index(entry, narrow.id)
+    assert index != zero
+    # The newest row of the chunk's key wins, with the narrow group's index.
+    [narrowed] = await _codes(entry)
+    assert _sent(narrowed) == {**_sent(coded), "group_index": index}
+    assert narrowed["ins_time"] > coded["ins_time"]
+    bitmaps = await _bitmaps(entry)
+    assert narrow.members and all(
+        bitmaps[(m.principal, NIL_SOURCE)] == ([index], 1) for m in narrow.members
+    )
+    assert bitmaps[(PRINCIPAL_ALL, DIRECT)] == (sorted([zero, index]), 2)
+    assert bitmaps[(PRINCIPAL_NAMESPACE, DIRECT)] == ([zero], 1)
+    # Its log carries no vector and no code row: a replay codes the version again from
+    # its stored vectors, with the group its new head names.
+    logged = cb.rows_of((await _logs(entry))[-1].payload)
+    assert "vectors" not in logged and "vector_codes" not in logged
+    assert await _replayed(entry, logged, [head]) == [_sent(narrowed)]
+
+    # A widening back to the namespace's group codes them again under its index.
+    current = cb.current(await _heads(entry))
+    assert current is not None
+    wide = namespace_group(entry.ns_id, DIRECT)
+    over = Read(version, current.head_version)
+    widen = Entry(URI, Op.METADATA, over=over, content_version=version, group=wide)
+    assert await cw.write(org, namespace, 0, [widen]) == [None]
+    [widened] = await _codes(entry)
+    assert _sent(widened) == _sent(coded) and widened["ins_time"] > narrowed["ins_time"]
+
+
+async def test_a_restore_codes_its_kept_vectors_again_and_a_hidden_visible_head_does_not(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-restore")
+    org, namespace = entry.org, entry.namespace
+    assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    version = head.content_version
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
+    [coded] = await _codes(entry)
+    zero = coded["group_index"]
+
+    delete = Entry(URI, Op.DELETE, over=Read(version, head.head_version), content_version=version)
+    assert await cw.write(org, namespace, 0, [delete]) == [None]
+    assert await _codes(entry) == [coded]
+    deleted = cb.current(await _heads(entry))
+    assert deleted is not None and deleted.state == "deleted"
+    over = Read(version, deleted.head_version)
+    restore = Entry(URI, Op.RESTORE, over=over, content_version=version)
+    assert await cw.write(org, namespace, 0, [restore]) == [None]
+    [restored] = await _codes(entry)
+    assert _sent(restored) == _sent(coded) and restored["ins_time"] > coded["ins_time"]
+    assert (await _bitmaps(entry))[(PRINCIPAL_NAMESPACE, DIRECT)] == ([zero], 2)
+
+    live = cb.current(await _heads(entry))
+    assert live is not None and live.state == "live"
+    over = Read(version, live.head_version)
+    shown = Entry(
+        URI, Op.METADATA, over=over, content_version=version, head={"hidden_visible": [7]}
+    )
+    assert await cw.write(org, namespace, 0, [shown]) == [None]
+    assert await _codes(entry) == [restored]
+    assert (await _bitmaps(entry))[(PRINCIPAL_NAMESPACE, DIRECT)] == ([zero], 2)
+
+
+async def test_a_batch_whose_heads_did_not_land_leaves_landed_versions_their_code_rows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A returned vector of a live version and a write of another document share a batch
+    whose head insert fails after its other rows landed."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.2)
+    entry = await _namespace(shards, "cw-killed")
+    org, namespace = entry.org, entry.namespace
+    assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    _failing_head_insert(monkeypatch)
+    other = "doc://never-committed"
+    found = await asyncio.gather(
+        cw.write(org, namespace, 0, [_write(entry, "never", uri=other)], sync=False),
+        cw.take_vectors(org, namespace, 0, [_vector(entry, URI, head.content_version)]),
+        return_exceptions=True,
+    )
+    assert [type(f) for f in found] == [cw.OutcomeUnknown, cw.OutcomeUnknown]
+    assert await _heads(entry, other) == []
+    # The version whose head landed has its code row, and its bitmap rows count it.
+    [code] = await _codes(entry)
+    assert (code["doc_key"], code["content_version"]) == (KEY, head.content_version)
+    zero = code["group_index"]
+    assert (await _bitmaps(entry))[(PRINCIPAL_NAMESPACE, DIRECT)] == ([zero], 1)
+
+
+async def test_the_close_of_a_narrowing_that_did_not_land_codes_it_under_its_heads_group(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The narrowing's code row lands and its head does not: the holder's close codes the
+    version again under the group of the head it kept, the newest row of its key."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-unnarrowed")
+    org, namespace = entry.org, entry.namespace
+    assert await cw.write(org, namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    version = head.content_version
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, version)]) == [True]
+    [coded] = await _codes(entry)
+
+    _failing_head_insert(monkeypatch)
+    narrow = _narrow(entry)
+    over = Read(version, head.head_version)
+    change = Entry(URI, Op.METADATA, over=over, content_version=version, group=narrow)
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw.write(org, namespace, 0, [change])
+    [narrowed] = await _codes(entry)
+    assert narrowed["group_index"] == await _index(entry, narrow.id) != coded["group_index"]
+    await cw.release(_bucket(entry))
+    [closed] = await _codes(entry)
+    assert _sent(closed) == _sent(coded) and closed["ins_time"] > narrowed["ins_time"]
+    # The version keeps its head, and the close withdrew nothing.
+    assert [(h.head_version, h.state) for h in await _heads(entry)] == [(head.head_version, "live")]
+
+
+async def test_a_bitmap_rebuild_of_more_holders_than_one_field_carries_rebuilds_them_all(
+    shards: Shards,
+) -> None:
+    """A deleted group named 2,500 principals: one delete removes every row that held its
+    index, and the one principal a kept group names gets its row again."""
+    entry = await _namespace(shards, "cw-rebuild-many")
+    principals = [hashlib.sha256(f"p{n}".encode()).digest()[:16] for n in range(2_500)]
+    big = Group(b"\x0b" * 16, DIRECT, "big", members=tuple(Member(p) for p in principals))
+    kept = Group(b"\x0c" * 16, DIRECT, "kept", members=(Member(principals[0]),))
+    interned = intern([big, kept], bucket=0, stored={}, largest=None)
+    names = {"org": entry.org, "namespace": entry.namespace}
+    shard = await _shard(entry)
+    rows = {
+        "access_groups": group_store.group_rows(entry.org_id, entry.ns_id, 0, interned, **names),
+        "access_members": group_store.member_rows(entry.org_id, entry.ns_id, interned, **names),
+        "access_principal_groups": [
+            code_store.bitmap_row(entry.org_id, entry.ns_id, r)
+            for r in bitmap_rows(interned.entries(), {})
+        ],
+    }
+    for table, found in rows.items():
+        await shard_writes.insert(shard, table, found)
+    assert len(await _bitmaps(entry)) == 2_501
+    # The compaction pass deleted the big group.
+    for table in ("access_groups", "access_members"):
+        await shard.execute(
+            f"DELETE FROM {table} WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} "
+            "AND access_group = unhex({group:String})",
+            {"org_id": entry.org_id, "ns_id": entry.ns_id, "group": big.id.hex()},
+        )
+    index = interned.indexes[big.id]
+    assert await code_store.rebuild_bitmaps(shard, entry.org_id, entry.ns_id, {index}) == 2
+    left = interned.indexes[kept.id]
+    assert await _bitmaps(entry) == {
+        (principals[0], NIL_SOURCE): ([left], 0),
+        (PRINCIPAL_ALL, DIRECT): ([left], 0),
+    }
+
+
+async def test_the_bitmap_rebuild_after_a_groups_deletion_leaves_no_row_holding_its_index(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hand_over_in_place(monkeypatch)
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    entry = await _namespace(shards, "cw-rebuild")
+    org, namespace = entry.org, entry.namespace
+    narrow = _narrow(entry)
+    shared = "doc://shared-report"
+    first = _write(entry, "first")
+    second = replace(_write(entry, "second", uri=shared), group=narrow)
+    assert await cw.write(org, namespace, 0, [first, second]) == [None, None]
+    vectors = [
+        _vector(entry, u, h.content_version) for u in (URI, shared) for h in await _heads(entry, u)
+    ]
+    assert await cw.submit_vectors(entry, vectors) == [True, True]
+    zero, index = await _index(entry, GROUP_ZERO), await _index(entry, narrow.id)
+    # The vectors' batch interned their stored groups again, members included.
+    bitmaps = await _bitmaps(entry)
+    assert bitmaps[(PRINCIPAL_ALL, DIRECT)] == (sorted([zero, index]), 2)
+    assert narrow.members and all(
+        bitmaps[(m.principal, NIL_SOURCE)] == ([index], 1) for m in narrow.members
+    )
+
+    # The compaction pass deleted the narrow group, and rebuilds under the writer lease.
+    shard = await _shard(entry)
+    for table in ("access_groups", "access_members"):
+        await shard.execute(
+            f"DELETE FROM {table} WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} "
+            "AND access_group = unhex({group:String})",
+            {"org_id": entry.org_id, "ns_id": entry.ns_id, "group": narrow.id.hex()},
+        )
+    await cw.take_for_operation(org, namespace, 0)
+    try:
+        assert await code_store.rebuild_bitmaps(shard, entry.org_id, entry.ns_id, {index}) == 1
+    finally:
+        await cw.hand_back(org, namespace, 0)
+    # The member's row is gone, and the source's `ALL` row holds group 0 alone, counting its
+    # code row; principal 0's row never held the index and stays.
+    assert await _bitmaps(entry) == {
+        (PRINCIPAL_NAMESPACE, DIRECT): ([zero], 1),
+        (PRINCIPAL_ALL, DIRECT): ([zero], 1),
+    }
+
+
+async def test_the_read_of_a_versions_vectors_selects_only_the_parts_holding_it(
+    shards: Shards,
+) -> None:
+    entry = await _namespace(shards, "cw-keyed")
+    shard = await _shard(entry)
+    versions = [(doc_address(f"doc://keyed/{i}"), 1000 + i) for i in range(4)]
+    await shard.execute("SYSTEM STOP MERGES vectors")
+    try:
+        # One part a version, as batches write them.
+        for key, version in versions:
+            row = vector_store.vector_row(
+                entry.org_id,
+                entry.ns_id,
+                key,
+                version,
+                0,
+                entry.models[0],
+                _values(entry),
+                0.25,
+                b"\x01" * 32,
+                hidden=False,
+                hidden_passage=0,
+            )
+            await shard_writes.insert(shard, "vectors", [row])
+        wanted = versions[2]
+        params = {
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "versions": [wanted[1]],
+            "keys": [wanted],
+            "models": list(entry.models),
+        }
+        plan = await shard.query_all(
+            "EXPLAIN indexes = 1 " + code_store._TO_CODE, params, settings=ch.SHARD_KEYED_READ
+        )
+        lines = [str(r["explain"]).strip() for r in plan]
+        # The partition holds the four parts, and the read selects one granule of one.
+        assert "Parts: 4/4" in lines and "Parts: 1 | Granules: 1" in lines
+        found = await code_store.vectors_of(
+            shard, entry.org_id, entry.ns_id, [wanted], entry.models
+        )
+        assert [(s.doc_key, s.content_version, list(s.values)) for s in found] == [
+            (*wanted, list(_values(entry)))
+        ]
+    finally:
+        await shard.execute("SYSTEM START MERGES vectors")

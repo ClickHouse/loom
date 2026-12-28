@@ -35,7 +35,7 @@ from server.core import ch, read_envelope, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import LimitExceededError, NotFoundError, ValidationError
 from server.core.logging_config import request_id_var
-from server.core.read_envelope import ABSENCE_SENTENCE, ReplyBudget
+from server.core.read_envelope import ABSENCE_SENTENCE, LegCoverage, ReplyBudget
 from server.identity.app import namespace_classification, policy_gate
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain import read_scope
@@ -1184,6 +1184,17 @@ def _search_timed_out(model: Any) -> Out:
     return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
 
 
+def _search_audience_then_timed_out(model: Any) -> Out:
+    """A search whose memory leg the audience cut, ahead of a leg that timed out on its own,
+    so the part's one reason reads `audience` while its coverage names the timeout."""
+    legs = [
+        LegCoverage(leg="memory", state="partial", reason="audience"),
+        LegCoverage(leg="knowledge", state="unavailable", reason="timeout"),
+    ]
+    coverage = read_envelope.present_coverage(legs, empty=False, view="summary")
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
 PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
 
 
@@ -1220,6 +1231,13 @@ PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
             PARTLY,
             id="search_partial",
         ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_audience_then_timed_out},
+            ("partial", None),
+            PARTLY,
+            id="search_partial_for_audience_and_timeout",
+        ),
     ],
 )
 async def test_under_an_audience_a_composite_reply_leg_reads_audience_when_the_cut_alone_kept_it(
@@ -1234,11 +1252,12 @@ async def test_under_an_audience_a_composite_reply_leg_reads_audience_when_the_c
     """Under an audience that narrows the read, the audience cut a composite's live part.
     Fails when the call's leg in the reply's coverage reads `audience` beside a part that
     failed on its own (a part skipped for a column that a part that answered does not
-    have, or a search part read partly for its own timeout), which keeps that failure out
-    of the summary; when it does not read `audience` where the cut alone kept the call
-    from `ok`, a part that reads from the cut part included; when the cut is not counted
-    under `withheld["audience"]`, so `asker_note` says nothing beside a failed part; or
-    when the summary names the cut or its count."""
+    have, or a search part read partly for its own timeout, a leg the audience cut ahead
+    of it included), which keeps that failure out of the summary; when it does not read
+    `audience` where the cut alone kept the call from `ok`, a part that reads from the cut
+    part included; when the cut is not counted under `withheld["audience"]`, so
+    `asker_note` says nothing beside a failed part; or when the summary names the cut or
+    its count."""
     decl = composite_decl(live=True)
     decl["parts"][-1]["request"]["op"] = "ops/docs/recent"
     decl["parts"] = parts(decl["parts"])

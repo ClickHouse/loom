@@ -118,9 +118,10 @@ STANDINGS_FROM: Final = "standings_from"
 
 
 # A source's in-process listing record stays published for this many passes after the
-# one that recorded it, each counted at its longest (`_record_window_s`); a removed source
-# drops out at once.
-_RECORD_PASSES: Final = 3
+# one that recorded it in this process, each counted at its longest (`_record_window_s`);
+# one whose turns stopped here (paused, held, or now run by the deployment lease's holder)
+# drops out after them, a removed one at once.
+_RECORD_PASSES: Final = 3  # not a setting: counted in sync passes, whose length an operator sets
 
 
 def _record_window_s() -> int:
