@@ -1666,13 +1666,12 @@ expires: `knowledge.inspect`, which reads ClickHouse, shows it at its restored s
 not at all, and its `ingestions.projection` line counts it.
 
 A replay that did not finish leaves its ClickHouse row `failed` with "replay after a
-restore pending"; run `loom reconcile` again before starting the deployment, until it
-exits 0, or 3 with the journal held in the restored Postgres as the report's only reason,
-and before rolling back to a build that predates the reconcile, whose recovery worker
-would resume that row with a census. The row a run writes for an erasure held back for a
-legal hold reads the same, and the run that wrote it exits 3 when nothing else failed:
-place the hold again and run `loom reconcile` again before starting the deployment, or
-before such a rollback.
+restore pending"; run `loom reconcile` again until it exits 0 before starting the
+deployment, and before rolling back to a build that predates the reconcile, whose
+recovery worker would resume that row with a census. The row a run writes for an
+erasure held back for a legal hold reads the same, and the run that wrote it exits 3
+when nothing else failed: place the hold again and run `loom reconcile` again before
+starting the deployment, or before such a rollback.
 
 It refuses before writing anything when the point is later than now, when a worker reported
 a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default;
@@ -1770,13 +1769,9 @@ replayed commit:
    replayed, `SELECT pg_last_xact_replay_timestamp()`, which the promotion leaves as it was:
    that is the restore point. If it reads NULL, use the time of the last backup: an earlier
    point only runs more again.
-3. Run `loom reconcile --restored postgres --point <that time>`, which names each erasure
-   it would run again with its scope, then the same with `--apply`. `loom reconcile`
-   refuses while a worker reported a pass within two workers-lease terms. With the
-   governance journal in that Postgres, the default unless originals go to S3, both runs
-   exit 3 when nothing else failed: the journal went back with the rest of the store and
-   cannot show the removals the failover lost. Follow [the re-issue
-   checklist](#the-re-issue-checklist) before step 4.
+3. Run `loom reconcile --restored postgres --point <that time>`, which names each erasure it
+   would run again with its scope, then the same with `--apply`. `loom reconcile` refuses
+   while a worker reported a pass within two workers-lease terms.
 4. Start the deployment.
 
 The promoted node keeps what the deployment committed on it between the promotion and the
@@ -2174,21 +2169,20 @@ from the checklist.
 
 With no journal store, or for what the run could not make again:
 
-1. Keep every server and worker stopped, but the one step 2 starts.
-2. Make again each change the report lists `re-issue`, on one server started for it with
-   its workers off (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured
-   for, and stopped again afterwards. For an erasure listed as held back for a legal hold,
-   place the hold again there, then stop that server and run `loom reconcile` again in
-   place of a new request; that run also publishes the knowledge documents the first one
-   kept held. Until each has completed, after that run has replayed or requeued it, memory
-   intake of the scope of each user or namespace erasure held back answers 503 while the
-   policy read of a memory write lists a ledger row of it with no terminal state: with no
-   Postgres authority its ClickHouse row, which a waiting row is, and under the Postgres
-   authority its Postgres row. When a change after the earliest replay start may be in no
-   record (no journal store, a journal held in the Postgres that was restored, or one with
-   no genesis or whose coverage starts after the replay start), make again every deletion,
-   erasure and revocation made since then that the last audit export records, on the same
-   server.
+1. Keep every server and worker stopped.
+2. Make again each change the report lists `re-issue`. For an erasure listed as held
+   back for a legal hold, place the hold again on a server started with its workers off
+   (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and stopped
+   again, then run `loom reconcile` again in place of a new request; that run also
+   publishes the knowledge documents the first one kept held. Until each has completed,
+   after that run has replayed or requeued it, memory intake of the scope of each user or
+   namespace erasure held back answers 503 while the policy read of a memory write lists a
+   ledger row of it with no terminal state: with no Postgres authority its ClickHouse row,
+   which a waiting row is, and under the Postgres authority its Postgres row. When a
+   change after the earliest replay start may be in no record (no journal store, a journal
+   held in the Postgres that was restored, or one with no genesis or whose coverage starts
+   after the replay start), make again every deletion, erasure and revocation made since
+   then that the last audit export records.
 3. If an audit-key rotation is recorded after the replay start (the last exported evidence
    pack or the operator's record), run `loom secrets rotate --audit-key` before serving.
 4. Run `loom erasure-re-verify` for each erasure made again, then serve.
