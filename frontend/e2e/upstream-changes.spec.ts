@@ -198,7 +198,7 @@ test("a reader can repeat an incomplete check for earlier decisions without losi
   await expect(panel.getByRole("button", { name: "Open setup/tests" })).toBeVisible();
   await expect(held).toBeVisible();
   await expect(retry).toHaveCount(0);
-  await expect(panel.getByRole("group", { name: "Memories about earlier decisions" })).toBeFocused();
+  await expect(panel.getByRole("region", { name: "Memories about earlier decisions" })).toBeFocused();
   expect(checks).toBe(2);
   expect(reads).toHaveLength(1);
 });

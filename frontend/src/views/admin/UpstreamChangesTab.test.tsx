@@ -902,7 +902,7 @@ describe("the memories that name something from a replaced decision", () => {
     render(<UpstreamChangesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
     expect(screen.getByText("decisions/db")).toBeInTheDocument();
-    const check = screen.getByRole("group", { name: "Memories about earlier decisions" });
+    const check = screen.getByRole("region", { name: "Memories about earlier decisions" });
     expect(check).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     expect(screen.queryByText(U.EMPTY)).toBeNull();
@@ -921,11 +921,11 @@ describe("the memories that name something from a replaced decision", () => {
     render(<UpstreamChangesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Check again" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(U.NAMES_THINGS);
-    expect(screen.getByRole("group", { name: "Memories about earlier decisions" })).toHaveFocus();
+    expect(screen.getByRole("region", { name: "Memories about earlier decisions" })).toHaveFocus();
     expect(screen.queryByText(U.EMPTY)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText(U.EMPTY)).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "Memories about earlier decisions" })).toHaveFocus();
+    expect(screen.getByRole("region", { name: "Memories about earlier decisions" })).toHaveFocus();
     expect(screen.queryByText(U.NAMES_CUT_SHORT)).toBeNull();
     expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();

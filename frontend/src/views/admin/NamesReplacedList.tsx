@@ -88,11 +88,11 @@ export function NamesReplacedList({
   // The row whose memory the drawer shows, and its place in the list.
   const opened = useRef<{ row: string; group: string; groupAt: number; rowAt: number } | null>(null);
   const groups = groupsOf(page?.entries ?? []);
-  const region = useRef<HTMLDivElement>(null);
+  const region = useRef<HTMLElement>(null);
   const content = (children: ReactNode) => (
-    <div role="group" aria-label="Memories about earlier decisions" tabIndex={-1} ref={region} className="space-y-4">
+    <section aria-label="Memories about earlier decisions" tabIndex={-1} ref={region} className="space-y-4">
       {children}
-    </div>
+    </section>
   );
   const checkAgain = () => {
     region.current?.focus({ preventScroll: true });
