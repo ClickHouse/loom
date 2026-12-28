@@ -1,17 +1,24 @@
 """The pure parts of field classes: what a caller holds, which names a read hides, the
-declarations of an org and the masking of served text."""
+declarations of an org and the masking of served text, with one read of an item whose
+hidden values overlap in a text."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
+from hypothesis import assume, example, given
+from hypothesis import settings as generated
+from hypothesis import strategies as st
 
 from server.core.errors import ValidationError
 from server.core.field_classes import (
     EVERY,
     FIELD_CLASSES_MIGRATION,
     MASKED,
+    MIN_TERM_CHARS,
     Cut,
     Declaration,
     Held,
@@ -24,7 +31,9 @@ from server.core.field_classes import (
     origin_source,
     text_terms,
 )
+from server.knowledge.app import field_masking
 from server.settings import settings
+from tests.unit._field_class_world import classed_world
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
@@ -208,3 +217,186 @@ def test_values_that_could_not_all_be_read_mask_every_text_whole() -> None:
     m = Terms.every({"contact"}).mask("anything at all")
     assert m.text == MASKED and m.classes == {"contact"}
     assert Terms.every({"contact"}).mask("").text == ""
+
+
+_BOTH = frozenset({"customer_id", "contact"})
+_ACME_NORTH = [("customer_id", "ACME-7"), ("contact", "7-NORTH")]
+# Two values that overlap in a text without one holding the other: the pairs, the text and
+# what it reads as.
+_TWO_THAT_OVERLAP = [
+    (_ACME_NORTH, "about ACME-7-NORTH", f"about {MASKED}"),
+    (_ACME_NORTH[::-1], "about ACME-7-NORTH", f"about {MASKED}"),
+    ([("customer_id", "acme-7"), ("contact", "7-north")], "About Acme-7-North", f"About {MASKED}"),
+    (
+        [("customer_id", "ACME.7"), ("contact", "7+NORTH")],
+        "about ACME.7+NORTH and ACMEx7+NORTH",
+        f"about {MASKED} and ACMEx7+NORTH",
+    ),
+]
+_CHAIN = ([*_ACME_NORTH, ("security_posture", "NORTH-9")], "ACME-7-NORTH-9 now")
+
+
+@pytest.mark.parametrize(("pairs", "text", "masked"), _TWO_THAT_OVERLAP)
+def test_two_values_that_overlap_in_a_text_are_masked_as_one(
+    pairs: list[tuple[str, str]], text: str, masked: str
+) -> None:
+    m = Terms.of(pairs).mask(text)
+    assert (m.text, m.cuts) == (masked, ((6, 18),))
+    assert m.classes == _BOTH
+
+
+def test_three_values_that_overlap_in_a_chain_are_masked_as_one() -> None:
+    pairs, text = _CHAIN
+    m = Terms.of(pairs).mask(text)
+    assert (m.text, m.cuts) == (f"{MASKED} now", ((0, 14),))
+    assert m.classes == {"customer_id", "contact", "security_posture"}
+
+
+def test_a_value_that_overlaps_its_own_next_occurrence_is_masked_as_one() -> None:
+    m = _terms("NORTH-NORTH").mask("NORTH-NORTH-NORTH")
+    assert (m.text, m.cuts) == (MASKED, ((0, 17),))
+    assert m.classes == {"customer_id"}
+
+
+@pytest.mark.parametrize(
+    ("pairs", "text", "cut", "masked", "cuts", "classes"),
+    [
+        # A value, and the part of another the text begins or ends with inside it.
+        (_ACME_NORTH, "ME-7-NORTH is", Cut.START, f"{MASKED} is", (0, 10), _BOTH),
+        (_ACME_NORTH, "is ACME-7-NOR", Cut.END, f"is {MASKED}", (3, 13), _BOTH),
+        # A part that holds a whole value is counted alone.
+        (
+            [("customer_id", "ACME North Region"), ("contact", "North")],
+            "North Region and",
+            Cut.START,
+            f"{MASKED} and",
+            (0, 12),
+            {"customer_id"},
+        ),
+        (
+            [("customer_id", "North Region West"), ("contact", "Region")],
+            "the North Region",
+            Cut.END,
+            f"the {MASKED}",
+            (4, 16),
+            {"customer_id"},
+        ),
+        # The parts of the two sides overlap each other.
+        (_ACME_NORTH, "E-7-NOR", Cut.BOTH, MASKED, (0, 7), _BOTH),
+    ],
+)
+def test_a_part_on_a_cut_side_is_masked_as_one_with_the_value_it_overlaps(
+    pairs: list[tuple[str, str]],
+    text: str,
+    cut: Cut,
+    masked: str,
+    cuts: tuple[int, int],
+    classes: set[str],
+) -> None:
+    m = Terms.of(pairs).mask(text, cut=cut)
+    assert (m.text, m.cuts) == (masked, (cuts,))
+    assert m.classes == classes
+
+
+_GENERATED = generated(max_examples=300, derandomize=True, database=None, deadline=None)
+_PIECE = st.text("abA7- ", min_size=1, max_size=3)
+
+
+@st.composite
+def _overlapping(draw: st.DrawFn) -> tuple[list[tuple[str, str]], str]:
+    """Values that overlap in a text, each with a class: `x+y`, `y+z` and sometimes `z+w`
+    of four short pieces, and a text that holds `x+y+z+w` between blanks among filler."""
+    x, y, z, w = (draw(_PIECE) for _ in range(4))
+    values = [x + y, y + z, z + w][: draw(st.integers(2, 3))]
+    assume(all(len(v) >= MIN_TERM_CHARS and v == v.strip() for v in values))
+    classes = st.sampled_from(["customer_id", "contact", "security_posture"])
+    filler = st.lists(st.sampled_from([*values, x, "-", "and"]), max_size=3)
+    return (
+        [(draw(classes), v) for v in values],
+        " ".join([*draw(filler), x + y + z + w, *draw(filler)]),
+    )
+
+
+def _is_word(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _whole_words(value: str, text: str) -> Iterator[tuple[int, int]]:
+    """The range of each whole-word occurrence of `value` in `text`, in any case, those
+    that overlap one another too: found by `str.find`, apart from the mask's pattern."""
+    lowered, v = text.lower(), value.lower()
+    start = lowered.find(v)
+    while start != -1:
+        stop = start + len(v)
+        before = start > 0 and _is_word(text[start - 1])
+        after = stop < len(text) and _is_word(text[stop])
+        if not (before or after):
+            yield start, stop
+        start = lowered.find(v, start + 1)
+
+
+@_GENERATED
+@given(_overlapping())
+@example(_TWO_THAT_OVERLAP[0][:2])
+@example(_TWO_THAT_OVERLAP[1][:2])
+@example(_TWO_THAT_OVERLAP[2][:2])
+@example(_TWO_THAT_OVERLAP[3][:2])
+@example(_CHAIN)
+def test_no_whole_word_occurrence_of_a_value_stays_in_a_masked_text(
+    drawn: tuple[list[tuple[str, str]], str],
+) -> None:
+    pairs, text = drawn
+    m = Terms.of(pairs).mask(text)
+    for _, value in pairs:
+        for start, stop in _whole_words(value, text):
+            assert any(a <= start and stop <= b for a, b in m.cuts), (value, start, stop, m)
+    # The ranges are in text order and share no character.
+    assert all(a < b for a, b in m.cuts)
+    assert all(stop <= start for (_, stop), (start, _) in pairwise(m.cuts))
+    parts, at = [], 0
+    for a, b in m.cuts:
+        parts += [text[at:a], MASKED]
+        at = b
+    assert m.text == "".join([*parts, text[at:]])
+
+
+async def test_a_read_masks_as_one_the_values_of_an_item_that_overlap_and_counts_the_class_of_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = classed_world(
+        monkeypatch,
+        [
+            Declaration("a", "customer", "customer_id", facet_origin("plans", "customer")),
+            Declaration("a", "region", "contact", facet_origin("plans", "region")),
+        ],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], "ACME", ns="a")
+    world.value(item[1], "ACME North", ns="a")
+    world.value(item[1], "North Region", ns="a", field="region")
+
+    (m,) = await field_masking.masked_texts("org-a", [(item, "ACME North Region")], "search")
+
+    assert (m.text, m.cuts) == (MASKED, ((0, 17),))
+    # The one text is counted once under the class of each value it replaced.
+    assert world.counted == [("contact", "search", 1), ("customer_id", "search", 1)]
+    assert [items for items, _, _ in world.reads] == [[item]]
+
+
+def test_a_value_inside_a_longer_one_adds_no_range_and_no_class() -> None:
+    terms = Terms.of([("contact", "NEW-ACME-7"), ("customer_id", "ACME-7")])
+    m = terms.mask("about NEW-ACME-7")
+    assert (m.text, m.cuts, m.classes) == (f"about {MASKED}", ((6, 16),), {"contact"})
+
+
+def test_two_values_that_touch_stay_two_ranges() -> None:
+    terms = Terms.of([("customer_id", "ACME-"), ("contact", "-NORTH")])
+    m = terms.mask("about ACME--NORTH")
+    assert (m.text, m.cuts) == (f"about {MASKED}{MASKED}", ((6, 11), (11, 17)))
+    assert m.classes == _BOTH
+
+
+def test_a_part_on_a_cut_side_inside_a_value_adds_no_class() -> None:
+    terms = Terms.of([("customer_id", "ACME North"), ("contact", "North Region")])
+    m = terms.mask("North Region is", cut=Cut.BOTH)
+    assert (m.text, m.cuts, m.classes) == (f"{MASKED} is", ((0, 12),), {"contact"})
