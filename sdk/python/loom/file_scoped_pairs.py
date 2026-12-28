@@ -589,6 +589,9 @@ def confirmed_paths(
         report = re.sub(r"\bthe next ", "the following ", report, flags=re.I)
         if class_request(pair.report) or not simple_report(report):
             return paths
+    # A class such as User can start with the same letters as a caller
+    # request. Check the report and the actions without their subjects.
+    context = " ".join((pair.report, roles[0].action, roles[1].action))
     if (
         anchors != {role.name for role in roles}
         # A decision about whether to act still belongs to its named
@@ -596,8 +599,9 @@ def confirmed_paths(
         or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(query))
         or _ALSO.search(query)
         or re.search(
-            r"\b(?:call\w*|invok\w*|invocations?|usages?|use\w*|using|references?|consumers?|includ\w*)\b",
-            query,
+            r"\b(?:call\w*|invok\w*|invocations?|usages?|use\w*|using|refer\w*|consum\w*|"
+            r"includ\w*|sites?|dependen\w*|alongside|plus|together|with)\b",
+            context,
             re.I,
         )
         or _SCOPE.search(re.sub(r"\bin (?:an?|the) ", " ", query, flags=re.I))
@@ -615,19 +619,25 @@ def confirmed_paths(
     ):
         return paths
 
-    # Compare whole path components before splitting a name into words.
-    # A filename such as old_code.py does not match a directory named Old Code.
-    def words(text: str) -> set[str]:
-        return set(re.findall(r"[a-z0-9]+", text.lower()))
+    # Compare whole components. A filename can contain a verb from
+    # the question without the question naming that file.
+    def phrase(text: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
 
-    common = set(first.path.split("/")[:-1])
+    owner = first.path.split("/")[:-1]
+    question = f" {phrase(query)} "
     for path in paths:
         if path == first.path:
             continue
         *dirs, file = path.split("/")
-        competing = [d for d in dirs if d not in common]
+        common = 0
+        for part, other in zip(owner, dirs, strict=False):
+            if part != other:
+                break
+            common += 1
+        competing = dirs[common:]
         competing.append(file.rsplit(".", 1)[0])
-        if not words(" ".join(competing)).isdisjoint(words(query)):
+        if any(f" {phrase(name)} " in question for name in competing):
             return paths
     # Each direct method has already passed both source range checks.
     # A matching word in a second preview file does not make it an owner.
