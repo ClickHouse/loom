@@ -116,9 +116,10 @@ def seed(control_plane_url: str) -> _Seed:
                 "namespace": ns,
                 "agent": "canary",
                 "memory_key": key,
-                "value": nonce,
-                # Every value is the same: the verdict that marks a write a duplicate
-                # lands on its row, which the delete below reads.
+                # A value of its own: one that restates another key's is merged into it and
+                # stores no row for the delete below.
+                "value": uuid.uuid4().hex if key.startswith("deleted/") else nonce,
+                # A verdict still to come would move the row the delete reads.
                 "wait_for_verdict": True,
             },
         )
@@ -129,7 +130,7 @@ def seed(control_plane_url: str) -> _Seed:
         "memory.delete",
         {"org": org_a, "namespace": ns_a, "agent": "canary", "memory_key": f"deleted/{nonce}"},
     )
-    assert r.status_code == 200, r.text
+    assert r.status_code == 200 and r.json()["found"], r.text
     return s
 
 

@@ -34,6 +34,7 @@ from tests.integration._authority_reports import (
     sets_ledgered,
     timeless,
 )
+from tests.integration._deliveries import published as _published
 from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
@@ -333,23 +334,6 @@ _OVER_SETTLED = (
     "lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until, "
     "fenced_until = EXCLUDED.fenced_until, held = false"
 )
-
-
-async def _published(pg_conn: Any, org: str, ns: str | None = None) -> None:
-    """Wait until every delivery of `org`, or of its namespace `ns`, has landed: a
-    memory.set may answer at its commit, and the server's publication lanes send it
-    within a pass or two."""
-
-    async def landed() -> bool:
-        owed = await pg_conn.fetchval(
-            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 "
-            "AND ($2::text IS NULL OR namespace = $2) AND NOT settled",
-            org,
-            ns,
-        )
-        return owed == 0
-
-    await eventually(landed, description="the org's deliveries published")
 
 
 async def _records_sent(pg_conn: Any, org: str, ns: str) -> None:
