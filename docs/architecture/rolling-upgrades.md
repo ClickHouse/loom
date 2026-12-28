@@ -23239,10 +23239,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
      place (`mode_views`). N-1's variant is the same text, since both build the filter from
      `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
-     ledger leaves the view as N made it. A rollback keeps N's views.
+     ledger leaves the view as N made it. A rollback keeps N's views. N's analyst event
+     views carry the same term (`analysis.event_views_sql`): their text changes, so the
+     analyst entity version is 14, and N-1, at version 13, never puts its own views back
+     over N's (rule 108); after a rollback the entities stay at version 14.
      `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
-     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
-     not show; the mixed-version gate does not check this rule.
+     term, `tests/unit/test_analysis_boundary.py` pins the entity version to the digest of
+     the event views, and `tests/integration/test_sql_surface_live_ch.py` checks that a run
+     under `_org` does not show; the mixed-version gate checks the entities' version, as
+     rule 108 says, and nothing else of this rule.
 
 948. **Link target checks carry removals** (`475_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
@@ -24574,7 +24579,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
      does not check this rule.
 
-990. **`loom.citation_credits` refuses every reserved name**
+990. **Decision and review text drawn from per-item reads is refused, and capture review
+     reads the caller's own kept captures** (no migration; nothing stored). N refuses
+     `decision.record`, `decision.outcome` and a `decision.review` correction, note or
+     reject reason 422 `derived_from_mirror` when the item entries of the writer's run, or
+     of its writer identity's reads within `labels_token_run_window_s`, attribute the
+     text, holds them 503 `derivation_pending` while those reads are not all recorded, and
+     writes nothing ([decisions and user
+     corrections](labels.md#decisions-and-user-corrections)). N-1 stores the same text as
+     an ordinary decision, outcome or review record. So while both serve, such a call, or
+     its retry, that reaches an N-1 replica is stored, and the decision, its outcome or its
+     corrected fields are served to every reader of the namespace, and a note or reason to
+     its writers. That text carries no item, so nothing tells it apart once every replica
+     runs N: its writer revises or deletes it as any other. N's `memory.proposals` counts,
+     lists and previews the caller's own kept captures at `include_per_item: "own"`, and
+     at `true` those of a set a collection limit clamps, and its Postgres barrier waits for
+     their shadow; N-1 reads none of them, so the same listing counts them on an N replica
+     and leaves them out on an N-1 one. N stores nothing N-1 does not, so a rollback needs
+     no step, and N-1 then stores such text again. `tests/unit/test_per_item_write.py`,
+     `tests/unit/test_decision_ops.py`, `tests/unit/test_decision_review_marks.py`,
+     `tests/unit/test_decision_review_revisions.py` and
+     `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+991. **`loom.citation_credits` refuses every reserved name**
      (`493_citation_credits_reserved_names.sql`): N replaces the CHECK constraint
      `ordinary_namespaces_only` on `loom.citation_credits` with one that refuses every
      reserved name of `naming.not_reserved_sql`, a derived shadow's and the org layer's

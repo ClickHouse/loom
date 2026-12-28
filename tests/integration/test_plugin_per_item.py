@@ -51,10 +51,25 @@ those reads serve the kept row at most at `own` and `true` and neither at `false
 rendered block neither at all, and at `true` the packs name the recall limit. A decision
 every reader gets, naming the edited file, is made in a run linked to the pull request,
 which no other session edits: the file read serves it, and so does the PR offer's block,
-which reads the decisions of that run and of the session's own. The correction offers offer
-only corrections counted across sessions, none of which `notes` holds: that read is held to
-the setting, the mark and the server taking it. Capture review counts what waits only in
-the token's own namespace, which `notes` is not, so it sends no `memory.proposals` here.
+which reads the decisions of that run and of the session's own. The person's sign-in that
+read the copy records a decision in that run too, which `decision.record` refuses 422
+`derived_from_mirror`, since a decision reaches every reader and carries no item: no read
+serves its words. Each of the person's two sign-ins, the one that read the copy and one
+that read nothing, gives the same correction in two sessions (the fake model's "no, ..."
+turn), and the correction offers name both at every value: an offer is its author's own
+correction, served to them alone, and carries no item. Capture review counts what waits
+only in the token's own namespace, which `notes` is not, so it sends no `memory.proposals`
+there.
+
+In a namespace of the person's own (`personal-<slug>`, its owner the person), which the
+person writes and a reader the copy's list leaves out views, two captures wait for the
+person's review: one written by the person's sign-in that read the copy, kept in their own
+scope, and one by a sign-in that read nothing. A session there under LOOM_CAPTURE_REVIEW
+counts them at its start with a count-only `memory.proposals`, which names the setting and
+carries the mark; the server takes it and counts the kept capture at `own` and `true` but
+not at `false`, and the other at every value, the captures a listing at that value names.
+A session's own capture is stored with no per-item label, so the captures are written as
+one is stored: `memory.set` with `proposed`, a session and a `conversation:` trace.
 
 A sign-in of the person's that read nothing within `labels_token_run_window_s` is past it.
 Its session at `false` reads none of a repository row whose only version is the person's
@@ -99,7 +114,7 @@ import pytest
 
 from tests.integration import _in_process, _mirrored_copy
 from tests.integration._audience_world import person_accounts
-from tests.integration._eventually import acl_change_adopted
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import (
     auth_on_sync,
     ch_client_from_env,
@@ -107,6 +122,7 @@ from tests.integration._resources import (
     grant_row,
     grant_rows,
     past_rate_limit_sync,
+    register_rows,
     unique_org,
 )
 
@@ -262,7 +278,7 @@ def world(control_plane_url: str) -> dict[str, Any]:
     `loom_search` of each namespace for the copy's text, the memory the person wrote into
     `notes` after them (`kept`, its key and answer) and the one the second reader wrote
     there asking `labelled` after its own search of the copy (`labelled`), whose `word` the
-    session's first prompt (`prompt`) repeats."""
+    session's first prompt (`prompt`) repeats; the copy's `text`."""
     from server.core.ch import get_client
     from server.knowledge.domain.access_list import AccessList
 
@@ -291,7 +307,7 @@ def world(control_plane_url: str) -> dict[str, Any]:
         searches = {ns: _search(c, token, text, ns) for ns in (ARCHIVE, NOTES)}
         assert _search(c, other_token, text, ARCHIVE)["structuredContent"]["mirrored"] is True
     world = {"url": control_plane_url, "org": org, "person": person, "token": token}
-    world |= {"other": other, "other_token": other_token}
+    world |= {"other": other, "other_token": other_token, "text": text}
     # A word no other row holds, which the session's first prompt repeats.
     word = f"vaultdoor{tag}"
     kept = {"memory_key": f"vault-door-{tag}", "value": f"The {word} stays shut on weekends."}
@@ -344,29 +360,38 @@ def _session(
     work: tuple[str, ...] = (),
     pr: int = 0,
     flush: bool = False,
+    review: bool = False,
     origin: str = "",
     root: Path | None = None,
     token: str = "",
+    namespace: str = NOTES,
 ) -> dict[str, Any]:
     """The `per-item` session of `plugin` under `automatic_per_item: peritem` (no setting
-    when None), its hooks writing to `notes` with `token` (the person's when ''), its first
-    prompt `prompt` (the world's when '') and its agent's search the one of `searched`;
-    with `lineage` the sessions that descend from it, with `surfaces` the steps the hooks'
-    other surfaces read in, a `loom: work` of each name of `work` and an edit of pull
-    request `pr` (the driver's when 0) among them, and with `flush` the turn and end that
-    have its flusher write the repository's conventions row; in a checkout whose origin is
-    `origin` (the driver's when ''), of the plugins of the `integrations/` tree `root`
-    (this one when None); its report."""
+    when None), its hooks writing to `namespace` with `token` (the person's when ''), its
+    first prompt `prompt` (the world's when '') and its agent's search the one of
+    `searched`; with `lineage` the sessions that descend from it, with `surfaces` the steps
+    the hooks' other surfaces read in, a `loom: work` of each name of `work` and an edit of
+    pull request `pr` (the driver's when 0) among them, with `flush` the turn and end that
+    have its flusher write the repository's conventions row, and with `review` its hooks
+    under LOOM_CAPTURE_REVIEW on; in a checkout whose origin is `origin` (the driver's when
+    ''), of the plugins of the `integrations/` tree `root` (this one when None); its
+    report."""
     tmp.mkdir(parents=True, exist_ok=True)
     result, report = tmp / "search.json", tmp / "report.json"
     result.write_text(json.dumps(world["searches"][searched]))
     args = ["--plugin", plugin, "--server", world["url"], "--org", world["org"]]
-    args += ["--namespace", NOTES, "--scenario", "per-item"]
+    args += ["--namespace", namespace, "--scenario", "per-item"]
     args += ["--prompt", prompt or world["prompt"], "--toolresult", str(result)]
     args += ["--report", str(report)]
     if peritem is not None:
         args += ["--peritem", peritem]
-    for step, on in (("--lineage", lineage), ("--surfaces", surfaces), ("--flush", flush)):
+    steps = (
+        ("--lineage", lineage),
+        ("--surfaces", surfaces),
+        ("--flush", flush),
+        ("--review", review),
+    )
+    for step, on in steps:
         if on:
             args += [step, "on"]
     if work:
@@ -446,12 +471,13 @@ def _served(packs: list[dict[str, Any]], key: str) -> bool:
     return any(key in (pack.get("answer") or "") for pack in packs)
 
 
-def _kept_for(world: dict[str, Any], row: dict[str, Any]) -> bool:
-    """Whether a written row's answer says it is kept in the person's own scope."""
+def _kept_for(world: dict[str, Any], row: dict[str, Any], namespace: str = NOTES) -> bool:
+    """Whether a row written into `namespace` answers that it is kept in the person's own
+    scope."""
     withheld = row.get("withheld") or {}
     kept_in = withheld.get("kept_in") or {}
     return withheld.get("reason") == "derived_from_mirror" and kept_in == {
-        "namespace": NOTES,
+        "namespace": namespace,
         "user_id": world["person"],
     }
 
@@ -834,6 +860,53 @@ def test_the_primer_notice_and_the_servers_reading_of_the_endpoint_agree(
         assert (got["notice"] == "") is (connection == SENT[setting]), (spelled, setting, got)
 
 
+def _refused(world: dict[str, Any], body: dict[str, Any], token: str) -> tuple[int, str]:
+    """The status and `detail.reason` of `decision.record` of `body` into `notes` by
+    `token`."""
+    sent = {"org": world["org"], "namespace": NOTES, "agent": "claude-code", **body}
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=world["url"], timeout=60, trust_env=False) as c:
+        r = past_rate_limit_sync(lambda: c.post("/v1/decision.record", json=sent, headers=headers))
+    detail = r.json().get("detail")
+    return r.status_code, str(detail.get("reason", "")) if isinstance(detail, dict) else ""
+
+
+def _corrected(session_id: str, said: str) -> list[dict[str, str]]:
+    """A coding session's turns in which the user corrects the agent with `said`, after
+    three sentences the fake model extracts as facts and before a reply."""
+    turns = [
+        ("user", "Set up the nightly step for the job."),
+        ("assistant", "The step is set up. It runs with the old tool now."),
+        ("user", said),
+        ("assistant", "The step runs with it now."),
+    ]
+    return [
+        {"role": role, "content": text, "msg_id": f"{session_id}-t{i}"}
+        for i, (role, text) in enumerate(turns)
+    ]
+
+
+def _offered(world: dict[str, Any], word: str, token: str) -> str:
+    """`word`, once the correction `no, <word> runs the step` is captured into `notes` by
+    `token` in two sessions, as a coding plugin's capture that counts user corrections: an
+    offer to the person. The fake model names a contradicted memory by a shared word of
+    five or more letters; `word` is the correction's only one, so neither capture names
+    one and both count toward the same offer."""
+    said = f"no, {word} runs the step"
+    for _ in range(2):
+        sid = f"fix-{uuid.uuid4().hex[:12]}"
+        capture = {
+            "session_id": sid,
+            "messages": _corrected(sid, said),
+            "extra_tags": ["source:claude-code"],
+            "count_user_corrections": True,
+            "defer": False,
+            "llm_cache": False,
+        }
+        _write(world, "memory.set_from_messages", capture, token)
+    return word
+
+
 @pytest.fixture(scope="module")
 def surfaces(world: dict[str, Any]) -> dict[str, Any]:
     """What `notes` holds for the hooks' other surfaces, each row naming `BILLING` in the
@@ -846,8 +919,12 @@ def surfaces(world: dict[str, Any]) -> dict[str, Any]:
     from it (`brief`, its `name`) and the decision recorded from it in a run of the
     driver's repository and branch (`decision`, its `key` and `run`). Each row's `word`,
     which only its value holds, and answer; that sign-in's token (`fresh`) and the numbers
-    of pull requests no session has edited (`prs`). `MANUAL`'s `recall_per_item` and
-    `bulk_per_item` are then `off`."""
+    of pull requests no session has edited (`prs`). The decision the person's sign-in that
+    read the copy records in that run, naming `BILLING` (`drawn_decision`, its `word` and
+    the refusal's status and reason), and the correction each of the two sign-ins gives in
+    two sessions, the one that read the copy (`drawn`) and the one that read nothing
+    (`plain`), each an offer to the person (`corrections`, the word only each holds).
+    `MANUAL`'s `recall_per_item` and `bulk_per_item` are then `off`."""
     from server.code.domain.index.remote import repo_tag
     from server.knowledge.domain.access_list import AccessList
 
@@ -905,11 +982,31 @@ def surfaces(world: dict[str, Any]) -> dict[str, Any]:
         "tags": [repo_tag(ORIGIN)],
     }
     recorded = _write(world, "decision.record", asked, fresh)
+    # A decision of the sign-in that read the copy, drawn from it: refused.
+    drawn = f"drawndecision{tag}"
+    refund = {"scenario": "How the billing module rounds a refund", "outcome": f"Round {drawn} up"}
+    refused = _refused(world, {**asked, **refund}, person)
+    # A correction given in two sessions by each sign-in, the one that read the copy and the
+    # one that read nothing: an offer of each to the person.
+    offered = {"drawn": person, "plain": fresh}
+    corrections = {who: _offered(world, f"{who}fix{tag}", token) for who, token in offered.items()}
+
+    def offered_twice() -> bool:
+        body = {"org": org, "namespace": NOTES, "offers_only": True}
+        offers = _call(world, "memory.user_corrections.list", body, fresh)["offers"]
+        return all(
+            any(word in o["instruction"] and o["n"] == 2 for o in offers)
+            for word in corrections.values()
+        )
+
+    wait_until(offered_twice, max_wait=60, description="an offer of each correction")
     acl_change_adopted()  # the writes' label sets, new to every other server process
     _limits_off(world, curator, on_manual)
     return out | {
         "brief": {"name": name, "word": word},
         "decision": {"key": recorded["memory_key"], "word": decided, "run": run},
+        "drawn_decision": {"word": drawn, "refused": refused},
+        "corrections": corrections,
         "fresh": fresh,
         "prs": itertools.count(1),
     }
@@ -931,13 +1028,16 @@ def test_the_rows_the_hooks_other_reads_are_held_to_are_kept_labelled_and_shared
 ) -> None:
     """Fails when the person's row written after the search of `MANUAL`'s copy is not kept
     in their own scope, the second reader's row written asking `labelled` is not stored for
-    the readers the copy's list admits, or the row the person wrote from a sign-in that read
-    nothing is answered as kept or withheld."""
+    the readers the copy's list admits, the row the person wrote from a sign-in that read
+    nothing is answered as kept or withheld, or the decision the sign-in that read the copy
+    records is not refused 422 `derived_from_mirror`: a decision is served to every reader
+    of `notes` and rendered into pull requests, and its record carries no item."""
     assert _kept_for(world, surfaces["kept"]["answer"]), surfaces["kept"]
     labelled = surfaces["labelled"]["answer"]
     stored = (labelled.get("withheld"), labelled.get("withheld_from_readers"))
     assert stored == (None, 1), labelled
     assert surfaces["shared"]["answer"].get("withheld") is None, surfaces["shared"]
+    assert surfaces["drawn_decision"]["refused"] == (422, "derived_from_mirror"), surfaces
 
 
 @pytest.mark.parametrize("peritem", ["own", "false", "true"])
@@ -951,14 +1051,16 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
     `gh pr edit` offer's `decision.pr_block`, and every other content read) names another
     `include_per_item` than the setting or no `X-Loom-Read` mark, or the server refuses
     one; when one of those reads serves the copy or the labelled row, serves the kept row
-    at `false` or, as a rendered block, at all; when the file read leaves out the row or
-    the decision every reader gets, the brief switch the brief it switches to, or the PR
-    offer's block the decision of the run linked to the PR; when capture review counts what
-    waits in `notes`, which is not the token's own namespace, with a `memory.proposals`;
-    when the packs at `true` do not name the recall limit of `MANUAL`; or when a prompt says
-    that Loom keeps nothing. The correction offers have no candidate in `notes` (no
-    correction counted across sessions), so for them the case holds only the setting, the
-    mark and the server taking the read."""
+    at `false` or, as a rendered block, at all; when one serves the words of the decision
+    drawn from the copy, which `decision.record` refused; when the file read leaves out
+    the row or the decision every reader gets, the brief switch the brief it switches to,
+    or the PR offer's block the decision of the run linked to the PR; when the correction
+    offers leave out the correction of the sign-in that read the copy or that of the one
+    that read nothing, at any value: an offer is its author's own correction, served to
+    them alone, and carries no item; when capture review counts what waits in `notes`,
+    which is not the token's own namespace, with a `memory.proposals`; when the packs at
+    `true` do not name the recall limit of `MANUAL`; or when a prompt says that Loom keeps
+    nothing."""
     from server.core.per_item_scope import CensusClass
     from server.operations.content import CENSUS
 
@@ -976,7 +1078,8 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
         named = {name for name in ROWS if surfaces[name]["word"] in answer}
         rendered = CENSUS[op] is CensusClass.RENDERED
         assert named <= (set() if rendered else kept), f"{op}: {named} {answer[:600]}"
-        assert surfaces["copy"] not in answer, f"{op}: {answer[:600]}"
+        for word in (surfaces["copy"], surfaces["drawn_decision"]["word"]):
+            assert word not in answer, f"{op}: {answer[:600]}"
         if op == "memory.for_file":
             every = (surfaces["shared"]["word"], decision["word"])
             assert all(word in answer for word in every), answer[:600]
@@ -986,9 +1089,129 @@ def test_the_hooks_other_reads_follow_the_setting_and_serve_the_kept_row_at_most
         elif op == "decision.pr_block":
             shown = [d["key"] for d in json.loads(answer).get("decisions", [])]
             assert decision["key"] in shown, answer[:600]
+        elif op == "memory.user_corrections.list":
+            offered = [o["instruction"] for o in json.loads(answer).get("offers", [])]
+            for word in surfaces["corrections"].values():
+                assert any(word in said for said in offered), f"{word}: {answer[:600]}"
     if peritem == "true":
         _name_the_recall_limit(packs)
     assert not any(_said(printed) for printed in session["prompts"]), session["prompts"]
+
+
+@pytest.fixture(scope="module")
+def own_places(world: dict[str, Any]) -> dict[str, Any]:
+    """For each plugin and `automatic_per_item` value, a namespace of the person's own
+    (`personal-<slug>`, its owner the person), which the person writes and `kim-<person>`,
+    a reader the copy's list leaves out, views (`places`, by plugin and value). Each holds
+    two captures waiting for the person's review, stored as a session's capture is
+    (`memory.set` with `proposed`, a session and a `conversation:` trace): one written by
+    a sign-in of the person's that read the copy, and so kept in their own scope (`kept`,
+    by place), and one by a sign-in of theirs that read nothing (`control`); `keys` names
+    each capture's key, the same in every place. `token`: a sign-in of the person's that
+    claims every place and the copy's namespace and read nothing, for the sessions that
+    review them."""
+    from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now
+
+    org, person, tag = world["org"], world["person"], uuid.uuid4().hex[:8]
+    places = {
+        (plugin, peritem): f"personal-{person}-{plugin}-{peritem}-{tag}"
+        for plugin in ("claude-code", "codex")
+        for peritem in SENT
+    }
+    names = tuple(places.values())
+    now = naive_utc_now()
+    owned = {"org": org, "owner_email": person, "contact_email": "", "password_hash": ""}
+    owned |= {"description": "", "tags": [], "active": True, "visibility": "private"}
+    owned |= {"created_at": now, "updated_at": now}
+    readers = [
+        {**grant_row(org, n, who, role), "revoked_at": None}
+        for n in names
+        for who, role in ((person, "writer"), (f"kim-{person}", "viewer"))
+    ]
+
+    async def own() -> None:
+        # Stored as a server stores a registration: the servers have read this org already.
+        ch = get_client()
+        await register_rows(ch, [{**owned, "namespace": n} for n in names])
+        await grant_rows(ch, readers)
+
+    _in_process.run(own)
+    acl_change_adopted()
+    drawn, control = _sign_in(org, person, (*names, ARCHIVE)), _sign_in(org, person, names)
+    with httpx.Client(base_url=world["url"], timeout=60, trust_env=False) as c:
+        assert _search(c, drawn, world["text"], ARCHIVE)["structuredContent"]["mirrored"] is True
+    keys = {name: f"capture-{name}-{tag}" for name in ("kept", "control")}
+
+    def capture(namespace: str, name: str, token: str) -> dict[str, Any]:
+        sid = f"{name}-{uuid.uuid4().hex[:8]}"
+        body = {
+            "org": org,
+            "namespace": namespace,
+            "agent": "claude-code",
+            "memory_key": keys[name],
+            "value": f"The {name} capture {tag} waits for review.",
+            "proposed": True,
+            "session_id": sid,
+            "source_trace": f"conversation:{sid}",
+            "tags": ["source:claude-code"],
+            "wait_for_verdict": True,
+        }
+        wrote = _call(world, "memory.set", body, token)
+        assert wrote["status"] == "proposed", wrote
+        return wrote
+
+    kept = {n: capture(n, "kept", drawn) for n in names}
+    for n in names:
+        assert capture(n, "control", control).get("withheld") is None, n
+    acl_change_adopted()  # the kept captures' label sets, new to every other server process
+    token = _sign_in(org, person, (*names, ARCHIVE))
+    return {"places": places, "kept": kept, "keys": keys, "token": token}
+
+
+@pytest.mark.parametrize("peritem", ["own", "false", "true"])
+@pytest.mark.parametrize("plugin", ["claude-code", "codex"])
+def test_capture_reviews_count_names_the_setting_and_leaves_the_kept_capture_out_at_false(
+    world: dict[str, Any], own_places: dict[str, Any], plugin: str, peritem: str, tmp_path: Path
+) -> None:
+    """Fails when the capture written by the person's sign-in that read the copy is not
+    kept in their own scope, or when a session under LOOM_CAPTURE_REVIEW in the person's
+    own namespace sends its start's count of what waits for review (a count-only
+    `memory.proposals` of `mine`) without the setting as `include_per_item` or without the
+    `X-Loom-Read` mark, when the server does not take it, or when it counts the kept
+    capture at `false` or leaves it out at `own` or `true`, or leaves out the control
+    capture at any value; or when a listing of the same captures at that value lists
+    other captures than those the count counts."""
+    place = own_places["places"][(plugin, peritem)]
+    assert _kept_for(world, own_places["kept"][place], place), own_places["kept"][place]
+    served = ("control",) if peritem == "false" else ("control", "kept")
+    listing = {"org": world["org"], "namespace": place, "mine": True}
+    listing["include_per_item"] = SENT[peritem]
+    listed = _call(world, "memory.proposals", listing, own_places["token"])["proposals"]
+    keys = sorted(p["memory_key"] for p in listed)
+    assert keys == sorted(own_places["keys"][name] for name in served), keys
+    session = _session(
+        world,
+        plugin,
+        ARCHIVE,
+        tmp_path,
+        peritem,
+        review=True,
+        token=own_places["token"],
+        namespace=place,
+    )
+    [count] = [
+        r
+        for r in session["requests"]
+        if _op(r) == "memory.proposals" and json.loads(r["body"]).get("count_only")
+    ]
+    asked = json.loads(count["body"])
+    sent = (asked.get("mine"), asked.get("include_per_item"), count["read"])
+    assert sent == (True, SENT[peritem], "automatic"), (asked, count["read"])
+    assert count.get("status") == 200, count
+    answer = json.loads(count["answer"])
+    assert "include_per_item" not in answer.get("ignored_args", []), answer
+    assert answer["total"] == len(served), answer
 
 
 class _Live(NamedTuple):

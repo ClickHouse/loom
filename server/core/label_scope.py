@@ -2107,9 +2107,10 @@ async def filled(
     org: str,
     targets: Iterable[str] | None,
     per_item: Rows = Rows.ADMITTED,
+    table: str = "",
 ) -> str:
     """`fill` of the current request's `scope(org, targets)`."""
-    return fill(sql, await scope(org, targets), params, per_item=per_item)
+    return fill(sql, await scope(org, targets), params, per_item=per_item, table=table)
 
 
 async def where_pg(
@@ -2184,6 +2185,14 @@ _CACHE = "a cache keyed by its input, served only to a call in the same namespac
 _PIPELINE = (
     "derived by Loom's own pipelines (extraction, consolidation, the entity graph, word "
     "statistics) from rows of its own namespace, and read in that namespace"
+)
+_OWN_CORRECTIONS = (
+    "a person's corrections of their own sessions, recorded by the session capture: one "
+    "line each of what was wrong and what to do instead, the turn they typed, and the key "
+    "and hash of a memory the session was served; an offer is served to its author alone, "
+    "at every include_per_item value and after the author leaves an item's list, as the "
+    "capture records no item it drew on and stores its own rows for every reader, and an "
+    "event to its author and the namespace's admins"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
@@ -2427,13 +2436,13 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_suggestion_rejections",
                 "loom.memory_suggestions",
                 "loom.memory_term_freq",
-                "loom.memory_user_corrections",
                 "loom.query_nodes",
                 "loom.session_brief_marks",
                 "loom.session_term_freq",
             ),
             _PIPELINE,
         ),
+        "loom.memory_user_corrections": _OWN_CORRECTIONS,
         **dict.fromkeys(
             (
                 "loom.blob_uploads",
