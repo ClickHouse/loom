@@ -93,15 +93,12 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
 
 
 class _Logs(ClickHouseDeployment):
-    """Two replicas whose system.replicas rows are `logs`; a replica missing from it does
-    not answer."""
+    """Two replicas whose system.replicas rows are `logs`."""
 
     def __init__(self, logs: dict[int, list[tuple[Any, ...]]]) -> None:  # no container
         self.rows = logs
 
     def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
-        if replica not in self.rows:
-            raise ConnectionRefusedError(f"replica {replica} does not answer")
         return self.rows[replica]
 
 
@@ -137,18 +134,16 @@ def test_a_catch_up_waits_for_what_the_log_held_when_it_began() -> None:
     assert waiting.left(_waiting(9, 12, 102, late), {}) == []
 
 
-def test_a_catch_up_reads_the_log_before_the_clock_and_the_queue() -> None:
-    """Read the other way round, an entry copied from the log in between is in neither."""
-    asked: list[str] = []
-    answer = _waiting(8, 7, 100)
+def test_a_catch_up_sees_an_entry_copied_from_the_log_while_it_reads() -> None:
+    """Read the queue first, and an entry copied in between is in neither."""
+    entry = (99, "GET_PART", "")
+    copied = iter([False, True, True])
 
     def query(sql: str) -> list[tuple[Any, ...]]:
-        asked.append(sql)
-        return answer(sql)
+        now = _waiting(8, 7, 100, entry) if next(copied) else _waiting(7, 7, 100)
+        return now(sql)
 
-    assert CatchUp().left(query, {}) == []
-    assert ["system.replicas" in q for q in asked] == [True, False, False]
-    assert ["replication_queue" in q for q in asked] == [False, False, True]
+    assert CatchUp().left(query, {}) != []
 
 
 def test_a_catch_up_names_the_error_a_table_is_stuck_on() -> None:

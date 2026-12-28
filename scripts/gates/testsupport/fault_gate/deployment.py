@@ -669,23 +669,26 @@ class ReplicatedDeployment(Deployment):
         are up by then: without the other's pointers a table this one does not list yet, or
         the only entry of a log, would pass unseen."""
         waiting = CatchUp()
+        peer = 3 - replica
         left: list[str] = []
 
         def done() -> bool:
             nonlocal left
-            asked = 3 - replica
             try:
-                other = self.ch_query(asked, _POSITIONS)
-                passed = {table: at for table, _, at, _ in other}
-                asked = replica
+                rows = self.ch_query(peer, _POSITIONS)
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {peer} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            passed = {table: at for table, _, at, _ in rows}
+            try:
                 left = waiting.left(functools.partial(self.ch_query, replica), passed)
             except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
-                left = [f"replica {asked} does not answer: {type(e).__name__}: {str(e)[:200]}"]
-            else:
-                if not other:
-                    left.append(f"replica {3 - replica} lists no table")
-                if unread := [table for table, blocked, *_ in other if blocked]:
-                    left.append(f"replica {3 - replica} cannot read the logs of {unread[:12]}")
+                left = [f"replica {replica} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            if not rows:
+                left.append(f"replica {peer} lists no table")
+            if unread := [table for table, blocked, *_ in rows if blocked]:
+                left.append(f"replica {peer} cannot read the logs of {unread[:12]}")
             return not left
 
         try:
