@@ -10,11 +10,11 @@ A row whose label carries a copy's item, served in this process (`per_item_write
 read by the readers the copy's list admits under `any`. Under `off` a reader's
 `memory.list`, `memory.keys`, `memory.bulk_get`, automatic `memory.get` and the memory
 stack leave it out, except for the person who wrote it and for a dashboard session, a
-bulk read that does not ask for per-item content serves it to no one, and an agent's pack
-leaves the copy out, while the agent's own `memory.get` and `knowledge.get` still serve
-both; `people` serves them to a person again, and to a token that reads as its person. A
-pack the limit refuses records no read of what it left out: the caller's next write stays
-in its own namespace.
+bulk read that does not ask for per-item content serves it to its writer alone, and an
+agent's pack leaves the copy out, while the agent's own `memory.get` and `knowledge.get`
+still serve both; `people` serves them to a person again, and to a token that reads as its
+person. A pack the limit refuses records no read of what it left out: the caller's next
+write stays in its own namespace.
 
 A defect these fail on: a limit a read does not apply, one that binds a dashboard session,
 a caller's own rows or a read an agent calls itself, a bulk read that serves the rows by
@@ -335,7 +335,7 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     assert not await listed("x-agent")
     assert await keyed("x-agent") == set()
     assert await bulk("x-agent") == set()
-    # A bulk read that does not ask admits no item, so it serves none of them either.
+    # A bulk read that does not ask serves its caller's own rows alone: none of these.
     for who in ("l", "x-agent"):
         assert not await listed(who, asked=False)
         assert await bulk(who, asked=False) == set()

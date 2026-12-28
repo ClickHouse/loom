@@ -1356,6 +1356,23 @@ async def _refuse_mirror(org: str, namespace: str, method: str | None) -> None:
         raise ValidationError(rules.MIRROR_REMEDY, reason=rules.REASON_MIRROR_REMEDY)
 
 
+async def _refuse_request(input: VectorSearchSetInput) -> None:
+    """The refusals of a set that read none of the class's state, in the order a caller
+    meets them: nothing to set, the documents scope `mirror`, a read-only scope, a scope
+    the class does not take, and a fallback on a class other than documents."""
+    cls, scope = input.vector_class, input.scope
+    if input.method is None and input.fallback is None:
+        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
+    if cls == "documents" and scope == rules.MIRROR_SCOPE:
+        await _refuse_mirror(input.org, input.namespace, input.method)
+    if read_only := rules.READ_ONLY.get((cls, scope)):
+        raise ValidationError(read_only.refusal, reason="scope_not_settable")
+    if not rules.valid_scope(cls, scope):
+        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
+    if input.fallback is not None and cls != "documents":
+        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+
+
 async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:
     """Set, or with `dry_run` weigh, the method of one class and scope, what a documents
     scope reads while its graph cannot serve (`fallback`), or both. The answer is the
@@ -1364,16 +1381,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     refusals and writes the `fallback` row alone, so a failed build is not queued
     again."""
     org, namespace, cls, scope = input.org, input.namespace, input.vector_class, input.scope
-    if input.method is None and input.fallback is None:
-        raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
-    if cls == "documents" and scope == rules.MIRROR_SCOPE:
-        await _refuse_mirror(org, namespace, input.method)
-    if read_only := rules.READ_ONLY.get((cls, scope)):
-        raise ValidationError(read_only.refusal, reason="scope_not_settable")
-    if not rules.valid_scope(cls, scope):
-        raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
-    if input.fallback is not None and cls != "documents":
-        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+    await _refuse_request(input)
     asked = _asked_method(input)
     spec = state_spec(cls)
     # One read of the org's state now, with sequential consistency, for the plan and the

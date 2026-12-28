@@ -36,6 +36,7 @@ run the build's turns and the read sites' own statements in the test's process.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import functools
@@ -94,6 +95,7 @@ from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._proven import held_sources as held_sources  # the fixture
 from tests.integration._resources import (
+    as_person,
     decided_nothing_for_a_writer,
     grant_rows,
     in_postgres,
@@ -3065,6 +3067,36 @@ def test_coverage_names_only_namespaces_the_caller_reads(
         assert named <= readable, f"{op} names {sorted(named - readable)}"
         assert seed.ns_a not in json.dumps(coverage), op
         assert not seed.leaked(r.text), f"{op}: {seed.leaked(r.text)}"
+
+
+async def test_an_already_registered_warning_names_no_namespace_its_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the warning an add answers for an upstream other sources already read
+    names a namespace the caller does not read. Two central sources of one tenant, one in
+    the namespace the caller's token names and one in a namespace it does not: the warning
+    names the first and only counts the second, which appears nowhere in it."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    org = unique_org("leak-registered")
+    tenant = f"notion:ws-{uuid.uuid4().hex[:8]}"
+    mine, hidden = f"reg-{uuid.uuid4().hex[:8]}", f"reg-hidden-{uuid.uuid4().hex[:8]}"
+    async with _in_process.stores():
+        for ns in (mine, hidden):
+            src = KnowledgeSource(org, ns, "wiki", "notion", str(uuid.uuid4()), tenant_key=tenant)
+            await source_store.insert_source(src)
+        with as_person("leak-reader", org, mine):
+            warning = await source_covering.warning_for(org, tenant)
+    assert warning is not None and warning.code == "already_registered"
+    assert [(r.namespace, r.name) for r in warning.registrations] == [(mine, "wiki")]
+    assert warning.hidden == 1
+    assert hidden not in warning.model_dump_json()
 
 
 def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
@@ -28036,7 +28068,7 @@ _SEAL_VERSION = 1_700_000_000_000_000_000
 
 
 async def _content_seal_rows(
-    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: str
+    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: bytes
 ) -> None:
     """A version's head and its one segment in `entry`'s namespace, as its writer stores
     them: the document key `wrapped` under the source key numbered `key_no`, the segment
@@ -28063,7 +28095,7 @@ async def _content_seal_rows(
     await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
 
 
-def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
+def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, bytes]:
     """A document key for `entry`'s namespace, drawn as its writer draws one: the key, the
     key wrapped under the source key `key`, and a segment sealed under it at its own place."""
     from server.knowledge.domain import content_seal as cs
@@ -28071,7 +28103,7 @@ def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
     wrap_key, _ = cs.subkeys(key)
     document = cs.new_document_key()
     at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
-    enc = cs.seal("the board approved the merger", document, at)
+    enc = cs.seal_bytes("the board approved the merger", document, at)
     return document, cs.wrap(wrap_key, document), enc
 
 
@@ -28084,7 +28116,7 @@ async def _content_opened(client: Any, entry: Any) -> list[Any]:
     from server.knowledge.store import source_keys
 
     rows = await client.query_all(
-        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, s.enc AS enc, "
+        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, base64Encode(s.enc) AS enc, "
         "h.content_version AS version FROM heads AS h INNER JOIN segments AS s "
         "ON s.org_id = h.org_id AND s.ns_id = h.ns_id AND s.doc_key = h.doc_key "
         "AND s.content_version = h.content_version "
@@ -28102,7 +28134,7 @@ async def _content_opened(client: Any, entry: Any) -> list[Any]:
         wrap_key, _ = cs.subkeys(keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))])
         try:
             document = cs.unwrap(wrap_key, bytes.fromhex(r["wrapped"]))
-            out.append(cs.unseal(r["enc"], document, at))
+            out.append(cs.unseal_bytes(base64.b64decode(r["enc"]), document, at))
         except cs.SealBroken as e:
             out.append(e)
     return out
@@ -28148,7 +28180,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     document, _, enc = sealed[a]
     at = cs.place("segments", "enc", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
     with pytest.raises(cs.SealBroken):
-        cs.unseal(enc, document, at)
+        cs.unseal_bytes(enc, document, at)
     async with pg.transaction() as conn:
         theirs = await source_keys.read_keys(
             conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
@@ -28218,3 +28250,102 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     # A hidden chunk's hit says so, for the page to withhold.
     assert keys[postings.doc_key8(documents.doc_key("hidden"))].hidden == 1
     content_bm25.reset_cache()
+
+
+_TEXT_URI = "doc://board"
+
+
+async def _content_head(client: Any, entry: Any, version: int, key: tuple[int, Any]) -> Any:
+    """A head of `_TEXT_URI` at `version` in `entry`'s namespace holding a fresh document
+    key wrapped under the source key `key` (its number and key); the document key."""
+    from server.knowledge.domain import content_seal as cs
+
+    key_no, source_key = key
+    wrap_key, _ = cs.subkeys(source_key)
+    document = cs.new_document_key()
+    head = {
+        **_content_ids(entry, version),
+        "head_version": 1,
+        "state": "live",
+        "writer_bucket": 0,
+        "source_uri": _TEXT_URI,
+        "access_group": bytes(16),
+        "wrapped_key": cs.wrap(wrap_key, document),
+        "key_no": key_no,
+    }
+    await client.insert("heads", [head])
+    return document
+
+
+def _content_ids(entry: Any, version: int) -> dict[str, Any]:
+    from server.knowledge.domain import content_seal as cs
+
+    return {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "doc_key": cs.doc_address(_TEXT_URI),
+        "content_version": version,
+        "org": entry.org,
+        "namespace": entry.namespace,
+    }
+
+
+async def _content_text(
+    client: Any, entry: Any, version: int, key: tuple[int, Any], text: str
+) -> list[dict[str, Any]]:
+    """`text` as `_TEXT_URI`'s version `version` in `entry`'s namespace, as its writer
+    stores it: its head (`_content_head`) and its two chunks' segments sealed under the
+    head's document key. The segment rows."""
+    from server.knowledge.domain import segments as sg
+
+    document = await _content_head(client, entry, version, key)
+    half = len(text) // 2
+    found = sg.split(text, [sg.ChunkWindow(0, half), sg.ChunkWindow(half, len(text))])
+    ids = _content_ids(entry, version)
+    sealed = sg.seal(found, document, entry.org_id, entry.ns_id, ids["doc_key"], version)
+    rows = [{**ids, **r} for r in sealed]
+    await client.insert("segments", rows)
+    return rows
+
+
+async def test_a_content_namespace_reads_only_its_own_orgs_segments(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """Two orgs with the same text at the same address and version on one pooled shard:
+    each reads its own text through `shard_segments.text_at`, org B never a version only org
+    A holds, and org A's segment rows copied into org B's namespace do not open there."""
+    if content_shards is None:
+        return
+    from server.core import content_directory, pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import shard_segments, source_keys
+
+    a, b = unique_org("leak-text-a"), unique_org("leak-text-b")
+    shard = content_shards.pooled[0]
+    entries = {org: await _content_place(org, "team", shard) for org in (a, b)}
+    keys = {}
+    for org in (a, b):
+        async with pg.transaction() as conn:
+            made = await source_keys.writer_keys(conn, org, [("team", cs.DIRECT)])
+        keys[org] = made[("team", cs.DIRECT)]
+    client = await content_directory.client(shard)
+    text = "The board approved the merger. It closes once the regulator signs off."
+    for org in (a, b):
+        await _content_text(client, entries[org], _SEAL_VERSION, keys[org], text)
+    only_a = await _content_text(client, entries[a], _SEAL_VERSION + 1, keys[a], "It closed.")
+    now = {_TEXT_URI: (_SEAL_VERSION, False)}
+    later = {_TEXT_URI: (_SEAL_VERSION + 1, False)}
+    for org in (a, b):
+        read = await shard_segments.text_at(org, "team", now, columns=("content",))
+        assert read == {_TEXT_URI: {"content": text}}, org
+    assert await shard_segments.text_at(b, "team", later) == {}
+    # Org A's segments of that version, as stored, in org B's namespace under B's own head.
+    eb = entries[b]
+    await _content_head(client, eb, _SEAL_VERSION + 1, keys[b])
+    moved = {"org_id": eb.org_id, "ns_id": eb.ns_id, "org": eb.org, "namespace": eb.namespace}
+    await client.insert("segments", [{**r, **moved} for r in only_a])
+    with pytest.raises(cs.SealBroken):
+        await shard_segments.text_at(b, "team", later)
+    assert await shard_segments.text_at(a, "team", later) == {
+        _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
+    }

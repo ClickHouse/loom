@@ -19,8 +19,10 @@ read and the answer counts them and names the limit. For a count that serves no 
 the request as one that read a mirror, and checks the items as a read that counts what it
 leaves out checks them (`ReadPlan.check_left_out`); it asks no source live, so a copy
 past its source's recheck age, which only a live recheck serves, is not admitted
-(`ReadPlan.past_age`). The check is installed by `server.wiring` and run by
-`namespace_labels.items_admitted`, once per distinct item per request.
+(`ReadPlan.past_age`). Either plan's first batch reads under the evidence it was just
+prepared from (`source_access.prepare`'s `read_at_once`). The check is installed by
+`server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
+request.
 
 A write drawn from per-item reads asks which of its target's readers every item's list
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
@@ -132,11 +134,14 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
 async def _plan(org: str, namespaces: list[str], *, counted: bool) -> source_access.ReadPlan | None:
     """The plan the items are checked by: the request's own, or for a count one that serves
     no copy (`_COUNTS`), whose sources are `left_out_sources`; None when that one could not
-    be read."""
+    be read. The check reads under it at once, so its first batch takes the evidence read
+    here (`read_at_once`)."""
     if not counted:
-        return await source_access.prepare(org, namespaces, clamps=False)
+        return await source_access.prepare(org, namespaces, clamps=False, read_at_once=True)
     with per_item_scope.bound(_COUNTS):
-        plan = await source_access.prepare(org, namespaces, counts_left_out=True, clamps=False)
+        plan = await source_access.prepare(
+            org, namespaces, counts_left_out=True, clamps=False, read_at_once=True
+        )
         return None if per_item_scope.uncounted() else plan
 
 

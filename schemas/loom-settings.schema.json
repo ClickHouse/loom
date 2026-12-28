@@ -7007,6 +7007,13 @@
           "type": "integer",
           "description": "Days an open decision's owner may have left (account deactivated or removed) before the decision counts toward the LoomDecisionOwnersInactive alert's gauge."
         },
+        "memory_decision_rederive_max_per_removal": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Decision versions one privacy removal states again from their remaining sources: past it, each other version that removal strips is purged in its pass. 0 purges them all."
+        },
         "memory_digest_listing_max_pages": {
           "default": 256,
           "minimum": 1,

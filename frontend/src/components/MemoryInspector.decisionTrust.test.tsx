@@ -207,6 +207,18 @@ describe("MemoryInspector decision trust", () => {
     expect(screen.getByText(BANNER)).toBeInTheDocument();
   });
 
+  // Fails when a decision its remaining sources are stating again shows no reason for its
+  // empty text, or loses the quote of the source that still supports it.
+  it("says a decision is being updated from its remaining sources, with their quote", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, value: "", rederiving: true });
+    render(<MemoryInspector identity={identity} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
+    expect(
+      await screen.findByText(/one of this decision's versions came from\. Being updated from its remaining sources/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC")).toBeInTheDocument();
+    expect(screen.queryByText(BANNER)).toBeNull();
+  });
+
   it("labels the decision's confirmation and reads its review history when opened", async () => {
     vi.mocked(getMemory).mockResolvedValue({
       ...DECISION,

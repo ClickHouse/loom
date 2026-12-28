@@ -1298,6 +1298,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     import asyncio
 
     if args.action == "run":
+        # Imported here: curator_run imports cli_memory_import, which imports this module.
         from loom.curator_run import command
 
         async def review() -> int:

@@ -2508,6 +2508,7 @@ jobs:
           tests/integration/test_content_source_keys_pg.py
           tests/integration/test_access_groups_pg.py
           tests/integration/test_content_postings_pg.py
+          tests/integration/test_shard_segments_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
@@ -2575,6 +2576,7 @@ jobs:
           tests/integration/test_decision_maker_backfill_pg.py
           tests/integration/test_decision_lineage_pg.py
           tests/integration/test_decision_version_cascade_pg.py
+          tests/integration/test_decision_rederive_pg.py
           tests/integration/test_records_writers_pg.py
           tests/integration/test_pg_reports_erasure.py
           tests/integration/test_pg_reports_writes.py
@@ -3198,6 +3200,36 @@ jobs:
       # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
         run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+
+  mixed-version-pg:
+    needs: [validate-ref, clickhouse]
+    name: builds N-1 and N on one Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # The base is HEAD~1, as in the mixed-version job.
+      - name: Mixed-version gate under the Postgres authority
+        run: python scripts/gates/mixed_version_pg.py --require --base HEAD~1
 
   # The upgrade from the newest release, every move up the deployment ladder, and team
   # deployments absorbed into a central one of each shape, the same data read back after each

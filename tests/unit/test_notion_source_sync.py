@@ -26,13 +26,14 @@ from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import (
     catalog_tags,
     discussion_writes,
+    source_covering,
     source_draw,
     source_probes,
     source_sync,
     source_sync_notion,
     writes,
 )
-from server.knowledge.domain import convert, mining
+from server.knowledge.domain import convert, failures, mining
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
@@ -685,6 +686,12 @@ def _only_the_page(world: _Store) -> None:
     world.sources[0] = _source(config={"page_ids": [PAGE], "database_ids": []})
 
 
+def _tenant_kept(world: _Store) -> None:
+    """The source as a turn that ends ok leaves it where the upstream names its workspace
+    (`overlap.after_turn`), which this fake does not: a later turn asks for none."""
+    world.sources[0] = replace(world.sources[0], tenant_key="notion:" + "a" * 32)
+
+
 def test_an_edit_within_90_s_of_a_read_is_read_again(world: _Store) -> None:
     _only_the_page(world)
     world.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)  # 30 s after the revision
@@ -842,6 +849,7 @@ def test_a_child_page_is_a_document_of_its_own(world: _Store) -> None:
     assert _detail(world)["child_pages"] == {CHILD: PAGE, GRANDCHILD: CHILD}
     assert "skipped_blocks" not in world.docs[_uri(world, PAGE)]["metadata"]
     # A later turn reads each known child once for its revision and fetches nothing.
+    _tenant_kept(world)
     world.requests.clear()
     _run()
     assert sorted(_paths(world)) == sorted(f"/pages/{p}" for p in (PAGE, CHILD, GRANDCHILD))
@@ -851,6 +859,107 @@ def test_a_child_page_is_a_document_of_its_own(world: _Store) -> None:
     _run(full=True)
     assert set(world.docs) == {_uri(world, PAGE)}
     assert _detail(world)["child_pages"] == {}
+
+
+class _CoversPages(source_covering.Cover):
+    """A connected turn's cover, which covers the pages at `uris` alone."""
+
+    def __init__(self, *uris: str) -> None:
+        super().__init__(_source(), "")
+        self.uris = set(uris)
+
+    async def prefetch(self, uris: Any, *, credential: Any = "") -> None:
+        return None
+
+    async def covers(self, uri: str) -> bool:
+        return uri in self.uris
+
+
+def _covered_run(world: _Store, cover: _CoversPages) -> None:
+    with source_covering.bound(cover):
+        _run()
+
+
+def test_a_covered_page_is_read_for_its_child_pages_once_a_revision(world: _Store) -> None:
+    """Fails when a page a central copy covers is not read for its child pages: a child
+    no central copy holds is never listed, so its owner keeps no copy of it."""
+    _only_the_page(world)
+    world.blocks[PAGE] = [_para("Parent."), _child_page(CHILD)]
+    world.pages[CHILD] = _page(
+        CHILD, "2026-01-04T00:00:00.000Z", title="Child", parent_of=_under(PAGE)
+    )
+    world.blocks[CHILD] = [_para("Child text.")]
+    cover = _CoversPages(_uri(world, PAGE))
+    _covered_run(world, cover)
+    # The covered page is not written; the child no central copy holds is.
+    assert set(world.docs) == {_uri(world, CHILD)} and cover.covered == 1
+    assert world.docs[_uri(world, CHILD)]["input"].content == "Child text."
+    assert _detail(world)["child_pages"] == {CHILD: PAGE}
+    assert _detail(world)["covered_pages"] == {PAGE: "2026-01-01T00:00:00.000Z"}
+    # Unchanged, its blocks are not read again, and its child is still listed.
+    world.requests.clear()
+    _covered_run(world, cover)
+    assert f"/blocks/{PAGE}/children" not in _paths(world)
+    assert f"/pages/{CHILD}" in _paths(world)
+    # Edited without the child, it is read again and no longer holds it.
+    world.pages[PAGE] = {**world.pages[PAGE], "last_edited_time": "2026-01-05T00:00:00.000Z"}
+    world.blocks[PAGE] = [_para("Parent.")]
+    _covered_run(world, cover)
+    assert _detail(world)["child_pages"] == {}
+    assert _detail(world)["covered_pages"] == {PAGE: "2026-01-05T00:00:00.000Z"}
+
+
+def test_a_covered_page_past_its_request_bound_keeps_its_children_until_it_changes(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _only_the_page(world)
+    world.blocks[PAGE] = [_para("Parent."), _child_page(CHILD)]
+    world.pages[CHILD] = _page(CHILD, "2026-01-04T00:00:00.000Z", parent_of=_under(PAGE))
+    cover = _CoversPages(_uri(world, PAGE))
+    _covered_run(world, cover)
+    world.pages[PAGE] = {**world.pages[PAGE], "last_edited_time": "2026-01-05T00:00:00.000Z"}
+    monkeypatch.setattr(source_sync_notion, "MAX_BLOCK_REQUESTS", 0)
+    _covered_run(world, cover)
+    # Too large to read, it keeps the child it held and is not read again at its revision.
+    assert _detail(world)["child_pages"] == {CHILD: PAGE}
+    assert _detail(world)["status"] == "ok"
+    world.requests.clear()
+    _covered_run(world, cover)
+    assert f"/blocks/{PAGE}/children" not in _paths(world)
+
+
+def test_a_covered_page_whose_blocks_keep_failing_is_given_up_and_keeps_its_children(
+    world: _Store,
+) -> None:
+    """Fails when a covered page's block read that may pass fails every turn: nothing
+    gives the page up, so a connected turn never ends ok and never writes the listing
+    row its per-item reads need; or when the page given up is counted unconverted on any
+    turn, though the central copy serves it."""
+    _only_the_page(world)
+    world.blocks[PAGE] = [_para("Parent."), _child_page(CHILD)]
+    world.pages[CHILD] = _page(CHILD, "2026-01-04T00:00:00.000Z", parent_of=_under(PAGE))
+    cover = _CoversPages(_uri(world, PAGE))
+    _covered_run(world, cover)
+    world.pages[PAGE] = {**world.pages[PAGE], "last_edited_time": "2026-01-05T00:00:00.000Z"}
+    world.answers[f"/blocks/{PAGE}/children"] = httpx.Response(502)
+    # It waits as a fetched page does: charged a pass a turn, its child still listed.
+    for passes in range(1, failures.GIVE_UP_PASSES):
+        _covered_run(world, cover)
+        detail = _detail(world)
+        assert detail["status"] == "failed" and detail["child_pages"] == {CHILD: PAGE}
+        assert detail["file_waits"][PAGE][1:] == [passes, "http_502"]
+    _covered_run(world, cover)
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("ok", "")
+    assert detail["child_pages"] == {CHILD: PAGE} and _uri(world, CHILD) in world.docs
+    assert (detail["unconverted"], detail["unconverted_reasons"]) == (0, {})
+    # Given up on its revision, its blocks are not read again until it changes.
+    world.requests.clear()
+    _covered_run(world, cover)
+    assert f"/blocks/{PAGE}/children" not in _paths(world)
+    detail = _detail(world)
+    assert f"/pages/{CHILD}" in _paths(world) and detail["status"] == "ok"
+    assert (detail["unconverted"], detail["unconverted_reasons"]) == (0, {})
 
 
 def test_a_poll_turn_keeps_a_child_page_written_after_the_pass_read(
@@ -1615,6 +1724,7 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _Store) -> None
 
     first = _run()
     assert (first.changed, _detail(world)["status"]) == (3, "ok")
+    _tenant_kept(world)
     world.requests.clear()
     written = world.upserts
     quiet = _run()

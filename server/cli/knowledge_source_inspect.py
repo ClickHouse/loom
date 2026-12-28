@@ -161,6 +161,7 @@ INSPECT_UNPRINTED = (
     "profile_version",
     "unread",
     "mining",
+    "overlaps",
     *NOTE_KEYS,
 )
 # And for `check`, `users_estimated`, which its summary words as "about", and the
@@ -200,7 +201,8 @@ _UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times, its mined decisions, its link profile and, to an admin of its namespace, "
+    "times, its mined decisions, its link profile, the items it holds in common with "
+    "other registrations of its upstream and, to an admin of its namespace, "
     "its recent retirements, its archive import jobs, its declared upstream rate and its "
     "budget "
     "(knowledge.source.inspect). "
@@ -405,6 +407,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             print(line)
         for line in (
             _history_fields(out)
+            + _overlaps(out)
             + _deferred(out)
             + _retirements(out)
             + _profile_block(out)
@@ -431,6 +434,27 @@ def _history_fields(out: dict[str, Any]) -> list[str]:
         return []
     shown = ", ".join(_one_line(str(f)) for f in fields)
     return [f"History fields: {shown or 'none'}"]
+
+
+def _overlaps(out: dict[str, Any]) -> list[str]:
+    """The items the source and each other registration of its upstream both hold, as its
+    last pass counted them, a line each in the answer's order (the most first): the
+    registration's namespace and name, or `HIDDEN_REGISTRATION` for one in a namespace the
+    caller does not read, then the count; the first `SHOWN_ROWS` and how many more."""
+    rows = [o for o in out.get("overlaps") or () if isinstance(o, dict)]
+    if not rows:
+        return []
+    from server.knowledge.domain.sources import HIDDEN_REGISTRATION
+
+    lines = [f"overlaps: {len(rows)}"]
+    for o in rows[:SHOWN_ROWS]:
+        namespace, name = str(o.get("namespace") or ""), str(o.get("name") or "")
+        who = _one_line(f"{namespace}/{name}") if namespace else HIDDEN_REGISTRATION
+        items = o.get("items")
+        lines.append(f"  {who}\t{items if type(items) is int else 0} items")
+    if len(rows) > SHOWN_ROWS:
+        lines.append(f"  and {len(rows) - SHOWN_ROWS} more")
+    return lines
 
 
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:

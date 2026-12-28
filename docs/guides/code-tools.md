@@ -326,6 +326,15 @@ characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+For a Python question that names two classes independently, the source
+index can suggest a file for each part without a call between them.
+For example, “Which method in Envelope separates the header from the
+contents and which method in Basket rejects a negative invoice total?”
+The Python parser checks the indexed class and method spans. Each method
+must contain a condition, a matching operation and identifiers from its
+part of the question. A pair of file suggestions does not establish a
+call or verify an example input.
+
 A Python lookup can connect a report to a question about the same
 operation. For example, “A value equal to the lower bound fails a `Band`
 check when I set `min_inclusive` to false. Which condition rejects equality?”
@@ -342,6 +351,23 @@ a method on Courier to the Ledger class. The client checks the import
 and call in the checkout. Each action must match a method name, a call or
 a check. The same method must use identifiers from that part of the
 question. Verify the behavior in the suggested files before relying on it.
+
+A question can also describe the two branches of a check. For example,
+“Where does the Courier worker keep a list of receipts intact when
+collecting exceptions and where does Ledger decide whether to wrap
+entries under a batch number?” Here `Worker` must be the direct base
+of `Courier` and no other declaration can match the combined name.
+The first exception handler must append the checked value on one
+branch and extend the same local list on the other. The next statement
+must pass the list to `Ledger` directly or under a nonempty check.
+Other uses of the list rule out this match. A method on `Ledger` must
+return the entries either directly or under that key. Use one word
+for the list name. The key and value must have distinct names of one
+or two words. Write a space for an underscore and keep the exact spelling.
+Each action needs two distinct word stems after the client sets aside
+the class and base names. For example, `entries` and `entry` count as
+one stem. In `batch entries` and `batch entry`, `batch` adds a second
+stem and the exact names distinguish the key from the value.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does

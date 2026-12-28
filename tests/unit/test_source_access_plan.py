@@ -905,6 +905,62 @@ async def test_a_failed_prepare_under_no_item_binds_nothing_and_names_no_count(w
     assert entry is not None and entry.left_out is None
 
 
+ITEM = ItemRef(MIRROR, URI)
+
+
+@pytest.fixture
+def label_items(world, monkeypatch):
+    """`item_check.check` of `ITEM` for a count (`label_scope.counting_items`), as the check
+    of a label set's items runs under a bulk read's default, which serves no item: its
+    mirror copies `docs`, which the reader reaches, and the plan is the world's."""
+    monkeypatch.setattr(
+        item_check.mirrors_repo,
+        "owners_of",
+        AsyncMock(return_value={("acme", MIRROR): "docs"}),
+    )
+    monkeypatch.setattr(item_check.authz, "row_reach", AsyncMock(return_value=True))
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.NONE, per_item_scope.Rows.OWN, own_actor="lee", counts=True
+    )
+
+    async def check():
+        with per_item_scope.bound(scope), label_scope.counting_items():
+            return await item_check.check("acme", [ITEM])
+
+    return check
+
+
+async def test_the_check_of_a_label_sets_items_reads_its_evidence_once(world, label_items):
+    """Fails when the check refreshes the plan it has just prepared before its first read:
+    the registrations, mirrors, listings and reader would each be read twice."""
+    assert await label_items() == ItemsChecked(frozenset({ITEM}))
+    read = ("sources", "mirrors", "listings", "reader")
+    assert [world[name].await_count for name in read] == [1, 1, 1, 1]
+
+
+async def test_a_count_plans_refresh_keeps_the_recheck_ages_of_the_sources_it_counts(world):
+    """Fails when a refresh drops the recheck ages of the sources a count reads, which no
+    count asks: a later read would take a copy past its source's age as current."""
+    world["sources"].return_value = _bound(recheck_after_s=600)
+    world["listings"].return_value = [
+        {"namespace": MIRROR, "source_id": SID, "started_at": NOW - timedelta(minutes=20)}
+    ]
+    with per_item_scope.bound(_scope(per_item_scope.Items.NONE, counts=True)):
+        plan = await app.prepare("acme", ["docs"], counts_left_out=True)
+        [counted] = await plan.check_left_out([candidate()])
+    assert world["sources"].await_count == 2  # the read refreshed the plan
+    assert plan.past_age(counted)
+
+
+async def test_a_count_plan_that_could_not_be_prepared_leaves_the_items_unverified(
+    world, label_items
+):
+    """Fails when the check answers its items as refused, a verified answer, though it
+    read none of their lists: the request would not be marked unverified."""
+    world["mirrors"].side_effect = RuntimeError("private row")
+    assert await label_items() is None
+
+
 async def test_only_a_plan_prepared_to_count_marks_the_request_counted(world):
     """Fails when a read whose plan bound none of what the scope left out answers 0."""
     scope = _scope(per_item_scope.Items.NONE, counts=True)

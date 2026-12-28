@@ -6371,6 +6371,11 @@ settings:
   # place). [live]
   # memory_decision_lineage_max_sources: 50
 
+  # Decision versions one privacy removal states again from their remaining sources:
+  # past it, each other version that removal strips is purged in its pass. 0 purges them
+  # all. [live]
+  # memory_decision_rederive_max_per_removal: 1000
+
   # Days an open decision's owner may have left (account deactivated or removed) before
   # the decision counts toward the LoomDecisionOwnersInactive alert's gauge. [live]
   # memory_decision_owner_inactive_alert_days: 14
