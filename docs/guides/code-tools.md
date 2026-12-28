@@ -541,15 +541,19 @@ UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
 
 For a Python validation question, name the check and what the caller
-does with its result. With `include_links=True`, the catalog lists the helper
-first in both examples.
+does with its result. You can start with a report about the rejected
+input or a callback you replaced. With `include_links=True`, the catalog
+lists the helper first in both examples.
 
-- “Which check decides whether the value is a sequence and where does the
-  reader use that result to report a batch type error?” The catalog follows
-  the sequence check to the branch that records the error.
-- “Which helper checks whether an attribute is callable and where does the
-  column save that checked callback for decoding?” The helper must reject a
-  non-callable attribute and return the value the column saves and invokes.
+- “The reader accepts a list but rejects an iterator without reading a single item.
+  How does the code tell whether a value counts as a sequence, and where
+  does the reader rely on that check to flag a bulk type error?” The
+  reader must check the input before iterating over it and record the
+  error if the check fails.
+- “The input column failed during binding after I replaced the record method
+  with a number. How does the helper check whether a property is callable,
+  and how does the column save that verified method for decoding?” The
+  helper must return the same callable the column saves and invokes.
 
 For Go output formats, name the format and the field. For example,
 “In XML output, where are custom fields nested under a separate key
