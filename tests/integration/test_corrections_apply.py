@@ -695,10 +695,15 @@ async def test_accept_is_not_served_over_mcp(team: _Team) -> None:
 
 
 async def _plan_in_process(
-    monkeypatch: pytest.MonkeyPatch, org: str, *, add: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    *,
+    add: bool = False,
+    added: Any = "Refunds are issued within thirty days.",
 ) -> tuple[str, str, Any]:
     """A plan alice submitted, in process: its id, its hash and the fact it is about.
-    The plan revises the fact, and with `add` then adds a row, each resting on a report."""
+    The plan revises the fact, and with `add` then adds a row that holds `added`, each
+    resting on a report."""
     _as(monkeypatch, org, "alice", Role.WRITER)
     memory, report = await _fact_and_report(org)
     cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
@@ -708,7 +713,7 @@ async def _plan_in_process(
             "item": "refund",
             "action": "add",
             "target": {"memory_key": "pricing/refund", "agent": "cli"},
-            "value": "Refunds are issued within thirty days.",
+            "value": added,
             "supports": [f"report:{report}"],
         }
         body = KnowledgeCorrectionsCloseInput(
@@ -780,6 +785,44 @@ async def test_an_accept_killed_between_an_items_write_and_its_outcome_resumes_w
             outcome.version,
             outcome.content_sha256,
         )
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_an_accept_killed_after_adding_an_object_the_column_renders_otherwise_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ClickHouse read serves an object as its JSON column renders it: without a null
+    member or an empty object, and a whole float as an integer. Fails when the retry of
+    an accept whose outcome write failed after it added such a value goes `stale` over
+    the row it wrote, or writes the row a second time."""
+    org = unique_org("corrko")
+    added = {"days": 30.0, "note": None, "terms": {}}
+    cid, sha, _ = await _plan_in_process(monkeypatch, org, add=True, added=added)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    store = corrections_app.write_version
+    failed = []
+
+    async def dies_once(row: dict[str, Any], *args: Any, **kw: Any) -> None:
+        # The process stops after the added row's write and before its outcome is sent.
+        last = json.loads(row["outcomes"])[-1]["item"]
+        if last == "refund" and not failed:
+            failed.append(last)
+            raise ConnectionError("the process was killed")
+        await store(row, *args, **kw)
+
+    monkeypatch.setattr(corrections_app, "write_version", dies_once)
+    with pytest.raises(ConnectionError):
+        await _apply(org, cid, sha)
+    assert failed == ["refund"]
+    retried = await _apply(org, cid, sha)
+    assert retried.correction.plan_state == "applied"
+    assert [(o.item, o.state) for o in retried.outcomes] == [
+        ("price", "applied"),
+        ("refund", "applied"),
+    ]
+    (written,) = await _history(org, "pricing/refund")
+    outcome = next(o for o in retried.outcomes if o.item == "refund")
+    assert written["version"] == outcome.version
 
 
 @pytest.mark.usefixtures("rolled_out")
