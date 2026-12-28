@@ -6,9 +6,11 @@ loses its partition.
 
 `loom knowledge vector-search`, run against the same server, prints the op's dry run
 and words the op's status: the dashboard's change dialog shows that dry run, and its
-Vector search tab that status. A collection's admin sets the method of the collection
-on its `col-` address, and an org admin with no grant on it, or the admin of another
-collection, is answered for it in the words of a collection that does not exist.
+Vector search tab that status. So it does for the private memory scope set to `ivf`,
+before the set and once the namespace's clusters serve. A collection's admin sets the
+method of the collection on its `col-` address, and an org admin with no grant on it, or
+the admin of another collection, is answered for it in the words of a collection that
+does not exist.
 
 A defect these fail on: a set that writes no method row, a build that finds nothing to
 do after the set, a status that says a graph serves while searches scan, a dry run that
@@ -22,8 +24,9 @@ its clusters is verified, a clusters build of such a graph that writes the graph
 row, never verifies a generation or does not mark a graph that served `graph_kept`, a
 cold graph of such a copy whose `copy` fallback reads the whole copy rather than the
 clusters it probes, a `codes_first` namespace whose copy is clustered, a command line
-whose dry run or status differs from the op's, a collection's admin refused its own
-collection, and a refusal that tells an outsider the collection exists.
+whose dry run or status differs from the op's, a memory scope set to `ivf` that its
+clusters never serve, a collection's admin refused its own collection, and a refusal
+that tells an outsider the collection exists.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -35,6 +38,7 @@ import asyncio
 import contextlib
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -56,6 +60,7 @@ from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.app import vector_copy_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import events_stream
 from server.settings import settings
 from tests.integration import _in_process, _vector_index
@@ -84,6 +89,14 @@ _COPY_READS = (
     "AND has(tables, 'loom.chunk_ivf')"
 )
 ROOT = Path(__file__).resolve().parents[2]
+# The memory case's memories, and the syllables their texts are made of.
+MEMORIES = 60
+_SYLLABLES = ("ka", "lo", "mi", "ren", "tu", "sha", "vor", "pel", "dan", "qui", "zor", "bex")
+# The namespace's live memories, which the memory `ivf` build's fill copies.
+_MEMORY_HEADS = (
+    "SELECT count() AS n FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND tombstoned_at IS NULL"
+)
 
 
 def _rows(answer: dict[str, Any]) -> set[tuple[str, int]]:
@@ -521,16 +534,94 @@ async def test_the_command_line_prints_the_ops_dry_run_and_status(
     assert op_figures["memory_bytes"] > 0 and op_figures["storage_bytes"] > 0, op_figures
     assert whole_scope(await ns.op("knowledge.vector_search_status"))["source"] == "default"
 
-    # The status, a block of the class with its copy line and a line of the scope. The
-    # scope follows the graph default no build reads: its line names no phase, as the
-    # dashboard's state shows none, and its sentence says why it is scanned.
+    # The status, a block of the class with its copy line and a line of the scope. No
+    # discovery has run, so the scope on the graph default reads below the graph minimum,
+    # a phase its line names, with the sentence that says why under it.
     lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "documents")
     status = await ns.op("knowledge.vector_search_status", vector_class="documents")
     assert lines == cli.status_lines(status, "documents"), lines
     scope = whole_scope(status)
-    assert cli.follows_unbuilt(scope), scope
-    assert f"  whole namespace: configured hnsw; serving {scope['serving']}" in lines, lines
-    assert f"    {scope['detail']}" in lines, lines
+    assert (scope["phase"], scope["reason"]) == ("below_minimum", "below_min_size"), scope
+    assert not cli.follows_unbuilt(scope), scope
+    line = (
+        f"  whole namespace: configured hnsw; serving {scope['serving']}; below the graph "
+        f"minimum; fallback {scope['fallback']}"
+    )
+    assert line in lines, lines
+    assert scope["detail"].startswith("This namespace holds fewer chunks"), scope
+    assert lines[lines.index(line) + 1] == f"    {scope['detail']}", lines
+
+
+def _memory_text(i: int) -> str:
+    """A memory's text, unlike every other's, so the write path judges none a near
+    duplicate of another."""
+    rng = random.Random(f"memory-{i}")
+    return " ".join("".join(rng.choice(_SYLLABLES) for _ in range(3)) for _ in range(8))
+
+
+def _memory_scope(status: dict[str, Any], scope: str) -> dict[str, Any]:
+    """The memory scope `scope` in a status answer."""
+    (block,) = [c for c in status["classes"] if c["vector_class"] == "memory"]
+    return next(s for s in block["scopes"] if s["scope"] == scope)
+
+
+async def test_the_command_line_prints_a_memory_scopes_dry_run_and_its_clusters(
+    http: httpx.AsyncClient,
+    control_plane_url: str,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ns = Namespace(http, "vs-cli-memory", mint_test_token)
+    entries = [{"memory_key": f"k-{i:03d}", "value": _memory_text(i)} for i in range(MEMORIES)]
+    written = await ns.op("memory.bulk_set", agent="writer", entries=entries)
+    assert all(w["version"] for w in written["written"]), written
+
+    async def held() -> bool:
+        async with _in_process.stores() as ch:
+            row = await ch.query_one(_MEMORY_HEADS, {"org": ns.org, "ns": NS})
+        return int(row["n"]) == MEMORIES
+
+    await eventually(held, max_wait=30, interval=0.5, description="every memory held")
+    at = ("--namespace", NS, "--org", ns.org)
+    asked = {"vector_class": "memory", "scope": "private"}
+
+    # The dry run `set` prints without `--apply` is the op's, figure for figure, of the
+    # memory class alone, and changes nothing.
+    dry = await ns.op("knowledge.vector_search_set", method="ivf", dry_run=True, **asked)
+    flags = ("--class", "memory", "--scope", "private", "--json")
+    printed = json.loads("\n".join(_cli(control_plane_url, _token(ns), "set", *at, "ivf", *flags)))
+    assert printed["changed"] is False and printed["dry_run"] == dry["dry_run"], printed
+    assert [c["vector_class"] for c in dry["classes"]] == ["memory"], dry
+    before = await ns.op("knowledge.vector_search_status", vector_class="memory")
+    private = _memory_scope(before, "private")
+    assert (private["configured"], private["source"]) == ("codes_first", "default"), before
+
+    # The set queues the namespace's one `ivf` build. Its turns run here, over a scan
+    # threshold the copy's rows pass, until its clusters are checked and serve.
+    switched = await ns.op("knowledge.vector_search_set", method="ivf", **asked)
+    assert switched["changed"] is True, switched
+    private = _memory_scope(switched, "private")
+    assert (private["configured"], private["source"]) == ("ivf", "override"), switched
+    monkeypatch.setattr(settings, "vector_method_threshold_memory", MEMORIES)
+    monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", MEMORIES // 2)
+    async with _in_process.stores():
+        await _vector_index.memory_ivf_until_ready(ns.org, NS)
+        built = await index_state.copy_state(MEMORY_INDEX, ns.org, NS)
+    assert built.detail["generation"] > 0 and built.detail["clusters"] > 0, built.detail
+    await _state_read_since(time.monotonic())
+
+    # The status `status --class memory` prints is the op's, line for line: the scope
+    # serves its clusters.
+    status = await ns.op("knowledge.vector_search_status", vector_class="memory")
+    lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "memory")
+    assert lines == cli.status_lines(status, "memory"), lines
+    private = _memory_scope(status, "private")
+    assert (private["configured"], private["serving"], private["phase"]) == (
+        "ivf",
+        "ivf",
+        "ready",
+    ), status
+    assert "  private: configured ivf; serving ivf; ready" in lines, lines
 
 
 def _as_missing(r: httpx.Response, name: str) -> tuple[int, Any]:

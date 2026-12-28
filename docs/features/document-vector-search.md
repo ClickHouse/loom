@@ -71,8 +71,12 @@ a move off its graph keeps that graph serving, the org's active parts in that in
 (`chunk_vectors` for an index with no graph slot row) over its share of the part budget
 (`parts_share`). The index table's own parts are printed to a platform admin alone.
 
-A scope that follows a class default of `hnsw` or `ivf`, which no build reads, prints no
-phase, as the dashboard shows none: its sentence, on the next line, says why it is scanned.
+A scope on a class default that no build reads, as its reason says (`default_not_built`,
+or `disabled` while every index is switched off), prints no phase, as the dashboard shows
+none: its status says `queued`, yet nothing begins until the method is set for it, and its
+sentence, on the next line, says why it is scanned. A default whose build is coming, such
+as a graph the build's discovery queued or one that waits for its back-fill or for room in
+the memory budget, prints its phase.
 
 The documents whole-namespace scope answers:
 
@@ -294,9 +298,10 @@ searches read now, with the clusters of a clustered read; and the state. The sta
 phase with its progress, as in **Waiting for a build slot**, **Clustering 42%** or
 **Loading on replicas**, then the server's sentence, each warning, the clusters line the
 command prints, and for a ready graph its checked recall, its sizes and one line per
-replica. A scope that follows a class default of `hnsw` or `ivf`, which no build reads,
-shows no phase: its status says `queued` for a build that begins only once the method is
-set for it, whatever its `reason`, and its sentence says why it is scanned. Under each
+replica. A scope on a class default that no build reads (reason `default_not_built`, or
+`disabled` while every index is switched off) shows no phase, as the command prints none,
+and is not read again for it: its sentence says why it is scanned. A default whose build is
+coming shows its phase, as **Waiting for a build slot**. Under each
 class's name the coded copy reads as the command prints it,
 `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`. Above the tables are the
 org's share of the vector index budget and each class's default, read-only; a platform

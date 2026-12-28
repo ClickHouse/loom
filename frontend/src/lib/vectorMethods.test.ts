@@ -175,20 +175,20 @@ describe("a scope's phase, progress and serving line", () => {
   // from one fixture.
   it("word every phase as the command line does, and poll only one that moves by itself", () => {
     expect(PHASE_TEXT).toEqual(progress.phase_text);
-    const moving = Object.keys(PHASE_TEXT).filter((phase) =>
-      transient({ phase, source: "override", configured: "hnsw" }),
-    );
+    const moving = Object.keys(PHASE_TEXT).filter((phase) => transient({ phase, source: "override", reason: "" }));
     expect(moving).toEqual(["queued", "building", "verifying", "backfilling", "clustering", "warming"]);
   });
 
-  // Fails when a scope that follows a graph or clusters default no build reads is taken
-  // to wait for a build by one reason it is scanned for, or read again for ever, or when
-  // the command line words it apart: test_cli_vector_search_progress.py reads the same scopes.
-  it("take a queued scope on a graph or clusters default for one that waits for no build", () => {
+  // Fails when a scope on a default no build reads is taken to wait for a build, or read
+  // again for ever, when a default whose build is coming is taken for one no build reads
+  // (left unpolled, its phase hidden), or when the command line takes either apart:
+  // test_cli_vector_search_progress.py reads the same scopes.
+  it("take a scope on its class default for one that waits for no build by the server's reason", () => {
     for (const { follows, scope } of progress.follows_unbuilt) {
       const s = scope as unknown as VectorScopeStatus;
       expect(followsUnbuilt(s), JSON.stringify(scope)).toBe(follows);
       if (follows) expect(transient(s)).toBe(false);
+      else if (s.phase === "queued") expect(transient(s)).toBe(true);
     }
   });
 

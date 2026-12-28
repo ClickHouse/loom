@@ -53,6 +53,8 @@ from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
     MIRROR_SCOPE,
     NOTHING_TO_SET,
+    REASON_DEFAULT_NOT_BUILT,
+    REASON_DISABLED,
     binding_text,
     duration_text,
     no_recommendation,
@@ -89,6 +91,9 @@ PHASE_TEXT: Final = {
     "warming": "Loading on replicas",
     "below_minimum": "Below the graph minimum",
 }
+# The reasons of a scope on its class default whose build no change but a set of its own
+# begins: a default no build reads, or every index switched off.
+_UNBUILT_DEFAULT: Final = frozenset({REASON_DEFAULT_NOT_BUILT, REASON_DISABLED})
 # How the server counted the loaded bytes.
 _COUNTED_BY: Final = {"observed": " (observed)", "block_capacity": " (block model)"}
 _NO_VECTORS: Final = "This namespace holds no vectors yet."
@@ -198,15 +203,12 @@ def scope_name(scope: dict[str, Any]) -> str:
 
 
 def follows_unbuilt(scope: dict[str, Any]) -> bool:
-    """Whether a scope follows a class default of a graph or clusters, which no build
-    reads: its phase says `queued` for a build that begins only once the method is set
-    for it, whatever reason the server gives for its scan. The dashboard's
-    `followsUnbuilt` is tested against the same scopes."""
-    return (
-        scope.get("source") == "default"
-        and scope["configured"] in ("hnsw", "ivf")
-        and scope["phase"] == "queued"
-    )
+    """Whether a scope follows a class default that no build reads, as the server's
+    reason says: its phase may say `queued`, yet nothing begins until the method is set
+    for it. A default whose build is coming (a graph the discovery queued, or one that
+    waits for its back-fill or budget room) is not. The dashboard's `followsUnbuilt` is
+    tested against the same scopes."""
+    return scope.get("source") == "default" and scope.get("reason") in _UNBUILT_DEFAULT
 
 
 def scope_line(scope: dict[str, Any]) -> str:

@@ -1199,6 +1199,21 @@ async def plan(
     return replace(change, kept=vi.kept_graph(held))
 
 
+async def copy_filled_scopes(
+    org: str, ns: str, cls: VectorClass, *, spec: vi.IndexSpec
+) -> frozenset[str]:
+    """The scopes of a class whose scopes build apart a set of `ivf` on which queues no
+    build (`Switch.namespace_copy`): the namespace's one `ivf` build, asked for by another
+    scope and not failed, fills its copy with their rows too. No scope of any other class,
+    which reads no state, nor while the state cannot be read."""
+    if spec.scope_class != cls or not spec.scopes:
+        return frozenset()
+    values = await state.slot_values(spec, org)
+    if values is None:
+        return frozenset()
+    return frozenset(s for s in spec.scopes if _namespace_copy(values, ns, cls, s, spec))
+
+
 def _namespace_copy(
     values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, scope: str, spec: vi.IndexSpec
 ) -> bool:

@@ -688,43 +688,50 @@ describe("NamespaceVectorSearchControl", () => {
     expect(confirm()).toHaveAttribute("aria-disabled", "true");
   });
 
-  // Fails when a scope that follows a graph default no build reads says it waits for a
-  // build, is read again for ever, or cannot be set to the method that builds it, for any
-  // reason the server gives for its scan: the documents whole namespace's, memory's, or
-  // every index switched off.
+  // Fails when a scope on a default no build reads says it waits for a build, is read
+  // again for ever, or cannot be set to the method that builds it, for each reason the
+  // server gives for such a scope: a documents clusters default and a memory graph default
+  // no build reads, and every index switched off.
   it.each([
     [
       "documents",
+      "ivf",
       "default_not_built",
-      WHOLE,
+      "No build begins for a scope that follows the class default, IVF; compressed scan serves until IVF is set for it.",
+      null,
+    ],
+    [
+      "memory",
+      "hnsw",
+      "default_not_built",
       "No build begins for a scope that follows the class default, HNSW; compressed scan serves until HNSW is set for it.",
       null,
     ],
-    ["memory", "not_built", MEMORY, "The graph is not built; compressed scan serves until it is.", null],
     [
       "documents",
+      "hnsw",
       "disabled",
-      WHOLE,
       "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.",
       "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0). Ask a platform admin to turn them back on.",
     ],
   ] as const)(
-    "reads a %s scope on an unbuilt default (%s) once, and sets it to that default's method",
-    async (cls, reason, button, waits, refusal) => {
+    "reads a %s scope on an unbuilt %s default (%s) once, and sets it to that default's method",
+    async (cls, method, reason, waits, refusal) => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       // Every index switched off refuses a graph and clusters on the scope, as the set does.
       const refused = refusal ? { hnsw: refusal, ivf: refusal } : {};
       const id = cls === "memory" ? "shared" : "";
       await show(
-        answer({ [cls]: [scope({ scope: id, configured: "hnsw", phase: "queued", reason, detail: waits, refused })] }),
+        answer({ [cls]: [scope({ scope: id, configured: method, phase: "queued", reason, detail: waits, refused })] }),
       );
       const cell = cls === "memory" ? row("Memory", "Shared memories") : row("Documents", "Whole namespace");
       expect(within(cell).getByText(waits)).toBeInTheDocument();
       expect(within(cell).queryByText("Waiting for a build slot")).toBeNull();
       await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
       expect(sent("knowledge.vector_search_status")).toHaveLength(1);
-      await change(button);
-      expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
+      await change(cls === "memory" ? MEMORY : WHOLE);
+      const label = method === "ivf" ? "Clusters (IVF)" : "Graph index (HNSW)";
+      expect(within(dialog()).getByRole("radio", { name: label })).toBeChecked();
       expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
       if (refusal) {
         // Both refused in the server's sentence: nothing to weigh.
@@ -734,10 +741,48 @@ describe("NamespaceVectorSearchControl", () => {
         return;
       }
       const target = cls === "memory" ? { vector_class: "memory", scope: "shared" } : {};
-      expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "hnsw", ...target, dry_run: true }]);
+      expect(sets()).toEqual([{ org: "dev", namespace: "docs", method, ...target, dry_run: true }]);
       expect(confirm()).toHaveTextContent("Confirm");
       expect(confirm()).not.toHaveAttribute("aria-disabled");
       expect(await axeViolations(dialog())).toEqual([]);
+    },
+  );
+
+  // Fails when a scope on a default whose build is coming is taken for one no build reads:
+  // its phase hidden, its status read once, and a set of the method it holds weighed and
+  // offered as a change that writes a row and builds nothing.
+  it.each([
+    [
+      "documents",
+      "hnsw",
+      "queued",
+      "The build waits for a free slot under vector_index_builds_in_flight_per_org. It starts on its own, oldest first; compressed scan serves until it is ready.",
+    ],
+    [
+      "documents",
+      "hnsw",
+      "backfill_pending",
+      "This namespace is past the graph minimum (knowledge_vector_index_min_chunks); compressed scan serves until each of its sources has completed its first full listing, and the graph is built on its own then.",
+    ],
+    ["memory", "ivf", "not_built", "The graph is not built; compressed scan serves until it is."],
+  ] as const)(
+    "shows a %s scope on a %s default whose build is coming (%s) waiting, and reads it again",
+    async (cls, method, reason, waits) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const id = cls === "memory" ? "shared" : "";
+      await show(answer({ [cls]: [scope({ scope: id, configured: method, phase: "queued", reason, detail: waits })] }));
+      const cell = cls === "memory" ? row("Memory", "Shared memories") : row("Documents", "Whole namespace");
+      expect(within(cell).getByText("Waiting for a build slot")).toBeInTheDocument();
+      expect(within(cell).getByText(waits)).toBeInTheDocument();
+      await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)));
+      await settle();
+      expect(sent("knowledge.vector_search_status")).toHaveLength(2);
+      await change(cls === "memory" ? MEMORY : WHOLE);
+      const label = method === "ivf" ? "Clusters (IVF)" : "Graph index (HNSW)";
+      expect(within(dialog()).getByRole("radio", { name: label })).toBeChecked();
+      expect(within(dialog()).getByText(/Waiting for a build slot/)).toBeInTheDocument();
+      expect(sets()).toEqual([]);
+      expect(confirm()).toHaveAttribute("aria-disabled", "true");
     },
   );
 

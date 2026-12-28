@@ -22,7 +22,8 @@ of `ivf` that moves from clusters its searches do not read; a dry run that price
 build no change starts, or another table's parts; a set that reads the budget again for
 its answer, or a failed write that leaves the cached state; a graph that follows the
 class default reported as coming; a scope whose `refused` leaves out a method the set
-refuses on it; a status field left outside its one home; a scope
+refuses on it, or names one the set takes, or any on a scope no set writes; a clustering
+build with no progress; a status field left outside its one home; a scope
 listed for the memory chunk index, which no setting names; a reason without its
 sentence, or a sentence that names a method by its id; a status whose `serving`
 disagrees with what a search does; a graph that waits for its copy's clusters reported
@@ -1555,8 +1556,10 @@ async def test_at_budget_zero_refused_names_a_graph_and_clusters_switched_off(
 
     off = {"hnsw": rules.SWITCHED_OFF, "ivf": rules.SWITCHED_OFF}
     assert _scope(answer).refused == off
-    for scope in ("private", "shared", "chunks"):
+    for scope in ("private", "shared"):
         assert _scope(answer, "memory", scope).refused == off, scope
+    # No set writes the chunks scope, whatever the method.
+    assert _scope(answer, "memory", "chunks").refused == {}
     for method in ("hnsw", "ivf"):
         for asked in ({}, {"vector_class": "memory", "scope": "private"}):
             refused = await _refused(
@@ -1565,6 +1568,33 @@ async def test_at_budget_zero_refused_names_a_graph_and_clusters_switched_off(
             assert refused.message == off[method], asked
     world.version = RuntimeError("down")
     assert _scope(await _status()).refused == {**off, "hnsw": rules.VERSION_UNREAD}
+
+
+async def test_at_budget_zero_clusters_the_other_memory_scope_builds_are_no_refusal(
+    world: World,
+) -> None:
+    """A set of `ivf` on a memory scope whose namespace's one `ivf` build the other scope
+    asks for queues none, so budget 0 does not refuse it and the status's `refused` leaves
+    it out; a graph stays refused, as does `ivf` once that build failed, which the set
+    begins again."""
+    world.present = frozenset({"documents", "memory"})
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    world.memory_slots[(NS, _SHARED)] = vi.IVF
+    off = {"hnsw": rules.SWITCHED_OFF, "ivf": rules.SWITCHED_OFF}
+    answer = await _status()
+
+    assert _scope(answer, "memory", "private").refused == {"hnsw": rules.SWITCHED_OFF}
+    assert _scope(answer, "memory", "shared").refused == off
+    asked = {"vector_class": "memory", "scope": "private"}
+    weighed = await _set(vi.IVF, **asked, dry_run=True)
+    assert weighed.dry_run is not None and weighed.changed is False
+    refused = await _refused(world, ValidationError, "budget_exceeded", method="hnsw", **asked)
+    assert refused.message == rules.SWITCHED_OFF
+
+    world.memory_slots[(NS, vi.BUILD)] = vi.FAILED
+    assert _scope(await _status(), "memory", "private").refused == off
+    refused = await _refused(world, ValidationError, "budget_exceeded", method="ivf", **asked)
+    assert refused.message == rules.SWITCHED_OFF
 
 
 async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: World) -> None:
@@ -1603,8 +1633,10 @@ async def test_refused_names_on_every_scope_the_methods_a_set_of_it_refuses(
         return {m: rules.unavailable(cls, m) for m in names}
 
     assert _scope(answer).refused == {"hnsw": rules.VERSION_UNREAD}
-    for scope in ("private", "shared", "chunks"):
+    for scope in ("private", "shared"):
         assert _scope(answer, "memory", scope).refused == {"hnsw": rules.VERSION_UNREAD}, scope
+    # A set of the chunks scope is refused whatever the method, for no state of now.
+    assert _scope(answer, "memory", "chunks").refused == {}
     for cls in VECTOR_CLASSES[2:]:
         assert _scope(answer, cls).refused == {
             "hnsw": rules.VERSION_UNREAD,
@@ -2524,6 +2556,20 @@ async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
     scope = _scope(await _status())
     assert (scope.phase, scope.reason) == (build, reason)
     assert said in scope.detail and bool(scope.detail) == bool(said)
+
+
+async def test_a_clustering_ivf_build_reports_the_share_its_rewrite_moved(world: World) -> None:
+    """A build that clusters reports, as its progress, the share of the copy's rows its
+    rewrite moved into their clusters, the figure the command line and the dashboard print
+    after its phase; a build past its rewrite reports none."""
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 420}
+    world.row.update(method=vi.IVF, build=vi.CLUSTERING, build_detail=json.dumps(rewriting))
+    scope = _scope(await _status())
+    assert (scope.configured, scope.phase, scope.progress) == ("ivf", "clustering", 42)
+
+    world.row.update(build=vi.VERIFYING)
+    scope = _scope(await _status())
+    assert (scope.phase, scope.progress) == ("verifying", None)
 
 
 async def test_a_failed_ivf_build_says_what_its_searches_read(world: World) -> None:

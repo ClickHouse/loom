@@ -221,15 +221,20 @@ const TRANSIENT: ReadonlySet<string> = new Set([
   "warming",
 ]);
 
-/** Whether a scope follows a class default of a graph or clusters, which no build reads:
- *  its phase says `queued` for a build that begins only once the method is set for it,
- *  whatever reason the server gives for its scan. The command line's `follows_unbuilt`
+// The reasons of a scope on its class default whose build no change but a set of its own
+// begins: a default no build reads, or every index switched off.
+const UNBUILT_DEFAULT: ReadonlySet<string> = new Set(["default_not_built", "disabled"]);
+
+/** Whether a scope follows a class default that no build reads, as the server's reason
+ *  says: its phase may say `queued`, yet nothing begins until the method is set for it. A
+ *  default whose build is coming (a graph the discovery queued, or one that waits for its
+ *  back-fill or budget room) is not. The command line's `follows_unbuilt`
  *  (server/cli/knowledge_vector_search.py) is tested against the same scopes. */
-export const followsUnbuilt = (s: Pick<VectorScopeStatus, "source" | "configured" | "phase">): boolean =>
-  s.source === "default" && (s.configured === "hnsw" || s.configured === "ivf") && s.phase === "queued";
+export const followsUnbuilt = (s: Pick<VectorScopeStatus, "source" | "reason">): boolean =>
+  s.source === "default" && UNBUILT_DEFAULT.has(s.reason ?? "");
 
 /** Whether the scope's phase moves on by itself. */
-export const transient = (s: Pick<VectorScopeStatus, "source" | "configured" | "phase">): boolean =>
+export const transient = (s: Pick<VectorScopeStatus, "source" | "reason" | "phase">): boolean =>
   TRANSIENT.has(s.phase) && !followsUnbuilt(s);
 
 /** The phase with the server's whole percent where it sends one, never rounded or

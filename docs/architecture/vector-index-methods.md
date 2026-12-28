@@ -285,9 +285,10 @@ id. Then its figures: `recall`, `rows`, `indexed_rows`, `dead_share`, `parts`,
 `recentre_due` and the `ivf` block (the cap on the clusters, probes, codes multiplier,
 strict recall, and the band of the coded copy). `refused` holds, for an admin, the
 sentence each method would be refused with now on that scope: a method the class does
-not serve, a graph of an agent's scope, a deployment state, and a graph or clusters
-while the memory budget is 0. `warnings` holds the facts worth reading, one sentence
-each.
+not serve, a graph of an agent's scope, a deployment state, and while the memory budget
+is 0 a graph or clusters a set queues (not `ivf` on a memory scope whose namespace's
+`ivf` build the other scope asks for). A scope no set writes, memory's `chunks`, holds
+none. `warnings` holds the facts worth reading, one sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
 progress, recall, fallback and warnings, and on documents' whole-namespace scope also

@@ -5,8 +5,8 @@ and vectorMethods.test.ts asserts the dashboard's lines from the same answers.
 A defect these fail on: a phase the command line words otherwise than the dashboard, a
 phase either side has no word for, a copy line that differs from the dashboard's, a
 percentage or a cluster count one side prints and the other does not, a phase one side
-shows for a scope that waits for no build, a half one side rounds up and the other to
-even, a budget figure one side leaves out.
+shows for a scope that waits for no build or hides for one whose build is coming, a half
+one side rounds up and the other to even, a budget figure one side leaves out.
 """
 
 from __future__ import annotations
@@ -47,13 +47,19 @@ def test_each_answer_prints_the_dashboards_copy_line_phase_percentage_and_cluste
 
 
 def test_a_scope_on_a_default_no_build_reads_prints_no_phase_as_the_dashboard_shows_none() -> None:
-    for case in _fixture()["follows_unbuilt"]:
+    cases = _fixture()["follows_unbuilt"]
+    for case in cases:
         scope = case["scope"]
         assert cli.follows_unbuilt(scope) is case["follows"], scope
         line = cli.scope_line(scope)
         assert line.endswith("; serving codes_first") is case["follows"], line
-    unbuilt = _fixture()["follows_unbuilt"][0]["scope"]
-    assert cli.scope_line(unbuilt) == "whole namespace: configured hnsw; serving codes_first"
+    unbuilt, coming = cases[0]["scope"], cases[3]["scope"]
+    assert cli.scope_line(unbuilt) == "whole namespace: configured ivf; serving codes_first"
+    # The graph default the discovery queued waits for a slot, as the dashboard says.
+    assert coming["reason"] == "queued"
+    assert cli.scope_line(coming) == (
+        "whole namespace: configured hnsw; serving codes_first; waiting for a build slot"
+    )
 
 
 def test_a_half_rounds_up_as_the_dashboard_rounds_it() -> None:

@@ -726,9 +726,12 @@ def _probed(served: Mapping[str, Any], counted: Mapping[str, Any]) -> tuple[int,
 async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any]:
     """The fields of the documents whole-namespace scope configured or serving `ivf`:
     its serving generation, as its `generation` row records it, its build's reason (why
-    the copy is read as one cluster, why the build failed or what it waits for) and
-    recall, its upkeep, as its `maintenance` and `recentre` rows record it, and its band
-    of the coded copy. A build row of another method's build is no state of it."""
+    the copy is read as one cluster, why the build failed or what it waits for), progress
+    and recall, its upkeep, as its `maintenance` and `recentre` rows record it, and its
+    band of the coded copy. A build row of another method's build is no state of it. A
+    build that clusters reports the share of the copy's rows its rewrite moved into their
+    clusters, as a graph's wait for its copy's clusters reports theirs
+    (`_clusters_build`)."""
     rows = {
         str(r["slot"]): r
         for r in await index_state.read_slots(
@@ -763,6 +766,9 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     checked = served or (built if build != vi.READY else {})
     clusters = int(served["clusters"]) if served.get("clusters") else None
     band = (rows.get(methods.TABLE_SLOT) or {}).get("detail") or {}
+    progress = None
+    if build == vi.CLUSTERING:
+        progress = rules.progress(int(built.get("rewritten") or 0), int(built.get("rows") or 0))
     out: dict[str, Any] = {
         "detail_facts": {
             "recall": built.get("recall"),
@@ -770,6 +776,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
             "read": rules.ivf_read(generation) if build == vi.FAILED else "",
             "deletes": f"{waiting:,}",
         },
+        "progress": progress,
         "recall": _recall(checked.get("recall")),
         "clusters": clusters,
         "generation": generation,
@@ -1099,31 +1106,41 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
 async def _refused(
     cls: VectorClass, scopes: Sequence[str], reads: _AdminReads, docs: _Documents | None
 ) -> dict[str, dict[str, str]]:
-    """Each of `scopes`' refusals, by method, as the set answers them: a method this
+    """Each settable scope's refusals, by method, as the set answers them: a method this
     release does not serve for the class (`methods.SERVED`), a graph of an agent's scope
     (`rules.agent_graph`), and a graph or clusters the deployment refuses now
     (`rules.refusal`), the documents graph also for the part budget of the table its
-    reads `docs` place it in, then at budget 0 any graph or clusters (`_budget_refusal`).
-    A class that serves no graph or clusters reads no deployment state."""
+    reads `docs` place it in, then at budget 0 any graph or clusters a set queues
+    (`_budget_refusal`): a set of `ivf` on a scope whose namespace's one `ivf` build
+    another scope asks for queues none (`methods.Switch.namespace_copy`). A scope no set
+    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method. A class
+    that serves no graph or clusters reads no deployment state."""
+    settable = [s for s in scopes if (cls, s) not in rules.READ_ONLY]
     served = methods.SERVED[cls]
     unserved: dict[str, str] = {
         m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
     }
     indexed = [m for m in _INDEXED if m in served]
     if not indexed:
-        return dict.fromkeys(scopes, unserved)
+        return dict.fromkeys(settable, unserved)
     facts = await reads.facts(docs)
     # Budget 0 refuses every graph and router a set queues, of any size.
     off = rules.SWITCHED_OFF if reads.weight is not None and reads.weight.limit == 0 else ""
-    return {
-        scope: unserved
-        | {
-            m: text
-            for m in indexed
-            if (text := rules.agent_graph(scope, m) or rules.refusal(facts, m) or off)
-        }
-        for scope in scopes
-    }
+    filled = (
+        await methods.copy_filled_scopes(reads.org, reads.namespace, cls, spec=state_spec(cls))
+        if off and vi.IVF in indexed
+        else frozenset()
+    )
+
+    def of(scope: str) -> dict[str, str]:
+        out = dict(unserved)
+        for m in indexed:
+            switched_off = "" if m == vi.IVF and scope in filled else off
+            if text := rules.agent_graph(scope, m) or rules.refusal(facts, m) or switched_off:
+                out[m] = text
+        return out
+
+    return {scope: of(scope) for scope in settable}
 
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:

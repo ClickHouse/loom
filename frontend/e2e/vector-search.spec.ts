@@ -1,18 +1,20 @@
 // A namespace's Vector search settings, opened from the address Health links: a table a
-// class with a row a scope, the change dialog's dry run, Cancel and Confirm, the bodies
-// sent, and a build followed to its end as the status is read again. A viewer reads the
-// rows with no Change, and Health's namespace section links a scope past its threshold to
-// the same settings, whose dialog opens on the recommended method. A collection's admin
-// changes its method from its Library menu on its `col-` address, a refused status of a
-// collection reads in the server's words, and a server that ignores the class leaves
-// Confirm disabled. The status and set answers are routed after `installApi`, whose
-// catch-all they override, and record what was sent.
+// class with a row a scope, the change dialog's dry run of the shared memories' clusters,
+// Cancel and Confirm, the bodies sent, and their build followed to its end as the status is
+// read again. A viewer reads the rows with no Change, and Health's namespace section links
+// a scope past its threshold to the same settings, whose dialog opens on the recommended
+// method. A collection's admin changes its method from its Library menu on its `col-`
+// address and follows its build, a refused status of a collection reads in the server's
+// words, and a server that ignores the class leaves Confirm disabled. The status and set
+// answers are routed after `installApi`, whose catch-all they override, and record what
+// was sent.
 import fs from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { installApi, mineAs, NAMESPACE, posted } from "./fixtures";
 
 const SETTINGS = `/spaces?namespace=${NAMESPACE}&settings=open&settings_tab=vector_search`;
 const CHANGE = "Change method: Documents, Whole namespace";
+const SHARED = "Change method: Memory, Shared memories";
 // The collection `installApi` lists with an admin role.
 const COLLECTION = "col-handbook";
 
@@ -59,7 +61,25 @@ function status(vectorClass: string, scope: Scope = {}): Record<string, unknown>
 
 const SCAN = status("documents");
 
-// What a change to clusters of the whole namespace takes.
+/** The scan status with memory's shared scope beside the documents, over `shared`. */
+function withShared(shared: Scope = {}): Record<string, unknown> {
+  const [memory] = status("memory", { scope: "shared", ...shared }).classes as unknown[];
+  return { ...SCAN, classes: [...(SCAN.classes as unknown[]), memory] };
+}
+
+// The shared memories' clusters build, as the status answers it once the change is set:
+// queued, then clustering, then serving, with no figure the server does not send of a
+// memory scope; and the line the row shows of each.
+const SHARED_BUILD: [Record<string, unknown>, string][] = [
+  [
+    withShared({ configured: "ivf", source: "override", phase: "queued", reason: "not_built" }),
+    "Waiting for a build slot",
+  ],
+  [withShared({ configured: "ivf", source: "override", phase: "clustering", reason: "building" }), "Clustering"],
+  [withShared({ configured: "ivf", serving: "ivf", source: "override" }), "Serving IVF"],
+];
+
+// What a change to clusters takes.
 const DRY_RUN = {
   method: "ivf",
   partitions: 1,
@@ -130,42 +150,51 @@ async function serve(
   return sent;
 }
 
-test("an admin prices a change, cancels it, then confirms it and follows the build", async ({ page }) => {
+test("an admin prices the shared memories' clusters, cancels, then confirms and follows the build", async ({
+  page,
+}) => {
   await page.clock.install();
   await installApi(page);
-  const sent = await serve(page, SCAN);
+  const sent = await serve(page, withShared(), { after: SHARED_BUILD.map(([answer]) => answer) });
   await page.goto(SETTINGS);
   const settings = page.getByRole("dialog", { name: `Settings · ${NAMESPACE}` });
   await expect(settings.getByRole("tab", { name: "Vector search", selected: true })).toBeVisible();
-  const documents = settings.getByRole("region", { name: "Documents" });
-  const table = documents.getByRole("table", { name: "Documents" });
+  const memory = settings.getByRole("region", { name: "Memory" });
+  const table = memory.getByRole("table", { name: "Memory" });
   await expect(table).toContainText("Compressed scan");
   await expect(table).toContainText("Class default");
 
-  await table.getByRole("button", { name: CHANGE }).click();
-  let change = page.getByRole("dialog", { name: CHANGE });
+  await table.getByRole("button", { name: SHARED }).click();
+  let change = page.getByRole("dialog", { name: SHARED });
   // The pick starts on what the scope holds, which sends nothing.
   await expect(change.getByRole("region", { name: "Dry run" })).toContainText("This is what the scope holds.");
   await expect(change.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-disabled", "true");
   await change.getByRole("radio", { name: "Clusters (IVF)" }).click();
-  await expect(change.getByRole("region", { name: "Dry run" })).toContainText("7.5 GiB");
+  const figures = change.getByRole("region", { name: "Dry run" });
+  await expect(figures).toContainText("7.5 GiB");
+  await expect(figures.locator("dt:text-is('Clusters') + dd")).toHaveText("812");
   await change.getByRole("button", { name: "Cancel" }).click();
   await expect(change).toBeHidden();
-  expect(sent).toEqual([{ org: "dev", namespace: NAMESPACE, method: "ivf", dry_run: true }]);
+  const target = { org: "dev", namespace: NAMESPACE, vector_class: "memory", scope: "shared", method: "ivf" };
+  expect(sent).toEqual([{ ...target, dry_run: true }]);
+  await expect(table).toContainText("Compressed scan");
 
-  await table.getByRole("button", { name: CHANGE }).click();
-  change = page.getByRole("dialog", { name: CHANGE });
+  await table.getByRole("button", { name: SHARED }).click();
+  change = page.getByRole("dialog", { name: SHARED });
   await change.getByRole("radio", { name: "Clusters (IVF)" }).click();
   await expect(change.getByRole("button", { name: "Confirm" })).not.toHaveAttribute("aria-disabled");
   await change.getByRole("button", { name: "Confirm" }).click();
   await expect(change).toBeHidden();
-  expect(sent.map((b) => b.dry_run)).toEqual([true, true, false]);
-  expect(sent[2]).toEqual({ org: "dev", namespace: NAMESPACE, method: "ivf", dry_run: false });
+  expect(sent).toEqual([
+    { ...target, dry_run: true },
+    { ...target, dry_run: true },
+    { ...target, dry_run: false },
+  ]);
 
-  // Read again every 10 s while the copy fills and the clusters build, then no more.
-  for (const [i, lines] of PROGRESS.lines.entries()) {
+  // Read again every 10 s while the clusters build, then no more.
+  for (const [i, [, line]] of SHARED_BUILD.entries()) {
     if (i > 0) await page.clock.runFor(10_000);
-    for (const line of lines) await expect(documents).toContainText(line);
+    await expect(table).toContainText(line);
   }
 });
 
@@ -220,7 +249,10 @@ test("Health's namespace section links a scope past its threshold to its setting
   expect(sent).toEqual([{ org: "dev", namespace: NAMESPACE, method: "ivf", dry_run: true }]);
 });
 
-test("a collection's admin changes its method from its Library menu, on its address", async ({ page }) => {
+test("a collection's admin changes its method from its Library menu, on its address, and follows the build", async ({
+  page,
+}) => {
+  await page.clock.install();
   await installApi(page);
   const sent = await serve(page, SCAN);
   await page.goto(`/documents?collection=${COLLECTION}`);
@@ -237,11 +269,16 @@ test("a collection's admin changes its method from its Library menu, on its addr
   await expect(change.getByRole("button", { name: "Confirm" })).not.toHaveAttribute("aria-disabled");
   await change.getByRole("button", { name: "Confirm" }).click();
   await expect(change).toBeHidden();
-  for (const line of PROGRESS.lines[0] ?? []) await expect(documents).toContainText(line);
   expect(sent.map((b) => [b.namespace, b.method, b.dry_run])).toEqual([
     [COLLECTION, "ivf", true],
     [COLLECTION, "ivf", false],
   ]);
+
+  // Read again every 10 s while the copy fills and the clusters build, then no more.
+  for (const [i, lines] of PROGRESS.lines.entries()) {
+    if (i > 0) await page.clock.runFor(10_000);
+    for (const line of lines) await expect(documents).toContainText(line);
+  }
 });
 
 test("a collection's refused status reads in the server's words", async ({ page }) => {

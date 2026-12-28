@@ -135,7 +135,7 @@
       "scope": {
         "scope": "",
         "label": "",
-        "configured": "hnsw",
+        "configured": "ivf",
         "serving": "codes_first",
         "phase": "queued",
         "source": "default",
@@ -153,7 +153,7 @@
         "serving": "codes_first",
         "phase": "queued",
         "source": "default",
-        "reason": "not_built",
+        "reason": "default_not_built",
         "progress": null,
         "clusters": null
       }
@@ -168,6 +168,48 @@
         "phase": "queued",
         "source": "default",
         "reason": "disabled",
+        "progress": null,
+        "clusters": null
+      }
+    },
+    {
+      "follows": false,
+      "scope": {
+        "scope": "",
+        "label": "",
+        "configured": "hnsw",
+        "serving": "codes_first",
+        "phase": "queued",
+        "source": "default",
+        "reason": "queued",
+        "progress": null,
+        "clusters": null
+      }
+    },
+    {
+      "follows": false,
+      "scope": {
+        "scope": "",
+        "label": "",
+        "configured": "hnsw",
+        "serving": "codes_first",
+        "phase": "queued",
+        "source": "default",
+        "reason": "backfill_pending",
+        "progress": null,
+        "clusters": null
+      }
+    },
+    {
+      "follows": false,
+      "scope": {
+        "scope": "private",
+        "label": "",
+        "configured": "ivf",
+        "serving": "codes_first",
+        "phase": "queued",
+        "source": "default",
+        "reason": "not_built",
         "progress": null,
         "clusters": null
       }
