@@ -1549,9 +1549,10 @@ reads up to 200 completed erasures with open notices, on from where the last ful
 stopped. It settles each webhook notice by its delivery: `delivered`, or failed
 `webhook_missing` (the webhook was removed), `webhook_dead` (the delivery was given up)
 or `webhook_unknown` (no outcome within the 3 days the delivery records are kept from the
-notice's enqueue). It sends each notice still `pending`, one held for the rollout or one a
-build without the notify step completed past. The row is rewritten only while its
-`detail` reads as it did, so a run of the saga that wrote since keeps its own, and the
+notice's enqueue). It sends each notice still `pending`: one held for the rollout, one a
+build without the notify step completed past, or one on the row of an erasure whose wait
+for a reconcile a later erasure of the same scope ended. The row is rewritten only while
+its `detail` reads as it did, so a run of the saga that wrote since keeps its own, and the
 pass logs and counts a row once it reads what the pass wrote. Two passes that overlap, as
 two colours do during a deploy, may both send an email a completed erasure left pending,
 as a crash just after the send may. `erasure.status` answers the notices as

@@ -1460,7 +1460,8 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             # A `loom reconcile` replay that did not finish: a census of its scope counts
             # the user's writes made after the erasure, and a resume would delete them.
             # Or an erasure the reconcile holds back for a legal hold, which its run
-            # after the hold is placed again replays or requeues.
+            # after the hold is placed again replays or requeues, or a later erasure of
+            # the same scope ends when it completes.
             print(f"  {row['id']} {row['org']}/{row['scope_type']}: {REPLAY_PENDING_REASON}")
             rc = 1
             continue

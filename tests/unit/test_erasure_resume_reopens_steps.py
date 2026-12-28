@@ -21,6 +21,17 @@ from server.erasure.store import ledger as erasure_ledger
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 _OPERATOR_RESIDUE = {
     "loom.memory_belief_sources": 454610,
     "loom.memory_chunk_sources": 1812448,

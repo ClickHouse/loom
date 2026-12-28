@@ -1327,6 +1327,7 @@
 2ad7efd2dd77	SELECT count() AS n FROM loom.document_link_targets WHERE org = {org:String} AND lowerUTF8(target_user_id) IN {uids:Array(String)} AND namespace NOT IN {f_ns:Array(String)}
 2adf6efe1f5f	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 2aec4dfff87f	SELECT memory_type, toString(status) AS status, source_class, count() AS rows, min(updated_at) AS first_at, max(updated_at) AS last_at FROM loom.memory FINAL WHERE org = {org:String} AND (namespace =
+2afb5a2e6a43	SELECT toString(id) AS id, requester, detail FROM loom.erasure_requests FINAL PREWHERE org = {org:String} AND scope_type = {scope_type:String} AND scope_value = {scope_value:String} WHERE status = ? A
 2afcdf8afe01	ALTER TABLE loom.working_memory DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:Str
 2b00c8974394	SELECT ? FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN ({a:String}, {b:String}) AND tombstoned_at IS NULL AND status IN (?, ?) GROUP BY agent, user_id,
 2b023538f975	SELECT count() AS n FROM loom.document_links WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} OR target_namespace IN {ns:Array(String)})) AND namespace NOT IN {f_ns:Array(String)}
@@ -3700,6 +3701,7 @@
 7702e470e775	SELECT namespace, agent, user_id, session_id, memory_key, memory_type, value, status, tags, label_set_id, reach_removed, version, toString(created_at) AS created_at, toString(valid_at) AS valid_at, so
 77061e574aeb	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
 770c3a91c36b	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
+771ddc4ef9ae	INSERT INTO loom.erasure_requests SELECT * REPLACE (? AS status, ? AS failure_reason, toUInt8(?) AS current_step, {at:DateTime} AS completed_at, now() AS last_checkpoint_at, toUInt32(?) AS residue_cou
 772847b7fcd6	SELECT DISTINCT namespace, sha FROM (SELECT namespace, arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND (namespa
 772a4230c24f	SELECT m.memory_id, m.memory_key, m.value, m.pinned, m.namespace, m.agent, m.user_id, m.session_id, m.run_id, m.valid_at, m.source_class, arrayFilter(t -> startsWith(t, ?) OR startsWith(t, ?) OR start
 773038e9e0ff	SELECT org, namespace, agent, user_id, session_id, ? AS actor, concat(?, toString(evidence_id)) AS memory_key, toUInt64(toUnixTimestamp64Nano(toDateTime64(created_at, ?))) AS version, ? AS value_json,

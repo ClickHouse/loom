@@ -2591,6 +2591,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "00000000-0000-4000-8000-00000000000a")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which erasures left waiting for a reconcile a completing erasure of their scope
+    # ends, and whether the row of each still waits when it is written as completed.
+    "erasures waiting for a reconcile": lambda c: ledger.waiting(
+        "acme",
+        "user_id",
+        "ada",
+        until=datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erasure wait ended": lambda c: ledger.end_waits(
+        [("acme", "00000000-0000-4000-8000-00000000000a")],
+        datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",

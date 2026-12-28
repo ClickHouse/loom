@@ -498,6 +498,8 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     await erasure_ledger.stamp_storage_clear([_ID], cut, before=cut, ch=ch)
     await erasure_ledger.leave_to_reconcile([(ORG, _ID)], ch=ch)
+    await erasure_ledger.waiting(ORG, "user_id", "alice", until=cut, ch=ch)
+    await erasure_ledger.end_waits([(ORG, _ID)], cut, ch=ch)
     await erasure_mutations.find_pending_mutation("loom.memory", "tag", ch=ch)
 
 

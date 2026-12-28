@@ -1379,6 +1379,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   `re-issue`, leaves its Postgres ledger row as it is and writes its restored row,
   where that row would still run, as `failed` with "replay after a restore pending",
   until a run after the hold is placed again leaves the erasure to the recovery worker
+  or until a later erasure of the same scope has completed and ended its wait
   ([replaying the governance journal](#replaying-the-governance-journal)). After a
   ClickHouse restore the open ones are the erasures the Postgres ledger records with no
   terminal state, or as abandoned since the point, that were requested in the last 88
@@ -2071,7 +2072,8 @@ The run lists for the operator (`re-issue`):
   refuses none: under the Postgres authority one the Postgres ledger records as completed
   or abandoned, and with no Postgres authority one the restored ledger holds no such row
   of, as one requested after the backup. Such a refusal ends when the erasure completes,
-  once the run after the hold is placed again has replayed or requeued it. While one that
+  once the run after the hold is placed again has replayed or requeued it, or when a later
+  erasure of the same scope completes and ends its wait, as below. While one that
   completed waits, the run publishes no knowledge document it held for publication, and
   says so. Place the hold again, then run `loom reconcile` again before the deployment
   starts: once the hold's record reads `held`, the run runs each completed one again,
@@ -2079,9 +2081,16 @@ The run lists for the operator (`re-issue`):
   record reads `held` when its namespace holds a hold of its number, so place a
   namespace's holds again in the order the run lists them, before any other hold of that
   namespace. An erasure a later run still lists is requested again (`erasure.request` with
-  the same scope) once the deployment runs, and the row of the first request stays
-  `failed`, and such a refusal lasts, until the ledger drops it. A hold covers documents
-  alone, so a redaction or a clear runs;
+  the same scope, a namespace list with its names in the same order and the same
+  `external` flag) once the deployment runs. That request also erases by the person hashes
+  of verified emails that the row of the first request pins, and when it completes the
+  first request reads `completed` with the same completion time and the memory intake of
+  the scope is admitted. The row of the first request stays `failed`, and such a refusal
+  lasts, until a run replays or requeues it or the ledger drops it, when it holds another
+  label reach plan than the later request's, and under the Postgres authority when the
+  erasure's ledger row lists shared copies for its ClickHouse steps or, for a user
+  erasure, when it pins no person hash. A hold covers documents alone, so a redaction or a
+  clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

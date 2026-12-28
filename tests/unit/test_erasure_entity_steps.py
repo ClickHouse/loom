@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -505,6 +506,14 @@ class Directory:
         self.ensured = 0
         self.unloaded = False
         self.verified = verified
+        # The ledger rows of the user's erasures left waiting for a reconcile, and each
+        # read of them a pin made.
+        self.waiting: list[dict[str, Any]] = []
+        self.ledger_reads: list[tuple[Any, ...]] = []
+
+        async def waiting(org: str, scope_type: str, scope_value: str, *, until: Any) -> Any:
+            self.ledger_reads.append((org, scope_type, scope_value, until))
+            return [dict(row) for row in self.waiting]
 
         async def verified_spellings(org: str, subject: str, **kw: Any) -> list[str]:
             return [subject, *self.verified]
@@ -523,6 +532,7 @@ class Directory:
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
         monkeypatch.setattr(aliases, "spellings", spellings)
         monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
+        monkeypatch.setattr(saga_steps.erasure_ledger, "waiting", waiting)
         monkeypatch.setattr(entity_key, "ensure", ensure)
 
 
@@ -727,7 +737,9 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
         )
         return out.status
 
-    assert await run({"id": "e1", "org": ORG, "actor": "human:t", "detail": ""}, set()) == "failed"
+    requested = {"requested_at": saga.datetime(2026, 3, 4, 5, 6, 7)}
+    row = {"id": "e1", "org": ORG, "actor": "human:t", "detail": "", **requested}
+    assert await run(row, set()) == "failed"
     assert erased == [keys] and counted == [keys]
     assert receipts.pinned_person_hashes(rows[-1]) == pinned
     assert await run(dict(rows[-1]), {"entity.erase_person", "personal.retire"}) == "failed"
@@ -757,7 +769,7 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_ledger, "pin_person_hashes", pin)
     pinned = [person_hash(ORG, "email", "ana@acme.com")]
-    row: dict[str, Any] = {"id": "e1", "detail": ""}
+    row: dict[str, Any] = {"id": "e1", "detail": "", "requested_at": datetime(2026, 3, 4)}
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
     directory.verified = []  # `personal.retire` untied the email
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
@@ -771,11 +783,49 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     assert unpinned["detail"] == ""
 
 
+async def test_a_user_erasure_pins_the_hashes_a_waiting_erasure_of_the_user_pinned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure of the user left waiting for a reconcile pinned the hashes of emails
+    the directory ties to the user no longer. A later erasure of the user pins the
+    directory's hashes, then each of the waiting rows' it does not hold yet, in the rows'
+    order, in its row and in its Postgres ledger row; it reads the waiting rows of that
+    user requested no later than it. A row that already pins reads no ledger."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    directory = Directory(monkeypatch, [])
+    recorded: list[list[str]] = []
+
+    async def verified(org: str, user_id: str) -> list[str]:
+        return ["h1"]
+
+    async def pin(org: str, erasure_id: str, hashes: Any) -> None:
+        recorded.append(list(hashes))
+
+    monkeypatch.setattr(saga_steps, "_verified_person_hashes", verified)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_ledger, "pin_person_hashes", pin)
+    directory.waiting = [
+        {"id": "w1", "detail": receipts.pin_detail(["h2", "h1"])},
+        {"id": "w2", "detail": ""},  # pins none
+        {"id": "w3", "detail": receipts.pin_detail(["h3", "h2"])},
+    ]
+    requested = datetime(2026, 3, 4, 5, 6, 7)
+    row: dict[str, Any] = {"id": "e1", "detail": "", "requested_at": requested}
+    await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
+    assert receipts.pinned_person_hashes(row) == ["h1", "h2", "h3"]
+    assert recorded == [["h1", "h2", "h3"]]
+    assert directory.ledger_reads == [(ORG, "user_id", "ana", requested)]
+    directory.waiting = [{"id": "w4", "detail": receipts.pin_detail(["h4"])}]
+    await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
+    assert receipts.pinned_person_hashes(row) == ["h1", "h2", "h3"]
+    assert recorded == [["h1", "h2", "h3"]] * 2 and len(directory.ledger_reads) == 1
+
+
 def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     """A run's record of the copies it reached shares the ledger row's `detail` with the
     pin: a saga that an earlier build's run left with such a record keeps it when pinned."""
-    from datetime import datetime
-
     detail = receipts.with_reach("", [], datetime(2026, 1, 2))
     pinned = receipts.pin_detail(["h1"], detail)
     assert json.loads(pinned) == {**json.loads(detail), receipts.PINNED_PERSON_HASHES: ["h1"]}
@@ -800,8 +850,6 @@ async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinn
     hash its saga pinned in the Postgres ledger row, so the entity step finds the record
     again, and a requeued erasure's checkpoint carries the pin to the resumed saga. With
     no pin the directory alone is read, and it no longer ties the email."""
-    from datetime import datetime
-
     from server.core import namespace_write_marks
     from server.erasure.app import replay
     from server.erasure.store import ledger
@@ -870,7 +918,6 @@ async def test_re_verify_reports_a_speaker_saga_whose_census_fails_and_goes_on(
     plan passes a bound, `loom erasure-re-verify` reports that saga, counts nothing for it,
     exits 1, and still counts the sagas after it."""
     import argparse
-    from datetime import datetime
     from types import SimpleNamespace
 
     from server.cli import hygiene

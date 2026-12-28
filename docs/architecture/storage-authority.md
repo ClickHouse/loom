@@ -2855,8 +2855,14 @@ row, or under the ClickHouse authority the row of `loom.erasure_requests`, which
 row is. An erasure with no such row refuses none: one whose ledger row reads completed or
 abandoned, or under the ClickHouse authority one the restored ledger holds no such row of,
 as one requested after the backup. Such a refusal ends when the erasure completes, once the
-run after the hold is placed again has replayed or requeued it
-([backups](../operations/backup-and-recovery.md#restoring-one-store)).
+run after the hold is placed again has replayed or requeued it, or when a later erasure of
+the same scope completes. That erasure pins the person hashes the waiting row pins beside
+its own, and before its completed row it writes the waiting row as completed at its own
+completion time and completes the erasure's ledger row, where the waiting row pins no hash
+it lacks and holds no label reach plan or the one it holds. A waiting row stays while the
+erasure's ledger row lists a shared head or a summary entry for its ClickHouse steps, or
+while it is a user erasure's and pins no person hash; under the ClickHouse authority
+neither applies ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read

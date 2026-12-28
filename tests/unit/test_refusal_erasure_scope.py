@@ -6,10 +6,17 @@ ClickHouse stripes hold the whole organization, since its refusals also bind wri
 capture finds only as it runs (`erased_identity`); a page of its Postgres step holds back
 only the writes of its user and of the namespaces of its cut. A user erasure's status step
 writes past that erasure and the erasures of other users than the rows' (`within_erasure`).
+
+An erasure left waiting for `loom reconcile` refuses the intake it may reach until its row
+is written as completed (`ledger.end_waits`), which a later erasure of the same stored scope
+does for the waiting rows `ledger.waiting` returns: the same org and scope, requested no
+later than it.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +25,10 @@ import pytest
 
 from server.core import pg
 from server.core.errors import BackendUnavailableError, ValidationError
+from server.erasure.app import owner_notices
+from server.erasure.domain import owner_notices as notice_records
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.owner_notices import NoticeRecord
 from server.erasure.store import ledger
 from server.memory.store import refusals
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -435,6 +445,244 @@ async def test_the_clickhouse_policy_read_waits_for_an_erasure_left_to_a_reconci
     )
     assert (row["status"], row["failure_reason"]) == ("failed", REPLAY_PENDING_REASON)
     assert await refused() is waits
+
+
+# ---- a later erasure of the same scope ends the wait ----
+
+_SAGA = "00000000-0000-4000-8000-00000000000{}"
+_ENDED_AT = datetime(2030, 1, 2, 3, 4, 5)
+# What `ledger.end_waits` writes; every other column is the stored one.
+_ENDED: dict[str, Any] = {
+    "status": "completed",
+    "failure_reason": "",
+    "current_step": 99,
+    "completed_at": _ENDED_AT,
+    "residue_count": 0,
+    "residue": "",
+    "verified_at": None,
+    "census": "",
+    "storage_clear_at": None,
+}
+
+
+def _intake(namespace: str) -> dict[str, Any]:
+    """A memory write of `org-a` by user `u2` into `namespace`."""
+    return refusals.content_policy_row(
+        {"org": "org-a", "namespace": namespace, "agent": "a", "user_id": "u2", "memory_key": "k"},
+        "User drinks green tea.",
+    )
+
+
+async def _refused(ch: KeptCH, namespace: str) -> bool:
+    try:
+        await refusals.check_clickhouse(ch, [_intake(namespace)])
+    except refusals.ErasureUnfinished:
+        return True
+    return False
+
+
+def _saga(saga: str, scope_type: str = "user_id", scope_value: str = "u1", **over: Any) -> dict:
+    """A ledger row of `org-a` that waits for `loom reconcile`, requested two days ago,
+    with a value in every column `ledger.end_waits` writes or keeps."""
+    return {
+        "id": _SAGA.format(saga),
+        "org": "org-a",
+        "scope_type": scope_type,
+        "scope_value": scope_value,
+        "status": "failed",
+        "reason": REPLAY_PENDING_REASON,
+        "age_h": 48,
+        "detail": "",
+        **over,
+    }
+
+
+async def _store(ch: KeptCH, *rows: Mapping[str, Any]) -> None:
+    """Insert `rows` (`_saga`) in one statement."""
+    values, params = [], {}
+    for n, row in enumerate(rows):
+        values.append(
+            f"({{id{n}:UUID}}, {{org{n}:String}}, {{scope_type{n}:String}}, "
+            f"{{scope_value{n}:String}}, 'ci', 'low', {{status{n}:String}}, 3, "
+            f"{{reason{n}:String}}, now() - INTERVAL {{age_h{n}:UInt32}} HOUR, "
+            "now() - INTERVAL 1 HOUR, 7, ['memory.delete'], 2, now() - INTERVAL 1 HOUR, 4, "
+            "'{\"loom.memory\": 4}', now() - INTERVAL 1 HOUR, true, 'human:ci', "
+            "'{\"loom.memory\": 4}', false, now() - INTERVAL 1 HOUR, 'ticket-1', "
+            f"{{detail{n}:String}})"
+        )
+        params.update({f"{name}{n}": value for name, value in row.items()})
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester, "
+        "urgency, status, current_step, failure_reason, requested_at, completed_at, version, "
+        "steps_completed, attempts, last_checkpoint_at, residue_count, residue, verified_at, "
+        "purge, actor, census, mirror_marked, storage_clear_at, reference, detail) VALUES "
+        + ", ".join(values),
+        params,
+    )
+
+
+async def _stored(ch: KeptCH, *sagas: str) -> dict[str, dict[str, Any]]:
+    """The newest version of each of `sagas`, by id, with every column."""
+    rows = await ch.query_all(
+        "SELECT * FROM loom.erasure_requests FINAL WHERE id IN {ids:Array(UUID)}",
+        {"ids": [_SAGA.format(saga) for saga in sagas]},
+    )
+    return {str(row["id"]): {**row, "version": int(row["version"])} for row in rows}
+
+
+def _ended(row: Mapping[str, Any], was: Mapping[str, Any]) -> bool:
+    """Whether `row` is `was` as `ledger.end_waits` writes it: completed at the time
+    given, one version above, checkpointed since, and every other column as stored."""
+    written = {**was, **_ENDED, "version": was["version"] + 1}
+    kept = {k: v for k, v in row.items() if k != "last_checkpoint_at"}
+    expected = {k: v for k, v in written.items() if k != "last_checkpoint_at"}
+    return kept == expected and row["last_checkpoint_at"] > was["last_checkpoint_at"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_intake_of_an_org_is_admitted_once_a_later_erasure_of_the_user_ends_the_waiting_one(
+    tmp_path: Path,
+) -> None:
+    """A user erasure left waiting refuses every memory write of its org, also once a
+    later erasure of the same user completed, until its row is written as completed:
+    `waiting` returns it for that later erasure, and `end_waits` writes it completed at
+    the time given, one version above, with every other column as stored."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    first, later = _SAGA.format("a"), _SAGA.format("b")
+    pinned = '{"person_hashes":["h1"]}'
+    await _store(
+        ch,
+        _saga("a", detail=pinned),
+        _saga("b", status="completed", reason="", age_h=1),
+    )
+    assert await _refused(ch, "a")
+    was = (await _stored(ch, "a"))[first]
+    assert (was["status"], was["failure_reason"]) == ("failed", REPLAY_PENDING_REASON)
+
+    found = await ledger.waiting("org-a", "user_id", "u1", until=datetime.now(UTC), ch=ch)
+    assert found == [{"id": first, "requester": "ci", "detail": pinned}]
+    await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch)
+
+    assert not await _refused(ch, "a")
+    rows = await _stored(ch, "a", "b")
+    assert _ended(rows[first], was)
+    assert rows[later]["version"] == 7  # the later erasure's own row is not written
+    assert await ledger.waiting("org-a", "user_id", "u1", until=datetime.now(UTC), ch=ch) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_intake_of_a_namespace_is_admitted_once_a_later_erasure_of_it_ends_the_waiting_one(
+    tmp_path: Path,
+) -> None:
+    """A namespace erasure left waiting refuses the writes of its namespace alone, until
+    its row is written as completed; another namespace is admitted throughout."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    first = _SAGA.format("a")
+    await _store(ch, _saga("a", "namespace", "a"))
+    assert await _refused(ch, "a") and not await _refused(ch, "b")
+    was = (await _stored(ch, "a"))[first]
+
+    found = await ledger.waiting("org-a", "namespace", "a", until=datetime.now(UTC), ch=ch)
+    assert [row["id"] for row in found] == [first]
+    assert await ledger.waiting("org-a", "namespace", "b", until=datetime.now(UTC), ch=ch) == []
+    await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch)
+
+    assert not await _refused(ch, "a") and not await _refused(ch, "b")
+    assert _ended((await _stored(ch, "a"))[first], was)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_wait_is_ended_only_for_the_same_org_scope_and_an_earlier_request(
+    tmp_path: Path,
+) -> None:
+    """`waiting` returns the waiting rows of the org and stored scope asked for that were
+    requested by `until`, inside the days a ledger read acts on, oldest request first;
+    `end_waits` writes a row only under the org handed with it, only while it waits, and
+    only inside those days. Each row left out is still stored at its version after a
+    call that wrote the one row it may."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    await _store(
+        ch,
+        _saga("9"),
+        _saga("a", org="org-b"),
+        _saga("b", scope_value="u2"),
+        _saga("c", age_h=0),  # requested after `until`
+        _saga("d", reason="a step failed"),
+        _saga("e", status="in_progress", reason=""),
+        # Past the days a ledger read acts on, and still stored: the table drops a row
+        # 90 days after its request.
+        _saga("f", age_h=89 * 24 + 12),
+        _saga("8", age_h=72),
+    )
+    all_sagas = ("8", "9", "a", "b", "c", "d", "e", "f")
+    was = await _stored(ch, *all_sagas)
+    assert len(was) == len(all_sagas)
+
+    until = datetime.now(UTC) - timedelta(hours=1)
+    found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)
+    assert [row["id"] for row in found] == [_SAGA.format("8"), _SAGA.format("9")]
+
+    kept = ("a", "d", "e", "f")
+    await ledger.end_waits(
+        [("org-a", _SAGA.format(saga)) for saga in ("9", *kept)], _ENDED_AT, ch=ch
+    )
+    rows = await _stored(ch, *all_sagas)
+    assert _ended(rows[_SAGA.format("9")], was[_SAGA.format("9")])
+    # Not handed to the call, or handed and left as stored: none has a new version.
+    for saga in ("8", "b", "c", *kept):
+        assert rows[_SAGA.format(saga)] == was[_SAGA.format(saga)], saga
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_ending_a_wait_twice_writes_one_row(tmp_path: Path) -> None:
+    """A row that no longer waits is not written: the second call adds no version."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    first = _SAGA.format("a")
+    await _store(ch, _saga("a"))
+
+    async def versions() -> tuple[int, int]:
+        row = await ch.query_one(
+            "SELECT count() AS n, max(version) AS newest FROM loom.erasure_requests "
+            "WHERE id = {id:UUID}",
+            {"id": first},
+        )
+        return int(row["n"]), int(row["newest"])
+
+    assert await versions() == (1, 7)
+    await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch)
+    assert await versions() == (2, 8)
+    await ledger.end_waits([("org-a", first)], _ENDED_AT + timedelta(hours=1), ch=ch)
+    assert await versions() == (2, 8)
+    assert (await _stored(ch, "a"))[first]["completed_at"] == _ENDED_AT
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_ended_namespace_erasure_is_read_with_the_owner_notices_its_row_holds(
+    tmp_path: Path,
+) -> None:
+    """`end_waits` keeps the row's `detail`, so the read of the completed erasures that
+    hold an owner notice not sent yet returns the ended row with the notice it holds, and
+    the rewrite of that `detail` lands on it."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    first = _SAGA.format("a")
+    pending = owner_notices._dumps(
+        notice_records.with_notices({}, [NoticeRecord("s", "a", "plans", 1, "mail")])
+    )
+    await _store(ch, _saga("a", "namespace", "a", detail=pending))
+
+    async def open_notices() -> list[tuple[str, str]]:
+        rows = await ledger.completed_detail_with(owner_notices._OPEN, after=None, limit=10, ch=ch)
+        return [(str(row["id"]), row["detail"]) for row in rows]
+
+    assert await open_notices() == []
+    await ledger.end_waits([("org-a", first)], _ENDED_AT, ch=ch)
+    assert await open_notices() == [(first, pending)]
+    sent = owner_notices._dumps(
+        notice_records.with_notices(
+            {}, [NoticeRecord("s", "a", "plans", 1, "mail", state="delivered")]
+        )
+    )
+    assert await ledger.rewrite_detail(first, was=pending, detail=sent, ch=ch)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -898,8 +898,9 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
     """The terminal rows of a run whose steps all ran: the webhook event, the governance
-    receipt, the completed row, the Postgres ledger row and the audit receipt; then a
-    speaker saga's removal requests. A refused governance receipt leaves the saga open
+    receipt, the rows of the erasures of its scope it ends the wait of (`_end_waits`),
+    the completed row, the Postgres ledger row and the audit receipt; then a speaker
+    saga's removal requests. A refused governance receipt leaves the saga open
     (`_receipt_refused`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
@@ -918,6 +919,9 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
+    # Before the completed row: a write that fails here leaves this erasure open, and its
+    # next run ends the waits. After that row no run would.
+    await _end_waits(run, completed_at)
     await checkpoint(
         row=row,
         status="completed",
@@ -947,6 +951,82 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         copies_reached=_reach_out(reach),
         steps_completed=sorted(run.completed),
     )
+
+
+def _erased_what_it_would(
+    row: Mapping[str, Any], waiting: Mapping[str, Any], *, pin_required: bool
+) -> bool:
+    """Whether the run whose ledger row is `row` erased at least what the erasure of the
+    same stored scope whose waiting row is `waiting` would: every person hash that row
+    pins is one `row` pins, and that row holds no label reach plan or the plan `row`
+    holds, compared as decoded JSON. False for a `detail` that is no JSON object or
+    whose pin is no list, which shows neither, and with `pin_required` for a row that
+    pins none."""
+    detail = str(waiting.get("detail") or "")
+    try:
+        held = json.loads(detail) if detail else {}
+    except ValueError:
+        return False
+    if not isinstance(held, dict):
+        return False
+    pinned = receipts.pinned_person_hashes(waiting)
+    if pinned is None and (pin_required or receipts.PINNED_PERSON_HASHES in held):
+        return False
+    if not set(pinned or ()) <= set(receipts.pinned_person_hashes(row) or ()):
+        return False
+    plan = held.get(label_reach.PLAN_KEY)
+    mine = receipts.key_of(str(row.get("detail") or ""), label_reach.PLAN_KEY)
+    return plan is None or plan == mine
+
+
+async def _end_waits(run: _Run, completed_at: datetime) -> None:
+    """Write as completed at `completed_at` the erasures of the run's stored scope left
+    waiting for `loom reconcile` that were requested no later than it and that it erased
+    at least what they would (`_erased_what_it_would`): their rows refuse the intake the
+    scope may reach, and nothing else of the deployment ends them. Under the Postgres
+    authority a row also keeps waiting while its Postgres ledger row lists a shared head
+    or a summary entry, which its own ClickHouse steps delete by and no other erasure
+    reads, and a user's row while it pins no person hash, since its Postgres ledger row
+    may hold a pin it lacks; each erasure ended is completed in the Postgres ledger, which
+    the policy read lists there. Each gets an `erasure.completed` audit row under its own
+    id that names this erasure. None for a speaker erasure, which refuses no memory
+    intake and whose saga owes its removal requests. A read or a ledger write that fails
+    raises."""
+    input, row = run.input, run.row
+    if input.scope_type == "speaker":
+        return
+    postgres = pg.enabled()
+    ended: list[Mapping[str, Any]] = []
+    for waiting in await erasure_ledger.waiting(
+        input.org, input.scope_type, input.scope_value, until=run.requested_at
+    ):
+        if str(waiting["id"]) == run.erasure_id or not _erased_what_it_would(
+            row, waiting, pin_required=postgres and input.scope_type == "user_id"
+        ):
+            continue
+        if postgres and any(await erasure_pg_ledger.shared_erased(input.org, str(waiting["id"]))):
+            continue
+        ended.append(waiting)
+    if not ended:
+        return
+    await erasure_ledger.end_waits([(input.org, str(w["id"])) for w in ended], completed_at)
+    for waiting in ended:
+        if postgres:
+            await _complete_ledger_row(input.org, str(waiting["id"]), completed_at)
+        await audit.emit(
+            event_type="erasure.completed",
+            org=input.org,
+            namespace=audit_namespace(input.scope_type, input.scope_value),
+            actor=audit_actor(row),
+            subject={
+                "erasure_id": str(waiting["id"]),
+                "scope_type": input.scope_type,
+                "scope_value": shown_scope(input.scope_type, input.scope_value),
+                "requester": str(waiting["requester"]),
+                "ended_by": run.erasure_id,
+            },
+            request_id=str(waiting["id"]),
+        )
 
 
 async def _receipt_refused(run: _Run, e: GovernanceOutboxUnavailable) -> ErasureRequestOutput:

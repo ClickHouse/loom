@@ -7164,8 +7164,13 @@ def test_a_resumed_saga_registers_its_ledger_row_and_unmarks_what_its_census_reo
     monkeypatch.setattr(pg_ledger, "record", record)
     monkeypatch.setattr(pg_ledger, "unmark_steps", unmark)
     monkeypatch.setattr(pg_ledger, "complete", noop)
+
+    async def none_waiting(*a: Any, **k: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(saga, "_saga_user_id", user_saga)
     monkeypatch.setattr(saga, "checkpoint", noop)
+    monkeypatch.setattr(saga.erasure_ledger, "waiting", none_waiting)
     monkeypatch.setattr(saga.audit, "emit", noop)
     erasure_id = "00000000-0000-0000-0000-000000000001"
     asyncio.run(

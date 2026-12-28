@@ -229,7 +229,7 @@ async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
     async def stuck(**kw):
         return [stuck_row("e1"), stuck_row("e2")]
 
-    async def none(**kw):
+    async def none(*args, **kw):
         return []
 
     async def one_step(org, namespace, *, completed, row, verify=None, external=True):
@@ -255,6 +255,8 @@ async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
 
     monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", stuck)
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none)
+    # No erasure of the namespace waits for a reconcile.
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
     monkeypatch.setattr(saga, "_saga_namespace", one_step)
     monkeypatch.setattr(saga, "checkpoint", record)
     monkeypatch.setattr(saga.audit, "emit", nothing)
