@@ -1371,6 +1371,7 @@ async def test_a_session_holds_a_record_when_a_row_of_its_own_is_one(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

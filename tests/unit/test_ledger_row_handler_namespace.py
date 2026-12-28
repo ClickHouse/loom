@@ -1329,7 +1329,7 @@ _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
 _FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id", "namespace_named")
 # The functions those lookups answer through, which note the namespace for them: any other
 # function that calls one finds the namespace too.
-_NOTES_FOR_THE_LOOKUPS = ("one_reached_holder", "_one_reached")
+_NOTES_FOR_THE_LOOKUPS = ("one_reached_holder", "_one_reached", "_requested_holder")
 
 
 class _Sites(ast.NodeVisitor):
@@ -1451,6 +1451,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("note_row_namespace", "server/code/app/draft_doc.py", "_require_target"): 1,
         ("note_row_namespace", "server/identity/app/namespace.py", "_admit_registration_update"): 1,
         ("note_row_namespace", "server/memory/app/id_namespace.py", "_one_reached"): 1,
+        ("note_row_namespace", "server/memory/app/id_namespace.py", "_requested_holder"): 1,
         ("files_row", "server/assistant/app/feedback.py", "handle_assistant_feedback_close"): 1,
         ("files_row", "server/assistant/app/feedback.py", "readable_answer"): 1,
         ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
@@ -1477,6 +1478,11 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("drop_row_namespace", "server/memory/app/disclose_row.py", "handle_disclosure_by_id"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
         ("drop_row_namespace", "server/memory/app/handlers.py", "_not_served"): 1,
+        (
+            "drop_row_namespace",
+            "server/memory/app/publish_requests.py",
+            "handle_publish_request",
+        ): 1,
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
         ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
         **{(f"gate_row {op}", *where): 1 for where, op in _ASKS_THE_RULES.items()},
@@ -1493,6 +1499,10 @@ _ASKS_THE_RULES = {
     ("server/memory/app/disclose_row.py", "handle_disclosure_by_id"): "memory.update_by_id",
     ("server/memory/app/handlers.py", "handle_memory_get_by_id"): "memory.get_by_id",
     ("server/memory/app/handlers.py", "_memory_get_by_id_at"): "memory.get_by_id",
+    (
+        "server/memory/app/publish_requests.py",
+        "handle_publish_request",
+    ): "memory.publish_request",
     (
         "server/memory/app/apply_everywhere.py",
         "handle_memory_apply_everywhere",
@@ -1569,6 +1579,10 @@ _FINDS_IT_FOR = {
     ("server/memory/app/disclose_row.py", "_read_row"): {
         ("server/memory/app/disclose_row.py", "handle_disclosure_by_id")
     },
+    # Finds the namespace of the kept row its person asks to have published.
+    ("server/memory/app/publish_requests.py", "_own_kept_row"): {
+        ("server/memory/app/publish_requests.py", "handle_publish_request")
+    },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
 # or lists, and notes the namespace of no row. `live.query` reading a stored page by its
@@ -1576,7 +1590,8 @@ _FINDS_IT_FOR = {
 # `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 # `delegation.revoke` reads a consent, which names several and is held in none: a call of
 # theirs is filed under no row's namespace and judged by no namespace's history rules, like a
-# call of `delegation.grant`.
+# call of `delegation.grant`. `memory.publish_decline` reads a publication request by its
+# org-wide id and checks the caller is one it names, which no namespace's grant decides.
 _NOTES_NO_ROW = {
     "credentials.list",
     "delegation.list",
@@ -1586,6 +1601,7 @@ _NOTES_NO_ROW = {
     "live.query",
     "memory.instructions_plan",
     "memory.instructions_sync",
+    "memory.publish_decline",
 }
 # The one function that checks the namespace a stored answer of a call by a row's id
 # records. It finds no row and asks no rule: the history rules of that namespace judged
@@ -1602,7 +1618,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     when a function that calls such a finder, in the finder's file or in another, is not
     one the finder names, or is one that neither asks after the call nor is a finder
     itself: the history rules of that namespace would not judge its call. Or when the ops
-    those functions ask for are not the twenty-one whose handler notes a row's namespace, or
+    those functions ask for are not the twenty-two whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
     it. Or when those ops are not the ones `policy_gate.HANDLER_ASKS` names: `policy.check`
@@ -1618,7 +1634,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
             assert -1 < source.find(f"{finder[1]}(") < source.rfind("await gate_row("), caller
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
-    assert len(judged) == 21
+    assert len(judged) == 22
     assert judged == policy_gate.HANDLER_ASKS
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
     # A copy names the namespace it writes to, and an update of a registered namespace

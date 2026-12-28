@@ -178,7 +178,7 @@ class _World:
             self.slots[SPLITTING] = {"value": vector_ivf_maintenance.SPLIT, "detail": {}}
             self.split_at_phase = ""
 
-    async def build_state(self, spec, org, namespace, *, ch=None):
+    async def build_state(self, spec, org, namespace, scope="", *, ch=None):
         return self.state()
 
     async def read_slots(self, spec, slots, *, org=None, namespace=None, pairs=None, ch=None):
@@ -844,7 +844,9 @@ async def test_a_large_graph_clusters_its_copy_in_its_clusters_row(
     w.slots[COPY] = {"value": vi.READY, "detail": {"model": MODEL, "total": rows}}
     method = [vi.HNSW]
 
-    async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> IndexState:
+    async def build_state(
+        spec: Any, org: str, namespace: str, scope: str = "", *, ch: Any = None
+    ) -> IndexState:
         return w.state(method=method[0])
 
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
@@ -917,7 +919,9 @@ async def test_a_graph_the_class_default_asks_for_clusters_its_copy_too(
     asked = w.state(method="")
     assert asked.asks_graph()
 
-    async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> IndexState:
+    async def build_state(
+        spec: Any, org: str, namespace: str, scope: str = "", *, ch: Any = None
+    ) -> IndexState:
         return w.state(method="")
 
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
@@ -957,7 +961,9 @@ def _serving_graph(w: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     graph = {"method": vi.HNSW, "reset": w.reset, "model": MODEL, "width": DIM}
     w.build = {"value": vi.READY, "detail": graph, "age_ms": 0}
 
-    async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> IndexState:
+    async def build_state(
+        spec: Any, org: str, namespace: str, scope: str = "", *, ch: Any = None
+    ) -> IndexState:
         return w.state(method=vi.HNSW)
 
     monkeypatch.setattr(index_state, "build_state", build_state)
@@ -1094,7 +1100,9 @@ async def test_a_graph_namespaces_clusters_build_trains_on_whatever_its_copy_hol
         """The world of a namespace whose method is `hnsw`."""
         w = world(vectors)
 
-        async def build_state(spec: Any, org: str, namespace: str, *, ch: Any = None) -> Any:
+        async def build_state(
+            spec: Any, org: str, namespace: str, scope: str = "", *, ch: Any = None
+        ) -> Any:
             return w.state(method=vi.HNSW)
 
         monkeypatch.setattr(index_state, "build_state", build_state)

@@ -11,10 +11,15 @@ import pytest
 from scripts.release import prepare, previous_release
 from server.core import client_build
 from server.core.client_build import PER_ITEM_RELEASE, ClientBuild, at_least, parse
+from tests.unit.client_builds import NAMED, SERVER_VERSIONED, package_version
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = json.loads((ROOT / "tests/fixtures/previous_release.json").read_text())
 PREVIOUS = FIXTURE["clients"]
+
+# The clients whose released builds named no build: each takes as its entry the version at
+# which it first sends the header, which its package names (`client_builds.Named.package`).
+LATER = sorted(client for client, named in NAMED.items() if named.package)
 
 
 def _version(version: str) -> tuple[int, int, int]:
@@ -68,20 +73,27 @@ def test_a_build_below_its_clients_entry_is_an_earlier_one(client: str, older: s
 
 
 def test_each_entry_is_the_next_minor_above_the_highest_released_version() -> None:
-    assert set(PER_ITEM_RELEASE) == set(PREVIOUS)
+    """The dashboard and the CLI carry the server's version, as `loom-py` does, so they
+    share its entry; a client whose released builds named none takes its version when it
+    first did."""
+    assert set(PER_ITEM_RELEASE) == set(PREVIOUS) | set(LATER) | set(SERVER_VERSIONED)
     for client, released in PREVIOUS.items():
         major, minor, _ = _version(released)
         assert _version(PER_ITEM_RELEASE[client]) == (major, minor + 1, 0), client
+    for client in SERVER_VERSIONED:
+        assert PER_ITEM_RELEASE[client] == PER_ITEM_RELEASE["loom-py"], client
 
 
 def test_this_tree_gives_every_other_client_its_entry() -> None:
     """The clients that keep their version across server releases already name it here."""
+    versions = {client: package_version(client) for client in LATER}
     for client, (path, pattern) in previous_release.CLIENTS.items():
-        if client in prepare.ENTRIES:
-            continue
-        match = pattern.search((ROOT / path).read_text())
-        assert match is not None, path
-        assert _version(match["v"]) >= _version(PER_ITEM_RELEASE[client]), (client, match["v"])
+        if client not in prepare.ENTRIES:
+            match = pattern.search((ROOT / path).read_text())
+            assert match is not None, path
+            versions[client] = match["v"]
+    for client, version in versions.items():
+        assert _version(version) >= _version(PER_ITEM_RELEASE[client]), (client, version)
 
 
 def test_the_fixtures_tag_is_a_final_release_that_published() -> None:
@@ -91,7 +103,8 @@ def test_the_fixtures_tag_is_a_final_release_that_published() -> None:
 
 def test_the_release_check_holds_the_clients_that_carry_the_servers_version() -> None:
     """`prepare.py check` refuses a release below their entry and accepts the entry."""
-    assert set(prepare.ENTRIES) | set(previous_release.CLIENTS) == set(PER_ITEM_RELEASE)
+    named = set(prepare.ENTRIES) | set(previous_release.CLIENTS) | set(LATER)
+    assert named == set(PER_ITEM_RELEASE)
     for client, pin in prepare.ENTRIES.items():
         entry = PER_ITEM_RELEASE[client]
         assert prepare.read(pin) == entry

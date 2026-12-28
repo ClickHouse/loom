@@ -2,26 +2,31 @@
 (`server/knowledge/app/vector_search_option.py`): what `knowledge.vector_search_set`
 writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
-A defect these fail on: a refusal with another status, reason or sentence, or one that an
-unreadable fact lets through; a refused or dry-run call that writes a row; a `method` row
-written before the build row that keeps the old method serving, or a graph queued with no
-reset before it; a set that plans from, or answers with, state rows read without
+A defect these fail on: a refusal with another status, reason or sentence, or one that
+an unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read without
 sequential consistency, or plans from a state that could not be read; a method set again
 that writes, or a failed build set again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
-memory set that writes the documents row; a class without its default, or a class that
+memory set that writes the documents row, a memory scope's `hnsw` that builds no graph,
+one that moves the other scope off the namespace-wide row it read, or a set of a scope
+the status lists and no set writes; a memory class listed with other scopes than its
+three; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; a move from a graph to
-a scan or to clusters that does not keep the graph serving until its check passes, or a
-failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
-parts; a set that reads the budget again for its answer, or a failed write that leaves the
-cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a scope listed for the memory chunk index, which no setting
-names; a reason without its sentence, or a sentence that names a method by its id; a
-status whose `serving` disagrees with what a search does; a graph that waits for its
-copy's clusters reported in another phase, progress, recall or limit than their build's;
-and a copy whose progress is another figure than the one the CLI and the dashboard print.
+answered as a deployment state, or one of a router of no bytes; a move from a graph to a
+scan or to clusters that does not keep the graph serving until its check passes, or a
+failed one that does not name its recall; a set of a scope that follows a class default
+of `ivf` that moves from clusters its searches do not read; a dry run that prices a
+build no change starts, or another table's parts; a set that reads the budget again for
+its answer, or a failed write that leaves the cached state; a graph that follows the
+class default reported as coming; a status field left outside its one home; a scope
+listed for the memory chunk index, which no setting names; a reason without its
+sentence, or a sentence that names a method by its id; a status whose `serving`
+disagrees with what a search does; a graph that waits for its copy's clusters reported
+in another phase, progress, recall or limit than their build's; and a copy whose
+progress is another figure than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -59,6 +64,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    ivf_routers,
     knowledge_search,
     search,
     vector_index_read,
@@ -102,6 +108,12 @@ def _scope(
 ) -> ScopeStatus:
     block = next(c for c in answer.classes if c.vector_class == cls)
     return next(s for s in block.scopes if s.scope == scope)
+
+
+def _memory(answer: VectorSearchStatusOutput) -> dict[str, tuple[str, str, str, str]]:
+    """Each memory scope's (configured, serving, phase, source), by scope."""
+    block = next(c for c in answer.classes if c.vector_class == "memory")
+    return {s.scope: (s.configured, s.serving, s.phase, s.source) for s in block.scopes}
 
 
 async def _refused(world: World, error: type[Exception], reason: str, **asked: Any) -> Any:
@@ -240,75 +252,260 @@ async def test_brute_force_is_the_classs_scan_named_in_applied(
     assert (world.wrote()[-1][1], world.wrote()[-1][2]) == (methods.slot("method", cls), served)
 
 
-async def test_a_memory_set_writes_the_bare_memory_row(world: World) -> None:
-    answer = await _set("exact", vector_class="memory")
+_PRIVATE, _SHARED = (methods.slot("method", "memory", s) for s in ("private", "shared"))
+_BUILDS = {s: methods.slot("build", "memory", s) for s in ("private", "shared")}
+_RESETS = {s: methods.slot("reset", "memory", s) for s in ("private", "shared", "chunks")}
+
+
+async def test_a_memory_scan_writes_the_scopes_own_rows(world: World) -> None:
+    """A scan on a memory scope writes that scope's rows alone, in the memory state table:
+    its queued build row, which turns its graph off, then its `method` row; no reset and
+    no namespace-wide row, which no set writes."""
+    answer = await _set("exact", vector_class="memory", scope="private")
 
     assert [(w[0], w[2], w[3]) for w in world.written] == [
-        (MEMORY_INDEX.state_table, vi.BUILD, vi.QUEUED),
-        (MEMORY_INDEX.state_table, vi.METHOD, "exact"),
+        (MEMORY_INDEX.state_table, _BUILDS["private"], vi.QUEUED),
+        (MEMORY_INDEX.state_table, _PRIVATE, "exact"),
     ]
-    assert _scope(answer, "memory").configured == "exact"
+    assert world.priced == []
+    assert _memory(answer) == {
+        "private": ("exact", "exact", "ready", "override"),
+        "shared": ("codes_first", "codes_first", "ready", "default"),
+        "chunks": ("codes_first", "codes_first", "ready", "default"),
+    }
 
 
-async def test_hnsw_for_memory_queues_the_namespace_graph(world: World) -> None:
-    """Memory serves `hnsw` on its namespace-wide scope: the set resets and queues the
-    graph's build in the memory state table before the method row, as for documents."""
-    answer = await _set(vi.HNSW, vector_class="memory")
+async def test_hnsw_on_a_memory_scope_queues_its_own_graph(world: World) -> None:
+    """A memory scope's `hnsw` builds that scope's graph, of its own partitions: the set
+    writes the scope's own reset, its queued build row and its `method` row, and leaves
+    the other scope's rows and the namespace-wide rows as they were. The chunks scope
+    follows it: the set turns the chunk method to `hnsw`, so it writes the chunk graph's
+    reset beside the scope's, and the chunk scan serves until that graph is built. The
+    dry run prices the scope's rows and the chunk graph's, which the budget weighs in
+    place of the chunk graph the namespace holds."""
+    answer = await _set(vi.HNSW, vector_class="memory", scope="private")
 
     assert [(w[0], w[2], w[3]) for w in world.written] == [
-        (MEMORY_INDEX.state_table, vi.RESET, ""),
-        (MEMORY_INDEX.state_table, vi.BUILD, vi.QUEUED),
-        (MEMORY_INDEX.state_table, vi.METHOD, vi.HNSW),
+        (MEMORY_INDEX.state_table, _RESETS["private"], ""),
+        (MEMORY_INDEX.state_table, _RESETS["chunks"], ""),
+        (MEMORY_INDEX.state_table, _BUILDS["private"], vi.QUEUED),
+        (MEMORY_INDEX.state_table, _PRIVATE, vi.HNSW),
     ]
-    assert _scope(answer, "memory").configured == "hnsw"
+    assert world.written[0][4] == world.written[1][4] == {"reason": vi.RESET_SET}
+    assert world.written[2][4] == {"method": "hnsw", "serving": "codes_first"}
+    assert world.priced == [("private", True)]
+    assert world.weighed == [(MEMORY_CHUNK_INDEX.index_table,)]
+    assert _RESETS["chunks"] == index_state.unit_slots(MEMORY_CHUNK_INDEX, vi.RESET)[1]
+    assert answer.changed is True
+    assert _memory(answer) == {
+        "private": ("hnsw", "codes_first", "queued", "override"),
+        "shared": ("codes_first", "codes_first", "ready", "default"),
+        "chunks": ("hnsw", "codes_first", "queued", "override"),
+    }
+    chunks = _scope(answer, "memory", "chunks")
+    assert chunks.reason == "not_built" and chunks.detail.startswith("The graph is not built")
+
+
+async def test_each_memory_scope_queues_and_weighs_its_own_graph(world: World) -> None:
+    """With one scope's graph built, the other scope's `hnsw` queues that scope's own
+    build and is weighed against the budget as a graph of its own; a set of one scope
+    never writes the other's rows, and a graph serves once its own build is ready."""
+    world.memory_slots.update(
+        {(NS, _PRIVATE): vi.HNSW, (NS, _BUILDS["private"]): vi.READY, (NS, _SHARED): "exact"}
+    )
+    world.memory_rows = 600_000
+    roomy = world.weight
+    world.weight = budget.Weight(limit=1, deployment=MIB, org=0, own=0)
+    await _refused(world, ValidationError, "budget_exceeded", vector_class="memory", scope="shared")
+    assert set(world.priced) == {("shared", False)}
+
+    world.weight = roomy
+    answer = await _set(vi.HNSW, vector_class="memory", scope="shared")
+    assert world.wrote() == [
+        (NS, _RESETS["shared"], ""),
+        (NS, _BUILDS["shared"], vi.QUEUED),
+        (NS, _SHARED, vi.HNSW),
+    ]
+    assert _memory(answer)["shared"] == ("hnsw", "codes_first", "queued", "override")
+    assert _memory(answer)["private"] == ("hnsw", "hnsw", "ready", "override")
+
+    world.memory_slots[(NS, _BUILDS["shared"])] = vi.READY
+    world.written.clear()
+    answer = await _set(vi.DEFAULT, vector_class="memory", scope="private")
+    assert world.wrote() == [(NS, _BUILDS["private"], vi.QUEUED), (NS, _PRIVATE, vi.DEFAULT)]
+    assert _memory(answer)["private"] == ("codes_first", "codes_first", "ready", "default")
+    assert _memory(answer)["shared"] == ("hnsw", "hnsw", "ready", "override")
+    # chunks takes the first of hnsw, ivf, codes_first and exact either scope names, and
+    # its graph serves once its own build is ready.
+    assert _memory(answer)["chunks"] == ("hnsw", "codes_first", "queued", "override")
+    world.memory_slots[(NS, MEMORY_CHUNK_INDEX.slot(vi.BUILD))] = vi.READY
+    answer = await _status(vector_class="memory")
+    assert _memory(answer)["chunks"] == ("hnsw", "hnsw", "ready", "override")
+
+
+async def test_a_namespace_wide_memory_row_stays_the_override_of_a_scope_without_one(
+    world: World,
+) -> None:
+    """A namespace-wide memory row an admin wrote before is read by both scopes (`source:
+    override`) until a scope's own row replaces it. No set writes it, so a set of one
+    scope leaves what the other one reads."""
+    world.memory_slots[(NS, vi.METHOD)] = "exact"
+    answer = await _status(vector_class="memory")
+    assert _memory(answer) == {
+        "private": ("exact", "exact", "ready", "override"),
+        "shared": ("exact", "exact", "ready", "override"),
+        "chunks": ("exact", "codes_first", "ready", "override"),
+    }
+
+    await _set("codes_first", vector_class="memory", scope="shared")
+    assert world.wrote() == [(NS, _BUILDS["shared"], vi.QUEUED), (NS, _SHARED, "codes_first")]
+
+    world.written.clear()
+    answer = await _set(vi.HNSW, vector_class="memory", scope="private", dry_run=True)
+    assert world.written == [] and answer.changed is False
+
+    world.memory_slots.pop((NS, _SHARED))
+    answer = await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [
+        (NS, _RESETS["private"], ""),
+        (NS, _RESETS["chunks"], ""),
+        (NS, _BUILDS["private"], vi.QUEUED),
+        (NS, _PRIVATE, vi.HNSW),
+    ]
+    assert _memory(answer)["shared"] == ("exact", "exact", "ready", "override")
+
+
+async def test_a_namespace_wide_hnsw_row_is_read_by_each_scope_through_its_own_build(
+    world: World,
+) -> None:
+    """Under a namespace-wide `hnsw` row an admin wrote before, each scope's build reads
+    `hnsw` and its graph serves once its own build is ready: the namespace-wide `build`
+    row a build of the release before wrote serves neither. A scope's own `hnsw` then
+    queues nothing, as its build already reads it; over a failed build it queues the
+    build again."""
+    world.memory_slots.update({(NS, vi.METHOD): vi.HNSW, (NS, vi.BUILD): vi.READY})
+    answer = await _status(vector_class="memory")
+    assert _memory(answer)["private"] == ("hnsw", "codes_first", "queued", "override")
+
+    world.memory_slots[(NS, _BUILDS["private"])] = vi.READY
+    await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [(NS, _PRIVATE, vi.HNSW)]
+
+    world.written.clear()
+    answer = await _set(vi.DEFAULT, vector_class="memory", scope="shared")
+    assert world.wrote() == [(NS, _BUILDS["shared"], vi.QUEUED), (NS, _SHARED, vi.DEFAULT)]
+    assert _memory(answer)["shared"] == ("codes_first", "codes_first", "ready", "default")
+    assert _memory(answer)["private"] == ("hnsw", "hnsw", "ready", "override")
+
+    world.memory_slots[(NS, _BUILDS["private"])] = vi.FAILED
+    world.written.clear()
+    await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [(NS, _RESETS["private"], ""), (NS, _BUILDS["private"], vi.QUEUED)]
+
+
+async def test_hnsw_on_the_second_memory_scope_keeps_the_chunk_graph_serving(
+    world: World,
+) -> None:
+    """With `shared`'s graph and the chunk graph ready, `hnsw` on `private` leaves the
+    chunk method `hnsw`: the set writes no chunk reset, so the chunk graph keeps serving,
+    and the dry run prices `private`'s rows alone against a budget that holds the chunk
+    graph. A retry of `private`'s failed build leaves it too; a failed chunk build is
+    built again by the next set's reset."""
+    chunk_build = MEMORY_CHUNK_INDEX.slot(vi.BUILD)
+    world.memory_slots.update(
+        {(NS, _SHARED): vi.HNSW, (NS, _BUILDS["shared"]): vi.READY, (NS, chunk_build): vi.READY}
+    )
+    world.memory_rows = 600_000
+    answer = await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [
+        (NS, _RESETS["private"], ""),
+        (NS, _BUILDS["private"], vi.QUEUED),
+        (NS, _PRIVATE, vi.HNSW),
+    ]
+    assert world.priced == [("private", False)] and world.weighed == [()]
+    assert _memory(answer)["chunks"] == ("hnsw", "hnsw", "ready", "override")
+
+    world.memory_slots[(NS, _BUILDS["private"])] = vi.FAILED
+    world.written.clear()
+    await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [(NS, _RESETS["private"], ""), (NS, _BUILDS["private"], vi.QUEUED)]
+
+    world.memory_slots.update({(NS, _BUILDS["private"]): vi.FAILED, (NS, chunk_build): vi.FAILED})
+    world.written.clear()
+    world.priced.clear()
+    world.weighed.clear()
+    await _set(vi.HNSW, vector_class="memory", scope="private")
+    assert world.wrote() == [
+        (NS, _RESETS["private"], ""),
+        (NS, _RESETS["chunks"], ""),
+        (NS, _BUILDS["private"], vi.QUEUED),
+    ]
+    assert world.priced == [("private", True)]
+    assert world.weighed == [(MEMORY_CHUNK_INDEX.index_table,)]
 
 
 async def test_a_memory_graph_is_priced_by_the_rows_its_build_copies(world: World) -> None:
-    """A dry run states the bytes of the value and key rows the graph would hold, and a
-    graph past the budget is refused as a documents graph is."""
+    """A dry run states the bytes of the value and key rows the scope's graph would hold,
+    read for that scope, and a graph past the budget is refused as a documents graph
+    is."""
     world.memory_rows = 600_000
-    dry = (await _set(vi.HNSW, vector_class="memory", dry_run=True)).dry_run
+    asked = {"vector_class": "memory", "scope": "shared"}
+    dry = (await _set(vi.HNSW, **asked, dry_run=True)).dry_run
     assert dry is not None and dry.memory_bytes > 0 and dry.storage_bytes > 0
     assert dry.build_seconds > 0
+    assert world.priced == [("shared", True)]
     world.weight = budget.Weight(limit=dry.memory_bytes, deployment=MIB, org=0, own=0)
-    refused = await _refused(world, ValidationError, "budget_exceeded", vector_class="memory")
+    refused = await _refused(world, ValidationError, "budget_exceeded", **asked)
     assert rules.size(dry.memory_bytes) in refused.message
 
 
-async def test_a_memory_graph_waits_for_every_server_to_write_key_rows(world: World) -> None:
-    """A set that queues a memory graph waits for the index's migration, and a scan
+@pytest.mark.parametrize("method", [vi.HNSW, "exact", "codes_first", vi.DEFAULT])
+async def test_every_memory_set_waits_for_every_server_to_build_its_scopes(
+    world: World, method: str
+) -> None:
+    """A set of a memory scope waits for the index's migration, a scan or a cleared
+    override as a graph does: a process below it writes no key rows and builds the
+    namespace's graph by its `method` row alone, which would keep serving a scope set to
+    a scan. A dry run writes nothing and waits for nothing; another class's scan waits
     for the method slots alone."""
     world.fleet_runs = MEMORY_INDEX.migration - 1
     assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+    asked = {"vector_class": "memory", "scope": "private"}
     with pytest.raises(OverloadedError) as refused:
-        await _set(vi.HNSW, vector_class="memory")
+        await _set(method, **asked)
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert world.written == []
-    assert (await _set(vi.HNSW, vector_class="memory", dry_run=True)).changed is False
-    assert (await _set("exact", vector_class="memory")).changed is True
+    assert (await _set(method, **asked, dry_run=True)).changed is False
+    assert world.written == []
     # The documents graph is built of rows every such process writes.
     assert (await _set(vi.HNSW)).changed is True
 
 
 async def test_memory_clusters_wait_for_every_server_to_write_copy_rows(world: World) -> None:
-    """A set of memory's `ivf` waits for the copies' migration, past the memory index's,
-    and its dry run is answered."""
-    world.fleet_runs = MEMORY_COPY_MIGRATION - 1
-    assert MEMORY_INDEX.migration <= world.fleet_runs
+    """A set of memory's `ivf` waits for the memory index's migration, as every memory set
+    does, which is at or above the copies' migration: once it passes, every process
+    writes a memory's copy rows. Its dry run is answered."""
+    assert MEMORY_COPY_MIGRATION <= MEMORY_INDEX.migration
+    world.fleet_runs = MEMORY_INDEX.migration - 1
+    asked = {"vector_class": "memory", "scope": "private"}
     with pytest.raises(OverloadedError) as refused:
-        await _set(vi.IVF, vector_class="memory")
+        await _set(vi.IVF, **asked)
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert world.written == []
-    assert (await _set(vi.IVF, vector_class="memory", dry_run=True)).changed is False
-    assert (await _set(vi.HNSW, vector_class="memory")).changed is True
-    world.fleet_runs = MEMORY_COPY_MIGRATION
-    assert (await _set(vi.IVF, vector_class="memory")).changed is True
+    assert (await _set(vi.IVF, **asked, dry_run=True)).changed is False
+    world.fleet_runs = MEMORY_INDEX.migration
+    assert (await _set(vi.IVF, **asked)).changed is True
 
 
 @pytest.mark.parametrize("cls", list(CLASS_INDEXES))
 async def test_a_method_the_class_is_not_served_is_unavailable(world: World, cls: str) -> None:
     refused = await _refused(
-        world, ValidationError, "method_unavailable", method="ivf", vector_class=cls
+        world,
+        ValidationError,
+        "method_unavailable",
+        method="ivf",
+        vector_class=cls,
+        scope="private" if cls == "memory" else "",
     )
     assert refused.message == f"The {cls} class cannot use {rules.words('ivf')} yet."
 
@@ -716,7 +913,8 @@ async def test_a_code_branchs_scope_is_labelled_with_its_repository_and_branch(
     ("cls", "scope"),
     [
         ("documents", "agent:bot-1"),
-        ("memory", "private"),
+        ("documents", "private"),
+        ("memory", "agent:bot-1"),
         ("conversations", "agent:"),
         ("code", "x"),
     ],
@@ -728,6 +926,34 @@ async def test_a_scope_the_class_does_not_take_is_invalid(
     assert refused.message.startswith(f"{scope} is not a scope of the {cls} class, which takes")
 
 
+async def test_memory_takes_its_two_scopes_and_refuses_the_chunks_it_lists(
+    world: World,
+) -> None:
+    """The namespace-wide memory scope is no scope a set takes, and the sentence names the
+    two it takes; `chunks`, which the status lists, follows them and is refused as a scope
+    no set writes, whatever the method."""
+    refused = await _refused(world, ValidationError, "invalid_scope", vector_class="memory")
+    assert refused.message == (
+        "'' is not a scope of the memory class, which takes private or shared."
+    )
+    for method in ("exact", vi.HNSW, vi.DEFAULT):
+        refused = await _refused(
+            world,
+            ValidationError,
+            "scope_not_settable",
+            method=method,
+            vector_class="memory",
+            scope="chunks",
+        )
+        assert refused.message == rules.CHUNKS_NOT_SETTABLE
+    assert [rules.valid_scope("memory", s) for s in ("private", "shared", "chunks", "")] == [
+        True,
+        True,
+        False,
+        False,
+    ]
+
+
 @pytest.mark.parametrize("vector_class", ["documents", "memory"])
 @pytest.mark.parametrize("version", ["26.8.12.3", "26.4.3.1"])
 async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
@@ -735,8 +961,9 @@ async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
 ) -> None:
     """A graph of either class that serves one is refused on the ClickHouse release."""
     world.version = version
+    scope = "private" if vector_class == "memory" else ""
     refused = await _refused(
-        world, PreconditionFailedError, "not_eligible", vector_class=vector_class
+        world, PreconditionFailedError, "not_eligible", vector_class=vector_class, scope=scope
     )
     assert refused.message == preflight.floor_refusal(version)
 
@@ -756,8 +983,14 @@ async def test_a_deployment_state_refuses_a_graph_or_clusters(
 ) -> None:
     for name, value in change.items():
         setattr(world, name, value)
+    scope = "private" if vector_class == "memory" else ""
     refused = await _refused(
-        world, PreconditionFailedError, "not_eligible", method=method, vector_class=vector_class
+        world,
+        PreconditionFailedError,
+        "not_eligible",
+        method=method,
+        vector_class=vector_class,
+        scope=scope,
     )
     assert refused.message == sentence
 
@@ -839,18 +1072,31 @@ async def test_a_move_from_a_graph_keeps_it_serving_until_its_check_passes(
 
 @pytest.mark.parametrize(("placed", "table"), [(1, "chunk_vectors_2"), (None, "chunk_vectors")])
 async def test_a_move_off_a_graph_names_the_table_of_the_graph_it_keeps_serving(
-    world: World, placed: int | None, table: str
+    world: World, monkeypatch: pytest.MonkeyPatch, placed: int | None, table: str
 ) -> None:
     """While a move keeps the graph serving, the status names the index table that
-    graph is in: the one its slot names, the first with no slot row."""
+    graph is in: the one its slot names, the first with no slot row. That table's part
+    figures go to a platform admin, and the org's share of its parts to a namespace
+    admin, as for a graph configured: the graph still holds them."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
     world.indexed(vi.READY, rows=900, partition_rows={"0": 900})
     world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
     if placed is not None:
         world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.tables[placed]
+    world.graph_parts = {f"loom.{table}": 1_200}
+    world.org_parts = {f"loom.{table}": 250}
 
-    scope = _scope(await _set("exact"))
+    answer = await _set("exact")
 
+    scope = _scope(answer)
     assert (scope.serving, scope.reason, scope.table) == ("hnsw", "moving", table)
+    assert scope.part_budget is None
+    assert answer.org_budget is not None and answer.org_budget.parts_share == 0.25
+    world.platform = True
+    figures = _scope(await _status()).part_budget
+    assert figures is not None
+    assert (figures.table, figures.parts, figures.share) == (table, 1_200, 0.25)
 
 
 async def test_a_move_from_a_stale_graph_keeps_none(world: World) -> None:
@@ -1004,9 +1250,9 @@ async def test_every_document_table_at_the_part_budget_refuses_no_memory_graph(
     monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
     world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
 
-    answer = await _set(vi.HNSW, vector_class="memory")
+    answer = await _set(vi.HNSW, vector_class="memory", scope="private")
 
-    assert answer.changed and world.wrote()[-1] == (NS, vi.METHOD, vi.HNSW)
+    assert answer.changed and world.wrote()[-1] == (NS, _PRIVATE, vi.HNSW)
     sentence = rules.PART_BUDGET_REFUSAL.format(budget="2,500")
     assert _scope(answer).refused == {vi.HNSW: sentence}
 
@@ -1023,49 +1269,41 @@ async def test_an_org_at_its_share_of_the_parts_is_refused_hnsw(
     assert refused.message == rules.ORG_PARTS_REFUSAL.format(share=0.5)
 
 
-async def test_a_managed_service_at_four_times_the_budget_refuses_hnsw(
+async def test_index_tables_at_half_their_part_limit_refuse_hnsw_at_that_budget(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a managed service whose tables together hold four times
-    vector_index_part_budget, a namespace not placed yet is refused with the service's
-    own sentence, though its class's index tables have room."""
-    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
-    world.managed, world.service_parts = True, 4_000
+    """Index tables whose part budget half their max_parts_in_total holds under
+    vector_index_part_budget refuse a namespace not placed yet at that budget, which the
+    sentence and a platform admin's figures name; a table under it takes the index."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 8_000)
+    world.part_budgets = {t.removeprefix("loom."): 5_000 for t in DOCUMENT_INDEX.tables}
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 5_000)
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
-    assert refused.message == rules.SERVICE_PARTS_REFUSAL.format(budget="4,000")
-    assert "4,000 active parts" in refused.message
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="5,000")
 
-    world.service_parts = 3_999
+    world.platform = True
+    world.graph_parts[DOCUMENT_INDEX.tables[1]] = 4_999
+    figures = _scope(await _status()).part_budget
+    assert figures is not None
+    assert (figures.table, figures.parts, figures.budget) == ("chunk_vectors_2", 4_999, 5_000)
     assert (await _set()).changed is True
 
 
-def test_a_build_held_by_the_service_says_so() -> None:
-    """A build held for the part budget names the index tables it could be placed in,
-    and one the managed service's parts hold names the service instead."""
-    limit, serving = "vector_index_part_budget", rules.words("codes_first")
-    tables = rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
-    service = rules.HELD_FOR_SERVICE_PARTS.format(serving=serving)
-    assert rules.detail(vi.HELD, serving="codes_first", limit=limit) == tables
-    assert rules.detail(vi.HELD, serving="codes_first", limit=limit, service=True) == service
-    assert "service" in rules.HELD_FOR_SERVICE_PARTS and "service" not in rules.HELD_FOR_PARTS
-
-
-@pytest.mark.parametrize("service", [False, True])
-async def test_the_status_of_a_build_held_for_parts_names_what_holds_it(
-    world: World, service: bool
+@pytest.mark.parametrize("kept", [{}, {"service_parts": 4_000}])
+async def test_the_status_of_a_build_held_for_parts_names_the_index_tables(
+    world: World, kept: dict[str, int]
 ) -> None:
-    """The status of a build held for the part budget gives the sentence of what holds
-    it: the index tables, or the managed service when its row records the service's
-    parts."""
+    """The status of a build held for the part budget names the index tables it could
+    be placed in, of a row the release before this one wrote with its service's parts
+    too."""
     limit = "vector_index_part_budget"
-    held = {vi.SERVICE_PARTS: 4_000} if service else {}
-    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **held)
+    world.indexed(vi.HELD, reason=vi.REASON_PARTS, limit=limit, parts=2_500, **kept)
 
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.budget_limit) == ("held", vi.HELD, limit)
-    sentence = rules.HELD_FOR_SERVICE_PARTS if service else rules.HELD_FOR_PARTS
-    assert scope.detail == sentence.format(limit=limit, serving=rules.words(scope.serving))
+    serving = rules.words(scope.serving)
+    assert scope.detail == rules.HELD_FOR_PARTS.format(limit=limit, serving=serving)
 
 
 async def test_unreadable_part_counts_refuse_hnsw(world: World) -> None:
@@ -1371,13 +1609,13 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     await _set()
     assert calls == ["weigh", "version", "present"]
     calls.clear()
-    await _set("exact", vector_class="memory", dry_run=True)
+    await _set("exact", vector_class="memory", scope="private", dry_run=True)
     assert calls == ["weigh"]
     calls.clear()
-    await _set("exact", vector_class="memory")
+    await _set("exact", vector_class="memory", scope="private")
     assert calls == ["weigh", "present", "version"]
     calls.clear()
-    await _set(vi.HNSW, vector_class="memory")
+    await _set(vi.HNSW, vector_class="memory", scope="private")
     assert calls == ["weigh", "version", "present"]
 
 
@@ -1483,7 +1721,7 @@ async def test_every_class_carries_its_default_and_the_present_ones_their_scopes
     listed = {c.vector_class: [s.scope for s in c.scopes] for c in answer.classes}
     assert listed == {
         "documents": [""],
-        "memory": [""],
+        "memory": ["private", "shared", "chunks"],
         **{c: [] for c in VECTOR_CLASSES[2:]},
     }
 
@@ -1501,7 +1739,24 @@ async def test_an_empty_namespace_lists_no_scope_but_the_class_asked_for(world: 
     world.slots_of("conversations")[(NS, "method/conversations/agent:bot-1")] = "exact"
     listed = {c.vector_class: [s.scope for s in c.scopes] for c in (await _status()).classes}
     assert listed["conversations"] == ["", "agent:bot-1"]
-    assert all(listed[c] == [""] for c in VECTOR_CLASSES if c != "conversations")
+    assert listed["memory"] == ["private", "shared", "chunks"]
+    assert all(listed[c] == [""] for c in VECTOR_CLASSES if c not in ("conversations", "memory"))
+
+
+async def test_memory_lists_its_three_scopes_whatever_rows_it_holds(world: World) -> None:
+    """A memory row of the namespace-wide scope, or of a scope no set takes, lists no scope
+    of its own: memory lists `private`, `shared` and `chunks` once it lists any, and its
+    rows alone list them where the namespace holds no memory vector."""
+    world.present = frozenset({"documents"})
+    world.memory_slots.update({(NS, vi.METHOD): "exact", (NS, "method/memory/other"): "exact"})
+    answer = await _status()
+    assert [
+        s.scope for s in next(c for c in answer.classes if c.vector_class == "memory").scopes
+    ] == [
+        "private",
+        "shared",
+        "chunks",
+    ]
 
 
 async def test_a_status_that_names_a_class_reads_no_other_class(
@@ -1518,23 +1773,35 @@ async def test_a_status_that_names_a_class_reads_no_other_class(
     monkeypatch.setattr(methods, "classes_present", classes_present)
     answer = await _status(vector_class="memory")
     assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
-        ("memory", [""])
+        ("memory", ["private", "shared", "chunks"])
     ]
     assert asked == []
     # Without a class, the status reads it once.
     assert len((await _status()).classes) == len(VECTOR_CLASSES) and asked == [NS]
 
 
-async def test_the_memory_chunk_index_rows_list_no_scope(world: World) -> None:
-    """The memory chunk index keeps its own `build` row in the memory state, and follows
-    the namespace's memory method: no setting names it, so the status lists no scope of
-    it beside the memory scope that row's index follows."""
+async def test_the_memory_chunk_index_rows_are_the_chunks_scopes(world: World) -> None:
+    """The memory chunk index keeps its own `build` row in the memory state and follows
+    the memory scopes: no setting names it, so its rows add no scope to the three, and
+    the `chunks` scope reads that row. Under a namespace-wide `hnsw` row, which both
+    scopes follow with no row of their own, its ready graph serves while the private
+    scope's own graph is not built."""
     world.memory_slots[(NS, vi.METHOD)] = vi.HNSW
     world.memory_slots[(NS, MEMORY_CHUNK_INDEX.slot(vi.BUILD))] = vi.READY
     answer = await _status(vector_class="memory")
     assert [(c.vector_class, [s.scope for s in c.scopes]) for c in answer.classes] == [
-        ("memory", [""])
+        ("memory", ["private", "shared", "chunks"])
     ]
+    chunks = _scope(answer, "memory", "chunks")
+    assert (chunks.configured, chunks.serving, chunks.phase, chunks.reason) == (
+        vi.HNSW,
+        vi.HNSW,
+        vi.READY,
+        rules.REASON_FOLLOWS_MEMORY,
+    )
+    private = _scope(answer, "memory", "private")
+    assert (private.configured, private.phase) == (vi.HNSW, "queued")
+    assert private.serving != vi.HNSW
 
 
 async def test_a_class_default_change_is_read_at_the_next_status(
@@ -1695,6 +1962,45 @@ async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
         "queued",
     )
     assert scope.detail.startswith("Graph and cluster indexes are switched off")
+
+
+async def test_a_set_on_the_clusters_default_moves_from_the_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that follows a class default of `ivf` is scanned, so `ivf` set for it
+    is a move from that scan: the scan keeps serving while the move is queued and once
+    its check failed, and its writers file no row into the clusters a generation an
+    earlier `ivf` row left names. `codes_first` serves at once: it is the scan already."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    world.slots[(NS, "generation")] = "3:a1"
+
+    answer = await _set(vi.IVF)
+
+    _table, _ns, _slot, value, detail, _actor = world.written[-2]
+    assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: "codes_first"})
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "ivf",
+        "codes_first",
+        "queued",
+        "moving",
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+    failed = {**detail, "recall": 0.81, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "failed",
+        vi.RECALL_CHECK_FAILED,
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+
+    world.row.update(method="", build="", build_detail="{}")
+    world.written.clear()
+    answer = await _set(vi.CODES_FIRST)
+    assert world.written[0][3:5] == (vi.QUEUED, {"method": "codes_first", "serving": "codes_first"})
+    assert (_scope(answer).serving, _scope(answer).reason) == ("codes_first", "")
 
 
 async def test_a_move_to_the_clusters_default_keeps_the_graph_serving_until_it_passes(
@@ -2124,15 +2430,20 @@ async def test_org_budget_is_an_admins_and_sums_the_orgs_graphs(
 
 async def test_weigh_sums_the_orgs_graphs_of_every_index(monkeypatch: pytest.MonkeyPatch) -> None:
     """The budget reads one sum per index of the deployment, the org's and the
-    namespace's: another org's graphs count toward the deployment alone."""
+    namespace's, or the scope's of an index built per scope: another org's graphs count
+    toward the deployment alone."""
     from server.core.vectors.index import state as index_state
 
     held = {
         DOCUMENT_INDEX.index_table: vi.HeldBytes(deployment=10, org=4, namespace=1),
         MEMORY_INDEX.index_table: vi.HeldBytes(deployment=6, org=2, namespace=2),
     }
+    scopes: list[tuple[str, str]] = []
 
-    async def graph_bytes_held(spec: vi.IndexSpec, org: str, ns: str, **_: Any) -> vi.HeldBytes:
+    async def graph_bytes_held(
+        spec: vi.IndexSpec, org: str, ns: str, *, scope: str = "", **_: Any
+    ) -> vi.HeldBytes:
+        scopes.append((spec.index_table, scope))
         return held[spec.index_table]
 
     async def limit_bytes(**_: Any) -> int:
@@ -2146,6 +2457,12 @@ async def test_weigh_sums_the_orgs_graphs_of_every_index(monkeypatch: pytest.Mon
     assert weight == budget.Weight(limit=100, deployment=16, org=6, own=1)
     assert rules.memory_share(100, 0.5, weight.org) == 0.12
     assert rules.memory_share(0, 0.5, weight.org) is None
+    scopes.clear()
+    weight = await budget.weigh(
+        ORG, NS, MEMORY_INDEX.index_table, specs=(DOCUMENT_INDEX, MEMORY_INDEX), scope="shared"
+    )
+    assert weight == budget.Weight(limit=100, deployment=16, org=6, own=2)
+    assert scopes == [(DOCUMENT_INDEX.index_table, ""), (MEMORY_INDEX.index_table, "shared")]
 
 
 # --- The sentences ---
@@ -2162,8 +2479,8 @@ _TEMPLATES = [
     rules.HELD_UNNAMED,
     rules.HELD_FOR_SLOT,
     rules.HELD_FOR_PARTS,
-    rules.HELD_FOR_SERVICE_PARTS,
     rules.INVALID_SCOPE,
+    rules.CHUNKS_NOT_SETTABLE,
     rules.METHOD_UNAVAILABLE,
     rules.BUDGET_EXCEEDED,
     rules.SWITCHED_OFF,
@@ -2173,7 +2490,6 @@ _TEMPLATES = [
     rules.BUDGET_UNREAD,
     rules.PARTS_UNREAD,
     rules.PART_BUDGET_REFUSAL,
-    rules.SERVICE_PARTS_REFUSAL,
     rules.ORG_PARTS_REFUSAL,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
@@ -2220,6 +2536,7 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         vector_ivf_build.ONE_CLUSTER,
         vi.DELETES_UNAPPLIED,
         rules.REASON_DELETES_PENDING,
+        rules.REASON_FOLLOWS_MEMORY,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason
@@ -2481,6 +2798,7 @@ async def test_a_fallback_on_another_class_is_not_offered(world: World, method: 
         method=method,
         fallback="copy",
         vector_class="memory",
+        scope="private",
     )
     assert str(refused) == rules.FALLBACK_NOT_OFFERED
 
@@ -2528,6 +2846,29 @@ async def test_a_fallback_cost_of_fewer_than_a_hundred_searches_is_estimated(
     assert (await _set_fallback("copy", dry_run=True)).dry_run.fallback_cost is None
 
 
+async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of the fallback alone meets none of a method's refusals: a count of its
+    graph table's parts that cannot be read leaves the table's other parts out of the
+    dry run of the configured graph, a part budget that cannot be read is the setting,
+    and the set answers and writes its row."""
+    world.indexed(vi.READY)
+    world.searches = (1_000, 250)
+
+    async def unread(table: str, **_: Any) -> int:
+        raise OverloadedError("busy")
+
+    monkeypatch.setattr(budget, "parts_used", unread)
+    monkeypatch.setattr(budget, "part_budget", unread)
+
+    dry = (await _set_fallback("exact", dry_run=True)).dry_run
+    assert dry.fallback_cost is not None and dry.table_parts == dry.parts == 1
+    assert dry.part_budget == settings.vector_index_part_budget
+    assert (await _set_fallback("exact")).changed
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+
+
 async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2566,7 +2907,7 @@ async def test_a_documents_scope_reports_its_fallback_and_no_other_class_does(
     world.present = frozenset({"documents", "memory"})
     answer = await _status()
     assert _scope(answer).fallback == "copy"
-    assert _scope(answer, "memory").fallback is None
+    assert _scope(answer, "memory", "private").fallback is None
     monkeypatch.setattr(settings, "vector_graph_fallback", "exact")
     assert _scope(await _status()).fallback == "exact"
     world.slots[(NS, methods.FALLBACK_SLOT)] = "copy"
@@ -2643,3 +2984,133 @@ async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
         rules.REASON_COPY_NOT_CLUSTERED,
     )
     assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")
+
+
+# --- The mirror scope: a namespace's mirrored sources ---
+
+_MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _no_mirror_name(answer: Any) -> None:
+    assert _MIRROR not in answer.model_dump_json()
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.IVF])
+async def test_a_graph_or_clusters_on_the_mirror_scope_is_the_mirrors_remedy(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, rules.REASON_MIRROR_REMEDY, method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_REMEDY
+    assert not re.search(r"\b[A-Z]{1,3}-?\d", refused.message)  # no design or issue id
+    assert world.slots == {} and world.tables == {}
+
+
+@pytest.mark.parametrize("method", ["codes_first", "exact", vi.DEFAULT, vi.BRUTE_FORCE])
+async def test_any_other_method_on_the_mirror_scope_is_not_settable(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, "scope_not_settable", method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_FIXED
+    assert world.slots == {} and world.tables == {}
+
+
+async def test_the_mirror_scope_of_a_namespace_with_no_mirror_is_invalid(world: World) -> None:
+    refused = await _refused(world, ValidationError, "invalid_scope", scope="mirror")
+    assert refused.message == rules.NO_MIRROR
+
+
+async def test_the_mirror_scope_is_a_documents_scope_alone(world: World) -> None:
+    world.mirror = _MIRROR
+    await _refused(world, ValidationError, "invalid_scope", vector_class="memory", scope="mirror")
+    assert rules.valid_scope("documents", "mirror")
+    assert not rules.valid_scope("memory", "mirror")
+
+
+async def test_the_status_lists_the_mirrored_sources_read_only(world: World) -> None:
+    world.mirror, world.mirror_chunks = _MIRROR, 1234
+
+    answer = await _status()
+
+    scope = _scope(answer, scope="mirror")
+    assert (scope.configured, scope.serving, scope.phase, scope.source) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "default",
+    )
+    assert (scope.reason, scope.detail) == (
+        rules.REASON_MIRROR_REMEDY,
+        rules.DETAIL[rules.REASON_MIRROR_REMEDY],
+    )
+    assert scope.rows == 1234
+    assert scope.refused == {"hnsw": rules.MIRROR_REMEDY, "ivf": rules.MIRROR_REMEDY}
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == ["", "mirror"]
+    VectorSearchStatusOutput.model_validate(answer.model_dump())
+    _no_mirror_name(answer)
+
+
+async def test_a_namespace_with_no_rows_of_its_own_lists_its_mirror_alone(world: World) -> None:
+    """Every document of the namespace lives in its mirror: the documents class lists the
+    mirror's row and no whole-namespace scope, for an admin and a viewer alike."""
+    world.present, world.mirror, world.mirror_chunks = frozenset(), _MIRROR, 1234
+    for admin in (True, False):
+        world.admin = admin
+        answer = await _status()
+        listed = {c.vector_class: [s.scope for s in c.scopes] for c in answer.classes}
+        assert listed == {"documents": ["mirror"], **{c: [] for c in VECTOR_CLASSES[1:]}}
+        _no_mirror_name(answer)
+    world.mirror = ""
+    assert all(not c.scopes for c in (await _status()).classes)
+
+
+async def test_a_viewer_reads_the_mirrored_sources_without_sizes_or_refusals(
+    world: World,
+) -> None:
+    world.mirror, world.mirror_chunks, world.admin = _MIRROR, 1234, False
+
+    scope = _scope(await _status(), scope="mirror")
+
+    assert (scope.configured, scope.serving, scope.reason) == (
+        "codes_first",
+        "codes_first",
+        rules.REASON_MIRROR_REMEDY,
+    )
+    assert (scope.rows, scope.refused) == (None, {})
+
+
+async def test_a_mirror_that_cannot_be_read_lists_no_mirror_row(world: World) -> None:
+    world.mirror = RuntimeError("down")
+
+    answer = await _status()
+
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == [""]
+
+
+def test_a_mirror_reads_no_slot_for_its_method() -> None:
+    """A mirror's method is its default whatever its slots say, the discovery's row
+    listing it past the graph minimum included, and an unread state changes nothing: it
+    is ready, with no graph to wait for or name."""
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: [_MIRROR], vi.OVER_BUDGET: [_MIRROR]}),
+    }
+    method = {"namespace": _MIRROR, "slot": "method", "value": vi.HNSW, "detail": "{}"}
+    for read in (index_state.SlotValues.of_rows([method, discovery]), None):
+        for scope in ("", "mirror"):
+            state = methods.method_from(read, _MIRROR, "documents", scope)
+            assert (state.configured, state.serving, state.phase) == (
+                "codes_first",
+                "codes_first",
+                "ready",
+            )
+            assert (state.source, state.reason) == ("default", None)

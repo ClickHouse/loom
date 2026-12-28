@@ -7,15 +7,13 @@ from __future__ import annotations
 import pytest
 
 from server.core.per_item_scope import FIELD, CensusClass, Items, RequestFacts, Rows, resolve
-from server.operations.content import CENSUS, census_class
+from server.operations import per_item_census
+from server.operations.content import CENSUS
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 
 def test_every_op_that_answers_content_has_a_class() -> None:
-    unclassified = sorted(
-        op.name for op in ALL_OPERATIONS if op.returns_content and census_class(op) is None
-    )
-    assert unclassified == []
+    assert per_item_census.unclassified() == []
 
 
 def test_the_census_names_registered_ops_only() -> None:
@@ -33,9 +31,15 @@ def test_the_named_classes() -> None:
     ]
     assert by_class[CensusClass.RECALL] == ["context.pack", "memory.for_file", "session.brief_get"]
     assert by_class[CensusClass.RENDERED] == ["decision.pr_block", "memory.instructions_plan"]
-    assert {"memory.changes", "task.counts", "decision.precedents", "memory.history"} <= set(
-        by_class[CensusClass.READ]
-    )
+    assert {
+        "decision.precedents",
+        "erasure.export",
+        "memory.changes",
+        "memory.digests",
+        "memory.history",
+        "profile.render",
+        "task.counts",
+    } <= set(by_class[CensusClass.READ])
 
 
 @pytest.mark.parametrize(

@@ -19,7 +19,9 @@ deployment's quiet period and daily budget.
 The `decision_mining` worker mines a source's documents newest said time first. A thread
 (a chat, an issue or an email thread) waits the source's quiet period after its last
 message, so a conversation still going is mined once it settles; a machine-authored
-document is never mined.
+document is never mined. A chat document waits while its channel's members were not told,
+by a notice that names mining, that a model reads it (`notice_hold`), the one check every
+model read of a source's words makes.
 
 A source's mining options narrow what it mines (`not_mined_for`): a selection names the
 containers mined by field, a chat source's channels and a tracker's or a code host's
@@ -36,6 +38,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
+from server.core.errors import BadConfigError
 from server.core.ifc import machine_authored as machine_author
 from server.knowledge.domain import rolling, slack
 from server.knowledge.domain.kinds import github, linear
@@ -81,8 +84,8 @@ NOT_SHOWN_TO_ALL: Final = (
     "Decisions are mined only from a source shown to every reader of its namespace."
 )
 ROLLING_NOT_MINED: Final = (
-    "mine_decisions: a rolling Drive source's copies are derived again within its "
-    "rolling_days window and a decision would outlive them, so its documents are not mined"
+    "A rolling Drive source's copies are derived again within its rolling_days window and "
+    "a decision would outlive them, so its documents are not mined."
 )
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after
@@ -119,6 +122,14 @@ def refusal(src: KnowledgeSource) -> str:
     if is_assigned(src) and src.access == NAMESPACE_ACCESS:
         return ""
     return NOT_SHOWN_TO_ALL
+
+
+def refuse(why: str, mine_decisions: bool | None, options_sent: bool = False) -> None:
+    """Refuse mining turned on, or mining options sent (`options_sent`), for a source
+    whose documents are never mined (`why`, `refusal`'s sentence; '' when they may be):
+    BAD_CONFIG with that sentence, its reason the field sent."""
+    if why and (mine_decisions or options_sent):
+        raise BadConfigError(why, reason="mine_decisions" if mine_decisions else "mining")
 
 
 def eligible(src: KnowledgeSource) -> bool:
@@ -198,6 +209,29 @@ def is_upload(tags: Iterable[str], actor: str) -> bool:
 def uploads_label(namespace: str) -> str:
     """The name a summary shows for a namespace's uploads as a source."""
     return f"Uploaded files in {namespace}"
+
+
+def notice_entries(src: KnowledgeSource, detail: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The channel entries `notice_hold` reads for `src`, from its sync state's `detail`
+    (`slack.mining_entries`); none for a source of another kind."""
+    if src.kind != CHAT_KIND:
+        return {}
+    return slack.mining_entries(detail, source_mines=served_mines(src))
+
+
+def notice_hold(src: KnowledgeSource, uri: str, entries: Mapping[str, Any]) -> slack.MiningHold:
+    """Why no model may read the document of `src` at `uri` now, because the people who
+    wrote it were not told that a model reads them: for a chat source, its channel's hold
+    in the source's channel entries (`entries`, `notice_entries`): `notice` while its
+    members were not told, `no_entry` when the source records no entry for it or the
+    address names no channel. '' when one may, and for every other kind, whose documents
+    no channel notice covers."""
+    if src.kind != CHAT_KIND:
+        return ""
+    address = slack.parse_address(uri)
+    if address is None:
+        return "no_entry"
+    return slack.mining_hold(entries, address.channel_id, source_mines=served_mines(src))
 
 
 def origin_of_doc(md: Mapping[str, Any]) -> str:

@@ -269,7 +269,9 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(records, "_records_by_ids", _by_ids)
     monkeypatch.setattr(records.label_scope, "scope", _scope)
     monkeypatch.setattr(records, "_build_record_query", lambda *_: ("SELECT 1", {}))
-    monkeypatch.setattr(records, "get_client", lambda: _Rows([{"record_id": RID}]))
+    monkeypatch.setattr(
+        records, "get_client", lambda: _Rows([{"record_id": RID, "memory_key": "refunds"}])
+    )
     ask = MemoryRecordQueryInput(org="acme", namespace="support", schema_name="ticket")
     _complete(asyncio.run(records.handle_memory_record_query(ask)), 1)
     history = MemoryRecordHistoryInput(org="acme", namespace="support", record_id=RID)

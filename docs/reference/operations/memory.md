@@ -2529,6 +2529,42 @@ Resolve a memory's origin for user-facing provenance.
 | `copied_from_memory_id` | `str` | The id of the memory the copy was made from; "" whenever `copied_from_namespace` is. |
 | `copied_from_key` | `str` | That memory's key while it is live there; "" otherwise. |
 
+## `memory.publish_decline`
+
+Decline a publication request that names you; its person sees it declined.
+
+`POST /v1/memory.publish_decline` · not served over MCP · role `viewer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `request_id` | `str` | required | The open request. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `declined` | `bool` | True when the request was open and names you; false, with nothing changed, for one that does not, is closed, or is not there. |
+
+## `memory.publish_request`
+
+Ask the people who could publish your kept memory to publish it to a namespace you name.
+
+`POST /v1/memory.publish_request` · not served over MCP · role `viewer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `memory_id` | `str` | required | The kept row. |
+| `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
+| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when no row kept for you has this id; nothing else set. |
+| `dry_run` | `bool` | True when nothing was stored. |
+| `requested` | `bool` | True when this call opened the request; false for a dry run, and when an open request of the row to the target naming the same people was there already. |
+| `holders` | `list[str]` | Who could publish the row to `target`: the declassify role on each item's collection, a place on every item's list, writer on the target and a place on the row's other label entries. |
+| `request` | `PublicationRequestView \| None` | The row's open or last request to `target`, or to any target when the dry run names none; null for none. |
+
 ## `memory.recall`
 
 Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time.
@@ -3262,6 +3298,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `per_item_outcome` | `Literal['auto', 'labelled', 'kept']` | `'auto'` | For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
@@ -3296,6 +3333,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied] \| None` | Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `written` | `list[_BulkSetResult]` | Key and version of each extracted fact written; empty on a deferred call. |
 | `refused` | `list[_RefusedFact]` | The extracted facts the write refused (a blacklisted or unchecked value, a pinned or locked key, a pinned row close by, a value its writer deleted, a key a required regression suite covers, a key that holds a fact where the namespace… |
@@ -3678,7 +3716,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
 | `per_item_outcome` | `Literal['auto', 'labelled']` | `'auto'` | labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. |
-| `dry_run` | `bool` | `False` | Preview the disclosure sent beside it and store nothing; refused without disclosure. |
+| `dry_run` | `bool` | `False` | Preview the disclosure, or the share (per_item_outcome labelled), sent beside it and store nothing; refused without either. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

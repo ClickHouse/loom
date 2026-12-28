@@ -16,8 +16,8 @@ the synthesizer can read — labelled `source="pending"`, keyed
 `pending:<queue_id>:<turn>`, carrying the batch's session and the class its
 request declared, which the ask's probation reads: while the ask holds
 unattested `external` rows out of its pool, a batch that declared `external`
-gives no turn and takes none of the turns the read is cut to. No model call,
-bounded reads, fail-open to nothing.
+is not read, so it gives no turn and is none of the batches the read is
+limited to. No model call, bounded reads, fail-open to nothing.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.session_reach import session_reach
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.domain.probation import turn_is_probationary
+from server.memory.domain.probation import HELD_TURN_CLASS
 from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
@@ -73,7 +73,6 @@ def rank_pending_turns(
     question: str,
     batches: list[dict[str, Any]],
     *,
-    held_out: bool,
     max_turns: int = 5,
     min_overlap: int = 2,
     max_chars: int = 600,
@@ -81,15 +80,13 @@ def rank_pending_turns(
     """The pending turns most lexically related to the question. Score is
     the count of shared content words (then the shared fraction of the
     question's words); a turn under `min_overlap` shared words is not
-    evidence. A malformed payload is skipped and noted. When `held_out` (the
-    ask's pool holds probationary rows out), a batch that declared `external`
-    gives no turn (`probation.turn_is_probationary`): it leaves before the cut
-    to `max_turns`, which counts kept turns only."""
+    evidence. A malformed payload is skipped and noted. The batches are those
+    `pending_batches` read, which leaves out the ones probation holds: the cut
+    to `max_turns` counts kept turns only."""
     q_tokens = _tokens(question)
     if not q_tokens:
         return []
     out: list[PendingTurn] = []
-    held = 0
     for b in batches:
         try:
             data = json.loads(b.get("payload") or "{}")
@@ -104,9 +101,6 @@ def rank_pending_turns(
         sid = str(b.get("session_id") or data.get("session_id") or "")
         declared = str(data.get("source_class") or "")
         named = fenced_class(declared) if declared else ""
-        if held_out and turn_is_probationary(named):
-            held += 1
-            continue
         for i, m in enumerate(msgs):
             if not isinstance(m, dict):
                 continue
@@ -129,8 +123,6 @@ def rank_pending_turns(
                     source_class=named,
                 )
             )
-    if held:
-        log.info("memory.ask held %d waiting external batch(es) out of synthesis", held)
     out.sort(key=lambda t: (-t.score, t.queue_id, t.index))
     return out[: max(0, int(max_turns))]
 
@@ -169,6 +161,7 @@ async def pending_batches(
     namespace: str,
     scope: ReadFilters,
     reach: Reach,
+    held_out: bool,
     agent: str | None = None,
     user_id: str | None = None,
     limit: int = 20,
@@ -180,13 +173,18 @@ async def pending_batches(
     its turns with (`extraction_queue.replay_row`): the session owner its request was
     stamped with, else its enqueuer; a batch that names neither is nobody's. Scope rules
     are `extraction_queue.pending_count`'s: `agent="*"`/None and `user_id` None widen the
-    way memory.search does. Under the Postgres authority they are the identity's open
+    way memory.search does. When `held_out` (the ask's pool holds probationary rows out),
+    a batch whose request declared `external` is none of them
+    (`probation.HELD_TURN_CLASS`): it is left out before the read is cut to `limit`, which
+    counts kept batches only. Under the Postgres authority they are the identity's open
     extraction jobs."""
     from server.core.ch import get_client
     from server.memory.app.extraction_queue import ENQUEUED_BY_KEY, SESSION_OWNER_KEY, WAITING
 
     if pg.enabled():
-        return await _pending_jobs(org, namespace, agent, user_id, scope, reach, max(1, int(limit)))
+        return await _pending_jobs(
+            org, namespace, agent, user_id, scope, reach, held_out, max(1, int(limit))
+        )
     ch = ch or get_client()
     asked = ""
     params: dict[str, Any] = {
@@ -205,6 +203,11 @@ async def pending_batches(
     # The select names the enqueue time's text `enqueued_at`, so the retention floor
     # compares the column by its table's name.
     in_reach = reach_sql(reach, params, time_column="memory_extraction_queue.enqueued_at")
+    unheld = (
+        f" AND JSONExtractString(payload, 'source_class') != '{HELD_TURN_CLASS}'"
+        if held_out
+        else ""
+    )
     rows = await ch.query_all(
         f"""
         WITH JSONExtractString(payload, '{SESSION_OWNER_KEY}') AS stamped,
@@ -213,7 +216,7 @@ async def pending_batches(
         FROM loom.memory_extraction_queue FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND status IN {{waiting:Array(String)}}{asked}
-          AND {in_reach}
+          AND {in_reach}{unheld}
         ORDER BY enqueued_at DESC
         LIMIT {{lim:UInt32}}
         """,
@@ -229,6 +232,7 @@ async def _pending_jobs(
     user_id: str | None,
     scope: ReadFilters,
     reach: Reach,
+    held_out: bool,
     limit: int,
 ) -> list[dict[str, Any]]:
     """`pending_batches` under the Postgres authority, each job as the queue row it was:
@@ -243,6 +247,7 @@ async def _pending_jobs(
         user_id=named_user(user_id),
         scope=scope,
         reach=reach,
+        held_out=held_out,
         limit=limit,
     )
     return [
@@ -270,7 +275,7 @@ async def pending_evidence_for(
 ) -> list[Any]:
     """Hits for the pending turns that speak to the question and that the caller may
     read (`pending_batches`); [] when nothing is pending, nothing matches, or a read
-    fails, the caller's session reach among them. `held_out` as `rank_pending_turns`
+    fails, the caller's session reach among them. `held_out` as `pending_batches`
     reads it."""
     try:
         batches = await pending_batches(
@@ -278,6 +283,7 @@ async def pending_evidence_for(
             namespace=namespace,
             scope=request_scope(),
             reach=await session_reach(org, [namespace]),
+            held_out=held_out,
             agent=agent,
             user_id=user_id,
             limit=max_batches,
@@ -285,7 +291,7 @@ async def pending_evidence_for(
         )
         if not batches:
             return []
-        turns = rank_pending_turns(question, batches, held_out=held_out, max_turns=max_turns)
+        turns = rank_pending_turns(question, batches, max_turns=max_turns)
         return pending_hits(turns, namespace=namespace)
     except Exception as e:  # noqa: BLE001 — pending evidence never fails an answer
         degradations.partial("memory.ask", "pending_evidence_dropped", e)

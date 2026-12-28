@@ -5,10 +5,11 @@ counts.
 A defect these fail on: a placement in a table with less room than another, a tie that
 goes to a later table, a table past the setting offered, a placement in a table a live
 process below the migration does not know or a build held while one is live, a slot
-written before every process knows the tables or for a class of one table, a managed
-service's or an org's share not holding the build, a count read twice in one pass, the
-placements of one pass all taking one table, and a fleet gate that names another
-migration than the one that creates the tables.
+written before every process knows the tables or for a class of one table, a table
+placed in past half its own part limit, a table held for another table's parts, an
+org's share not holding the build, a count read twice in one pass, the placements of
+one pass all taking one table, and a fleet gate that names another migration than the
+one that creates the tables.
 """
 
 from __future__ import annotations
@@ -31,14 +32,14 @@ TABLES = DOCUMENT_INDEX.tables
 
 
 class _Parts:
-    """Answers each part count from `tables` and `orgs` (by table without its database),
-    the ledger's engine and the service's parts; records every statement."""
+    """Answers each part count from `tables` and `orgs`, and each table's
+    max_parts_in_total from `limits` (by table without its database, the server's
+    default for one it names none for); records every statement."""
 
     def __init__(self, tables: dict[str, int]) -> None:
         self.tables = tables
         self.orgs: dict[str, int] = {}
-        self.managed = False
-        self.service = 0
+        self.limits: dict[str, str] = {}
         self.sent: list[tuple[str, dict[str, Any]]] = []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
@@ -46,10 +47,8 @@ class _Parts:
         self.sent.append((sql, p))
         if sql == budget.PARTS:
             return {"parts": self.tables.get(p["table"], 0)}
-        if sql == budget.SERVICE_PARTS:
-            return {"parts": self.service}
-        if sql == budget.LEDGER_ENGINE_SQL:
-            return {"engine": "SharedMergeTree" if self.managed else "MergeTree"}
+        if sql == budget.MAX_PARTS:
+            return {"own": self.limits.get(p["table"], ""), "server": 100_000}
         assert sql == budget.ORG_PARTS, sql
         return {"parts": self.orgs.get(p["table"], 0)}
 
@@ -88,25 +87,21 @@ async def test_every_table_at_the_budget_holds_the_build(monkeypatch: pytest.Mon
     assert (await _choose(_parts(100, 120, 99, 100))).table == TABLES[2]
 
 
-async def test_a_managed_service_holds_the_build_at_four_budgets(
+async def test_each_table_is_held_at_half_its_own_part_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A table ClickHouse holds to fewer than twice the setting's parts takes half its
+    limit, and only that table: the others keep the setting. Nothing but each offered
+    table's own parts and limit is read, whatever the other tables of the service hold."""
     monkeypatch.setattr(settings, "vector_index_part_budget", 100)
-    ch = _parts(0, 0, 0, 0)
-    ch.managed, ch.service = True, 400
+    ch = _parts(60, 100, 100, 100)
+    ch.limits = {"chunk_vectors": "120"}
     held = await _choose(ch)
-    assert (held.table, held.limit, held.service_parts) == (None, "vector_index_part_budget", 400)
-    ch.service = 399
-    chosen = await _choose(ch)
-    assert (chosen.table, chosen.service_parts) == (TABLES[0], None)
-    # Every table at the budget holds it under the same setting, the service not named.
-    ch.tables = dict.fromkeys(ch.tables, 100)
-    assert (await _choose(ch)).service_parts is None
-    # Another deployment never reads the service's parts.
-    budget.reset_levels()
-    plain = _parts(0, 0, 0, 0)
-    await _choose(plain)
-    assert [sql for sql, _ in plain.sent if sql == budget.SERVICE_PARTS] == []
+    assert (held.table, held.limit) == (None, "vector_index_part_budget")
+    assert held.budgets == {TABLES[0]: 60, TABLES[1]: 100, TABLES[2]: 100, TABLES[3]: 100}
+    ch.tables["chunk_vectors"] = 59
+    assert (await _choose(ch)).table == TABLES[0]
+    assert {sql for sql, _ in ch.sent} == {budget.PARTS, budget.MAX_PARTS}
 
 
 async def test_an_orgs_share_holds_it_in_every_table_where_it_holds_that_share(
@@ -123,11 +118,18 @@ async def test_an_orgs_share_holds_it_in_every_table_where_it_holds_that_share(
     assert (held.table, held.limit) == (None, "vector_index_parts_per_org_max")
     ch.orgs["chunk_vectors_3"] = 499
     assert (await _choose(ch)).table == TABLES[2]
+    # The share is of each table's own budget: half its part limit, where that is less.
+    budget.reset_levels()
+    ch.limits = {"chunk_vectors_3": "800"}
+    held = await _choose(ch)
+    assert (held.table, held.limit) == (None, "vector_index_parts_per_org_max")
+    ch.orgs["chunk_vectors_3"] = 199
+    assert (await _choose(ch)).table == TABLES[2]
     # At 1 no org's parts are read.
     monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 1.0)
     full = _parts(10, 20, 30, 40)
     await _choose(full)
-    assert all(sql in (budget.PARTS, budget.LEDGER_ENGINE_SQL) for sql, _ in full.sent)
+    assert all(sql in (budget.PARTS, budget.MAX_PARTS) for sql, _ in full.sent)
 
 
 async def test_the_setting_offers_the_first_tables_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,7 +148,6 @@ async def test_below_the_migration_the_first_table_takes_every_build_with_no_rea
     budget, and would begin a held one at once."""
     monkeypatch.setattr(settings, "vector_index_part_budget", 100)
     ch = _parts(100, 0, 0, 0)
-    ch.managed, ch.service = True, 400
     chosen = await _choose(ch, ready=False)
     assert (chosen.table, chosen.limit, chosen.parts) == (TABLES[0], "", {})
     assert ch.sent == []
@@ -159,11 +160,10 @@ async def test_a_class_with_one_graph_table_is_placed_there_with_no_read() -> No
 
 
 async def test_the_counts_a_caller_keeps_are_read_once_and_count_its_placements() -> None:
-    """One caller's counts are read once, the service's too on a managed service, and
+    """One caller's counts are read once, each table's part limit once a process, and
     each placement it records counts the partition it adds: the placements of one pass
     spread over the tables with room."""
     ch = _parts(5, 5, 7, 8)
-    ch.managed = True
     counted = placement.Counted()
     placed = []
     for _ in range(3):
@@ -178,8 +178,8 @@ async def test_the_counts_a_caller_keeps_are_read_once_and_count_its_placements(
         "chunk_vectors_3",
         "chunk_vectors_4",
     ]
-    assert [sql for sql, _ in ch.sent].count(budget.SERVICE_PARTS) == 1
-    assert (counted.tables[TABLES[0]], counted.tables[TABLES[1]], counted.service) == (7, 6, 3)
+    assert [sql for sql, _ in ch.sent].count(budget.MAX_PARTS) == len(TABLES)
+    assert (counted.tables[TABLES[0]], counted.tables[TABLES[1]]) == (7, 6)
 
 
 def test_a_placement_counts_its_partition_where_the_count_was_read() -> None:
@@ -222,17 +222,22 @@ async def test_a_slot_names_one_of_the_classs_tables() -> None:
 async def test_a_table_counted_near_the_budget_is_logged_once_until_it_falls_back(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The build's counts log a table at 80% of the part budget once, and again only
+    """The build's counts log a table at 80% of its part budget once, and again only
     after it fell back under; a read of the count alone, as the status makes, logs
     nothing."""
     monkeypatch.setattr(settings, "vector_index_part_budget", 100)
+    budgets = {TABLES[0]: 100, TABLES[1]: 100, TABLES[2]: 50}
     with caplog.at_level(logging.WARNING, logger=budget.__name__):
         assert await budget.table_parts(DOCUMENT_INDEX, TABLES[0], ch=_parts(95)) == 95  # type: ignore[arg-type]
-        budget.note_parts({TABLES[0]: 80, TABLES[1]: 79})
-        budget.note_parts({TABLES[0]: 90})
-        budget.note_parts({TABLES[0]: 10})
-        budget.note_parts({TABLES[0]: 85})
-    assert [r.args for r in caplog.records] == [(TABLES[0], 80, 100), (TABLES[0], 85, 100)]
+        budget.note_parts({TABLES[0]: 80, TABLES[1]: 79, TABLES[2]: 40}, budgets)
+        budget.note_parts({TABLES[0]: 90}, budgets)
+        budget.note_parts({TABLES[0]: 10}, budgets)
+        budget.note_parts({TABLES[0]: 85}, budgets)
+    assert [r.args for r in caplog.records] == [
+        (TABLES[0], 80, 100),
+        (TABLES[2], 40, 50),
+        (TABLES[0], 85, 100),
+    ]
 
 
 def test_a_slot_value_outside_the_class_reads_as_the_first_table() -> None:

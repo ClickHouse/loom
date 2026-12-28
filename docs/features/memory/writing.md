@@ -119,11 +119,24 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   readers every item's list admits. `per_item_outcome` (`auto`, `labelled` or
   `kept`) asks for one; `applied` says when it was served otherwise
   ([outcomes](../../architecture/labels.md#outcomes)). A bulk write answers them on each
-  result. A kept row is your own version of its key: everyone else keeps reading the
-  shared version, which `withheld.shared_unchanged` names, and `memory.update_by_id` with
+  result, and so does `memory.set_from_messages` on each fact it writes
+  ([drawn from restricted items](./extraction.md#drawn-from-restricted-items)).
+  `memory.append_batch`, which stores its batch whole, refuses such a batch with 422
+  `per_item_append` and stores none of it; send it with `memory.bulk_set`. A kept row
+  is your own version of its key: everyone else keeps reading the shared version, which
+  `withheld.shared_unchanged` names, and `memory.update_by_id` with
   `per_item_outcome: labelled` and no new content shares the kept row, as it is, with the
   target's readers its items admit
   ([kept versions and sharing](../../architecture/labels.md#kept-versions-and-sharing)).
+  In the dashboard, Add memory and the memory drawer's editor ask the write's dry run
+  once the form holds a write and again when its namespace or key changes, never on a text
+  edit. When it would be kept in your own scope they say so before the save, naming the
+  items when the server names them, and offer **Save for readers its items admit**, and
+  **Publish to** the namespace when you could publish it, else **Request publication…**,
+  which saves it kept and then asks. The drawer says a row kept for you is kept where its
+  label view lets you share it or request its publication, and offers **Share with readers
+  its items admit** where it lets you share it, stating first, from the share's dry run,
+  how many of the target's readers will not see it.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,

@@ -385,6 +385,11 @@ async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOu
     if out.noop:
         raise disclosure.already_stated(input.namespace, out.merged_into_key)
     await disclosure.record(subject, out._row)
+    if revising is not None and revising.kept:
+        from server.memory.app import publish_requests
+
+        # The write published its person's kept row: the requests to publish it here close.
+        await publish_requests.close_on_disclosure(input.org, out.memory_id, input.namespace)
     return out
 
 
@@ -1118,7 +1123,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
-    memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
+    if not input._extracted:
+        memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
     if input._grounding:
         # What the row rests on: the document an accepted curator's draft cites, or the
         # checked references of a proposal's citations.
@@ -1420,16 +1426,11 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> str:
     apart = _stored_in(input, w.label) != input.namespace
     if apart and input.proposed:
         raise _held_apart()
-    writer = review_gate.writer()
-    if input.proposed or not review_policy.decides(
-        input.user_id,
-        input.session_id,
-        dry_run=input.dry_run,
-    ):
+    if input.proposed:
         return ""
-    scope = input.org, input.namespace
-    rules = await review_gate.rule_of(ch, *scope)
-    rule = await review_gate.rule_for(*scope, writer, rules[scope])
+    rule = await review_gate.writer_rule(
+        ch, input.org, input.namespace, input.user_id, input.session_id, dry_run=input.dry_run
+    )
     if not review_policy.proposes(rule, w.existing, w.restated):
         return ""
     if apart:

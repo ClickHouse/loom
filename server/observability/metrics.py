@@ -2899,8 +2899,8 @@ def record_search_quality(
             "hyde": _flag("hyde_initial_used", "llm_hyde_calls"),
             "rerank": _flag("inline_rerank_used", "external_rerank_used"),
             "iterative_judge": _flag("llm_iterative_judge_calls"),
-            # code.ask / code.search expand=true: LLM identifier proposal
-            "query_expand": _flag("llm_query_expand_calls"),
+            # Replays keep the stored counters. Only this request can add a stage, even at 0 ms.
+            "query_expand": op_name == "code.search" and "stage_ms_query_expand" in work,
         }
         used = [kind for kind, on in assists.items() if on]
 

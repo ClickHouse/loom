@@ -178,9 +178,16 @@ async def test_a_write_that_cites_a_copy_leaves_its_run_free_for_the_next_write(
     records only its target under the run. Had the check noted the mirror, the run's record
     would hold a mirror read with no item of it, which answers every later write of the
     run 503 `derivation_pending` (`mirror_without_items`)."""
+
+    async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+        # The team holds no document at the address; its mirror holds the copy's head.
+        label: dict[str, Any] = {"label_set_id": 0, "input_namespaces": [], "reach_removed": []}
+        copy = {"namespace": MIRROR, "source_uri": STORED, "revision": 2, **label}
+        return {STORED: copy} if (namespace, uris) == (MIRROR, [STORED]) else {}
+
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=_plan()))
     monkeypatch.setattr(copy_freshness, "served", AsyncMock(return_value=[PUBLIC]))
-    monkeypatch.setattr(documents, "head_reach", AsyncMock(return_value={}))
+    monkeypatch.setattr(documents, "head_reach", head_reach)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "r-1")
     store.begin = [{"family": "ana@example.com", "first_read_at": run_reads.naive_utc_now()}]
     with request_work.collect_served() as served:
@@ -196,6 +203,10 @@ async def test_a_write_that_cites_a_copy_leaves_its_run_free_for_the_next_write(
         writer_key="",
         context=None,
         recorded=True,
+        # No token run read, and every read made while items are recorded.
+        token_reads=(),
+        unrecorded_until=datetime.min,
+        since=run_reads.window_start(),
     )
     assert (ev.mirror_without_items, ev.incomplete) == ((), False)
     assert head["namespace"] == MIRROR and run.entries == {f"{NS}#0"}

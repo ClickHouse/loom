@@ -1575,10 +1575,11 @@ async def delete_index_build_row(
     ch: _CHClient | None = None,
 ) -> None:
     """The `build` row alone of the namespace, or of each namespace of a list, in
-    `table` (a status word, counters, and a cursor and recall sample that are copies of
-    source keys), of the slot an index's build row takes (`IndexSpec.slot`). The slot is
-    in the predicate, so a `method` or a `reset` row written while the delete runs stays,
-    and so does another index's `build` row of the same table."""
+    `table`, in `slot`: the namespace's, or a scope's of an index built per scope, of the
+    slot an index's build row takes (`IndexSpec.slot`) (a status word, counters, and a
+    cursor and recall sample that are copies of source keys). The slot is in the
+    predicate, so a `method` or a `reset` row written while the delete runs stays, and so
+    does another index's `build` row of the same table."""
     one = isinstance(namespace, str)
     await erasure_mutations.run_lightweight_delete(
         table,

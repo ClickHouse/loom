@@ -34,7 +34,9 @@ each of which applies back; a part's base cut from the earlier whole version app
 term that moved between parts, and retires once what no part holds; and parts whose
 writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
 term. A prune with no base sent again with the same `expect` is refused
-`changed_since_preview`, and planned again it steps its seed relations again."""
+`changed_since_preview`, and planned again it steps its seed relations again. A row that
+drops the namespace's copy of a seed relation the org hides and leaves the relation shown
+is refused `not_inherited`."""
 
 from __future__ import annotations
 
@@ -1577,6 +1579,82 @@ async def test_an_apply_follows_hides_and_adds_org_terms_and_refuses_one_it_does
     assert {n: again[n] for n in ("invoice", "customer", "refund")} == dict.fromkeys(
         ("invoice", "customer", "refund"), "same"
     )
+
+
+_BLOCKS = {"kind": "relation_verb", "name": "blocks"}
+
+
+async def _org_hides_blocks(table: Ontology, monkeypatch: pytest.MonkeyPatch, own: str) -> None:
+    """acme's org layer hides the seed relation blocks, and eng keeps a copy of it at
+    status `own`."""
+    await _org_layer(table, monkeypatch)
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _held("_org", "relation_verb", "blocks", "tombstoned_unused"),
+            _held("eng", "relation_verb", "blocks", own, inverse="held_up_by"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("own", "entry", "prune"),
+    [
+        ("accepted", {**_BLOCKS, "follow": "seed"}, False),
+        ("accepted", {"name": "customer"}, True),
+        ("tombstoned", {**_BLOCKS, "follow": "seed"}, False),
+    ],
+)
+async def test_a_row_that_drops_the_copy_of_a_seed_relation_the_org_hides_is_refused(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+    entry: dict[str, Any],
+    prune: bool,
+) -> None:
+    """Fails when an apply drops eng's copy of a seed relation the org hides and leaves the
+    relation shown, through a `follow: seed` row over the copy, shown or hidden, or a prune
+    of a file that leaves a shown copy out: the org's hide would then leave the relation
+    applying nowhere in eng, which `namespace.set_inherited_ontology` refuses of the follow
+    (`not_inherited`); or when the refusal does not name what the file can do."""
+    await _org_hides_blocks(table, monkeypatch, own)
+    document = _doc(entry)
+    row = {r.name: r for r in (await _plan(document, prune=prune)).rows}["blocks"]
+    assert row.action == "refused" and row.refusal is not None
+    assert (row.refusal.reason, row.refusal.field, row.refusal.text) == (
+        "not_inherited",
+        "name",
+        "Not applied: blocks is hidden at org acme, and eng's copy is the only way it applies "
+        "here; keep blocks in the file with the copy's relation fields, or as hide: seed to "
+        "leave it off. An org admin shows it with org.set_inherited_ontology.",
+    )
+    before = table.final()
+    with pytest.raises(ValidationError) as refused:
+        await _apply(document, prune=prune)
+    assert refused.value.extra["reason"] == "plan_refused"
+    assert table.final() == before
+
+
+@pytest.mark.parametrize("own", ["accepted", "tombstoned"])
+async def test_a_hide_row_drops_the_copy_of_a_seed_relation_the_org_hides(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+) -> None:
+    """Fails when a `hide: seed` row that sets no relation field over eng's copy of a seed
+    relation the org hides, shown or hidden, is refused: the row asks for the relation off
+    in eng, which it then is, the copy dropped as the row says."""
+    await _org_hides_blocks(table, monkeypatch, own)
+    document = _doc({**_BLOCKS, "hide": "seed"})
+    row = {r.name: r for r in (await _plan(document)).rows}["blocks"]
+    assert row.refusal is None
+    await _apply(document)
+    [stored] = [r for r in table.final() if (r["namespace"], r["name"]) == ("eng", "blocks")]
+    assert (stored["status"], stored["inverse"]) == ("tombstoned_follows", "")
 
 
 async def test_create_only_keeps_an_org_term_the_namespace_inherits_whatever_its_entry_says(

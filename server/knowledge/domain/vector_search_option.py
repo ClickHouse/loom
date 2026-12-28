@@ -5,8 +5,10 @@ prints, and what a viewer of the status may see.
 A set names one of the four methods, `brute_force` (the class's scan method, named in
 the reply) or `default` (the scope's override cleared, so it reads the class default
 and follows a later change of it), what a documents scope reads while its graph cannot
-serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class, or
-`agent:<agent>` for conversations.
+serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class but
+memory, or `agent:<agent>` for conversations; memory's are `private` and `shared`, and
+its status lists `chunks` beside them, which follows them and no set writes
+(`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -28,7 +30,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.classes import Method, VectorClass
+from server.core.vectors.index.classes import CHUNKS_SCOPE, MEMORY_SCOPES, Method, VectorClass
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
@@ -71,8 +73,8 @@ AGENT_SCOPE: Final = re.compile(r"agent:[A-Za-z0-9_.:-]{1,128}")
 _AGENT_PREFIX: Final = "agent:"
 # The scopes each class takes, as the invalid-scope sentence lists them.
 _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
-    "documents": "'' (the whole namespace)",
-    "memory": "'' (the whole namespace)",
+    "documents": "'' (the whole namespace) or mirror",
+    "memory": "private or shared",
     "code": "'' (the whole namespace)",
     "conversations": "'' (the whole namespace) or agent:<agent>",
     "entities": "'' (the whole namespace)",
@@ -87,6 +89,12 @@ FALLBACK_NOT_OFFERED: Final = (
     "scopes take the exact path."
 )
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
+# The memory scope `chunks`, which takes the method its two scopes name
+# (`classes.chunks_method`).
+CHUNKS_NOT_SETTABLE: Final = (
+    "The chunks scope follows the namespace's private and shared memory scopes; set "
+    "those scopes to change it."
+)
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
 # An agent's conversations are a partition of the namespace's conversation graph, which
 # one build fills for every agent at once: the graph is set for the whole namespace.
@@ -115,17 +123,30 @@ RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
     "rows. It takes no graph or cluster index."
 )
+
+# The documents scope of a namespace's mirrored sources: the access mirror that holds
+# its sources' documents with their access lists, read with a per-row access check. It
+# is addressed through the namespace that owns it, never by the mirror's own name, and
+# takes no method: a search reads the copies of the access lists that may admit the
+# reader by compressed scan, or the whole mirror by exact scan.
+MIRROR_SCOPE: Final = "mirror"
+REASON_MIRROR_REMEDY: Final = "mirror_remedy"
+_MIRROR_READ: Final = (
+    "Mirrored sources are read with a per-row access check, by compressed scan of the "
+    "access lists that may admit the reader or by exact scan of the whole mirror"
+)
+MIRROR_REMEDY: Final = (
+    f"{_MIRROR_READ}. They take no graph or cluster index in this release "
+    "(docs/architecture/vector-index-methods.md)."
+)
+MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
+NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
 PART_BUDGET_REFUSAL: Final = (
     "Every index table of this class is at its part budget ({budget} active parts, "
     f"{VECTOR_PART_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
     "scope off a graph."
-)
-SERVICE_PARTS_REFUSAL: Final = (
-    "The ClickHouse service's tables together hold four times the part budget ({budget} "
-    f"active parts). Ask a platform admin to raise {VECTOR_PART_BUDGET_SETTING}, or move "
-    "another scope off a graph."
 )
 ORG_PARTS_REFUSAL: Final = (
     "Your organization holds its share of this class's index parts "
@@ -152,6 +173,8 @@ REASON_OVER_BUDGET: Final = "over_budget"
 # The warning of a scope the upgrade kept on its scan although it holds the graph
 # minimum's chunks: its class default would serve it a graph.
 KEPT_BY_UPGRADE: Final = "kept_by_upgrade"
+# A scope whose method follows the memory scopes (`READ_ONLY`).
+REASON_FOLLOWS_MEMORY: Final = "follows_memory_scopes"
 # A ready graph that a ClickHouse replica has not loaded, or read too slowly: the read
 # path's `cold`.
 REASON_WARMING: Final = "warming"
@@ -262,6 +285,9 @@ DETAIL: Final[Mapping[str, str]] = {
         "Kept on {configured} by the upgrade although past the minimum size; choose the "
         "class default ({default}) to adopt it."
     ),
+    REASON_FOLLOWS_MEMORY: (
+        "Follows the private and shared memory scopes; set those scopes to change it."
+    ),
     "not_built": "The graph is not built; {serving} serves until it is.",
     "moving": (
         "The index worker checks the recall of {configured} on this namespace before "
@@ -271,6 +297,7 @@ DETAIL: Final[Mapping[str, str]] = {
     "method_not_served": "This release cannot serve {configured} for this class; {serving} serves.",
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
+    REASON_MIRROR_REMEDY: f"{_MIRROR_READ}; they take no other method in this release.",
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -305,12 +332,6 @@ HELD_FOR_PARTS: Final = (
     "The build is held: every index table it could be placed in is at {limit}; {serving} "
     "serves until a table has room or the limit is raised."
 )
-# The same held by a managed service whose tables together hold four times the budget.
-HELD_FOR_SERVICE_PARTS: Final = (
-    "The build is held: the ClickHouse service's tables together hold four times "
-    f"{VECTOR_PART_BUDGET_SETTING} in active parts; {{serving}} serves until the service "
-    "has room or the limit is raised."
-)
 _PART_SETTINGS: Final = frozenset({VECTOR_PART_BUDGET_SETTING, VECTOR_ORG_PARTS_SETTING})
 
 
@@ -339,8 +360,7 @@ def ivf_read(generation: int) -> str:
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
     METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
-    sentence (`read` given) also says what its searches read; a build held for the part
-    budget by the managed service's parts over all its tables (`service` true) says so."""
+    sentence (`read` given) also says what its searches read."""
     limit = str(facts.get("limit") or "")
     if reason in IVF_FAILED and facts.get("read"):
         template = IVF_FAILED[reason]
@@ -350,8 +370,6 @@ def detail(reason: str, **facts: Any) -> str:
         template = HELD_UNNAMED
     elif reason == vi.HELD and limit in _SLOT_SETTINGS:
         template = HELD_FOR_SLOT
-    elif reason == vi.HELD and limit == VECTOR_PART_BUDGET_SETTING and facts.get("service"):
-        template = HELD_FOR_SERVICE_PARTS
     elif reason == vi.HELD and limit in _PART_SETTINGS:
         template = HELD_FOR_PARTS
     else:
@@ -360,14 +378,44 @@ def detail(reason: str, **facts: Any) -> str:
     return template.format_map(_Facts({**facts, **named, "limit": limit}))
 
 
+class ReadOnly(NamedTuple):
+    """A scope the status lists and no set writes: the reason its status names, and the
+    sentence a set of it is refused with (`scope_not_settable`)."""
+
+    reason: str
+    refusal: str
+
+
+READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
+    ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
+    ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
+}
+
+
 def valid_scope(cls: VectorClass, scope: str) -> bool:
-    """Whether `scope` is a scope of `cls`: `''` for every class, and `agent:<agent>`
-    for conversations."""
-    return scope == "" or (cls == "conversations" and AGENT_SCOPE.fullmatch(scope) is not None)
+    """Whether a set takes `scope` for `cls`: `private` or `shared` for memory, `''` for
+    every other class, `mirror` for documents too (a namespace's mirrored sources, a
+    read-only scope), and `agent:<agent>` for conversations."""
+    if cls == "memory":
+        return scope in MEMORY_SCOPES
+    return (
+        scope == ""
+        or (cls == "documents" and scope == MIRROR_SCOPE)
+        or (cls == "conversations" and AGENT_SCOPE.fullmatch(scope) is not None)
+    )
 
 
 def invalid_scope(cls: VectorClass, scope: str) -> str:
-    return INVALID_SCOPE.format(scope=scope, cls=cls, scopes=_SCOPES_TAKEN[cls])
+    return INVALID_SCOPE.format(scope=scope or "''", cls=cls, scopes=_SCOPES_TAKEN[cls])
+
+
+def listed_scopes(cls: VectorClass, held: Iterable[str]) -> list[str]:
+    """The scopes a class's status lists: memory's `private`, `shared` and `chunks`;
+    any other class's whole namespace first, then each scope of `held` (those with a
+    row of their own) in order."""
+    if cls == "memory":
+        return [*MEMORY_SCOPES, CHUNKS_SCOPE]
+    return ["", *sorted(set(held) - {""})]
 
 
 def unavailable(cls: VectorClass, method: Method) -> str:
@@ -457,12 +505,10 @@ class Facts(NamedTuple):
     # room or the namespace keeps the table it is in, None when the parts could not be
     # read.
     part_refusal: str | None = ""
-    # vector_index_part_budget and vector_index_parts_per_org_max, for the sentence.
+    # The part budget of the index tables (the largest, where they differ:
+    # `budget.part_budget`) and vector_index_parts_per_org_max, for the sentence.
     part_budget: int = 0
     org_parts_max: float = 1.0
-    # The active parts a managed service may hold over all its tables, when its parts
-    # hold the placement under vector_index_part_budget; 0 otherwise.
-    service_part_budget: int = 0
 
 
 def refusal(facts: Facts, method: Method) -> str:
@@ -488,8 +534,6 @@ def refusal(facts: Facts, method: Method) -> str:
             return PARTS_UNREAD
         if facts.part_refusal == VECTOR_ORG_PARTS_SETTING:
             return ORG_PARTS_REFUSAL.format(share=facts.org_parts_max)
-        if facts.part_refusal and facts.service_part_budget:
-            return SERVICE_PARTS_REFUSAL.format(budget=f"{facts.service_part_budget:,}")
         if facts.part_refusal:
             return PART_BUDGET_REFUSAL.format(budget=f"{facts.part_budget:,}")
     return ""

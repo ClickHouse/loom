@@ -1207,18 +1207,19 @@ async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[s
     tools of the roster the answer offers (`instructions.for_tools`), the corpus block
     naming each of them as the answer offers it, the searchable cards of `read` and the
     facet fields within `assistant_catalog_chars` (or a line saying the fields could not
-    be read), then the namespace's guide within `assistant_guide_chars`, or a line saying
-    it could not be read. Nothing in it varies per question, the tools it names only with
-    the answer's audience and whether its facet fields were read, and the catalogue only
-    with what the caller may read. The catalogue's lines and the guide are fenced as data
+    be read), then the guides of the set's namespaces within `assistant_guide_chars`
+    (`corpus_context.render_guides`), each that could not be read a line saying so.
+    Nothing in it varies per question, the tools it names only with the answer's audience
+    and whether its facet fields were read, and the catalogue and the guides only with
+    what the caller may read. The catalogue's lines and each guide are fenced as data
     under headings that say so, each with a nonce drawn from the text it fences alone, so
     the block stays the same while they do."""
-    # Read once: the guide is read and rendered under the same bound.
+    # Read once: the guides are read and rendered under the same bound.
     bound = settings.assistant_guide_chars
     # The facet fields of the answer's own namespace alone, so no other namespace's reach
-    # it; the two reads are independent, so a cold cache waits for one round trip.
-    facet_fields, guide = await asyncio.gather(
-        catalogue.facet_fields(tools.org, [tools.namespace]), _guide(tools, bound)
+    # it; the reads are independent, so a cold cache waits for one round trip.
+    facet_fields, guides = await asyncio.gather(
+        catalogue.facet_fields(tools.org, [tools.namespace]), _guides(tools, bound)
     )
     roster = corpus.roster(facets=bool(facet_fields))
     named = _named(tools, roster)
@@ -1234,20 +1235,20 @@ async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[s
             facet_fields=facet_fields,
         ),
     ]
-    if guide is None:
-        parts.append(corpus_context.GUIDE_UNREAD)
-    elif block := corpus_context.render_guide(guide, bound, prompt_fence.new_nonce):
+    if block := corpus_context.render_guides(guides, bound, prompt_fence.new_nonce):
         parts.append(block)
     return roster, "\n\n".join(parts)
 
 
-async def _guide(tools: Tools, bound: int) -> str | None:
-    """The namespace's guide (`catalogue.guide`), None when it could not be read; '' and
-    no read when `bound` is too small to hold a guide, 0 among them, so it is left out
-    unnamed."""
+async def _guides(tools: Tools, bound: int) -> list[tuple[str, str | None]]:
+    """Each namespace of the answer's set, home first, with its guide (`catalogue.guide`),
+    None for one that could not be read. The set is what the answer's token reads, so a
+    namespace its reach left out adds no guide. Nothing, and no read, when `bound` is too
+    small to hold a guide, 0 among them, so the guides are left out unnamed."""
     if bound < corpus_context.GUIDE_MIN_CHARS:
-        return ""
-    return await catalogue.guide(tools.org, tools.namespace)
+        return []
+    texts = await asyncio.gather(*(catalogue.guide(tools.org, ns) for ns in tools.members))
+    return list(zip(tools.members, texts, strict=True))
 
 
 async def run(
@@ -1293,8 +1294,8 @@ async def run(
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
     and is told how to search and read documents, which sources it can search and what
-    the namespace's guide says, after the instructions; otherwise it plans and is offered
-    tools as `context` says.
+    the guides of its namespaces say, after the instructions; otherwise it plans and is
+    offered tools as `context` says.
 
     Before a turn would take a hard budget past `assistant_wrap_up_share` of its limit,
     and when a call would take the tool calls past it, the model is asked once to answer

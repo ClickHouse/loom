@@ -74,7 +74,12 @@ from server.memory.api.models_decision import (
     DecisionReviewOutput,
 )
 from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOut
-from server.memory.app import decision_gates, decision_lineage_links, decision_people_resolve
+from server.memory.app import (
+    decision_gates,
+    decision_lineage_links,
+    decision_people_resolve,
+    labels,
+)
 from server.memory.app import decisions as svc
 from server.memory.app.decision import (
     DecisionChangedError,
@@ -989,6 +994,18 @@ async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
     return (await fallback_origins(head.org, {mid: reads.cite})).get(mid, "document")
 
 
+async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow) -> None:
+    """Refuse a review that writes the caller's own text when per-item reads attribute it
+    (`labels.refuse_drawn_from_items`): a correction's fields, served to every reader of
+    the decision's namespace, and a record's note or reason, served to its writers. Run
+    by the writes a new record makes (`_dispatch`, `_accept`), once the review's existence
+    and permission checks passed and before its first write; a decline and a repeat write
+    no text."""
+    if input.action == "correct" or input.note or input.reason:
+        ctx = labels.WriteContext.current(head.org, head.namespace, "decision.review")
+        await labels.refuse_drawn_from_items(ctx)
+
+
 def _repeated(
     action: str,
     records: Sequence[ReviewRecord],
@@ -1043,6 +1060,7 @@ async def _dispatch(
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
     an agent acts for the person (`provenance.hold_mark`)."""
+    await _refuse_drawn_text(input, head)
     if input.action == "correct":
         return await _correct(input, head, records, actor, sha, participant, mark=mark)
     if input.action == "reject":
@@ -1491,6 +1509,7 @@ async def _accept(
     `reviewed`, only over the content and record the caller read; then their `correct`
     record naming the fields it changed, which confirms the new content. The edges that
     name no version name the version it replaces first, as a source's own version does."""
+    await _refuse_drawn_text(input, head)
     p = revision.proposal
     writer = await _live_writer(head)
     if revision.active is None:

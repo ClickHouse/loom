@@ -325,9 +325,9 @@ class DecisionPeopleOut(DecisionPeopleFields):
     omitted_when_empty: ClassVar[tuple[str, ...]] = (*PEOPLE_OMITTED_WHEN_EMPTY, "unlinked")
 
     # The person fields (`decision_maker`, `owner`) stored as a name alone, linked to no
-    # person, a `self` decision maker excepted: an email of someone with a Loom account, or
-    # a person's address, links the person; other text is kept as a name. Left out when
-    # empty.
+    # person, a `self` decision maker excepted: an email a Loom account holds verified, or
+    # a person address you can read, links the person; other text is kept as a name. Left
+    # out when empty.
     unlinked: list[str] = Field(default_factory=list)
 
     def set_people(

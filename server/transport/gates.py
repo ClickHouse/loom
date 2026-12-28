@@ -824,9 +824,14 @@ async def handled(
     writes it leaves, which wait for the record (`read_receipts.holding`); a call that
     writes (`content_writes.writes`) is never refused then. A reply of a request whose
     label scopes let in a derived shadow names each such shadow as its target
-    (`label_scope.present_answer`), after the record took the stored names."""
+    (`label_scope.present_answer`), after the record took the stored names. Before the
+    handler runs, the mirror readiness answer is refreshed under its period
+    (`mirror_readiness.serving`), so a synchronous reader in the handler reads a current
+    one."""
+    from server.knowledge.app import mirror_readiness
     from server.memory.app import read_receipts, run_reads
 
+    await mirror_readiness.serving()
     namespace = target.namespace if target is not None else None
     recording = await run_reads.recording(
         op, auth, _record_org(target, input_obj, auth), input_obj, namespace

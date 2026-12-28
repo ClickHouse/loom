@@ -152,6 +152,7 @@ RESERVED_TRACES: Final = (
     "amend:",
     "decision_cascade:",
     "memory.set_aside:",
+    "live.proven:",
 )
 MOVE_MARK: Final = "\nmoved:"
 CHECKPOINT_SUFFIX: Final = ".loom-import.json"

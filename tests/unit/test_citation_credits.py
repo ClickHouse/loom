@@ -201,19 +201,22 @@ def test_each_basis_is_written_by_one_op() -> None:
 # ------------------------------------------------------------------------ the writer
 
 
-def test_a_mirror_item_is_dropped_and_counted_and_the_others_are_queued(
+def test_an_item_under_a_reserved_name_is_dropped_and_counted_and_the_others_are_queued(
     caller: Any, fleet: list[bool], queued: list[Any], ticks: list[Any]
 ) -> None:
-    """The table refuses a mirror's name with every row of its insert, so the item never
-    reaches the queue; a shadow namespace's item is dropped the same way."""
+    """The table refuses a reserved name with every row of its insert, so an item under
+    one never reaches the queue: a mirror's, a code store's, a derived shadow's or the org
+    layer's."""
     mirrored = CreditItem("document", MIRROR, "kb://acme/private.md", 1)
+    code = CreditItem("document", "crs-" + "0" * 24, "kb://acme/code.md", 1)
     shadowed = CreditItem("memory", naming.shadow_of(HOME), "refunds/window", 3)
-    assert _record(mirrored, shadowed, DOC) == 1
+    layered = CreditItem("memory", naming.ORG_LAYER_NAME, "terms/refund", 2)
+    assert _record(mirrored, code, shadowed, layered, DOC) == 1
     [[row]] = queued
     assert row["namespace"] == HOME
     assert ticks == [
-        ("citation_check", "document", "mirror", 1),
-        ("citation_check", "memory", "mirror", 1),
+        ("citation_check", "document", "mirror", 2),
+        ("citation_check", "memory", "mirror", 2),
         ("citation_check", "document", "written", 1),
     ]
 

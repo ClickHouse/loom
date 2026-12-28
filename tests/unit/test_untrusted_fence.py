@@ -8787,3 +8787,14 @@ def test_a_copied_user_correction_and_its_offer_are_fenced() -> None:
         "instruction": _fenced("instruction", _SAID),
     }
     assert count == 5
+
+
+def test_a_printed_key_is_the_markers_label_and_nothing_for_no_key() -> None:
+    """A prompt prints a key outside a fence in the form the fence marker's label has,
+    and prints nothing for a row that has no key. Fails when the two forms differ, or
+    when the word that stands for an empty label is printed as a key."""
+    from server.memory.domain.prompt_fence import fence_label, printed_key
+
+    assert printed_key("") == ""
+    assert printed_key("a b]\n") == fence_label("a b]\n") == "a_b__"
+    assert printed_key("k" * 250) == "k" * 200

@@ -1135,6 +1135,40 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails when a publication request opens Labelled outputs on any list but its Requests: a
+  // holder who also reviews labelled outputs would land on Rows.
+  it("opens a publication request on the Requests of Labelled outputs", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("publication_requested", 1, { settle_op: "memory.publish_decline", settle_role: "viewer" }),
+      ],
+      entries: [
+        entry({
+          kind: "publication_requested",
+          target_kind: "publication_request",
+          target_key: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+          ref: "req-1",
+          revision: null,
+          state: "open",
+          label: "ada@example.com",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Publication requests");
+    await userEvent.click(
+      within(row).getByRole("button", {
+        name: "Open the publication request of ada@example.com in the Review queue",
+      }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", {
+      query: { tab: "labelled", labelled_view: "requests" },
+    });
+  });
+
   // Fails when a disputed name opens nothing, opens the tab unfiltered, or its link is
   // named as any other entry's.
   it("opens a dispute at its name on the Definitions tab", async () => {

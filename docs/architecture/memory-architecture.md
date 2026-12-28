@@ -1747,6 +1747,13 @@ id, so the worker and the op never replay one failure at once.
 | `set_from_messages(defer=true)`, or an agent in `LOOM_EXTRACTION_DEFER_AGENTS` | A `loom.memory_extraction_queue` row; returns `queue_id`                | `extraction_queue` claims the oldest `pending` rows and runs the inline handler: `pending → running → done`, or back to `pending` with `attempts + 1` and a backoff until `failed`; an unreachable provider spends no attempt (on a `local` provider a read timeout and a replay cut short by the pass deadline or a shutdown spend one), and a held model call makes the row `held` until the hold ends. A `running` row past `lease_until` is reclaimable. |
 | `observe.record` / `observe.crystallize`                                       | Tool-trace observations as episodic rows, marked ready by `crystallize` | `observe_extract` (off by default, needs an LLM) replays each ready session through `set_from_messages`.                                                                                                                                                                                                                                                                                                                                                     |
 
+A `set_from_messages` call that its caller's per-item reads attribute writes no queue row,
+whatever `defer` or `LOOM_EXTRACTION_DEFER_AGENTS` asks: the replay holds no token to
+attribute its facts by, so it is extracted in the request and answers `deferred: false`.
+Sent to the queue while an earlier window its caller queued for the session still waits
+there, it answers 503 `OVERLOADED` (`windows_queued`) before anything is stored, so its
+facts land after that window's ([drawn from restricted items](../features/memory/extraction.md#drawn-from-restricted-items)).
+
 An `observe.record` that requests `demote_after_capture` schedules one confidence
 change after `capture_demote_days` from receipt. The observation can arrive after
 `run.complete`. The [expiry sweep](../features/memory/retention-and-erasure.md#writer-set-expiry)
@@ -2031,9 +2038,10 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 
 ### Vector methods of memory scopes
 
-The fact statement ranks a scope by the namespace's memory vector method
-(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): its memory
-`method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
+The fact statement ranks a scope by the namespace's memory vector method of that scope
+(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): the scope's
+own row (`method/memory/private` or `method/memory/shared`), else the namespace-wide
+memory `method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
 are ranked by the scan of `memory_embeddings`, which reads the codes first by the class
 default and the table's patch parts (`patch_parts.fact_codes_first`); coverage names the
 scan as the statement reads it. A scope whose method row says `hnsw` and whose graph is
@@ -2095,21 +2103,32 @@ fact statement: the supplemental legs of a search (its sub-queries and set-expan
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
 namespaces and record nothing. Nor do the reads that count the namespaces a request's
 audience cut, which serve none of their rows: under an audience, coverage names the
-vector method only of the namespaces the audience reads. A scope whose `hnsw` or `ivf`
-is the class default, with no method row, has no graph or copy and is ranked by the scan
-with no reason. A namespace admin sets the memory `method` row with
-`knowledge.vector_search_set` and `vector_class` `memory`, which queues the graph's build
-for `hnsw` and the copy's for `ivf`
-([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
-record time runs its own statement over the versions held then and reads no graph.
+vector method only of the namespaces the audience reads. A scope whose `hnsw` is the
+class default, with no method row, has no graph and is ranked by the scan with no
+reason; so is one whose `ivf` is, unless the other scope's row says `ivf`, when it reads
+the namespace's copy, which holds both scopes' rows, once that is ready. A namespace
+admin sets each scope's row with `knowledge.vector_search_set`,
+`vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues
+that scope's build, of its own partitions of the graph table under its own `build` row,
+and a scope whose method is another holds no graph; `ivf` on a scope queues the
+namespace's one copy build, which fills the coded copy for both scopes ([memory
+scopes](vector-index-methods.md#memory-scopes)). A search at a past record time runs its
+own statement over the versions held then and reads no graph: coverage names that leg as
+the scan, with `version_resolved` for a scope whose graph would serve a search with no
+time field (`memory_vector_leg.past_leg`).
 
-The chunk leg follows the same method. Its stage 1 reads the namespace's chunk graph in
-[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when the namespace's
-memory method is `hnsw` and that graph is ready and vouched for
-(`memory_vector_leg.chunk_candidates`): the graph's nearest rows, `vector_hnsw_rescore_multiplier`
-per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
-one candidate per chunk row key `(session_id, chunk_index, content_sha256)` at its
-nearest distance. Stage 1 then reads the rows of `memory_chunks` with those keys under
+The chunk leg follows the two scopes. Its stage 1 reads the namespace's chunk graph in
+[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when either memory
+scope's method is `hnsw`, its own row or with none the namespace-wide one, and that
+graph is ready and vouched for (`memory_vector_leg.chunk_candidates`): the graph is built
+of the namespace's chunks under a `build` row of its own, and a set of `hnsw` on a
+scope builds it again when the set turns it on or its build failed, never while it
+serves `hnsw` before the set and after
+([memory scopes](vector-index-methods.md#memory-scopes)). Its candidates are the graph's
+nearest rows, `vector_hnsw_rescore_multiplier` per row of stage 1 and 60 at least, at
+most `vector_index_candidate_ceiling`, folded into one candidate per chunk row key
+`(session_id, chunk_index, content_sha256)` at its nearest distance.
+Stage 1 then reads the rows of `memory_chunks` with those keys under
 every term of its scan (no tombstone, the model, the read's identity and the parent
 tests), each ranked by the distance the graph measured on its own text, and stage 2 is
 unchanged. A chunk revised since its index row was written has a new key, so the dead
@@ -2130,9 +2149,11 @@ own leg alone, as the fact leg's skips are. Coverage names no entry for the chun
 statement's plan fills, and a second entry of the same namespace for the chunk leg would
 need a new field on that wire model, and in both SDKs, to tell the two apart.
 
-A scope whose method row says `ivf` is ranked from the namespace's coded copy in
-[`memory_ivf`](clickhouse.md#the-memory-coded-copies) once the namespace's `ivf` build
-filled and clustered it (`ready`, under the namespace's current reset), and by the scan,
+A scope whose method is `ivf`, its own row or with none the namespace-wide one, is
+ranked from the namespace's coded copy in
+[`memory_ivf`](clickhouse.md#the-memory-coded-copies) once the namespace's `ivf` build,
+one for both scopes under the namespace-wide `build` and `generation` rows, filled and
+clustered it (`ready`, under the namespace's current reset), and by the scan,
 named `building`, until then. The read takes the scope's rows of the clusters nearest the
 query (the fresh tier, the emptied clusters and the probes of the serving generation, as
 many as its check settled on and the scan threshold allows; every row of the scope for a
@@ -2143,8 +2164,10 @@ the copy. A revised memory's old version keeps its copy row in its old cluster u
 build deletes it, and is never served: the fact statement ranks the key's live head. A
 read that fails names the scan `failed` for 30 seconds, and while a process below the
 copies' migration is live the scan serves, named `unverified`. The chunk leg reads the
-namespace's chunk copy in `memory_chunk_ivf` the same way when its chunk build is
-`ready`.
+namespace's chunk copy in `memory_chunk_ivf` the same way when neither scope's method
+row, its own or with none the namespace-wide one, says `hnsw`, one says `ivf`, and its
+chunk build is `ready`: the chunk build follows those rows, and a scope whose `hnsw` is
+the class default, with no row, builds nothing and leaves the chunk copy serving.
 
 A write's conflict check takes its candidates from the same graph or copy
 (`memory_vector_leg.peer_keys`), over the namespace's own rows (scope `private`), when

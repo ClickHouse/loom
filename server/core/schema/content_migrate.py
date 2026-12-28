@@ -3,7 +3,9 @@ to each shard's database on its warehouse's inserting member, against that datab
 `_migrations` ledger (docs/architecture/content-directory.md).
 
 The rules are the journal's (docs/development/migrations.md): additive only, and an applied
-file never edited; a ledger row whose checksum no longer matches its file refuses.
+file never edited; a ledger row whose checksum no longer matches its file refuses. A file
+that changes a sort-key column makes the table again, and refuses first on a shard where it
+holds a row (docs/architecture/content-shards.md#the-schema).
 
 The runner refuses a self-managed database on more than one host before it makes any
 table, since there sequential consistency covers only quorum inserts

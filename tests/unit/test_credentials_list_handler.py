@@ -334,9 +334,10 @@ async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]
 
 def test_the_root_field_lists_the_roots_a_stored_value_is_told_under() -> None:
     """Fails when the wire model lists a root `sealed_root` never tells, or lacks one it
-    tells."""
+    tells, or when either changes a value a client matches on."""
     listed, _ = get_args(CredentialEntry.model_fields["root"].annotation)
-    assert set(get_args(listed)) == set(get_args(Root))
+    told = {"sealing", "sealing_previous", "none"}
+    assert set(get_args(listed)) == set(get_args(Root)) == told
 
 
 @pytest.mark.parametrize(

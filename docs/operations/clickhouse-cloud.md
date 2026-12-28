@@ -132,10 +132,10 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   and refuses `hnsw` for a namespace whose graph, counted at its loaded bytes, would not
   fit beside the graphs already served, so the cache bounds how many chunks a service
   can index. No namespace has an index until its administrator sets the method. A new
-  index is placed in the document index table with the most room under
-  `vector_index_part_budget`, and a first build is also held while the service's active
-  parts together reach four times it, since the service bounds every table's parts as
-  one ([index tables](../features/document-vector-search.md#index-tables-and-the-part-budget)).
+  index is placed in the document index table with the most room under its part budget:
+  `vector_index_part_budget`, or half the `max_parts_in_total` the service holds that
+  table to where that is less, since the service counts its part limit for each table
+  ([index tables](../features/document-vector-search.md#index-tables-and-the-part-budget)).
 
 ## A multi-org deployment
 

@@ -9,8 +9,9 @@ import type { InheritedAction, OntologyEntry, RelationFields } from "../../api/s
  * chose that use itself can also inherit it again; the org scope cannot, as it inherits from
  * the seed alone. An org term a namespace inherits offers the same, but memory-facts use,
  * which it has not. An own term offers none of them, nor does a seed relation the org hides
- * that the namespace keeps no copy of. The first action of a hidden term is its row's inline
- * action; the others go to the row's menu, in this order.
+ * that the namespace keeps no copy of; a copy of one (`org_hidden`) keeps applying with
+ * nothing to follow. The first action of a hidden term is its row's inline action; the
+ * others go to the row's menu, in this order.
  */
 export function inheritedActions(e: OntologyEntry, orgScope = false, orgLayer = false): InheritedAction[] {
   // At the org scope the org's own terms are its own: retired, not hidden.
@@ -23,7 +24,9 @@ export function inheritedActions(e: OntologyEntry, orgScope = false, orgLayer = 
   // A term the org retired applies nowhere here: only hiding it is left.
   if (e.off_at_org) return ["hide"];
   const out: InheritedAction[] = [];
-  if (e.copy_of === "seed" || (org && e.copy_of === "org")) out.push("follow");
+  // Dropping a copy the org's hide stops at would leave the relation applying nowhere here,
+  // and the server refuses it (`not_inherited`).
+  if ((e.copy_of === "seed" && !e.org_hidden) || (org && e.copy_of === "org")) out.push("follow");
   if (e.status !== "pending" && typeof e.memory_facts === "boolean") {
     out.push(e.memory_facts ? "stop_using_for_memory_facts" : "use_for_memory_facts");
     if (e.memory_facts_own && orgLayer && !orgScope) out.push("inherit_memory_facts");

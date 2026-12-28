@@ -29,7 +29,7 @@ from server.assistant.app import outcomes as app_outcomes
 from server.assistant.app import routes, tools
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import outcomes
-from server.auth import authz, consent, reach
+from server.auth import authz, bot_flags, consent, reach
 from server.auth import routes as auth_routes
 from server.auth.jwt import mint_token, verify_token
 from server.llm import agent as models
@@ -139,6 +139,8 @@ def test_a_bot_delegates_a_question_and_maps_every_outcome_by_code(
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
     monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
+    # whoami reads the kind of client from the bot's row: one with no flag is confidential.
+    monkeypatch.setattr(bot_flags, "for_subject", AsyncMock(return_value=bot_flags.NO_FLAGS))
     token = delegation_token(org=ORG, ns_roles={NS: "viewer"})
     loom = _Loom()
     agent = Agent(org=ORG, namespace=NS, agent="helpdesk", api_key=token, base_url="http://x")

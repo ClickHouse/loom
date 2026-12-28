@@ -97,6 +97,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.suggest_change": {"memory_key": "k", "value": "v"},
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
+    # A publication request names its target; only a dry run leaves it out.
+    "memory.publish_request": {"target": "t"},
     "run.grade": {"run_id": "r", "grade": "pass"},
     # A declassify selects by items, by run or by filter, one of the three, and names the
     # namespaces it drops unless its filter takes the lapsed removals.

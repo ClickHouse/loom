@@ -43,6 +43,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.app import (
     document_effects,
     document_gate,
+    mirror_access_sets,
     mirrors,
     private_sync,
     source_claims,
@@ -96,7 +97,8 @@ def unwritten_note(unwritten: set[_Unwritten]) -> str:
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """List every file of a mirrored source, bring every stored copy's list up to date,
-    then write its new and changed files and retire the gone ones. `state` is the
+    then write its new and changed files and retire the gone ones, and keep the mirror's
+    access sets (`mirror_access_sets.upkeep`). `state` is the
     namespace row, which holds only the source's sync request; the turn's own state is
     under the mirror (`sync.mirror_state`). A rolling source's due copies are derived
     again as the listing reaches them (`sync.rolling_turn`), and the versions below each
@@ -125,6 +127,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
         async with sync.purging(src, result):
             await _in_mirror(src, opened, detail, started, run, result)
+        await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
     return result
 
 
@@ -149,7 +152,9 @@ async def in_mirror(
     it with the sync request of `state`, the namespace row (`_with_request`), and the
     stamp of its last complete listing kept there (`sync._write_mirrored_state`). Its
     model calls are attributed to the mirror and the worker identity is the mirror's
-    before anything is written. SourceGone for a source removed meanwhile."""
+    before anything is written. A turn that ends without an error keeps the mirror's
+    access sets (`mirror_access_sets.upkeep`). SourceGone for a source removed
+    meanwhile."""
     await sync.require_current(src)
     current = functools.partial(sync.require_current, src)
     mirror = await mirrors.ensure_mirror(src.org, src.namespace, still_current=current)
@@ -158,6 +163,7 @@ async def in_mirror(
     src = dataclasses.replace(src, mirror=mirror)
     async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
         yield src, detail, own.get("state_value", "")
+        await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
 
 
 async def save_own_detail(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:

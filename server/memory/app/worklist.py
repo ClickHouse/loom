@@ -78,6 +78,7 @@ from server.memory.app import (
     decision_owners,
     definition_disputes,
     link_suggestions,
+    publish_requests,
     stewardship,
 )
 from server.memory.app.clean_up import misleading_memories
@@ -115,6 +116,8 @@ from server.memory.domain.worklist import (
     LINK_SUGGESTION,
     MISLEADING_MEMORY,
     NAMES_REPLACED,
+    PUBLICATION_DECLINED,
+    PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
     STALE_SECTION,
     STALE_TERM,
@@ -453,6 +456,8 @@ LISTERS: dict[str, Lister] = {
     STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
     NAMES_REPLACED: list_names_replaced,
+    PUBLICATION_REQUESTED: publish_requests.requested_waiting,
+    PUBLICATION_DECLINED: publish_requests.declined_waiting,
 }
 
 # The kinds whose lister answers every caller of a namespace under one label scope the

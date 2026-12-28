@@ -770,6 +770,18 @@ _PATHS: dict[str, PathRule] = {
             "generations no read routes by"
         ),
     ),
+    # An access mirror's sets (`mirror_access_sets`): a stored list's re-stamp and a sync
+    # turn's upkeep.
+    "knowledge.mirror_access_sets": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_access_sets"}),
+        ("op", "worker"),
+        reason=(
+            "moves an access mirror's coded-copy rows to the access set of their document's "
+            "list, each deleted row written first under its new set; drops a set no copy row "
+            "holds once its grace has passed, which a later write of the set adds again"
+        ),
+    ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's

@@ -31,6 +31,14 @@ export const PART_MISSING = "part of the answer is missing";
 /** The state of a draft an admin has not decided: a drafted answer, a suite's draft cases. */
 export const WAITING_FOR_REVIEW = "Waiting for review";
 
+/** The publication requests naming the caller, each named by its person, and the caller's
+ *  requests a holder declined, each named by its target: their headings and facts. */
+export const PUBLICATION_REQUESTS = "Publication requests";
+export const PUBLICATION_DECLINED = "Declined publications";
+export const ASKS_TO_PUBLISH = "asks you to publish a memory kept private for them";
+export const ASKED_TO_PUBLISH = "your request to publish a memory there";
+export const DECLINED = "Declined";
+
 /** The kind of the regression suites whose draft cases wait: its heading, and the
  *  accessible name of a row's link to its suite. */
 export const SUITE_DRAFTS = "Draft suite cases";

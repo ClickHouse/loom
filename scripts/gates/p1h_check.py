@@ -232,7 +232,10 @@ def graph_tables(specs: Sequence[IndexSpec]) -> list[str]:
 
 
 def named(state: IndexState) -> str:
-    return f"{state.org}/{state.namespace}"
+    """The build unit a state is of: its org and namespace, and its scope where the index
+    builds scopes apart (`IndexSpec.scopes`)."""
+    unit = f"{state.org}/{state.namespace}"
+    return f"{unit} ({state.scope})" if state.scope else unit
 
 
 class Merge(NamedTuple):

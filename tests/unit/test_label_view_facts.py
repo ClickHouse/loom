@@ -2,10 +2,13 @@
 own target (`can_disclose`, `disclosure_target`) only on a person's dashboard session that
 holds the declassify role on every item's collection, is on every item's list, writes the
 target and reads sources that allow disclosure; Share (`can_share`) only on a kept row of
-the caller's own within the item limit. A row with an audience person entry or kept in a
-personal collection offers neither, and a page of rows reads its items' documents and
-mirrors together and the sources' controls once per source, as plain reads: a
-disclosure's own check reads them again as decision statements."""
+the caller's own in a target's shadow, within the item limit; Request publication
+(`can_request_publication`) on a kept row of the caller's own it cannot publish. A row
+with an audience person entry offers none, a row kept in a personal collection offers
+Publish only to the target of the person's own open request and never Share, and a page
+of rows reads its items' documents and mirrors together and the sources' controls once per
+source, as plain reads: a disclosure's own check reads them again as decision
+statements."""
 
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from typing import Any
 import pytest
 
 from server.core import ch, request_work
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, RequestedRow
 from server.knowledge.app import item_check
 from server.memory.app import disclosure
 from server.settings import settings
@@ -27,6 +30,8 @@ P = ItemRef("kb-docs", "https://wiki.acme.example/p")
 Q = ItemRef("hr-docs", "https://wiki.acme.example/q")
 LABELLED = ["eng", "kb"]
 KEPT_X = ["t", f"user:{X}#kept"]
+MEMORY_ID = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
+SHA = "c" * 64
 
 
 @dataclass
@@ -115,10 +120,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return w
 
 
-def _facts(namespace: str, entries: list[str], label_set_id: int = 7) -> disclosure.RowFacts:
+def _facts(
+    namespace: str, entries: list[str], label_set_id: int = 7, *, content: str = SHA
+) -> disclosure.RowFacts:
     async def run() -> disclosure.RowFacts:
         with request_work.bind(request_work.RequestWork()):
-            return await disclosure.row_facts("acme", namespace, entries, label_set_id)
+            return await disclosure.row_facts(
+                "acme", namespace, entries, label_set_id, MEMORY_ID, content
+            )
 
     return asyncio.run(run())
 
@@ -163,7 +172,8 @@ def test_an_audience_person_entry_offers_nothing(world: World) -> None:
 
 
 # Fails when a row of the caller's own kept in a target's shadow is not offered Publish to
-# that target and Share, or when Share outlives the item limit or writer on the target.
+# that target and Share, when Share outlives the item limit or writer on the target, or when
+# a row its person cannot publish is not offered Request publication.
 def test_a_kept_row_of_ones_own_in_a_target(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     world.person = X
     world.declassifies = {"kb"}
@@ -176,18 +186,66 @@ def test_a_kept_row_of_ones_own_in_a_target(world: World, monkeypatch: pytest.Mo
     facts = _facts("t~derived", KEPT_X)
     assert facts.can_disclose and not facts.can_share
     world.writes = {"eng"}
-    assert _facts("t~derived", KEPT_X) == disclosure.NO_FACTS
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_request_publication=True)
 
 
-# Fails when another person's kept row, or a row kept in a personal collection, offers an
-# action: neither has a target its reader may publish to.
+# Fails when another person's kept row offers an action, or when a row kept in the caller's
+# personal collection, which has no target of its own, offers more than Request
+# publication.
 def test_no_target_offers_nothing(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     assert _facts("t~derived", KEPT_X) == disclosure.NO_FACTS
     world.person = X
     world.writes = {"t", "personal-x"}
     monkeypatch.setattr(disclosure.sharing, "is_personal", lambda ns: ns == "personal-x")
     kept = ["personal-x", f"user:{X}#kept"]
-    assert _facts("personal-x~derived", kept) == disclosure.NO_FACTS
+    assert _facts("personal-x~derived", kept) == disclosure.RowFacts(can_request_publication=True)
+
+
+# Fails when a row kept in the caller's personal collection, named in its own open request
+# to `t`, is offered Share against the requested target (sharing such a row is a move), or
+# is not offered Publish to `t`; or when a request on another version offers anything.
+def test_a_personal_row_named_in_its_own_request_publishes_to_its_target(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.person = X
+    monkeypatch.setattr(disclosure.sharing, "is_personal", lambda ns: ns == "personal-x")
+    requested = {"personal-x~derived": (RequestedRow(MEMORY_ID, 7, SHA, "t"),)}
+
+    async def requested_rows(org: str) -> Any:
+        return requested
+
+    monkeypatch.setattr(disclosure.namespace_labels, "requested_rows", requested_rows)
+    kept = ["personal-x", f"user:{X}#kept"]
+    assert _facts("personal-x~derived", kept) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="t", can_share=False
+    )
+    assert _facts("personal-x~derived", kept, content="d" * 64) == disclosure.RowFacts(
+        can_request_publication=True
+    )
+
+
+# Fails when the person of a row kept in a target's shadow, named in their own open request
+# to another target, is judged against the row's own target, which they do not write, and so
+# is not offered Publish to the requested one; or when one who writes the row's own target is
+# offered another.
+def test_a_kept_row_named_in_its_own_request_elsewhere_publishes_there(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.person = X
+    world.writes = {"u"}
+    requested = {"t~derived": (RequestedRow(MEMORY_ID, 7, SHA, "u"),)}
+
+    async def requested_rows(org: str) -> Any:
+        return requested
+
+    monkeypatch.setattr(disclosure.namespace_labels, "requested_rows", requested_rows)
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="u"
+    )
+    world.writes = {"t", "u"}
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(
+        can_disclose=True, disclosure_target="t", can_share=True
+    )
 
 
 # Fails when a row that carries no item set, or one stored outside a shadow, offers an
@@ -268,7 +326,9 @@ def test_an_unread_fact_offers_nothing(world: World, monkeypatch: pytest.MonkeyP
 
     world.person = X
     monkeypatch.setattr(item_check.controls_store, "read_controls_across", down)
-    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(can_share=True)
+    assert _facts("t~derived", KEPT_X) == disclosure.RowFacts(
+        can_share=True, can_request_publication=True
+    )
     monkeypatch.setattr(disclosure.labels, "items_of_sets", down)
     assert _facts("t~derived", KEPT_X) == disclosure.NO_FACTS
 
@@ -288,8 +348,9 @@ def test_a_rows_facts_read_plainly_and_a_decision_reads_again(world: World) -> N
     assert world.scopes[shown:] == [(True, True)] * 3
 
 
-# Fails when a writer check of the target that cannot be verified offers an action, or
-# marks the read the server's: the row is served whole either way.
+# Fails when a writer check of the target that cannot be verified offers a disclosure or
+# a share, or marks the read the server's: the row is served whole either way, and a kept
+# row of the caller's own it cannot disclose offers a publication request.
 def test_an_unverified_writer_check_offers_nothing_and_marks_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -306,5 +367,9 @@ def test_an_unverified_writer_check_offers_nothing_and_marks_nothing(
     offered = disclosure.RowFacts(can_disclose=True, disclosure_target="t", can_share=True)
     assert asyncio.run(run("t~derived", KEPT_X)) == (offered, False)
     monkeypatch.setattr(disclosure.authz, "row_reach", unverified)
-    for namespace, entries in (("eng~derived", LABELLED), ("t~derived", KEPT_X)):
-        assert asyncio.run(run(namespace, entries)) == (disclosure.NO_FACTS, False)
+    requested = disclosure.RowFacts(can_request_publication=True)
+    for namespace, entries, answer in (
+        ("eng~derived", LABELLED, disclosure.NO_FACTS),
+        ("t~derived", KEPT_X, requested),
+    ):
+        assert asyncio.run(run(namespace, entries)) == (answer, False)

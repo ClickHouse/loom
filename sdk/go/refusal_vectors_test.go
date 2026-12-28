@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -67,7 +68,7 @@ func TestRefusalVectorsEachAnswerTakesItsClass(t *testing.T) {
 	for _, vector := range refusalVectors(t, "http") {
 		e := errorFromResponse("memory.set", vector.Status, vector.Body, "rid", "")
 		want := vector.Expect
-		got := []any{e.Class, e.Reason, e.Code, e.Status, e.ConsentLink}
+		got := []any{e.Class, e.Reason, e.Code, e.Status, e.ConsentLink()}
 		if !reflect.DeepEqual(got, []any{want.Class, want.Reason, want.Code, vector.Status, want.ConsentLink}) {
 			t.Errorf("%s: got class, reason, code, status, link %v", vector.Name, got)
 		}
@@ -78,8 +79,20 @@ func TestRefusalVectorsEachAnswerTakesItsClass(t *testing.T) {
 		if e.authTerminal != want.Terminal {
 			t.Errorf("%s: terminal %v, want %v", vector.Name, e.authTerminal, want.Terminal)
 		}
-		if want.ConsentLink != "" && strings.Contains(e.Error(), want.ConsentLink) {
-			t.Errorf("%s: the message holds the consent link", vector.Name)
+		if want.ConsentLink == "" {
+			continue
+		}
+		encoded, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, shown := range []string{e.Error(), fmt.Sprintf("%v %+v %#v", e, e, e), string(encoded)} {
+			if strings.Contains(shown, want.ConsentLink) {
+				t.Errorf("%s: %q holds the consent link", vector.Name, shown)
+			}
+		}
+		if shown := fmt.Sprintf("%#v", e); !strings.HasPrefix(shown, "&loom.Error{") || !strings.Contains(shown, "<redacted>") {
+			t.Errorf("%s: %%#v reads %q", vector.Name, shown)
 		}
 	}
 	body := []byte(`{"detail":{"code":"AUTH_INSUFFICIENT","reason":"delegation_required"}}`)
@@ -87,7 +100,7 @@ func TestRefusalVectorsEachAnswerTakesItsClass(t *testing.T) {
 	if other.Class != "" || other.Reason != "delegation_required" || other.authTerminal {
 		t.Errorf("a reason under another code took its class: %+v", other)
 	}
-	if delegationRequired(body) {
+	if authRefusalOf(body).consent() {
 		t.Error("a reason under another code ends a 401 that a fresh token can pass")
 	}
 }
@@ -124,8 +137,8 @@ func TestRefusalVectorsTerminal401IsSentOnce(t *testing.T) {
 	if !errors.As(err, &refused) || refused.Class != ClassDelegationRequired {
 		t.Fatalf("got %v, want the delegation refusal", err)
 	}
-	if refused.ConsentLink != vector.Expect.ConsentLink || strings.Contains(err.Error(), refused.ConsentLink) {
-		t.Errorf("consent link %q, message %q", refused.ConsentLink, err)
+	if refused.ConsentLink() != vector.Expect.ConsentLink || strings.Contains(err.Error(), refused.ConsentLink()) {
+		t.Errorf("consent link %q, message %q", refused.ConsentLink(), err)
 	}
 	if calls != 1 || refreshes != 0 {
 		t.Errorf("%d calls and %d refreshes, want 1 and 0", calls, refreshes)

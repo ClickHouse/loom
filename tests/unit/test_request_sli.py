@@ -1568,6 +1568,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "_verdicts", cond),
+        # (a row read by id that only an open publication request may let the caller read:
+        # an unverified verdict with no request admitting the row answers as for a missing
+        # row and marks)
+        ("server/memory/app/id_namespace.py", "requested_only", cond),
         # (the namespaces of rows a person erasure's requester added: an unverified verdict
         # marks, and `degraded` names it: `erasure: added_rows_unchecked`)
         ("server/erasure/app/speaker_added.py", "_reads", cond),

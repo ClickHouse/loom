@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator, Mapping
+from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
+from loom.file_filters import filter_key, filter_owners
 from loom.file_intent import _COMMAND, sentences
 from loom.file_overloads import overload_key
 from loom.file_selection import (
@@ -289,6 +291,7 @@ class BranchIndex(NamedTuple):
     defaults: Mapping[bytes, str]
     after_reset: frozenset[tuple[str, bytes, bytes, bytes]] = frozenset()
     overloads: frozenset[tuple[str, bytes]] = frozenset()
+    filters: frozenset[tuple[str, bytes]] = frozenset()
 
 
 def branches(
@@ -318,12 +321,15 @@ def branches(
     result: list[Branch] = []
     callbacks: set[tuple[str, bytes, bytes, bytes]] = set()
     overloads: set[tuple[str, bytes]] = set()
+    filters: set[tuple[str, bytes]] = set()
     eligible = {path for path, *_ in targets}
     for path, text in sources.items():
         # Every check below requires an if statement.
         # This filter can only rule out a match. The syntax tree still decides.
         if path not in eligible or "if" not in text:
             continue
+        # Filter sites in this file share one module scope.
+        owners = cache(filter_owners)
         for fn in _methods(parser.parse(text.encode()).root_node):
             if b"if" not in (fn.text or b""):
                 continue
@@ -342,6 +348,8 @@ def branches(
                 continue
             if overload := overload_key(fn, label):
                 overloads.add((path, overload))
+            if kept := filter_key(fn, label, owners):
+                filters.add((path, kept))
             if snapshot := shared_snapshot(fn):
                 result.append(
                     _Snapshot(path, words(label), words(snapshot.collection), words(snapshot.event))
@@ -351,7 +359,11 @@ def branches(
                         (path, digest(label), digest(snapshot.reset), digest(snapshot.callback))
                     )
     return BranchIndex(
-        tuple(result), MappingProxyType(defaults), frozenset(callbacks), frozenset(overloads)
+        tuple(result),
+        MappingProxyType(defaults),
+        frozenset(callbacks),
+        frozenset(overloads),
+        frozenset(filters),
     )
 
 

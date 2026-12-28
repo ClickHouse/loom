@@ -65,6 +65,7 @@ ROSTER = {
     "help.get",
     "memory.get",
     "memory.history",
+    "memory.chain",
     "namespace.inventory",
     "namespace.worklist",
     "code.search",

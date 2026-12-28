@@ -7,7 +7,9 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. These cases drive the cases that read memory rows again under each form, with
 the loader answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them.
+statement puts them. A read under a scope an open publication request widens renders the
+requested version's term (`label.requested`), and the counts of what an audience withheld
+for their label read those rows alone (`label.withheld_count`).
 """
 
 from __future__ import annotations
@@ -17,11 +19,19 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import label_scope, per_item_scope
+from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
-from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for
+from tests.analyzer.cases._common import (
+    MODEL,
+    NARROWING,
+    NS,
+    ORG,
+    SMALL_VEC,
+    label_for,
+    rows_by_substring,
+)
 from tests.analyzer.corpus import Case, Drive, RecordingCH
 
 FORMS = ("unheld", "unread")
@@ -155,6 +165,111 @@ async def _by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.live_heads(ORG, ids, strong=True, ch=ch)
 
 
+async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The writer and key of each active record a record read asks, whose memory row it
+    judges the record by, then that row's label columns: read only under a scope that
+    leaves rows out, which no handler case drives the record reads under. A read by id
+    alone, and one keyed by the records' schema and keys."""
+    from server.memory.store import record_query
+
+    await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
+    await record_query.hidden_records(
+        ORG, NS, [_RECORD_ID], schema_name="vendor", memory_keys=["k1"], ch=ch
+    )
+
+
+_RECORD_ID = "00000000-0000-4000-8000-000000000002"
+# One active record with a key, so its writer's row is read.
+_RECORD_WRITERS = rows_by_substring(
+    {
+        "identity_agent AS agent, user_id": [
+            {
+                "rid": _RECORD_ID,
+                "org": ORG,
+                "namespace": NS,
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+            }
+        ]
+    }
+)
+
+
+# An open publication request naming the reader: the version of a kept row its reads admit.
+_REQUESTED = label_scope.RequestedRow("00000000-0000-0000-0000-000000000001", 7, "a" * 64, NS)
+_REQUEST_ROWS = rows_by_substring(
+    {
+        # The org's open requests by holder, so the holder's count is above 0.
+        "ARRAY JOIN holders": [{"holder": "h@acme.example", "ids": ["r1"]}],
+        # A read by id's first phase: the row's key, which the second reads under FINAL.
+        "SELECT created_at, memory_key": [
+            {"created_at": datetime(2026, 1, 1, tzinfo=UTC), "memory_key": "k1"}
+        ],
+    }
+)
+
+
+async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A holder's reads of a requested row: the open requests naming it, a row's requests,
+    one request by id and a person's declined ones, then a read by id and the live heads
+    under a scope whose shadow admits the requested version by its memory id, label set and
+    content hash."""
+    from server.auth import namespace_labels
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import publication_requests, reads
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        shadows = {naming.shadow_of(t): (_REQUESTED,) for t in key or (NS,)}
+        return LabelScope(targets=key, requested=shadows)
+
+    await namespace_labels.open_requests_for(ORG, "h@acme.example")
+    await publication_requests.of_row(ORG, _REQUESTED.memory_id)
+    await publication_requests.by_id(ORG, "r1")
+    await publication_requests.declined_for(ORG, ["x@acme.example"], 10)
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        await reads.get_by_id(_REQUESTED.memory_id, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS)
+        await reads.live_heads(ORG, [_REQUESTED.memory_id], [NS], strong=True, ch=ch)
+    finally:
+        label_scope._loader = previous
+
+
+async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The counts of the rows an audience withheld for their label: a knowledge
+    namespace's scan of those shadow chunks (`search._label_nearest`) and a memory
+    namespace's fact leg, with the lexical recall beside it, over those rows alone
+    (`label_scope.withheld_scope`)."""
+    from server.knowledge.app import search as knowledge_search
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        return LabelScope(targets=key, withhold={naming.shadow_of(t): (11,) for t in key or (NS,)})
+
+    query = knowledge_search.HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        counts_labels=True,
+    )
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        await knowledge_search._label_nearest(query, ch)
+        withheld = label_scope.withheld_scope(await load(ORG, (NS,)))
+    finally:
+        label_scope._loader = previous
+    await search._vector_search(
+        ch,
+        search._q(search_mode="hybrid", execution_planes=["fact", "lexical"], label=withheld),
+    )
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -188,4 +303,15 @@ def cases() -> list[Case]:
     out.append(
         Case("label.by_id", "server.memory.store.reads", _under_forms(_by_id), {"label": FORMS})
     )
+    out.append(
+        Case(
+            "label.record_writers",
+            "server.memory.store.record_query",
+            _under_forms(_record_writers),
+            {"label": FORMS},
+            _RECORD_WRITERS,
+        )
+    )
+    out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
+    out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     return out

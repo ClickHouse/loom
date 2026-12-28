@@ -38,6 +38,7 @@ from tests.integration._delegation import (
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import register_rows
+from tests.integration._session_protection import declared_request
 from tests.integration.test_delegation_tokens import (
     ISSUER,
     _grant_ada,
@@ -311,10 +312,9 @@ async def _answer_token(token: str, namespace: str) -> str:
     is what the answer can cite."""
     from server.assistant.app import runtime
     from server.auth.jwt import authenticate_token
-    from server.auth.session_protection import request_declaration
 
     caller = await authenticate_token(token)
-    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
+    with declared_request():
         token, _ = await runtime.answer_token(
             caller, caller.org, (namespace,), [namespace], mirrored=True
         )

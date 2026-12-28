@@ -158,6 +158,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     # The synthesised operation is an op name, which no catalogue operation's pattern takes.
     "live.catalogue.confirm": {"source_name": "canary", "operation": "accounts"},
     "live.source.approve": {"digest": "a" * 64},
+    # Only a dry run may leave the target out, which the builder does not fill.
+    "memory.publish_request": {"target": "canary"},
     # A value takes any JSON, which the builder does not fill.
     "memory.set": {"agent": "a", "memory_key": "canary", "value": "canary"},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
@@ -215,11 +217,22 @@ def _answer_run(ctx: Ctx) -> dict[str, Any]:
     return {"run_id": answer.run_id}
 
 
+def _memory_of_a(ctx: Ctx) -> dict[str, Any]:
+    """A memory of namespace A, written by its admin."""
+    admin = ctx.token("admin", namespaces=[ctx.ns_a], person=True)
+    key = f"census-{uuid.uuid4().hex[:8]}"
+    body = {"org": ctx.org, "namespace": ctx.ns_a, "agent": "a", "memory_key": key, "value": key}
+    r = _post(ctx.base, admin, "memory.set", body)
+    assert r.status_code == 200, r.text
+    return {"memory_id": r.json()["memory_id"]}
+
+
 # Op → a body naming a real row of namespace A, for a row addressed only by an org-wide id.
 _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {
     "assistant.feedback.close": _answer_run,
     "assistant.feedback.submit": _answer_run,
     "erasure.status": _erasure_of_a_session,
+    "memory.get_by_id": _memory_of_a,
 }
 
 

@@ -262,8 +262,10 @@ describe("with no namespace picked", () => {
     // An org admin opens on Is it working, where the projection failures are.
     render(<Health />);
     // The org is the scope: badged, each row's namespace named, and Retry says how far it reaches.
+    // The decision mining spend beside it badges its own org scope, so the badge is read in the section.
     const table = await screen.findByRole("table", { name: "Projection failures" });
-    expect(screen.getByText("organization")).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "Writes not fully indexed" });
+    expect(within(section).getByText("organization")).toBeInTheDocument();
     expect(within(table).getAllByText("Namespace").length).toBeGreaterThan(0);
     expect(within(table).getAllByText("team").length).toBeGreaterThan(0);
     await user.click(screen.getByRole("button", { name: "Retry failures across the org" }));
@@ -308,7 +310,8 @@ describe("with no namespace picked", () => {
     answers = { "ops.projection_failures.list": { rows: [] } };
     render(<Health />);
     expect(await screen.findByText("No write in the org is waiting on a projection.")).toBeInTheDocument();
-    expect(screen.getByText("organization")).toHaveTextContent("organization acme");
+    const section = screen.getByRole("region", { name: "Writes not fully indexed" });
+    expect(within(section).getByText("organization")).toHaveTextContent("organization acme");
   });
 
   it("Usage reads an org admin's usage by namespace across the org, the one breakdown it offers", async () => {

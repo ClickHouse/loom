@@ -81,6 +81,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.session_term_freq",
             "loom.tracker_hnsw",
             "loom.tracker_hnsw_staging",
+            "loom.vector_access_sets",
             "loom.vector_centroids",
         }
     ),
@@ -342,9 +343,15 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {"loom.knowledge_held_items"}
     ),
     "label sets and removal entries, which the import stores again from the entries and "
-    "removals of the memories it carries, and the item sets of per-item labels: the export "
-    "leaves every memory whose label carries items behind": frozenset(
-        {"loom.label_item_sets", "loom.label_removals", "loom.label_sets"}
+    "removals of the memories it carries, and the item sets of per-item labels and the "
+    "publication requests of kept rows: the export leaves every memory whose label carries "
+    "items behind": frozenset(
+        {
+            "loom.label_item_sets",
+            "loom.label_removals",
+            "loom.label_sets",
+            "loom.publication_requests",
+        }
     ),
     "a namespace's label settings: a namespace that holds them refuses the export": frozenset(
         {"loom.namespace_label_settings"}

@@ -47,9 +47,9 @@ def test_the_next_tree_carries_one_migration_more(tmp_path) -> None:
     assert (migrations / "031_mixed_version_gate.sql").read_text().endswith("SELECT 1;\n")
 
 
-@pytest.mark.parametrize("conflict", [False, True])
-def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
-    monkeypatch: pytest.MonkeyPatch, conflict: bool
+@pytest.mark.parametrize("failing", ["", "create", "start"])
+def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
+    monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
     import subprocess
     from types import SimpleNamespace
@@ -63,22 +63,28 @@ def test_an_isolated_container_name_is_removed_only_after_a_successful_start(
 
     def run(cmd, **kwargs):
         calls.append(cmd)
-        if conflict and cmd[:2] == ["docker", "run"]:
+        if cmd[:2] == ["docker", failing]:
             raise subprocess.CalledProcessError(125, cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(mixed_version.subprocess, "run", run)
-    if conflict:
+    remove = ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
+    if failing:
         with pytest.raises(subprocess.CalledProcessError):
             with mixed_version.clickhouse(False):
                 pytest.fail("a failed container start must not yield a store")
-        assert len(calls) == 1
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
-        # `-v`: the image keeps its data in an anonymous volume the removal must take.
-        assert calls[-1] == ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
+    assert calls[0][:2] == ["docker", "create"]
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert calls == [calls[0]]
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
+        # container, removed with it. `-v`: the image keeps its data in an anonymous volume.
+        assert calls[1:] == [["docker", "start", "test-mixed-isolated"], remove]
 
 
 class _Build:

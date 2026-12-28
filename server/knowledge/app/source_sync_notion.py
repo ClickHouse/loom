@@ -51,10 +51,9 @@ from server.clients import notion
 from server.clients._checked_access import Credential
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_text
-from server.knowledge.app import native_write
+from server.knowledge.app import mirror_readiness, native_write
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion_unshare as unshare
-from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.base import NativeDocument
@@ -159,17 +158,7 @@ async def _turn(
         bool(detail.get("full")) or not sync.valid_stamp(stamp) or sync.full_due(detail)
     )
     sync.start_waits(result, detail)
-    try:
-        token = await source_ops.credential_for(
-            src,
-            deadline=run.budget.stop_after,
-        )
-    except (ValidationError, TimeoutError):
-        result.fail("credential_invalid", "the source connection is unavailable")
-        return result
-    if not token:
-        # Fail closed: a credential that no longer opens is never read as "no auth".
-        result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+    if (token := await sync.open_credential(src, result, run)) is None:
         return result
     if workspace:
         from server.knowledge.app import source_sync_notion_workspace  # it imports this module
@@ -583,10 +572,13 @@ async def read_page(
 ) -> PageRead | str:
     """Read one page's blocks and convert them (`convert.page_markdown_spans` with
     `layout`); else the outcome `sync.sync_item` takes (`given_up`, `waiting`, or `stop`
-    once a rate limit or a refused token ended the turn)."""
+    once a rate limit or a refused token ended the turn). Mirror readiness that the
+    checkout finds not green raises `mirror_readiness.NotServing`, the turn's wait."""
     try:
         blocks = await notion.page_blocks(token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
         content, spans, skipped = convert.page_markdown_spans(blocks, layout=layout)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the checkout read (`sync._sync_turn`)
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
     except notion.VendorError as e:
@@ -656,6 +648,8 @@ async def _write(
         written = await native_write.write_native(src, doc, extra_metadata=metadata)
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
         # The write refuses this page whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

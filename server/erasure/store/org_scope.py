@@ -235,6 +235,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("rule", "text"),
         ),
     ),
+    Batch("loom.publication_requests", (("request_id", "text"),)),
     Batch(
         "loom.knowledge_datasets",
         (

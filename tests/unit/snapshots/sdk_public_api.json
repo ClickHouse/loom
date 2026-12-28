@@ -2145,6 +2145,14 @@
               "body",
               "options"
             ],
+            "publish_decline": [
+              "body",
+              "options"
+            ],
+            "publish_request": [
+              "body",
+              "options"
+            ],
             "recall": [
               "body",
               "options"
