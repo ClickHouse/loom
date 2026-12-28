@@ -952,21 +952,23 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.read_pending_drops(DOCS, ORG, ch=ch)
     await S.read_fill_wait(DOCS, ORG, [NS, "n2"], ch=ch)
     await S.read_fill_wait(DOCS, ORG, None, ch=ch)
-    await V.copy_revision_rows(
-        ORG,
-        NS,
-        "doc://a",
-        revision=2,
-        upto_version=5,
-        to_namespace="n2",
-        to_version=7,
-        model="m",
-        dim=8,
-        stamp=(0, 0, 0),
-        created_at=_DT,
-        table=DOCS.index_table,
-        ch=ch,
-    )
+    # A move's, and one out of a derived shadow, whose chunks give each vector.
+    for source in (NS, shadow_of("n2")):
+        await V.copy_revision_rows(
+            ORG,
+            source,
+            "doc://a",
+            revision=2,
+            upto_version=5,
+            to_namespace="n2",
+            to_version=7,
+            model="m",
+            dim=8,
+            stamp=(0, 0, 0),
+            created_at=_DT,
+            table=DOCS.index_table,
+            ch=ch,
+        )
     # A restore's fill, and the status's count of live chunks, in a namespace whose rows
     # never expire and in one whose rows expire.
     for days in (0, 7):
@@ -998,28 +1000,32 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every copy row of `loom.chunk_ivf` written inside ClickHouse: those of a moved
-    revision's chunks, of a re-flagged revision's, and of a tag rewrite's."""
+    revision's chunks, of a re-flagged revision's, of a relabelled one's and of a tag
+    rewrite's, each out of a namespace whose copy holds every chunk and out of a derived
+    shadow, whose chunks give each vector."""
     from server.knowledge.store import vector_copy as C
     from server.knowledge.store.chunks import ChunkFlags, RevisionMove
 
     stamp = (30, 365, 7)
     flags = ChunkFlags(idx=(0, 1), reason=("", "hidden"), passage=("", "p"), hidden=(0, 1))
-    for f in (None, flags):
-        await C.copy_revision_rows(
-            ORG,
-            NS,
-            "doc://a",
-            revision=2,
-            upto_version=5,
-            to_namespace="n2" if f is None else NS,
-            to_version=7,
-            stamp=stamp,
-            created_at=_DT,
-            flags=f,
-            ch=ch,
-        )
     move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
-    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, created_at=_DT, ch=ch)
+    for source in (NS, shadow_of(NS)):
+        for f, labels in ((None, None), (flags, None), (None, (7, ["legal#0:public"]))):
+            await C.copy_revision_rows(
+                ORG,
+                source,
+                "doc://a",
+                revision=2,
+                upto_version=5,
+                to_namespace="n2" if f is None and labels is None else source,
+                to_version=7,
+                stamp=stamp,
+                created_at=_DT,
+                flags=f,
+                labels=labels,
+                ch=ch,
+            )
+        await C.copy_revisions_rows(ORG, source, [move], stamp=stamp, created_at=_DT, ch=ch)
 
 
 async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:

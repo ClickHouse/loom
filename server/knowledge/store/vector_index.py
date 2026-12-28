@@ -58,7 +58,7 @@ from server.core.vectors.index.domain import (
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
-from server.knowledge.domain.vector_copy import keyed_copy_sql
+from server.knowledge.domain.vector_copy import complete, keyed_copy_sql, own_vectors_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
 from server.knowledge.store.chunks import (
     MOVED_SQL,
@@ -120,6 +120,13 @@ def _from_copy(columns: str, pick: str, addresses: str, *, table: str) -> str:
     )
 
 
+def _from_shadow(columns: str, pick: str, *, table: str) -> str:
+    """`_from_copy` out of a derived shadow, whose copy may lack a chunk: the insert into
+    `table` of the rows `columns` names, of the chunks `pick` selects, each with its own
+    vector (`vector_copy.own_vectors_sql`)."""
+    return f"INSERT INTO {table} ({_COPIED}) " + own_vectors_sql(columns, pick)
+
+
 _STAGING = DOCUMENT_INDEX.staging_table
 # The graph tables, the first one first: the table of an index placed before the others.
 _TABLES: Final = DOCUMENT_INDEX.tables
@@ -130,18 +137,24 @@ _TABLES: Final = DOCUMENT_INDEX.tables
 # expire together. One row per key: a key is in a partition once. The copy gives every
 # live ingestion of the revision the same version, so a chunk two of them hold (two
 # writes of the source that raced, until the overtaken one is retired) is one key: its
-# row is the newer ingestion's, the one that stays live where the chunks came from.
-def _copy_revision(indexable: str, table: str) -> str:
-    return _from_copy(
+# row is the newer ingestion's, the one that stays live where the chunks came from. Out of
+# a derived shadow, whose copy may lack a chunk (`vector_copy.complete`), each vector is
+# its chunk row's own (`from_shadow`, `_from_shadow`).
+def _copy_revision(indexable: str, table: str, *, from_shadow: bool = False) -> str:
+    row, vector = ("k", ", embedding") if from_shadow else ("c", "")
+    columns = (
         "k.org, {to_ns:String}, k.embedding_model, k.source_uri, k.chunk_idx, {to_v:UInt64}, "
-        f"k.agent, k.user_id, k.session_id, c.embedding, {_GIVEN}",
-        f"SELECT {_PICKED} FROM loom.chunks "
+        f"k.agent, k.user_id, k.session_id, {row}.embedding, {_GIVEN}"
+    )
+    pick = (
+        f"SELECT {_PICKED}{vector} FROM loom.chunks "
         "WHERE org = {org:String} AND source_uri = {uri:String} AND namespace = {ns:String} "
         f"AND {SERVED_SQL} AND {indexable} "
-        "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx",
-        "c.source_uri = {uri:String}",
-        table=table,
+        "ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx"
     )
+    if from_shadow:
+        return _from_shadow(columns, pick, table=table)
+    return _from_copy(columns, pick, "c.source_uri = {uri:String}", table=table)
 
 
 # The index rows of the chunks `chunks.copy_revisions` copies, as `_copy_revision` gives
@@ -183,22 +196,27 @@ def _fill_versions(expiring: bool, table: str) -> str:
 class Copies(NamedTuple):
     """The statements that copy chunk rows into one graph table: a revision's, a
     re-flagged one's (`chunks.copy_revision` with flags: the chunks its flags leave
-    visible, whatever the copied rows held), many documents' revisions, and a
-    restore's fill of a document's ingestions, plain and in a namespace whose rows
-    expire."""
+    visible, whatever the copied rows held), each also out of a derived shadow, many
+    documents' revisions, and a restore's fill of a document's ingestions, plain and in a
+    namespace whose rows expire."""
 
     revision: str
     revision_shown: str
+    revision_from_shadow: str
+    revision_shown_from_shadow: str
     revisions: str
     fill_versions: str
     fill_versions_unexpired: str
 
 
+_SHOWN = f"{_OF_MODEL} AND has({{shown:Array(UInt32)}}, chunk_idx)"
 # By graph table.
 COPIES: Final = {
     table: Copies(
         _copy_revision(_INDEXABLE, table),
-        _copy_revision(f"{_OF_MODEL} AND has({{shown:Array(UInt32)}}, chunk_idx)", table),
+        _copy_revision(_SHOWN, table),
+        _copy_revision(_INDEXABLE, table, from_shadow=True),
+        _copy_revision(_SHOWN, table, from_shadow=True),
         _copy_revisions(table),
         _fill_versions(False, table),
         _fill_versions(True, table),
@@ -511,11 +529,17 @@ async def copy_revision_rows(
     `to_version`, inside ClickHouse, into its graph table `table`: no vector passes
     through the process. They take the target's retention `stamp` and the copies'
     `created_at`. `shown`: the chunks a re-flagged copy leaves visible, in place of the
-    copied rows' own flag."""
+    copied rows' own flag. Out of a derived shadow, each vector is its chunk's."""
     flagged = {} if shown is None else {"shown": list(shown)}
     copies = COPIES[DOCUMENT_INDEX.checked_table(table)]
+    if complete(namespace):
+        statement = copies.revision if shown is None else copies.revision_shown
+    elif shown is None:
+        statement = copies.revision_from_shadow
+    else:
+        statement = copies.revision_shown_from_shadow
     await (ch or _default_client()).execute(
-        copies.revision if shown is None else copies.revision_shown,
+        statement,
         params=flagged
         | _given(stamp, created_at)
         | {

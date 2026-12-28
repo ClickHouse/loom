@@ -289,8 +289,8 @@ def nearest_sql(
     ).rstrip()
 
 
-# The rows of the readable shadows bound as `shadows` alone, which hold no copy rows: a
-# read of the copy reads theirs from the chunks beside it.
+# The rows of the readable shadows bound as `shadows` alone, whose copy may lack rows
+# until its fill: a read of the copy reads theirs from the chunks beside it.
 IN_SHADOWS = "has({shadows:Array(String)}, namespace)"
 
 
@@ -310,9 +310,10 @@ async def nearest(
     first applied holds two rows: the copy is ranked `CANDIDATE_SPARE_KEYS` rows past
     `places`, and each key keeps its nearest row. `shortlist`: the rows the compact-code
     read rescores, the spare rows among them (the deployment's multiplier for None). The
-    readable shadows among the names the scope binds as `nss` have no copy rows: their
-    chunks are ranked on their own vectors in a statement sent beside, and the two lists
-    merge by distance. A scope of shadows alone sends that statement only."""
+    copy of a readable shadow among the names the scope binds as `nss` may lack rows
+    until its fill: its chunks are ranked on their own vectors in a statement sent
+    beside, and the two lists merge by distance, each key once. A scope of shadows alone
+    sends that statement only."""
     condition = " AND ".join([*where, *terms])
     sent = text_index_settings(where)
     depth = int(places) + CANDIDATE_SPARE_KEYS

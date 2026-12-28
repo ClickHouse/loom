@@ -25155,6 +25155,50 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_vector_search_derived_scope.py` checks N's side, and that a
       `derived` row lists the scope after the whole namespace, as N-1 lists it; the
       mixed-version gate does not check this rule.
+1011. **A derived shadow's chunks are copied by label set and read as key ranges of the
+      copy once every live process runs migration 501** (migration 501, a gate with no
+      statement; no setting, no wire field added or removed). N-1 writes a shadow's
+      chunks with no copy row, and its search would rank a shadow's copy rows beside its
+      chunks: it scans the chunks of a readable shadow, and its copy reads of the target
+      name the target's readable shadows, under the label condition the copy rows carry
+      as the chunks do. So N writes a shadow's copy rows only while
+      `instances.fleet_state_cached(501)` holds (`chunk_writes.shadow_copied`), from each
+      writer that copies chunks: a batch, a move, a re-flag and a tag rewrite, each row
+      in its chunk's label set (`chunk_ivf.set_id`). While a process below 501 is live, N
+      writes the chunks alone, as N-1 does; while the fleet cannot be read, N refuses the
+      write with a retryable 503 before it stores anything. An embedding rebuild's twin
+      copies no shadow's rows in either build, so its verification counts the same rows
+      whichever build staged a page, and N's publication marks every shadow's copy
+      unfilled. N fills a shadow's copy after the daily copy count, from the place the
+      row keeps, then re-stamps the shadow's set-0 rows into their label sets and writes
+      that row; the same shadows are filled again after `COUNT_RETRY_SECONDS` while one
+      is left unfilled, or while a process below 501 beat within the lag before: its live
+      window, the fleet read's cache, and a write's deadline and insert limit, by which a
+      writer that read the fleet then has committed its chunks (`shadow_copy.lag_ms`). A
+      row left in set 0 is served before the re-stamp and after it, since every read's
+      ranges take set 0. Each walk from the start stamps its start on the row
+      (`vi.STARTED_AT`). A beat of a process below 501 less than the lag after that
+      start, or after it, as in a rollback, makes the shadow's copy stale
+      (`shadow_copy.stale`), since such a process, or a writer whose fleet read it kept,
+      may have written a shadow's chunks with no copy row: N reads a shadow through the
+      copy only where the target's `copy/documents/derived` row says `ready` for the
+      search's model and is not stale, from a read of the beats and the rows kept
+      `vi.STATE_CACHE_SECONDS`, and scans its chunks, which keep their vectors,
+      otherwise; N's next fill walks a stale shadow again from the start, its first
+      statement writing the row unfilled. The check holds on the store's clock whichever
+      N process makes it, so a restart or a lease move refills nothing a beat did not
+      make stale. A rollback leaves the shadow copy rows N wrote: N-1 ranks each such
+      chunk from its copy row and from its chunk, so the chunk can take two places of
+      N-1's vector leg, and the fused answer lists it once; the label condition keeps out
+      every row the reader may not read. An erasure waits out each fill statement through
+      the start it records on that row (`saga_steps.wait_out_copy_fill`), which N-1's
+      erasure does not read; N-1 writes no shadow copy row, and its erasure deletes the
+      shadow's copy rows by namespace or by user as N's does.
+      `tests/unit/test_chunk_copy_writes.py` checks that a shadow's chunks take no copy
+      row while a process below 501 is live and that the write is refused while the fleet
+      cannot be read, and `tests/unit/test_shadow_copy.py` and
+      `tests/integration/test_derived_shadow_methods.py` check N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

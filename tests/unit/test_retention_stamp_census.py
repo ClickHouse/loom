@@ -36,6 +36,10 @@ STAMPED_SITES = {
         "an access mirror's copy rows moved to their document's new access set, within the "
         "namespace: each row keeps its own stamps"
     ),
+    ("server/knowledge/store/vector_index.py", "_from_shadow"): (
+        "the document index's rows of a revision copied out of a derived shadow: binds the "
+        "target's stamps, the ones its chunk copy sets"
+    ),
     ("server/core/schema/prechecks.py", "<module>"): (
         "the copy rows the fill before migration 441 copies from loom.chunks: each takes "
         "its chunk's own stamps"

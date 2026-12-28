@@ -4,7 +4,7 @@
 it for a read of the shadow.
 
 A defect these fail on: a graph or clusters accepted for a shadow, whose rows a graph
-ranks before the per-reader label predicate and no coded copy holds; a `derived` scope
+ranks before the per-reader label predicate and no build clusters; a `derived` scope
 taken for a class no shadow holds rows of; a memory set accepted that no memory
 statement reads, or a memory scope that reports another scan than the fact statement's;
 a slot written under the shadow's reserved name, or a build queued for a scan; a
@@ -306,6 +306,13 @@ def test_a_shadow_namespace_reads_its_targets_derived_row() -> None:
 
     unread = methods.method_from(None, SHADOW, "conversations")
     assert unread.serving == "codes_first"
+
+
+def test_a_documents_shadows_scan_is_the_copys() -> None:
+    """The documents copy holds a shadow's chunks, sorted by their label set, and a search
+    of a filled shadow ranks its copy rows: its scan is the copy's, codes first where the
+    copy is coded."""
+    assert methods.shadow_scan("documents") == methods.class_scan("documents")
 
 
 def test_a_documents_shadow_reads_its_scan_whatever_the_discovery_lists() -> None:

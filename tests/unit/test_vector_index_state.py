@@ -558,19 +558,16 @@ def test_the_index_columns_are_listed_once() -> None:
     stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
     assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
     assert repo._COPIED == ", ".join(stamped)
-    copies = (
-        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
-        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired,
-    )
-    given = (
-        repo.COPIES[DOCUMENT_INDEX.index_table].revision,
-        repo.COPIES[DOCUMENT_INDEX.index_table].revision_shown,
-        repo.COPIES[DOCUMENT_INDEX.index_table].revisions,
-    )
-    for statement in (*copies, *given):
+    index = repo.COPIES[DOCUMENT_INDEX.index_table]
+    copies = (index.fill_versions, index.fill_versions_unexpired)
+    given = (index.revision, index.revision_shown, index.revisions)
+    from_shadow = (index.revision_from_shadow, index.revision_shown_from_shadow)
+    for statement in (*copies, *given, *from_shadow):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
     for statement in given:
         assert f"c.embedding, {repo._GIVEN} FROM loom.chunk_ivf AS c " in statement
+    for statement in from_shadow:
+        assert f"k.embedding, {repo._GIVEN} FROM (SELECT " in statement
 
 
 @needs_clickhouse
