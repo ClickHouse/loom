@@ -654,8 +654,9 @@ model from the one served model, and the endpoint's model when content embeds wi
 ([the content embedder](#the-content-embedder)), so a change keeps `embedding_model` and
 names another width of it, or moves to the endpoint's model: a boot whose cell has a
 namespace serving any other model refuses, since no embedder of the process could embed
-that namespace's queries. A namespace that serves an endpoint's model therefore needs that
-endpoint for as long as it serves it.
+that namespace's queries. So once a namespace serves an endpoint's model, a boot refuses
+any other content model, the prefix included, since only that endpoint embeds the
+namespace's queries.
 
 The directory row says where each namespace is
 ([content directory](content-directory.md#the-tables)), and a step acts on the row alone,

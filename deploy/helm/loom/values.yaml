@@ -723,7 +723,7 @@ contentEmbedder:
   model: ""
   # The hub commit id its weights are read at, 40 hex characters, required with a hub id; a
   # branch or tag is refused, since it can move. A new revision is a new embedding space,
-  # which content namespaces switch to one at a time.
+  # which a boot refuses while a content namespace serves the old one.
   revision: ""
   replicaCount: 1
   # Tokens one batch holds across calls (the server's --max-batch-tokens).

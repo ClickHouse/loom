@@ -1026,9 +1026,11 @@ secrets:
   `LOOM_CONTENT_EMBEDDING_BASE_URL` at the Service on 8080 and
   `LOOM_CONTENT_EMBEDDING_MODEL`, `<model>@<revision>` or the directory, which the server
   also answers to; the render refuses those names in `env`, `extraEnv`, `secrets.extra` and
-  the settings file. A new model or revision is a new embedding space, which content
-  namespaces switch to one at a time ([a change of
-  model](../architecture/content-shards.md#a-change-of-model)).
+  the settings file. Content namespaces switch from the prefix to that model one at a time
+  ([a change of model](../architecture/content-shards.md#a-change-of-model)). A new model
+  or revision is a new embedding space, and the pods embed only the model the embedder
+  serves now, so once a namespace serves a model, a boot refuses any other one, the prefix
+  included: only the old embedder could embed that namespace's queries.
 - The key is the release Secret's `LOOM_CONTENT_EMBEDDING_API_KEY`:
   `secrets.contentEmbedderKey` (16 characters or more), or that key in
   `secrets.existingSecret`. The server takes it as its API key and the Loom pods send it, so
