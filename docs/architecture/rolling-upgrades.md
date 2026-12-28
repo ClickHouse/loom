@@ -25717,7 +25717,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_pending_evidence.py` check N's side; the mixed-version gate does
       not check this rule.
 
-1025. **An observed source and its presenters** (`507_observed_presenters.sql`, which
+1033. **An observed source and its presenters** (`509_observed_presenters.sql`, which
       creates `loom.knowledge_source_presenters`; `observed.OBSERVED_MIGRATION`, which
       `source_gates.access_gate` names for `access: observed`). N-1 serves no observed
       source. An N-1 whose add takes `access` refuses the value 422. One that takes no

@@ -16,7 +16,7 @@ from typing import Final
 # The migration that adds `loom.knowledge_source_presenters`: `knowledge.source.add`
 # takes `access: observed` only once every live process runs it (`machines.fleet_at`),
 # since an older build serves no `access` it does not write.
-OBSERVED_MIGRATION: Final = 507
+OBSERVED_MIGRATION: Final = 509
 
 # What a person reads before presenting, and its version: a present request echoes the
 # version it was shown, and one that names another is refused (`preview_changed`). A
