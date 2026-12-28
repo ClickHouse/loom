@@ -692,7 +692,15 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
-        ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
+        ORG,
+        NS,
+        AGENT if f else "*",
+        "t1",
+        ["m1", "m2"],
+        scope=pinned,
+        user_id="u1",
+        reach=reach,
+        ch=ch,
     )
     await R.list_saved_messages(
         ORG,
@@ -703,6 +711,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         listed=1264,
         conversation_id="t1" if f else None,
         before=(_DT, "t1", "m1") if f else None,
+        reach=reach,
         ch=ch,
     )
     for table in R.SAVED_MESSAGE_TABLES:
