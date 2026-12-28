@@ -42,12 +42,19 @@ DROP TABLE postings_kept SETTINGS max_table_size_to_drop = 0;
 empty a table. The `INSERT` commits its parts as it writes them, so one that fails partway
 leaves some of the rows in `postings`, and running it again would copy them twice. A failed
 `INSERT` may also still be running: a client or proxy that gives up does not stop it, and
-`TRUNCATE` does not wait for it. If it fails, stop it first: find it in `system.processes`
-and run `KILL QUERY WHERE query_id = '<id>' SYNC`, or on ClickHouse Cloud find it in
-`clusterAllReplicas(default, system.processes)` and run
-`KILL QUERY ON CLUSTER default WHERE query_id = '<id>' SYNC`. Then run
-`TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0` and the `INSERT` again:
-`postings_kept` still holds every row.
+`TRUNCATE` does not wait for it. After a failure, stop the copy first, then empty `postings`
+and copy again: `postings_kept` still holds every row. The warehouse's other shards may run
+the same statement, so the search for the copy names the shard's database:
+
+```sql
+-- on ClickHouse Cloud: FROM clusterAllReplicas(default, system.processes)
+SELECT query_id FROM system.processes
+WHERE current_database = currentDatabase() AND query LIKE 'INSERT INTO postings%';
+-- on ClickHouse Cloud: KILL QUERY ON CLUSTER default WHERE ...
+KILL QUERY WHERE query_id = '<id>' SYNC;
+TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0;
+INSERT INTO postings SELECT * FROM postings_kept;
+```
 
 Before it makes any table, the runner reads the member's database engine, the hosts
 `system.clusters` lists for the database (a row for each replica of each shard of its
