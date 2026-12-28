@@ -25156,6 +25156,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `derived` row lists the scope after the whole namespace, as N-1 lists it; the
       mixed-version gate does not check this rule.
 
+1011. **A person preview reads the sources' user directories and answers the step
+      `directory`** (no migration; no wire field removed; the preview record's rows keep
+      their shape). N's `erasure.speaker_preview` asks each served `github`, `linear` and
+      `notion` source, with the source's own credential, which accounts its user directory
+      holds under the person's emails ([speaker erasure](speaker-erasure.md#the-sources-user-directories)),
+      answers each user id found in `matched_ids` with step `directory` and the login or
+      name the directory holds as `current_name`, answers a source whose directory could
+      not be read `directory_unreadable` in place of `no_author_ids`, and answers each name
+      suggestion's `upstream_id`. N-1 reads no directory, so while both builds serve the
+      same preview finds fewer accounts on N-1, which answers `no_author_ids` there. N's
+      record holds the step as text in its ids row, which N-1's receipt and person export
+      read as text, and a request built from N's answer names each id found as an upstream
+      id, which N-1 takes as one given. N-1's dashboard has no words for the step
+      `directory`, so its line of such an account names no step, and it shows no
+      suggestion's `upstream_id`. N-1's Rust crate's `SpeakerMatchedIdStep` is closed and
+      fails to parse an N answer that carries the step, so upgrade Rust clients together
+      with the server; the Python, TypeScript, Go and Ruby clients read the step as a
+      string. No operator step is needed, and a rollback needs none.
+      `tests/unit/test_speaker_preview_added_kinds.py` and
+      `tests/unit/test_person_directory.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

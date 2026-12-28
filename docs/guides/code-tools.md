@@ -442,6 +442,14 @@ locations. The client checks the import, insertion at index zero, literal
 exception and guarded pattern match. Inspect both files to confirm how
 the application uses the check.
 
+With `include_links=True`, the Python source catalog can also answer
+“Where does the canvas assemble a filtering pipeline from the image
+effects, and where does it reverse their order?” It checks that the caller
+builds a list from the named input and passes it to an imported class.
+The constructor must store the reversed list and a method must apply
+each item in turn to the previous result. If several calls match, use
+live search.
+
 For a Java trace, the input and result types can describe a call
 without naming either file to inspect. With the Python SDK's `scip`
 extra, the source catalog can suggest a caller and a static helper.
