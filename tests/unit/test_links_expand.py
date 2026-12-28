@@ -1030,7 +1030,7 @@ class _Asserted:
 HELD = {("pub", P): "ACME-8", ("pub", Q): "ACME-7", ("pub", R): "ACME-9", ("team", S): "ACME-5"}
 ASSERTED = {
     "to the item read, by its from end": _Asserted(
-        Q, (("pub", Q),), "about ACME-7", f"about {MASKED}"
+        Q, (("pub", Q),), "ACME-7 after ACME-8", f"{MASKED} after {MASKED}"
     ),
     "from the item read, by its to end": _Asserted(
         P, (("pub", Q),), "about ACME-7", f"about {MASKED}"
