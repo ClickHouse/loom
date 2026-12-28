@@ -2846,6 +2846,9 @@ type KeepCall = wire.KeepCall
 // KeepCallArguments is a model used by Loom operations.
 type KeepCallArguments = wire.KeepCallArguments
 
+// KeptCount is a model used by Loom operations.
+type KeptCount = wire.KeptCount
+
 // KeptIn is a model used by Loom operations.
 type KeptIn = wire.KeptIn
 
@@ -17494,6 +17497,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"conversation.import":                    {{"per_item_outcome", ""}},
 	"conversation.save_message":              {{"per_item_outcome", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
+	"context.pack":                           {{"kept_count", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
@@ -17646,7 +17650,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"consolidations.list":                    {{"reply_offset", ""}},
 	"context.fetch":                          {{"audience", "audience"}},
 	"context.offload":                        {{"audience", "audience"}},
-	"context.pack":                           {{"audience", "audience"}},
 	"conversation.get":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"conversation.list":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"conversation.list_saved_messages":       {{"reply_offset", ""}, {"audience", "audience"}},

@@ -6637,6 +6637,7 @@ type ContextPackInput struct {
 	VocabularySeen       *[]string         `json:"vocabulary_seen,omitempty"`
 	VocabularyQuery      Optional[string]  `json:"vocabulary_query,omitempty"`
 	VocabularyManifest   *bool             `json:"vocabulary_manifest,omitempty"`
+	KeptCount            *bool             `json:"kept_count,omitempty"`
 	IncludePerItem       json.RawMessage   `json:"include_per_item,omitempty"`
 }
 
@@ -6668,6 +6669,7 @@ type ContextPackOutput struct {
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
 	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
+	Kept                  Optional[KeptCount]                    `json:"kept,omitempty"`
 	Coverage              Optional[Coverage]                     `json:"coverage,omitempty"`
 	VocabularyManifest    Optional[VocabularyManifest]           `json:"vocabulary_manifest,omitempty"`
 	Applied               *[]Applied                             `json:"applied,omitempty"`
@@ -9210,9 +9212,11 @@ type DerivedStepIn struct {
 
 // DerivedTable is a model used by Loom operations.
 type DerivedTable struct {
-	Family  string             `json:"family"`
-	Explode Optional[string]   `json:"explode,omitempty"`
-	Columns *map[string]string `json:"columns,omitempty"`
+	Family       string             `json:"family"`
+	Explode      Optional[string]   `json:"explode,omitempty"`
+	ExplodeLinks Optional[string]   `json:"explode_links,omitempty"`
+	Targets      *map[string]string `json:"targets,omitempty"`
+	Columns      *map[string]string `json:"columns,omitempty"`
 }
 
 // DerivedWarning is a model used by Loom operations.
@@ -12470,6 +12474,13 @@ type KeepCallArguments struct {
 	Relation     string           `json:"relation"`
 	Reaffirm     *bool            `json:"reaffirm,omitempty"`
 	SuccessorKey Optional[string] `json:"successor_key,omitempty"`
+}
+
+// KeptCount is a model used by Loom operations.
+type KeptCount struct {
+	Count  *int64  `json:"count,omitempty"`
+	Capped *bool   `json:"capped,omitempty"`
+	Link   *string `json:"link,omitempty"`
 }
 
 // KeptIn is a model used by Loom operations.

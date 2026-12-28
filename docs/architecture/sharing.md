@@ -360,7 +360,7 @@ search, count instead: their ranked reads also rank the namespaces the audience 
 which the gate noted after the caller's own check passed, serve none of their rows, and
 count in `withheld.audience` those their ranking windows held ahead of the last row
 served. They count in `withheld.label` the rows of a namespace's shadow whose label the
-caller reads and the audience does not, read the same way
+caller reads and the audience does not, ranked by their vector reads alone
 ([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
 also cost it what no count covers (the mirrored copies of the namespaces it reads, the
 memories of one user, the rows of a label set that carries items). An answer that lost no

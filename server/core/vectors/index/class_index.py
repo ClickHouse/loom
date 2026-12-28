@@ -11,7 +11,9 @@ and the write answers as a failed write does.
 statement as a closure (`Run`), with every filter, `FINAL` and liveness term where it
 was: `nearest` calls it once over the whole scope for `exact` and `codes_first`, and
 for `hnsw` over the keys the scope's graph proposes (`BaseSpec.key_restriction`), so
-the base row decides what is served. A page shorter than asked while the graph had more
+the base row decides what is served. A read that takes the rows of the namespace's
+derived shadow too scans at full precision where the shadow's own method, its scope
+`derived`, is `exact`. A page shorter than asked while the graph had more
 to give asks the graph for four times the candidates, up to
 `vector_index_candidate_ceiling`, while the share of its candidates the read kept says
 the ceiling's would fill the page; else it scans. So a read whose terms keep a small
@@ -27,10 +29,11 @@ is not read, when:
   rows than the bound.
 
 Each read notes its vector leg in the request's ledger row
-(`request_work.note_vector_leg`): the method that ranked it, why that is not the scope's
-own, and whether its filters or the scopes it spans keep it from a graph whatever the
-method, as a graph page its terms left short does. The threshold watch counts a scope's
-reads, and those a graph would not serve, from these notes.
+(`request_work.note_vector_leg`): the method that ranked it (`exact` for a read the
+shadow's `exact` took to full precision), why that is not the scope's own, and whether
+its filters or the scopes it spans keep it from a graph whatever the method, as a graph
+page its terms left short does. The threshold watch counts a scope's reads, and those a
+graph would not serve, from these notes.
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.ch_errors import timed_out
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
@@ -223,14 +226,17 @@ async def nearest(
     scope: str = "",
     filtered: bool = False,
     spans_scopes: bool = False,
+    shadow: bool = False,
     max_distance: float | None = None,
     size: Callable[[list[dict[str, Any]]], int] = len,
     enough: Callable[[list[dict[str, Any]]], bool] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `run` reads for the `limit` nearest of `base` in the namespace's `scope`,
-    under the scope's method (module docstring). `max_distance`: the read keeps no row
-    farther, so a graph whose candidates pass it has given every row the read can keep.
+    under the scope's method (module docstring). `shadow`: the read takes the rows of the
+    namespace's derived shadow too, so its scan reads at full precision where the
+    shadow's own method is `exact`. `max_distance`: the read keeps no row farther, so a
+    graph whose candidates pass it has given every row the read can keep.
     `size`: how much of `limit` a page holds, for a read whose `limit` counts something
     other than rows; by default its rows. `enough`: whether a page over the graph's
     candidates is complete; by default one of `limit`. An unreadable state serves the
@@ -238,6 +244,11 @@ async def nearest(
     spec = BASES[base]
     index = CLASS_INDEXES[spec.cls]
     method = await methods.method_for(org, namespace, spec.cls, scope, spec=index)
+    # Whether the shadow's own method lets the scan read the codes first: where it does
+    # not, the scan ranks every row it reads at full precision.
+    shadow_codes = not shadow or _codes(
+        await methods.method_for(org, naming.shadow_of(namespace), spec.cls, spec=index)
+    )
     # Why a graph could not serve the read whatever the scope's method.
     would = vi.SKIP_FILTERED if filtered or spans_scopes else None
 
@@ -245,18 +256,19 @@ async def nearest(
         request_work.note_vector_leg(namespace, spec.cls, scope, ranked, skipped, would_skip)
 
     if method.serving != "hnsw":
-        note(method.serving, method.graph_skip() if method.configured == "hnsw" else None, would)
-        return await run(None, limit, codes=_codes(method))
-    scan = methods.class_scan(spec.cls)
+        ranked = method.serving if shadow_codes else "exact"
+        note(ranked, method.graph_skip() if method.configured == "hnsw" else None, would)
+        return await run(None, limit, codes=shadow_codes and _codes(method))
+    scan = methods.class_scan(spec.cls) if shadow_codes else "exact"
     if filtered or spans_scopes or switched_off():
         note(scan, would, would)
-        return await run(None, limit, codes=True)
+        return await run(None, limit, codes=shadow_codes)
     state, why = await _servable_graph(
         spec, org, namespace, scope=scope, model=model, width=len(vector), limit=limit
     )
     if state is None:
         note(scan, why, None)
-        return await run(None, limit, codes=True)
+        return await run(None, limit, codes=shadow_codes)
     ceiling = settings.vector_index_candidate_ceiling
     count = min(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), ceiling)
     why = vi.SKIP_MERGING
@@ -307,4 +319,4 @@ async def nearest(
             break
         count = min(count * 4, ceiling)
     note(scan, why, why if why == vi.SKIP_FILTERED else None)
-    return await run(None, limit, codes=True)
+    return await run(None, limit, codes=shadow_codes)

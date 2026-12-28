@@ -15,7 +15,7 @@ import type { CascadeCounts } from "../api/assistant";
 import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
-import type { MailboxVerdict } from "../api/knowledgeSources";
+import type { MailboxVerdict, SourceAssignment } from "../api/knowledgeSources";
 import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
@@ -996,6 +996,9 @@ export interface KnowledgeSource {
   extractors?: SourceExtractor[];
   /** The re-derivation of its stored items after a change of its link profile. */
   derivation?: SourceDerivation | null;
+  /** Its unresolved-reference report, on a list read with `unresolved` by a namespace
+   *  admin; absent otherwise, and for a source whose links are not checked. */
+  unresolved?: UnresolvedReport | null;
 }
 
 /** One reference extractor a source's link profile runs, with what it did since this
@@ -1595,8 +1598,46 @@ export interface UnfurlView {
   stored?: UnfurlStoredView | null;
 }
 
+/** One group of a source's unresolved references: its checked links of one relation to
+ *  one container of one target scheme. `samples` are target addresses of its unresolved
+ *  links, as the server lists them. */
+export interface UnresolvedGroup {
+  relation: string;
+  /** `issue`, `https://<host>`, or "" for an address without one. */
+  scheme: string;
+  /** The address up to its last `/`: "" for one whose only `/` is its first character. */
+  container: string;
+  links: number;
+  unresolved: number;
+  /** In a scheme the source declares unresolvable: counted apart, never looked up. */
+  unresolvable: number;
+  samples: string[];
+}
+
+/** The links a source's items assert whose target the reader cannot read. */
+export interface UnresolvedReport {
+  links: number;
+  unresolved: number;
+  unresolvable: number;
+  /** The most unresolved first; the totals count every group. */
+  groups: UnresolvedGroup[];
+  /** More groups than `groups` lists. */
+  truncated: boolean;
+  /** When the check last ended a lap of the namespace's links; null before its first lap
+   *  and for a source with no checked link. */
+  checked_at: string | null;
+  /** False while the first walk of the namespace's links runs: what it has not reached is
+   *  in no count. */
+  complete: boolean;
+}
+
 export interface KnowledgeSourceList {
   sources: KnowledgeSource[];
+  /** Request fields a server a release behind did not apply. */
+  ignored_args?: string[] | null;
+  /** Request fields the answer served otherwise, with why: `unresolved` for a caller who
+   *  is not a namespace admin. */
+  applied?: AppliedOption[];
   /** Whether this deployment runs the sync worker. */
   enabled: boolean;
   /** False where add would refuse the namespace; absent from an older server. */
@@ -6180,6 +6221,45 @@ export type WorkerKind = "registered" | "assigned";
 export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): WorkerKind | null {
   if (!isWorkerSource(s)) return null;
   return isAssignedSource(s) ? "assigned" : "registered";
+}
+
+/** The assignment the server answered the subject that assigned the source, which Edit
+ *  assignment and a revision's Approve send back; null when the answer lacks a field the
+ *  assignment needs, names a selection the edit dialog has no field for, or carries a
+ *  generation a browser would send back rounded. */
+export function heldAssignment(detail: KnowledgeSourceDetail): SourceAssignment | null {
+  const a = detail.assignment;
+  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
+  if (
+    !a ||
+    !detail.worker_subject ||
+    !detail.reader ||
+    !a.ref ||
+    !a.profile_digest ||
+    !Number.isSafeInteger(a.generation) ||
+    (a.selection !== "selected" && a.selection !== "listed") ||
+    typeof a.changed_since !== "boolean" ||
+    typeof detail.paused !== "boolean" ||
+    typeof detail.max_documents !== "number" ||
+    !Number.isSafeInteger(detail.max_documents) ||
+    items.length === 0 ||
+    (a.selection === "listed" && items.length !== 1) ||
+    !items.every((id): id is string => typeof id === "string" && id !== "")
+  )
+    return null;
+  return {
+    name: detail.name,
+    worker_subject: detail.worker_subject,
+    reader: detail.reader,
+    ref: a.ref,
+    generation: a.generation,
+    profile_digest: a.profile_digest,
+    selection: a.selection,
+    changed_since: a.changed_since,
+    items: items.map((id) => ({ id })),
+    max_documents: detail.max_documents,
+    paused: detail.paused,
+  };
 }
 
 /** Who looks at a source: what a worker source's row offers them, and whether the

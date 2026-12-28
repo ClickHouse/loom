@@ -189,12 +189,12 @@ class PerItemScope:
     # read that sends no field (`_reads_back_own_saves`), that serves the caller's own
     # per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
-    # True while a read whose request serves no document checks its rows' items
-    # (`checking_rows`), or while a request that serves its own per-item rows alone
-    # (`Rows.OWN`) checks the items of the label sets it reads
-    # (`namespace_labels._readable_item_sets`):
-    # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
-    # only the sets that carry no items; the read notes what it serves.
+    # True while a read checks its rows' items where no document is served, as its request
+    # serves none or it serves no row (`checking_rows`), or while a request that serves its
+    # own per-item rows alone (`Rows.OWN`) checks the items of the label sets it reads
+    # (`namespace_labels._readable_item_sets`): `source_access.prepare` marks no mirror, and
+    # `namespace_labels._note_taken` notes only the sets that carry no items; the read notes
+    # what it serves.
     checks_rows: bool = False
     # The `(shadow, label set id)` pairs a read under `checking_rows` checks the items of;
     # None for every set.
@@ -365,14 +365,16 @@ def clear() -> None:
 
 
 @contextmanager
-def bound(scope: PerItemScope) -> Iterator[None]:
-    """Bind `scope` inside the block only. What the block counted or left out, the limits
-    it named and a count of it that failed carry to the binding around it, as that binding
+def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
+    """Bind `scope` inside the block only. What the block counted or left out, the limits it
+    named and a count of it that failed carry to the binding around it, as that binding
     counts: a read a request makes under a scope of its own (a profile's sections, a
-    snapshot) counts for the request's answer. The block reads the collection limits the
-    binding around it read, and keeps what it reads there, so a request reads each once,
-    and answers the entry where that binding does (`answers_entry`); with none around it,
-    as for the MCP primer's profile, the block answers it."""
+    snapshot) counts for the request's answer. With `carries` False none of it does, for a
+    block whose reads answer nothing of the request's (a count that serves no row). The
+    block reads the collection limits the binding around it read, and keeps what it reads
+    there, so a request reads each once, and answers the entry where that binding does
+    (`answers_entry`); with none around it, as for the MCP primer's profile, the block
+    answers it."""
     outer = _bound.get()
     held = (
         _Bound(scope)
@@ -384,7 +386,7 @@ def bound(scope: PerItemScope) -> Iterator[None]:
         yield
     finally:
         _bound.reset(token)
-        if (outer := _bound.get()) is not None:
+        if carries and (outer := _bound.get()) is not None:
             outer.uncounted |= held.uncounted
             if outer.scope.counts:
                 outer.counted |= held.counted
@@ -409,11 +411,16 @@ def answers_entry() -> bool:
 
 
 @contextmanager
-def checking_rows(sets: frozenset[tuple[str, int]] | None = None) -> Iterator[None]:
+def checking_rows(
+    sets: frozenset[tuple[str, int]] | None = None, *, serves: bool = True
+) -> Iterator[None]:
     """Inside the block, check every admitted item under no collection limit, read every
-    row the check admits (`rows_served`) and count nothing, for a read that then serves its
-    rows as the request's scope says. Under a scope that serves no document this sets
-    `PerItemScope.checks_rows`; `sets`, when given, limits the check to those label sets."""
+    row the check admits (`rows_served`) and count nothing: for a read that then serves its
+    rows as the request's scope says, or with `serves` False for one that serves none of
+    them (a count), whose block carries nothing it notes to the request's answer (`bound`).
+    Where the block serves no document, under a scope that serves none or with `serves`
+    False, this sets `PerItemScope.checks_rows`; `sets`, when given, limits the check to
+    those label sets."""
     scope = current()
     checked = replace(
         scope,
@@ -421,10 +428,10 @@ def checking_rows(sets: frozenset[tuple[str, int]] | None = None) -> Iterator[No
         rows=Rows.ADMITTED,
         clamp=frozenset(),
         counts=False,
-        checks_rows=scope.items is Items.NONE,
+        checks_rows=scope.items is Items.NONE or not serves,
         checked_sets=sets,
     )
-    with bound(checked):
+    with bound(checked, carries=serves):
         yield
 
 

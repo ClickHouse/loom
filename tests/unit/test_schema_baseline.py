@@ -49,6 +49,7 @@ from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from server.memory.domain.vector_index import SCOPE_BUILD_MIGRATION
 from server.memory.store.capture_inbox import MIGRATION as CAPTURE_INBOX_MIGRATION
+from server.tracker.domain.store_loom import LINK_TABLES_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -617,13 +618,15 @@ def test_the_journal_files() -> None:
         "497_list_origin_gate.sql",
         "498_label_items_gone.sql",
         "499_turn_per_item_gate.sql",
+        "500_tracker_link_tables_gate.sql",
     ]
 
 
 def test_the_gate_constants_name_their_files() -> None:
-    """A write of a vocabulary or provenance field or a derived rule, and the usage fold's
-    one pass over every total, wait for the fleet at the constant's migration, so a
-    renumber that misses the constant would wait on another file."""
+    """A write of a vocabulary or provenance field, a derived rule or a tracker spec with a
+    link table, and the usage fold's one pass over every total, wait for the fleet at the
+    constant's migration, so a renumber that misses the constant would wait on another
+    file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
@@ -658,6 +661,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{MINE_UPLOADS_MIGRATION}_namespace_mine_uploads.sql").is_file()
     assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_REDERIVE_MIGRATION}_decision_rederivations.sql").is_file()
+    assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

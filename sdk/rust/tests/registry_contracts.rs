@@ -11004,6 +11004,11 @@ fn context_pack() {
         "context.pack:out_of_date"
     );
     assert_eq!(
+        encoded["kept"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "context.pack:kept"
+    );
+    assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "context.pack:coverage"
