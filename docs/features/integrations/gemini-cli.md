@@ -33,8 +33,7 @@ The install asks for two values:
 | Loom MCP URL | `http://localhost:7777/mcp?toolset=coding&schema_profile=compact` on a single-user server on this machine. On a team server, `https://<your server>/mcp?toolset=coding&schema_profile=compact`. |
 | Loom token   | Empty on a single-user server on this machine. On a team server, a token from **Settings → Tokens**.                                                                                            |
 
-The install prompt's example for a team server has no query string. Add
-`?toolset=coding&schema_profile=compact`. The default toolset lists no code tools unless the server sets
+Keep the query string on both URLs. The default toolset lists no code tools unless the server sets
 `LOOM_MCP_CODE_TOOLS=true` ([toolsets](../../reference/mcp.md#toolsets)).
 
 `gemini extensions config clickhouse-loom` changes the two values later. A scripted

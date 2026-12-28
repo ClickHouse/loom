@@ -1280,7 +1280,6 @@ _HOOK_BOUND_DEFAULT_MS = 3000
 # not a setting: mirrors MAX_BOUND_MS in the plugin's lib/hook-bounds.mjs
 _HOOK_BOUND_MAX_MS = 8000
 _HOOK_TIMERS = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS")
-_HOOK_OVERRIDES = (*_HOOK_TIMERS, "LOOM_SHUNT_READ_CAP")
 
 
 _JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
@@ -1474,24 +1473,21 @@ def _timer_message(
 
 
 def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
-    """One WARN per hook override found in the environment or in a settings
-    file's `env` (which Claude Code applies to its hooks), saying what each
-    one does."""
+    """Warn about hook timer overrides in the environment and Claude Code settings.
+    The code hook reports its own effective read thresholds and their sources."""
     sources: list[tuple[Mapping[str, Any], str]] = [(env, "the environment")]
     docs = _claude_settings_docs(home, project, env)
     for label, doc, _ in docs:
         sources.append((_object(doc, "env"), f"{label} env"))
     managed = {f"{label} env" for label, _, is_managed in docs if is_managed}
     found: list[tuple[str, str, str]] = []
-    for name in _HOOK_OVERRIDES:
+    for name in _HOOK_TIMERS:
         for where, source in sources:
             value = (where or {}).get(name)
             raw = str(value or "")
             # An empty string in a settings file overrides the shell's value and the hooks
             # ignore it; an empty variable in the environment is the same as an unset one.
-            if raw or (
-                isinstance(value, str) and source != "the environment" and name in _HOOK_TIMERS
-            ):
+            if raw or (isinstance(value, str) and source != "the environment"):
                 found.append((name, raw, source))
     in_session = bool(env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID"))
     if in_session:
@@ -1503,14 +1499,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     winners = _hook_winners(found, labels)
     out: list[Check] = []
     for name, raw, source in found:
-        if name == "LOOM_SHUNT_READ_CAP":
-            why = (
-                f"{name}={_shown(raw)} in {source}: the ranged-read cap is a bench arm "
-                "(it measured no effect), not a product default — remove it unless you are "
-                "measuring it."
-            )
-        else:
-            why = _timer_message((name, raw, source), found, labels, winners, in_session)
+        why = _timer_message((name, raw, source), found, labels, winners, in_session)
         if source in managed:
             why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))
