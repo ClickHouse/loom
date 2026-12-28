@@ -99,7 +99,7 @@ export function Access({
   namespace,
   caller,
   detail,
-  read,
+  readNumber,
   exclusions,
   rule,
   holdFacts,
@@ -111,6 +111,7 @@ export function Access({
   onOpenOptout,
   onRecheckSaved,
   onTierSaved,
+  onDisclosureSaved,
 }: {
   org: string;
   namespace: string;
@@ -118,7 +119,7 @@ export function Access({
   detail: KnowledgeSourceDetail;
   /** The number of the read of the details that answered `detail`: the disclosure setting
    *  gives a choice saved there up to a later one. */
-  read: number;
+  readNumber: number;
   /** The source's exclusion list; undefined where it keeps none (a mirrored source, a
    *  source worker's registration) or the server answers none. */
   exclusions: KnowledgeSourceExclusion[] | undefined;
@@ -137,6 +138,8 @@ export function Access({
   onRecheckSaved: (seconds: number) => void;
   /** The server stored a new tier. */
   onTierSaved: () => void;
+  /** The server stored a disclosure choice. */
+  onDisclosureSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -260,7 +263,8 @@ export function Access({
           name={detail.name}
           value={detail.disclosure}
           unread={(detail.degraded ?? []).some((note) => note.startsWith(DISCLOSURE_UNREAD))}
-          read={read}
+          readNumber={readNumber}
+          onSaved={onDisclosureSaved}
         />
       )}
       {exclusions && (

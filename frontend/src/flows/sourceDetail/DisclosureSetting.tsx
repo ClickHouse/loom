@@ -17,17 +17,14 @@ export const DISCLOSURE_OPTIONS = [
   { value: "off", label: "Nobody", hint: "No row drawn from its items is published past what their lists admit." },
 ] as const;
 
-/** Why no choice is selected: the description of the choices, which a reader who moves to
- *  them hears. */
-const UNREAD =
-  "Loom couldn't read this source's disclosure setting. Pick a choice to set it, or open the source again in a minute.";
-
 /**
  * A mirrored source's disclosure setting, shown to the place's administrator: who may
  * publish a memory drawn from its items to readers their lists do not admit. A change is
  * saved as soon as it is picked, alone, as the server takes it. A setting the server could
  * not read shows no choice, which the choices' description says: either pick is sent. A
- * choice saved here shows until a later read of the details reads the setting.
+ * choice saved here shows until a later read of the details reads the setting, and
+ * `onSaved` has the details read again: a read that started before the save answers the
+ * choice stored before it.
  */
 export function DisclosureSetting({
   org,
@@ -35,7 +32,8 @@ export function DisclosureSetting({
   name,
   value,
   unread,
-  read,
+  readNumber,
+  onSaved,
 }: {
   org: string;
   namespace: string;
@@ -45,7 +43,9 @@ export function DisclosureSetting({
    *  which says nothing of what is stored. */
   unread: boolean;
   /** The number of the read of the details that answered `value` and `unread`. */
-  read: number;
+  readNumber: number;
+  /** The server stored a choice. */
+  onSaved: () => void;
 }) {
   const mounted = useMounted();
   // The choice saved here; until one is, the choice the server read, or none.
@@ -54,7 +54,7 @@ export function DisclosureSetting({
   // administrator may have changed since; a read that could not read it keeps the choice.
   useEffect(() => {
     if (!unread) setSaved(null);
-  }, [read, unread]);
+  }, [readNumber, unread]);
   const held: SourceDisclosure | "" = saved ?? (unread ? "" : value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -68,6 +68,7 @@ export function DisclosureSetting({
         governance: true,
         labels: SOURCE_FIELD_LABELS,
       });
+      onSaved();
       if (!mounted.current) return;
       setSaved(next);
       toast(next === "off" ? `Disclosure from ${name} turned off` : `Disclosure from ${name} allowed`, "ok");
@@ -87,7 +88,12 @@ export function DisclosureSetting({
         onChange={(v) => void save(v)}
         options={DISCLOSURE_OPTIONS}
         disabled={busy}
-        description={held === "" ? UNREAD : undefined}
+        // Why no choice is selected, which a reader who moves to the choices hears.
+        description={
+          held === ""
+            ? "Loom couldn't read this source's disclosure setting. Pick a choice to set it, or open the source again in a minute."
+            : undefined
+        }
       />
     </section>
   );

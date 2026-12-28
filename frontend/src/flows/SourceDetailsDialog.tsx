@@ -419,7 +419,7 @@ export function SourceDetailsDialog({
                   namespace={namespace}
                   caller={caller}
                   detail={detail}
-                  read={reads}
+                  readNumber={reads}
                   exclusions={exclusions}
                   rule={view.rule}
                   holdFacts={holdFacts}
@@ -440,6 +440,9 @@ export function SourceDetailsDialog({
                     setNonce((n) => n + 1);
                     onChanged();
                   }}
+                  // Read again: a read that started before the save answers the choice
+                  // stored before it, and the read this starts ends that one.
+                  onDisclosureSaved={() => setNonce((n) => n + 1)}
                 />
               )}
               {section === "content" && (

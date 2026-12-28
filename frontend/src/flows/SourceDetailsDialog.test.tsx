@@ -2780,15 +2780,42 @@ describe("the disclosure setting across reads of the details", () => {
   // Fails when the dialog does not tell the setting that a later read answered: a choice
   // saved there would show over the one the read answered.
   it("shows the choice a later read answered over one saved before it", async () => {
-    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(MIRRORED);
-    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: MIRRORED.name, disclosure: "off" } as never);
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockImplementationOnce(async () => {
+      // The read the save starts answers the stored choice.
+      inspect.mockResolvedValueOnce({ ...MIRRORED, disclosure: "off" });
+      return { name: MIRRORED.name, disclosure: "off" } as never;
+    });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await open();
     await user.click(screen.getByRole("radio", { name: /Nobody/ }));
     await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
     // Another administrator set the choice back before the dialog read the details again.
     await nextRead();
     await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked());
+  });
+
+  // Fails when a read of the details that started before a save and answers after it shows
+  // the choice stored before the save: picking the shown choice would then send nothing.
+  it("drops a read that started before a save and answers after it", async () => {
+    const inspect = vi.mocked(api.inspectKnowledgeSource).mockClear().mockResolvedValue(MIRRORED);
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValueOnce({ name: MIRRORED.name, disclosure: "off" } as never);
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await open();
+    // The second read is in flight when the choice is saved.
+    let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+    inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await nextRead();
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+    // A read that starts after the save answers the stored choice.
+    inspect.mockResolvedValue({ ...MIRRORED, disclosure: "off" });
+    await user.click(screen.getByRole("radio", { name: /Nobody/ }));
+    await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
+    await act(async () => answer(MIRRORED));
+    expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked();
+    expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
   // Fails when a read that could not read the setting, after one that read it, leaves the

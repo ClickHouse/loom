@@ -3,7 +3,8 @@
  * from a server that did not apply it (`ignored_args`) leaves the choice as it was and
  * says why. A setting the server could not read shows no choice, and the line that says so
  * describes the choices; either pick is sent. A choice saved here shows until a later read
- * of the details reads the setting.
+ * of the details reads the setting, and a stored choice is reported so that the details
+ * are read again.
  */
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -22,11 +23,14 @@ vi.mock("../../components/Toast", async (importOriginal) => ({
 }));
 
 const update = vi.mocked(updateKnowledgeSource);
+const onSaved = vi.fn();
 const UNREAD_LINE = /Loom couldn't read this source's disclosure setting/;
 
 /** The setting as read `read` of the details answered it. */
 function setting(answer: { value: "declassify_role" | "off"; unread: boolean }, read = 1) {
-  return <DisclosureSetting org="acme" namespace="eng" name="team-drive" {...answer} read={read} />;
+  return (
+    <DisclosureSetting org="acme" namespace="eng" name="team-drive" {...answer} readNumber={read} onSaved={onSaved} />
+  );
 }
 
 function renderSetting() {
@@ -38,12 +42,14 @@ const group = () => screen.getByRole("radiogroup", { name: "Who may publish rows
 
 beforeEach(() => {
   update.mockReset();
+  onSaved.mockReset();
   vi.mocked(toast).mockReset();
 });
 afterEach(cleanup);
 
 describe("DisclosureSetting", () => {
-  // Fails when a pick sends more than the one field, or the saved choice is not shown.
+  // Fails when a pick sends more than the one field, the saved choice is not shown, or the
+  // save is not reported: a read of the details in flight would then answer over it.
   it("saves the choice alone", async () => {
     update.mockResolvedValue({ name: "team-drive", disclosure: "off" } as never);
     renderSetting();
@@ -52,6 +58,7 @@ describe("DisclosureSetting", () => {
     expect(update).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, "team-drive", { disclosure: "off" });
     await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
     expect(toast).toHaveBeenCalledWith("Disclosure from team-drive turned off", "ok");
+    expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a server a release behind, which ignored the field, reads as a saved change.
@@ -62,6 +69,7 @@ describe("DisclosureSetting", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("radio", { name: /Holders of the declassify role/ })).toBeChecked();
     expect(toast).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   // Fails when the `off` the server answers for a setting it could not read shows as the
@@ -93,6 +101,7 @@ describe("DisclosureSetting", () => {
     expect(screen.getByText(UNREAD_LINE)).toBeInTheDocument();
     expect(radio(/Holders of the declassify role/)).not.toBeChecked();
     expect(radio(/Nobody/)).not.toBeChecked();
+    expect(onSaved).not.toHaveBeenCalled();
   });
 
   // Fails when the line that says the setting could not be read is not the description of
@@ -106,8 +115,8 @@ describe("DisclosureSetting", () => {
     expect(group()).not.toHaveAccessibleDescription();
   });
 
-  // Fails when a setting read after one that failed keeps the alert, or a choice saved
-  // here gives way to a later read that failed.
+  // Fails when a setting read after one that failed keeps the line that says so, or a
+  // choice saved here gives way to a later read that failed.
   it("follows a later read until a choice is saved here", async () => {
     update.mockResolvedValue({ name: "team-drive", disclosure: "off" } as never);
     const { rerender } = render(setting({ value: "off", unread: true }, 1));
