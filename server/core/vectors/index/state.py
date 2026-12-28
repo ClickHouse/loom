@@ -937,7 +937,7 @@ async def read_fill_wait(
 @functools.cache
 def slot_fill_wait_sql(spec: IndexSpec, slot: str) -> str:
     """`StateSql.fill_wait` of the `slot` rows alone."""
-    return fill_wait_sql(spec.state_table, slot=slot, limit_s=FILL_TIME_LIMIT_SECONDS).replace(
+    return fill_wait_sql(spec.state_table, slots=(slot,), limit_s=FILL_TIME_LIMIT_SECONDS).replace(
         "<of>", " AND namespace IN {ns:Array(String)}"
     )
 
@@ -950,7 +950,7 @@ async def slot_fill_wait_seconds(
     it, read with sequential consistency; 0.0 with none inside the limit."""
     if in_postgres(spec):
         return await pg_state.fill_wait_seconds(
-            org, [namespace], slot=slot, limit_s=FILL_TIME_LIMIT_SECONDS
+            org, [namespace], slots=(slot,), limit_s=FILL_TIME_LIMIT_SECONDS
         )
     with own_write_reads():
         row = await (ch or _default_client()).query_one(

@@ -1194,7 +1194,7 @@ async def test_the_builds_in_flight_count_a_shadow_build_under_way(
 
     monkeypatch.setattr(build.index_state, "read_slots", read_slots)
 
-    found = await build.pass_flights(vector_index_build.DOCUMENTS, [], {}, ["c"])
+    found = await build.pass_flights(vector_index_build.DOCUMENTS, [], {}, ["c"], [])
 
     assert DOCUMENT_INDEX.side_builds == (methods.SHADOW_BUILD_SLOT,)
     assert read == [(DOCUMENT_INDEX, [methods.SHADOW_BUILD_SLOT])]
