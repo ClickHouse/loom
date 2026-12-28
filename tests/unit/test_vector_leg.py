@@ -61,7 +61,13 @@ class Shard:
     """A content shard's search tables on clickhouse-local kept under `path`, as the
     shard's client, recording each statement's settings."""
 
-    TABLES = ("vector_codes", "vector_centres", "access_principal_groups", "vectors", "pass_marks")
+    TABLES: tuple[str, ...] = (
+        "vector_codes",
+        "vector_centres",
+        "access_principal_groups",
+        "vectors",
+        "pass_marks",
+    )
 
     def __init__(self, path: Path) -> None:
         self.path = path

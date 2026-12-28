@@ -150,8 +150,9 @@ class Warehouse:
     (docs/architecture/content-directory.md#warehouse-services): `writer`, a read-write
     service that takes every insert, merge, masking pass, compaction and mutation of its
     shards, and `search`, a read-only service that takes every search statement and merges
-    nothing, with the least and the most replicas it scales between. A single-service
-    warehouse names one endpoint in both: that service merges and takes every search."""
+    nothing, and the least and the most replicas its autoscaling is set to, a record no
+    process reads. A single-service warehouse names one endpoint in both: that service
+    merges and takes every search."""
 
     name: str
     writer: str
@@ -345,9 +346,9 @@ async def register_warehouse(
     search_replicas: tuple[int, int] = (1, 1),
 ) -> Warehouse:
     """Register warehouse `name` with the endpoints (`host:port`) of its writer service,
-    `writer`, and its read-only search service, `search`, and the least and the most
-    replicas the search service scales between. A single-service warehouse names its one
-    endpoint in both, and its one service's replicas."""
+    `writer`, and its read-only search service, `search`, and records the least and the
+    most replicas the search service's autoscaling is set to. A single-service warehouse
+    names its one endpoint in both, and its one service's replicas."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
     if not (_endpoint(writer) and _endpoint(search)):

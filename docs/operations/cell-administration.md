@@ -431,11 +431,11 @@ a write read the new part from object storage. Searches scale by the search serv
 replicas; while the whole service is down, the warehouse's searches fail, and none goes to
 the writer.
 
-Register the search service's least and most replicas with the warehouse
-(`register_warehouse(..., search_replicas=(least, most))`) and set the service's
-autoscaling to the same bounds; Loom runs no scaler of its own. A replica that scaling adds
-answers from object storage until its cache fills, slower and with the same answers, so
-nothing needs warming first.
+Set the search service's autoscaling bounds on the service itself. The warehouse's row in
+the content directory records the same bounds when the warehouse is registered, as a record
+beside its endpoints: no Loom process reads them, and Loom runs no scaler of its own. A
+replica that scaling adds answers from object storage until its cache fills, slower and with
+the same answers, so nothing needs warming first.
 
 Each content service needs two settings that Loom's statements do not send:
 

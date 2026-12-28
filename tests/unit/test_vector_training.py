@@ -1,15 +1,16 @@
 """A content slice's training (server/knowledge/app/vector_training.py), on fakes: the
 writer of the namespace's lowest bucket on a shard trains that shard's slice; a space trains
-once it is due, the serving one also once its probes were raised; a check whose bucket lost
-its lease reads nothing; a mark is live only while the lease that wrote it holds the same
-nonce; a namespace that is not `active` trains nothing and clears its mark; a mark whose
-second write fails is cleared; a check deletes what a training left of a space that is not
-due; an old generation is deleted, centres first and code rows after the send bound; the
-re-list codes each chunk with no row at the same or a later `ins_time` in the new
-generation, with the writers' assignment; a recompute leaves a slice with a live mark as it
-is; and a server's processes take the training lock one at a time, for a training's sample
-and k-means alone, a cancelled one's k-means holding it until its thread ends, and a
-training whose sample fails, is cancelled, stops or is empty releasing it.
+once it is due, the serving one also once its probes were raised after its newest
+generation, keeping the raise unless growth made it due too; a check whose bucket lost its
+lease reads nothing; a mark is live only while the lease that wrote it holds the same nonce;
+a namespace that is not `active` trains nothing and clears its mark; a mark whose second
+write fails is cleared; a check deletes what a training left of a space that is not due; an
+old generation is deleted, centres first and code rows after the send bound; the re-list
+codes each chunk with no row at the same or a later `ins_time` in the new generation, with
+the writers' assignment; a recompute leaves a slice with a live mark as it is; and a
+server's processes take the training lock one at a time, for a training's sample and
+k-means alone, a cancelled one's k-means holding it until its thread ends, and a training
+whose sample fails, is cancelled, stops or is empty releasing it.
 tests/integration/test_vector_training_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,7 @@ from server.knowledge.store import vector_codes as store
 from server.settings import settings
 
 AT = datetime(2026, 1, 1)
+HOUR = timedelta(hours=1)
 NONCE = uuid.UUID("44444444-4444-4444-8444-444444444444")
 # Buckets 0 and 1 on shard 5, 2 and 3 on shard 6; the serving model first.
 ENTRY = Entry(
@@ -80,8 +82,12 @@ def _mark(pass_: str, *, cleared: bool = False, nonce: uuid.UUID = NONCE) -> sto
     return store.Mark(pass_, AT, 0, cleared, nonce, AT)
 
 
-def _gen(model: str, generation: int, *, rows: int = 0) -> vector_lists.Generation:
-    return vector_lists.Generation(model, generation, True, AT, rows=rows, lists=3)
+def _gen(
+    model: str, generation: int, *, rows: int = 0, completed: datetime | None = None
+) -> vector_lists.Generation:
+    return vector_lists.Generation(
+        model, generation, True, AT, rows=rows, lists=3, completed=completed
+    )
 
 
 async def test_a_space_trains_once_due_and_the_serving_one_also_once_its_probes_rose(
@@ -122,16 +128,30 @@ async def test_a_space_trains_once_due_and_the_serving_one_also_once_its_probes_
     coded.update({("m", 1): 1999, ("n", 1): 2000})
     await vt.check(_trainer())
     assert trained == [("n", None)]
-    # The recall check raised the slice's probes: the serving space retrains, with the
-    # mark it clears; the other space's probes are not its own.
+    # The recall check raised the slice's probes after its generation was complete: the
+    # serving space retrains and keeps the raise, as only the raise made it due; the other
+    # space's probes are not its own.
     trained.clear()
     raised[store.PROBES] = _mark(store.PROBES)
     coded[("n", 1)] = 1000
+    found[:] = [_gen("m", 1, rows=1000, completed=AT - HOUR), _gen("n", 1, rows=1000)]
+    await vt.check(_trainer())
+    assert trained == [("m", None)]
+    # Once a generation completed after the raise, the raise is answered: no training.
+    trained.clear()
+    found[0] = _gen("m", 2, rows=1000, completed=AT + HOUR)
+    coded[("m", 2)] = 1999
+    await vt.check(_trainer())
+    assert trained == []
+    # Growth makes it due again, and that training clears the mark.
+    coded[("m", 2)] = 2000
     await vt.check(_trainer())
     assert trained == [("m", raised[store.PROBES])]
     # A cleared mark raises none.
     trained.clear()
     raised[store.PROBES] = _mark(store.PROBES, cleared=True)
+    found[0] = _gen("m", 2, rows=1000, completed=AT - HOUR)
+    coded[("m", 2)] = 1000
     await vt.check(_trainer())
     assert trained == []
 

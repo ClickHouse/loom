@@ -200,12 +200,11 @@ single-service warehouse, such as a self-managed shard's one server, names its o
 in both roles, and that service takes every statement and runs the merges beside the
 searches. The registry row holds the writer service's endpoint, then the search service's.
 
-The row also holds the search service's least and most replicas (`search_replicas`, one and
-one by default), which `register_warehouse` refuses below one or with the most under the
-least. The service's replicas are sized to its measured search CPU between those bounds, not
-held at a fixed peak. Loom runs no scaler: the bounds are the ones the service's own scaling
-is set to. No statement names a replica, waits for one to start or for its cache to fill, so
-no answer depends on which replica serves it.
+The row also records the search service's least and most replicas (`search_replicas`, one
+and one by default), which `register_warehouse` refuses below one or with the most under the
+least. They are a record of the bounds the service's own autoscaling is set to: no Loom
+process reads them, and Loom runs no scaler. No statement names a replica, waits for one to
+start or for its cache to fill, so no answer depends on which replica serves it.
 
 Each replica's filesystem cache holds what its searches use and fills by use; the writer
 service's cache also fills as it writes, since its profile keeps

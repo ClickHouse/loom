@@ -1,9 +1,10 @@
 """The recall check on a Postgres database and content shards of the test's own (LOOM_PG_DSN,
 LOOM_CH_*) (docs/architecture/content-shards.md#the-recall-check): a sampled search of a
 trained slice is checked against the exact top ten on the search service, reading around
-the cache and logged without its text, and counted in the shard's `metering` rows; the
-daily pass raises the probes of a slice whose recall is below the floor, which the next
-search's plan reads."""
+the cache and logged without its text, and counted in the shard's `metering` rows under
+its model; the daily pass raises the probes of a slice whose recall is below the floor,
+which the next search's plan reads, and the slice's next training check trains it once and
+keeps the raise."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import pytest
 
 from server.core import content_directory, rmt_carry
 from server.core.logging_config import request_id_var
+from server.knowledge.app import content_writer as cw
 from server.knowledge.app import recall_check, vector_leg
 from server.knowledge.domain.vector_lists import Rescored, Slice
 from server.knowledge.store import vector_codes as store
@@ -46,8 +48,10 @@ class _HourLater(datetime):
 
 @pytest.fixture(autouse=True)
 def _sampled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Small trained slices read by their lists, every search sampled, and the samples'
-    `metering` rows an hour after the training."""
+    """Small trained slices read by their lists, trained only when a test says so
+    (`_train`), every search sampled, and the samples' `metering` rows an hour after the
+    training."""
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     monkeypatch.setattr(settings, "content_exhaustive_rows", 0)
     monkeypatch.setattr(settings, "content_retrain_growth", 1e9)
@@ -61,22 +65,30 @@ def _sampled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     recall_check._pending.clear()
 
 
+async def _plan(entry: content_directory.Entry) -> vector_leg.Plan:
+    """The leg's plan of the namespace's slice for a namespace-wide caller."""
+    client = await content_directory.search_client(entry.shard_of_bucket(0))
+    stats = await store.slice_stats(
+        client, entry.org_id, {entry.ns_id: entry.models[0]}, _scope(entry)
+    )
+    return vector_leg.plan(stats, slice_count=1)
+
+
 async def _search(
-    entry: content_directory.Entry, query: np.ndarray, slices: list[Slice] | None = None
+    entry: content_directory.Entry, query: np.ndarray, probes: int | None = None
 ) -> tuple[list[Slice], dict[str, LegQuery], list[Rescored]]:
     """The leg over the namespace's slice for a namespace-wide caller, as planned or at
-    `slices`: the slices, the queries and the rescored candidates."""
+    `probes`: the slices, the queries and the rescored candidates."""
     shard = entry.shard_of_bucket(0)
-    scope = _scope(entry)
-    if slices is None:
-        client = await content_directory.search_client(shard)
-        models = {entry.ns_id: entry.models[0]}
-        slices = vector_leg.plan(
-            await store.slice_stats(client, entry.org_id, models, scope), slices=1
-        )
+    planned = await _plan(entry)
+    if probes is not None:
+        [s] = planned.slices
+        planned = vector_leg.Plan([Slice(s.ns_id, s.model, probes)], planned.coarse)
     queries = {entry.models[0]: store.leg_query(query)}
-    found = await vector_leg.candidates(shard, entry.org_id, slices, queries, scope, shards=1)
-    return slices, queries, await vector_leg.rescore(entry.org_id, [found], queries)
+    found = await vector_leg.candidates(
+        shard, entry.org_id, planned, queries, _scope(entry), shards=1
+    )
+    return planned.slices, queries, await vector_leg.rescore(entry.org_id, [found], queries)
 
 
 async def _offer(
@@ -107,6 +119,19 @@ async def _offer(
     return kept
 
 
+def _metrics(
+    entry: content_directory.Entry, samples: int, wanted: int, hits: int, probes: int
+) -> dict[str, int]:
+    """The slice's recall counts under its serving model, by `metering` measure."""
+    counts = {
+        store.RECALL_SAMPLES: samples,
+        store.RECALL_WANTED: wanted,
+        store.RECALL_HITS: hits,
+        store.RECALL_PROBES: probes,
+    }
+    return {store.recall_metric(kind, entry.models[0]): n for kind, n in counts.items()}
+
+
 async def _counts(entry: content_directory.Entry) -> dict[str, int]:
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
     rows = await writer.query_all(
@@ -133,44 +158,42 @@ async def test_a_sampled_search_is_counted_and_a_slice_below_the_floor_is_raised
     assert planned.probes > 0
     exact = _exact(entry, query, docs)
     assert await _offer(entry, "rc-raise-1", slices, queries, rescored) == 1
-    # One sample: all ten of the exact top ten were wanted, as the search's tenth best is
-    # at most the exact tenth, and its hits are those it found.
+    # One sample: all ten of the exact top ten were wanted, as the search's tenth best is at
+    # most the exact tenth, and its hits are those it found.
     found = _hits(exact, rescored)
-    assert await _counts(entry) == {
-        store.RECALL_SAMPLES: 1,
-        store.RECALL_WANTED: 10,
-        store.RECALL_HITS: found,
-        store.RECALL_PROBES: planned.probes,
-    }
+    assert await _counts(entry) == _metrics(entry, 1, 10, found, planned.probes)
     # A search that missed its three best results: its tenth best is lower, so the whole
     # exact top ten is still wanted, and three fewer of it found.
     missed = rescored[3:]
     assert await _offer(entry, "rc-raise-2", slices, queries, missed) == 1
-    assert await _counts(entry) == {
-        store.RECALL_SAMPLES: 2,
-        store.RECALL_WANTED: 20,
-        store.RECALL_HITS: found + _hits(exact, missed),
-        store.RECALL_PROBES: 2 * planned.probes,
-    }
+    hits = found + _hits(exact, missed)
+    assert await _counts(entry) == _metrics(entry, 2, 20, hits, 2 * planned.probes)
 
     # The daily pass: the slice's two samples hold at most 17 of 20, below the floor.
     monkeypatch.setattr(settings, "content_recall_min_samples", 2)
     result = await recall_check.adjust()
-    assert result.as_dict() == {"judged": 1, "raised": 1}
-    raised = math.ceil(planned.probes * settings.content_recall_probe_growth)
+    assert result.as_dict() == {"judged": 1, "unjudged": 0, "raised": 1}
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
+    [done] = [g for g in await store.generations(writer, entry.org_id, entry.ns_id) if g.complete]
+    raised = min(done.lists, math.ceil(planned.probes * settings.content_recall_probe_growth))
     mark = (await store.marks(writer, entry.org_id, entry.ns_id, [store.PROBES]))[store.PROBES]
     assert (mark.probes, mark.cleared) == (raised, False)
-    # The next search's plan reads the raised probes, within the slice's lists.
-    client = await content_directory.search_client(entry.shard_of_bucket(0))
-    stats = await store.slice_stats(
-        client, entry.org_id, {entry.ns_id: entry.models[0]}, _scope(entry)
-    )
-    assert stats[entry.ns_id].raised == raised
-    done = stats[entry.ns_id].done
-    assert done is not None
-    [replanned] = vector_leg.plan(stats, slices=1)
-    assert replanned.probes == max(planned.probes, min(raised, done.lists))
+    # The next search's plan reads the raised probes.
+    [replanned] = (await _plan(entry)).slices
+    assert replanned.probes == max(planned.probes, raised)
+
+    # The slice's next training check trains it again and keeps the raise, which no further
+    # check trains for: only the slice's growth would.
+    await _train(entry)
+    trained = {g.generation for g in await store.generations(writer, entry.org_id, entry.ns_id)}
+    assert trained == {done.generation + 1}
+    mark = (await store.marks(writer, entry.org_id, entry.ns_id, [store.PROBES]))[store.PROBES]
+    assert (mark.probes, mark.cleared) == (raised, False)
+    await _train(entry)
+    gens = await store.generations(writer, entry.org_id, entry.ns_id)
+    assert {g.generation for g in gens} == {done.generation + 1}
+    [replanned] = (await _plan(entry)).slices
+    assert replanned.probes >= raised
 
 
 async def test_a_slice_at_the_floor_is_left_and_an_unsampled_search_is_not_checked(
@@ -182,13 +205,11 @@ async def test_a_slice_at_the_floor_is_left_and_an_unsampled_search_is_not_check
     query = _query(entry, 1, 2)
     slices, queries, rescored = await _search(entry, query)
     # Every one of the exact top ten found, as a search at full probes finds it.
-    [planned] = slices
-    full = [Slice(planned.ns_id, planned.model, 10**6)]
-    _, _, whole = await _search(entry, query, full)
+    full, _, whole = await _search(entry, query, probes=10**6)
     assert _hits(_exact(entry, query, docs), whole) == 10
     monkeypatch.setattr(settings, "content_recall_min_samples", 1)
     assert await _offer(entry, "rc-floor-1", full, queries, whole) == 1
-    assert (await recall_check.adjust()).as_dict() == {"judged": 1, "raised": 0}
+    assert (await recall_check.adjust()).as_dict() == {"judged": 1, "unjudged": 0, "raised": 0}
     writer = await content_directory.writer_client(entry.shard_of_bucket(0))
     assert await store.marks(writer, entry.org_id, entry.ns_id, [store.PROBES]) == {}
     # A search the choice by request id leaves out is neither kept nor counted.
@@ -203,7 +224,7 @@ async def test_a_slice_at_the_floor_is_left_and_an_unsampled_search_is_not_check
     finally:
         request_id_var.reset(token)
     assert (kept, recall_check.pending()) == (0, 0)
-    assert (await _counts(entry))[store.RECALL_SAMPLES] == 1
+    assert (await _counts(entry))[store.recall_metric(store.RECALL_SAMPLES, entry.models[0])] == 1
 
 
 async def test_the_truth_reads_around_the_cache_and_is_logged_without_its_text(
@@ -226,7 +247,7 @@ async def test_the_truth_reads_around_the_cache_and_is_logged_without_its_text(
         "AND event_time > now() - INTERVAL 10 MINUTE",
         {"db": database},
     )
-    # The check's one statement: around the cache, its text cut before the query vector.
+    # The check's exact top 10: around the cache, its text cut before the query vector.
     [truth] = rows
     assert (truth["bypass"], truth["cut"]) == ("1", "1")
     assert "dotProduct" not in truth["query"] and truth["formatted_query"] == ""

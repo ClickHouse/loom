@@ -582,6 +582,8 @@
  "content_recall_pending": 32,
  "content_recall_probe_growth": 1.5,
  "content_recall_sample_share": 5e-05,
+ "content_recall_truth_rows": 200000,
+ "content_recall_truth_threads": 4,
  "content_recall_window_days": 30,
  "content_relist_page_rows": 10000,
  "content_rescore_limit": 2000,

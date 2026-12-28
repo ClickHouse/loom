@@ -1,21 +1,7 @@
-"""The recall check of content vector search
+"""The recall check of content vector search: sampled searches' exact top 10 counted per
+slice, and a daily pass that raises the probes of a slice below the floor
 (docs/architecture/content-shards.md#the-recall-check). Postgres mode only: ClickHouse-only
 and Loom Lite keep main's vector paths and never call this module.
-
-Each process samples the searches it serves by request id (`offer`), about
-`content_recall_sample_share` of them, and keeps each sampled slice that probed lists in
-memory, its query vector included, never written anywhere. Off the request path, one at a
-time, it ranks each sample's exact top 10 on the shard's search service, reading around
-the cache (`vector_codes.truth`), and counts in the shard's `metering` row of the slice how
-many of the results the search's top 10 should have held it found
-(`vector_lists.recall_counts`). Nothing but those counts is kept.
-
-A daily pass (`adjust`, the `content_recall` worker) reads each slice's counts since its
-last training or raise, over `content_recall_window_days`, and raises the probes of a slice
-whose recall@10 is below `content_recall_floor` in its `probes` mark, which searches read
-with the slices' plan and the trainer reads to train the slice again. The new generation's
-complete row clears the mark. The pass writes nothing else, and its next run computes the
-mark again from the counts.
 """
 
 from __future__ import annotations
@@ -34,7 +20,7 @@ from server.core import background, ch, content_directory, org_registry, request
 from server.core.logging_config import request_id_var
 from server.knowledge.domain import vector_lists
 from server.knowledge.domain.access_groups import AccessScope
-from server.knowledge.domain.vector_lists import Key, Rescored, Slice
+from server.knowledge.domain.vector_lists import Key, RecallWindow, Rescored, Slice
 from server.knowledge.store import vector_codes as store
 from server.knowledge.store.vector_codes import PROBES, LegQuery
 from server.settings import settings
@@ -49,20 +35,21 @@ _SALT = secrets.token_bytes(16)
 
 @dataclass(frozen=True)
 class Sample:
-    """A sampled search's read of one slice: its shard and names, the probes it read the
-    slice at, its query under the slice's model, the caller's access, the slice's
-    candidates it rescored, and its 10th best rescored score over every slice (None for
-    fewer)."""
+    """A sampled search's read of one slice, held in memory only."""
 
     shard: int
     org: str
     org_id: int
     namespace: str
+    # The slice as the search read it: its serving model and the probes it read.
     slice: Slice
+    # The query under the slice's model, and the caller's access.
     query: np.ndarray
     scope: AccessScope
     shown: frozenset[UUID]
+    # The slice's candidates the search rescored.
     found: frozenset[Key]
+    # The search's 10th best rescored score over every slice, None for fewer.
     kth: float | None
 
 
@@ -83,46 +70,47 @@ def offer(
 ) -> int:
     """Offer a finished search for the recall check: each slice it probed (`slices`, by
     shard), named by `namespaces` (by ns_id), with the queries it ran (`queries`, by model)
-    and its rescored candidates. A search the choice by request id leaves out, one marked
-    by a mirror leg, a mirror namespace's slice and a slice read whole are not kept, and
-    neither is any past `content_recall_pending` samples. The samples kept."""
+    and its rescored candidates. Returns how many samples were kept: none for a search the
+    choice by request id leaves out or a mirror leg marked, and none for a mirror
+    namespace's slice, a slice read whole or a slice past `content_recall_pending`."""
     request_id = request_id_var.get()
     if not request_id or request_work.mirror_marked():
         return 0
     if not vector_lists.sampled(request_id, settings.content_recall_sample_share, _SALT):
         return 0
     kth = vector_lists.kth_score(r.score for r in rescored)
-    kept = 0
-    for shard, read in sorted(slices.items()):
-        for s in read:
-            if not s.probes or s.ns_id not in scope.ordinary:
-                continue
-            if len(_pending) >= settings.content_recall_pending:
-                log.info("recall check: %d samples pending, one left out", len(_pending))
-                return kept
-            found = frozenset(
-                r.candidate.key
-                for r in rescored
-                if r.candidate.shard == shard and r.candidate.ns_id == s.ns_id
+    probed = [
+        (shard, s)
+        for shard, read in sorted(slices.items())
+        for s in read
+        if s.probes and s.ns_id in scope.ordinary
+    ]
+    room = max(0, settings.content_recall_pending - len(_pending))
+    if len(probed) > room:
+        log.info("recall check: %d samples pending, %d left out", len(_pending), len(probed) - room)
+    for shard, s in probed[:room]:
+        found = frozenset(
+            r.candidate.key
+            for r in rescored
+            if r.candidate.shard == shard and r.candidate.ns_id == s.ns_id
+        )
+        _pending.append(
+            Sample(
+                shard=shard,
+                org=org,
+                org_id=org_id,
+                namespace=namespaces[s.ns_id],
+                slice=s,
+                query=queries[s.model].vector,
+                scope=scope,
+                shown=frozenset(shown),
+                found=found,
+                kth=kth,
             )
-            _pending.append(
-                Sample(
-                    shard,
-                    org,
-                    org_id,
-                    namespaces[s.ns_id],
-                    s,
-                    queries[s.model].vector,
-                    scope,
-                    frozenset(shown),
-                    found,
-                    kth,
-                )
-            )
-            kept += 1
-    if kept:
+        )
+    if _pending:
         _start()
-    return kept
+    return min(len(probed), room)
 
 
 def _start() -> None:
@@ -145,26 +133,51 @@ async def _check_pending() -> None:
 async def check(sample: Sample) -> tuple[int, int]:
     """Rank `sample`'s exact top 10 and count it in the slice's `metering` rows: the results
     the search's top 10 should have held, and those it found. A sample that should have
-    held none is not counted."""
+    held none, or whose top 10 is past `content_recall_truth_rows`, is not counted."""
     truth = await _truth(sample)
+    if truth is None:
+        log.info("recall check: slice %d of shard %d not ranked", sample.slice.ns_id, sample.shard)
+        return 0, 0
     wanted, hits = vector_lists.recall_counts(truth, sample.found, sample.kth)
     if wanted:
         await _count(sample, wanted, hits)
     return wanted, hits
 
 
-async def _truth(sample: Sample) -> list[tuple[Key, float]]:
-    """On the shard's search service, as every search statement."""
-    sql, params = store.truth_sql(
-        sample.org_id,
-        sample.slice.ns_id,
-        sample.slice.model,
-        sample.query,
-        sample.scope,
-        depth=vector_lists.RESCORE_DEPTH,
-        shown=sample.shown,
+async def _truth(sample: Sample) -> list[tuple[Key, float]] | None:
+    """On the shard's search service, as every search statement: the slice's best rows,
+    as many as the caller's readable share needs, then more while too few were readable,
+    up to `content_recall_truth_rows`. None past it."""
+    client = await content_directory.search_client(sample.shard)
+    s = sample.slice
+    stats = await store.slice_stats(
+        client, sample.org_id, {s.ns_id: s.model}, sample.scope, shown=sample.shown
     )
-    return await store.truth(await content_directory.search_client(sample.shard), sql, params)
+    share = stats[s.ns_id].share if s.ns_id in stats else 1.0
+    if not share:
+        return []
+    depth, most = vector_lists.RESCORE_DEPTH, settings.content_recall_truth_rows
+    rows = min(most, vector_lists.truth_rows(share))
+    while True:
+        sql, params = store.truth_sql(
+            sample.org_id,
+            s.ns_id,
+            s.model,
+            sample.query,
+            sample.scope,
+            rows=rows,
+            depth=depth,
+            shown=sample.shown,
+        )
+        found, ranked = await store.truth(
+            client, sql, params, ns_id=s.ns_id, threads=settings.content_recall_truth_threads
+        )
+        if len(found) >= depth or ranked < rows:
+            return found
+        if rows >= most:
+            return None
+        # The share the ranked rows showed, a readable row past them where none was.
+        rows = min(most, vector_lists.truth_rows(max(len(found), 1) / ranked))
 
 
 async def _count(sample: Sample, wanted: int, hits: int) -> None:
@@ -172,6 +185,7 @@ async def _count(sample: Sample, wanted: int, hits: int) -> None:
     rows = store.recall_rows(
         sample.org_id,
         sample.slice.ns_id,
+        sample.slice.model,
         {"org": sample.org, "namespace": sample.namespace},
         wanted=wanted,
         hits=hits,
@@ -184,11 +198,13 @@ async def _count(sample: Sample, wanted: int, hits: int) -> None:
 class Result:
     # Slices whose window held enough samples to be judged.
     judged: int = 0
+    # Slices with samples in their window, too few to be judged.
+    unjudged: int = 0
     # Slices whose probes were raised.
     raised: int = 0
 
     def as_dict(self) -> dict[str, int]:
-        return {"judged": self.judged, "raised": self.raised}
+        return {"judged": self.judged, "unjudged": self.unjudged, "raised": self.raised}
 
 
 async def adjust(shards: Sequence[int] | None = None) -> Result:
@@ -210,13 +226,33 @@ async def adjust(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
+async def _serving(windows: Sequence[RecallWindow]) -> dict[tuple[str, str], str]:
+    """The serving model of each namespace of `windows`, by (org, namespace), from the
+    content directory; a namespace it leaves out has none."""
+    names: dict[str, set[str]] = {}
+    for w in windows:
+        names.setdefault(w.org, set()).add(w.namespace)
+    serving = {}
+    for org, namespaces in sorted(names.items()):
+        placed = (await content_directory.resolve(org, sorted(namespaces))).placed
+        serving.update({(org, n): e.models[0] for n, e in placed.items() if e.models})
+    return serving
+
+
 async def _adjust_shard(shard: int, refused: Collection[str], result: Result) -> None:
-    """Raise the probes of each slice of `shard` whose window is below the floor. On the
-    writer service: the pass writes the marks its reads decide."""
+    """Raise the probes of each slice of `shard` whose window under its serving model is
+    below the floor. On the writer service: the pass writes the marks its reads decide."""
     client = await content_directory.writer_client(shard)
-    for w in await store.recall_windows(client, settings.content_recall_window_days):
-        if w.samples >= settings.content_recall_min_samples:
-            result.judged += 1
+    windows = await store.recall_windows(client, settings.content_recall_window_days)
+    serving = await _serving(windows)
+    for w in windows:
+        # A window of another model, the one a change of model left, raises nothing.
+        if serving.get((w.org, w.namespace)) != w.model:
+            continue
+        if w.samples < settings.content_recall_min_samples:
+            result.unjudged += 1
+            continue
+        result.judged += 1
         probes = vector_lists.raised_probes(
             w,
             floor=settings.content_recall_floor,
