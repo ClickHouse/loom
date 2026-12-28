@@ -208,9 +208,7 @@ class _Account:
                 self.pending.add_done_callback(_claim_done)
             # A statement that finds a claim or renewal in flight awaits it rather than send
             # its own: it waits for Postgres with that claim's bound (`_claim_context`), not
-            # its own, and for a row as that claim does. So once the search has answered,
-            # the closer read can wait the statement timeout behind a deferred task's claim,
-            # and a deferred task can fail at `pg_acquire_wait_ms` behind the closer read's.
+            # its own, and for a row as that claim does.
             await asyncio.shield(self.pending)
 
     async def _claim_or_renew(self) -> None:
@@ -365,7 +363,12 @@ def listing() -> Iterator[None]:
         _listing.reset(token)
 
 
-def current_account() -> _Account | None:
+# One request's account, as `current_account` names it: it hashes by identity, so a key that
+# carries it keeps one request's reads apart from another's.
+type Account = _Account
+
+
+def current_account() -> Account | None:
     """The account a read sent here counts on: None outside a search or in a listing."""
     return None if _listing.get() else ACCOUNT.get()
 

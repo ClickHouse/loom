@@ -1348,7 +1348,8 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
   or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
   none, so one request's refusal is never every caller's answer. A centroid load of a
-  clustered read (`router_cache`) starts with the account cleared and counts on none too. A
+  clustered read (`router_cache`) starts as the mentor's read does: it counts on none and
+  waits for Postgres as background work does, so a request's short wait never fails it. A
   memory filter count is sent once at a time for each account: it counts on the search that
   sends it, and no other search waits for it. Two other kinds of load count on the claim of
   the search that starts them: any other single-flight load started with no context of its

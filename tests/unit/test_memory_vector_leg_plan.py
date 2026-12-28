@@ -444,27 +444,6 @@ async def test_a_count_past_its_time_serves_the_graph_with_the_scan_behind_it(
     assert [r["count"] for r in world["reads"]] == [filtered] * 2
 
 
-async def test_searches_that_miss_a_count_while_it_runs_wait_for_it(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
-    gate = asyncio.Event()
-
-    class _Held(_CH):
-        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict]:
-            if ROWS in sql or KEPT in sql:
-                await gate.wait()
-            return await super().query_all(sql, params, **kw)
-
-    ch = _Held(kept=50, n=100)
-    plans = [asyncio.create_task(_plan(_q(user_id="u1"), ch)) for _ in range(3)]
-    for _ in range(5):
-        await asyncio.sleep(0)
-    gate.set()
-    assert [p.leg.method for p in await asyncio.gather(*plans)] == ["hnsw"] * 3
-    assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1
-
-
 @pytest.mark.parametrize("accounts", ["each its own", "one", "none"])
 async def test_a_count_is_shared_only_by_the_reads_of_one_scan_slot_account(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, accounts: str
@@ -503,9 +482,9 @@ async def test_a_count_is_shared_only_by_the_reads_of_one_scan_slot_account(
         await asyncio.sleep(0)
     gate.set()
     assert [p.leg.method for p in await asyncio.gather(*plans)] == ["hnsw"] * 3
-    distinct = sorted({id(a): a for a in searching}.values(), key=id)
+    # One count of each kind per account, sent on that account.
     for kind in (ROWS, KEPT):
-        assert sorted((a for k, a in sent if k == kind), key=id) == distinct
+        assert sorted(id(a) for k, a in sent if k == kind) == sorted({id(a) for a in searching})
 
 
 async def test_the_removals_count_is_sent_beside_the_base_count(world: dict[str, Any]) -> None:

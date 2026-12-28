@@ -856,7 +856,7 @@ async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     table.seed("acme", 2, 0)
     client, _ = _client()
-    sent = pg.fetchrow
+    fetchrow = pg.fetchrow
     waits: list[tuple[str, float]] = []
     child_waits: list[float] = []
     lingering, released = asyncio.Event(), asyncio.Event()
@@ -864,7 +864,7 @@ async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_
     async def _fetchrow(sql: str, *args: Any) -> Any:
         kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
         waits.append((kind, pg.acquire_wait_s()))
-        return await sent(sql, *args)
+        return await fetchrow(sql, *args)
 
     async def _child(sql: str, go: asyncio.Event | None = None) -> None:
         if go is not None:
@@ -917,14 +917,14 @@ async def test_the_closer_read_claims_as_a_request_does_after_its_search_answere
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     table.seed("acme", 2, 0)
     client, _ = _client()
-    sent = pg.fetchrow
+    fetchrow = pg.fetchrow
     waits: list[tuple[str, float]] = []
     claimed, renewed = asyncio.Event(), asyncio.Event()
 
     async def _fetchrow(sql: str, *args: Any) -> Any:
         kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
         waits.append((kind, pg.acquire_wait_s()))
-        return await sent(sql, *args)
+        return await fetchrow(sql, *args)
 
     class _Gated:
         """The client, once `go` is set: the read's statement starts after the search."""
@@ -986,7 +986,7 @@ async def test_a_statement_that_joins_a_claim_waits_with_the_claims_bound(
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     table.seed("acme", 2, 0)
     client, _ = _client()
-    sent = pg.fetchrow
+    fetchrow = pg.fetchrow
     gate = asyncio.Event()
     waits: list[float] = []
     own_waits: list[float] = []
@@ -995,7 +995,7 @@ async def test_a_statement_that_joins_a_claim_waits_with_the_claims_bound(
     async def _fetchrow(sql: str, *args: Any) -> Any:
         waits.append(pg.acquire_wait_s())
         await gate.wait()
-        return await sent(sql, *args)
+        return await fetchrow(sql, *args)
 
     async def _deferred() -> None:
         await deferred_go.wait()

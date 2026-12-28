@@ -98,7 +98,7 @@ async def _two_counts(org: str, *, requests: bool) -> list[int | None]:
         with tenant_slots.hold(org), scan_slots.counting(org):
             return await leg._counted(leg._rows, of, [], {}, _count(org))
 
-    return await asyncio.gather(_caller(), _caller())
+    return list(await asyncio.gather(_caller(), _caller()))
 
 
 async def test_a_centroid_load_counts_on_no_requests_scan_slot(

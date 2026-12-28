@@ -307,7 +307,9 @@ _writer_rows: TtlCache[_CountKey, int | None] = TtlCache(
 # and their key: reads of one account that miss a count while it runs wait for it rather
 # than send it again. A search's count counts on its own account, so no search waits for
 # another's claim or takes its refusal; reads on no account share one.
-_running: SingleFlight[tuple[object, str, _CountKey], int | None] = SingleFlight()
+_running: SingleFlight[tuple[scan_slots.Account | None, str, _CountKey], int | None] = (
+    SingleFlight()
+)
 
 
 def reset_caches() -> None:
