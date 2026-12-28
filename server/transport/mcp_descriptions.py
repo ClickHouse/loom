@@ -416,7 +416,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "HISTORY: a replaced value is `status: superseded`, not served by "
         "default. For 'what did we use before' pass `include_superseded: "
         "true`; retired hits carry `superseded_by` (successor key) and "
-        "`superseded_at`. State them as history, never as current."
+        "`superseded_at`. State them as history, never as current. A hit "
+        "with `matched_via_superseded` is current: it replaced that key, "
+        "whose text used the name you asked for."
     ),
     "memory.list": (
         "WHAT: Enumerate memory keys + types in the current workspace.\n"

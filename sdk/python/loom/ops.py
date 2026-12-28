@@ -36626,6 +36626,7 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+    matched_via_superseded: NotRequired[Optional[str]]
     entity_via: NotRequired[Optional[str]]
 
 

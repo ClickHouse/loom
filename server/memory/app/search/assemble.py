@@ -17,6 +17,7 @@ from server.memory.app.search.digest_descent import (
     digest_descent_enabled,
 )
 from server.memory.app.search.evidence import keep_one_hint
+from server.memory.app.search.promoted import promote_successors
 from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
@@ -82,7 +83,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     cap (`keep_one_hint`), so no earlier drop takes the hint it kept. On the whole fused
     pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
     the first page. When asked, the facts the found ones replaced join the pool first and
-    take their places once their successors are named (`replaced`)."""
+    take their places once their successors are named (`replaced`); when not, the live fact
+    behind a replaced one that the query names joins it (`promoted`)."""
+    await promote_successors(ctx)  # with the next, before every trim
     brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
