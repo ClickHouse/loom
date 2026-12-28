@@ -16,6 +16,7 @@ import {
   openLibrarySources,
   RESTRICTED,
   RESTRICTED_ENTRY,
+  type SourceSetup,
   sentTo,
   withDetails,
 } from "./sourceSetupSteps";
@@ -196,7 +197,7 @@ test("a namespace admin connects every source into audience namespaces and finds
     confirmWaitingChannels,
     addRestrictedPrivateChannels,
     addTrackerRoutingRequests,
-    addNotionWorkspace,
+    (p: Page, s: SourceSetup) => addNotionWorkspace(p, s, "collection_wide"),
     assignToWorker,
   ]) {
     await step(page, setup);
