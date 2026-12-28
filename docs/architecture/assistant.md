@@ -169,7 +169,7 @@ accounting. The existing assistant roster and forced arguments prevent writes,
 reinforcement, arbitrary run ids and recursive assistant calls. An answer offers the
 model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
 `server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
-`ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
+`ROSTER` in `server/assistant/domain/corpus.py` (14 operations), each with the SQL tool
 only where `insights.query` is switched on and each statement runs as its own database
 user. Each comes with a bounded schema, without provider overrides, and with one sentence
 on what the tool does that names no other tool, since a deployment may not offer that
@@ -671,7 +671,7 @@ that ran:
    and its reason says the SQL ran more than once with different document sets and to
    cite the statement the result returned.
 
-A facet count cites the same way. A `knowledge.query` result returns the statement its
+Document and facet counts cite the same way. A `knowledge.query` result returns the statement its
 plan compiled to as `receipt.sql`, and a block whose text is it binds to that call under
 rule 1. That statement writes every value as a parameter (`{fq0:String}`): the org and
 namespace, each facet field it reads, each filter value and the row limit, which the
@@ -681,7 +681,11 @@ parameters. Otherwise it is unverified, bound to no run, and its reason says the
 statement ran more than once with different parameters. A plan sends no SQL, so rule 2
 never binds one, and a result whose statement could not be read binds no block. Its
 citation's `sql_digest` is '' and its `doc_sets` empty: the result returns no digest, and
-a plan reads no document set. The step of a facet count shows that statement too.
+a plan reads no document set. The step of a typed count shows that statement too.
+The instructions ask the assistant to run one `documents` count per answer in
+its home namespace. Where SQL is enabled it can compare filters in one call with
+separate `doc_sets`. Otherwise the instructions ask it to explain why it cannot
+verify separate counts in that answer.
 
 Texts compare exactly once their outer whitespace is stripped: a statement with a comment
 line reordered or rewritten, or with only some of its comment lines dropped, matches no
@@ -1671,15 +1675,16 @@ a chart, and adds `help.search` (3 hits) for a question that names Loom or a `LO
 setting. A greeting, a thanks or a question with no word to search for (`?`), which
 `search.query` refuses, plans nothing. The answer is offered the same tools whatever it
 asks: `search.query` as `loom_search` and `knowledge.get` as `loom_fetch`, the analysis
-catalog and SQL tool, Loom's documentation, `memory.get`, `memory.history` and `memory.chain`, the
-namespace's inventory and worklist, which the instructions name, and the code tools. When
-the active sources of the answer's namespace declare facet fields, it is also offered
-`knowledge.query` as `loom_knowledge_query`, which counts documents by facet value with a
-typed plan and is sent a `limit` of 50 rows whatever the model names. The fields are read
+catalog and optional SQL tool, Loom's documentation, `memory.get`, `memory.history` and
+`memory.chain`, the namespace's inventory and worklist, and the code tools. The assistant
+offers `knowledge.query` as `loom_knowledge_query` to [count readable documents](../features/knowledge.md#document-counts)
+by text or URI prefix. Where the active sources declare facet fields, the tool also
+offers the full typed plan for breakdowns by facet. It has a `limit` of 50 rows
+whatever the model names. The fields are read
 for the answer's own namespace alone (`facet_reads.declared`): rules an admin wrote, the
 same for every reader, so each process keeps them for 60 seconds by org and namespace,
 under `assistant.facets` (256 entries by default). A read that fails is not kept: the
-answer is not offered `knowledge.query`, and its catalogue says the facet fields could not
+answer can still count documents, and its catalogue says the facet fields could not
 be read. The plane searches, `knowledge.list` and `knowledge.grep` are left out: one
 search reads memory and documents ranked together. The tool list leads the prompt prefix
 the provider caches, so it never follows the question. Outside corpus mode an answer is
@@ -1691,10 +1696,10 @@ arguments while a read returns `complete: false`, and to cite only the hits and 
 this answer. It also tells the answer to choose sources, kinds and tags from the catalogue
 that follows, and to turn a relative date ("last week", "since Monday") into `since` and
 `until` from the current time, with `date: "created"` when the question asks when
-something was written. It names each counting tool the answer is offered: the SQL tool
-with `doc_sets` to count documents by what their text holds, and the facet tool to break
-them down by facet value, in one plan grouped by every field the question compares, never
-a plan per field or value: plans of one shape return one statement
+something was written. The instructions direct the answer to use the typed plan for
+document counts, report an incomplete count as a lower bound and group by every facet
+the question compares in one plan. Where enabled, the SQL tool with `doc_sets` can
+answer other aggregate questions. Plans of one shape return one statement
 ([citing a document-set statement](#citing-a-document-set-statement)), whose citation
 binds to no run once they ran with different fields or values. It tells the answer to cite
 the statement each result returns in a fenced `sql` block. When the SQL tool is offered,
@@ -1847,21 +1852,35 @@ using it, and examples are not deployment facts.
 
 ## The analysis op
 
-`insights.query` is off by default. HTTP calls return `ANALYSIS_UNAVAILABLE` before
-Loom reads documents or runs a statement. MCP omits the tool and its help entry, and
-the assistant receives no SQL tool or instructions for it. Loom skips analyst setup,
-probes and health findings. `insights.catalog` still describes the tables and limits.
+On a full server, `insights.query` accepts reports by default. A viewer can count,
+group and rank rows in one namespace. A token with a narrower `read_scope` cannot
+use it. Set `LOOM_CH_ANALYSIS_ENABLED=false` on every server and restart to disable
+reports. HTTP calls then return `ANALYSIS_UNAVAILABLE` before a read, MCP and the
+assistant omit the tool, and Loom skips analyst setup and probes. `insights.catalog`
+still lists the sources and limits.
 
-Set `LOOM_CH_ANALYSIS_ENABLED=true` on every server and restart to allow viewers to
-submit SQL. This grants that ability to every viewer with namespace access, including
-direct API clients. A token with a narrower `read_scope` cannot use it. Each statement
-runs as a separate ClickHouse user. ClickHouse enforces the table and column grants,
-row policies and resource limits. Leave the setting off where callers should only
-run the queries Loom builds, such as `knowledge.query` for document facets.
+The `sql` field holds a report description. For example, to rank writers by count, send
 
-When enabled, `insights.query` runs one read-only SQL statement over the allowed tables
-and caps the result. A statement can read named sets of documents, which Loom resolves
-as the caller ([what it can read](#what-it-can-read)).
+```sql
+SELECT actor, count() AS n FROM memory GROUP BY actor ORDER BY n DESC LIMIT 10
+```
+
+A report reads one table from `insights.catalog` or one [document set](../reference/sql-surface.md#document-sets).
+Select named columns or `*` for the public columns. Use `DISTINCT`, `count()`,
+`countDistinct`, `uniqExact`, `sum`, `avg`, `min` or `max`. For dates use `toDate`,
+`toStartOfHour`, `toStartOfDay`, `toStartOfWeek`, `toStartOfMonth` or `toYYYYMM`.
+Other functions are `isNull`, `length`, `toString`, `arraySort` and, on a document
+set, `groupArray`. To count by tag add `ARRAY JOIN tags AS tag` after the source.
+
+Filter with `WHERE` comparisons joined by `AND`, using a column and a number or a
+single-quoted string. Double a quote inside a string. `LIKE`, `IN` with a list of
+values, `IS NULL` and `IS NOT NULL` are supported. `GROUP BY` and `ORDER BY` take
+selected names or `AS` aliases. `LIMIT` takes a nonnegative integer. A report has
+at most 96 outputs, 1,024 tokens and three nested functions per field. The only
+subqueries are counts comparing named sets, for example
+`SELECT (SELECT count() FROM docs_a), (SELECT count() FROM docs_b)`.
+Unsupported syntax including `WITH`, general joins and `SETTINGS` returns
+`VALIDATION_FAILED` before any report runs.
 
 Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
 place. Wait until every replica has stopped serving SQL before removing analyst
@@ -1937,32 +1956,24 @@ The mark says only that the call ran a private source's leg, which every such ca
 marked for whether or not anything was admitted
 ([the mirror](document-sources.md#the-mirror)).
 
-### The boundary is the database user
+### How a report stays in scope
 
-The statement runs as a dedicated ClickHouse user, `loom_analyst`, never as Loom's own
-user or the reader user. Loom does not parse or rewrite the statement to scope it. It
-sends the scope as settings and runs the statement, less one trailing `;`, as a
-subquery, `SELECT * FROM (` and `)` on lines of their own, so a trailing `--` comment
-ends at the newline. ClickHouse parses only a `SELECT` or `WITH` there and reports a
-syntax error for anything else. The wrapper is not what isolates orgs; the user's
-grants, settings profile and row policies are:
+`server/insights/domain/report.py` parses the entire request into fields, filters,
+grouping and sort positions. It resolves sources and fields against the catalog.
+Loom checks field classes for document reads and resolves every named set under
+the caller's reach. The statement in a citation and its digest identify the request.
 
-| What the statement tries                                            | What stops it                                                                                              |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| a table or column outside the allowlist (tokens, secrets, keys)     | grants: `SELECT(col, …)` on each allowlisted table, nothing else                                           |
-| another org or namespace, through a filter, `JOIN` or subquery      | a row policy on each physical table and the same signed predicate inside the masked event view             |
-| a deleted or erased row, or a version a later one replaced          | the row policy carries the table's live predicate and applies after `FINAL` (below)                        |
-| `system.*`, `information_schema`, `SHOW`, `DESCRIBE`, `KILL QUERY`  | no grant on `system` tables, `SHOW COLUMNS` or `system.processes`                                          |
-| `EXPLAIN`, whose estimates count other orgs' rows                   | inside the subquery, `EXPLAIN` needs `CREATE TEMPORARY TABLE`, which the user lacks                        |
-| `mergeTreeIndex()` and other index readers                          | ClickHouse refuses them on a table with a row policy                                                       |
-| `url()`, `file()`, `s3()`, `remote()`, `cluster()`, `executable()`  | no `READ ON URL`, `FILE`, `S3`, `REMOTE` and no `CREATE TEMPORARY TABLE` grant                             |
-| `aiGenerate()` and the other AI functions, which send rows out      | they take credentials only from a named collection, and the user has no `NAMED COLLECTION` grant           |
-| a write, DDL or a temporary table                                   | `readonly = 2`, held `CONST` in the user's settings profile                                                |
-| `SETTINGS` that widen time, memory, rows read or result size        | the profile's `MAX` constraints; `result_overflow_mode` and `read_overflow_mode` are `'throw'` and `CONST` |
-| `SETTINGS use_query_cache = 1` or `use_query_condition_cache = 1`   | both `0`, `CONST`, so no cached result or granule map crosses from one scope to another                    |
-| `SETTINGS send_logs_level = 'trace'`, whose log lines quote the key | `send_logs_level = 'none'`, `CONST`                                                                        |
-| `SETTINGS max_threads = 256`, taking the host's CPU                 | `max_threads` pinned as `MAX`                                                                              |
-| `SETTINGS` that rename the scope                                    | the row policy's signature check fails, so the statement reads no rows                                     |
+`server/insights/store/report.py` generates a separate statement. It binds the
+authorized organization and namespace on every catalog read and adds the table's
+live-row predicate. It binds filter values and limits, generates output names and
+document-set table names, and restores display labels in the response. A caller's
+alias cannot change which column a scope check reads. No report text is executed.
+
+A second check runs in ClickHouse. The `loom_analyst` user has column grants for the
+catalog plus the removal timestamps needed by the live-row predicates and a canary
+used by the probe. Reports cannot select these extra fields. Its profile enforces
+`FINAL`, read-only execution and resource caps. The event views mask protected
+fields and the physical tables enforce signed row policies.
 
 **Signed row policies.** Loom sends four custom settings with each statement: the org
 (`<prefix>loom_org`), the namespaces (`<prefix>loom_ns`), an expiry (`<prefix>loom_exp`)
@@ -1976,25 +1987,10 @@ expiry covers every attempt the client's retry ladder can make at the time cap
 (`scope_ttl_s` in `server/insights/app/analysis.py`). Each physical allowlisted table's policy,
 `TO loom_analyst`, admits a row only when its `org` and `namespace` match the settings,
 the expiry is in the future, and the signature matches the hash ClickHouse computes with
-the key written into the policy. A statement may set custom settings itself (`readonly =
-2` allows it), but without the key it cannot sign another scope, so a changed scope
-reads nothing. A statement can read its own scope with `getSetting`, but the policy
-signs the query id Loom sends with the statement (`initialQueryID()`, the same on every
-server the statement fans out to), so a signature lifted from one statement reads
-nothing when sent with another, by the same caller or any other. The policy reads every
-setting through `toString`, so a statement that sets one to a number or an array reads
-nothing, as any other changed scope does, rather than making the policy raise an error
-that quotes it; and Loom never answers with a ClickHouse message that names one of
-Loom's analysis settings (any `<prefix>loom_` setting, the scope settings and the
-profiles' stamps among them). Where an `insights.query` answer, the probe's server log
-lines or `loom ch-setup`'s analyst line quote a ClickHouse message, Loom first cuts out
-every `unhex('…')` literal, the form a policy holds its key in, and the start of one
-where ClickHouse's own quote of a statement ends (a syntax error quotes 160 characters),
-and only then cuts the message to length, so no part of a literal is left. ClickHouse
-quotes the statement in its messages, so a scope setting's name or a hex literal in a
-message does not show what went wrong: Loom answers that a statement must not set Loom's
-analysis settings only when ClickHouse refused a setting change that names a scope
-setting or a profile's stamp.
+the key written into the policy. The signature covers `initialQueryID()`, which is
+shared across the servers that run parts of one statement. A report can neither
+read nor change these settings. A report refusal gives the database error code
+without quoting database messages, which can include row values or policy text.
 
 **The settings prefix.** ClickHouse takes a custom setting only under a prefix its
 `custom_settings_prefixes` names: `SQL_` in ClickHouse's default configuration,
@@ -2275,7 +2271,8 @@ absent version continues with these checks:
 - a `system` table, and a column outside the allowlist (`memory.value`), must be refused;
 - an unsigned read of each allowlisted table and of the canary must fail for want of
   the scope settings (the table has a policy that reads them), and the analyst's own
-  `SHOW GRANTS` must name nothing but the allowlist and the canary.
+  `SHOW GRANTS` must match the complete set of grants for the catalog, the removal
+  timestamps and the canary. A count alone could run without the removal columns.
 
 A failed check answers `ANALYSIS_UNAVAILABLE`, which no client resends, and is a
 `loom doctor` problem. Every ClickHouse answer that is not a clean probe is a finding, a
@@ -2316,14 +2313,10 @@ access management, now and again after each upgrade and each change to the
 `insights.query` caps. The probe flags neither an older stored version nor changed caps,
 so an upgrade or a caps change can need it with no finding.
 
-Between a policy dropped by hand and the next probe, ClickHouse by default lets the
-analyst read every row of that table. The ClickHouse that Loom configures itself (the
-bundled ClickHouse in Compose and the chart's development ClickHouse) sets
-`access_control_improvements.users_without_row_policies_can_read_rows` to false, under
-which a user with no policy on a table that has policies reads nothing, while the
-permissive `USING 1` policy keeps every other user reading. Every other server,
-ClickHouse Cloud and a self-managed one included, keeps the default and has that window,
-one probe long.
+If a row policy is missing, each generated report still filters by organization,
+namespace and live rows. The probe detects missing policies and stops reports until
+they are repaired. The bundled server also sets
+`access_control_improvements.users_without_row_policies_can_read_rows` to false.
 
 ### What it can read
 

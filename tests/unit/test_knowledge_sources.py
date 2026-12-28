@@ -772,10 +772,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     hinted = {"last_hint_at", "hint_share"}
     # Left out while the last turn unfurled no link.
     omitted = {"unfurl"}
+    # Derived from the state's container entries; empty for a source with none.
+    contained = {"containers", "containers_total", "lagging_container"}
     shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
-    shown |= governed | hinted
+    shown |= governed | hinted | contained
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived | queued | governed | hinted)
+    assert not any(
+        sync[field] for field in assigned_only | derived | queued | governed | hinted | contained
+    )
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,

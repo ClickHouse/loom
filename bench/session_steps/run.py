@@ -124,7 +124,8 @@ IRRELEVANT: Final = (
     "${CLAUDE_PLUGIN_ROOT}/irrelevant_hook.mjs",
 )
 ANSWERED: Final = (
-    "SELECT success FROM analysis_agent_events WHERE operation = 'context.pack' ORDER BY ts LIMIT 1"
+    "SELECT success, ts FROM analysis_agent_events "
+    "WHERE operation = 'context.pack' ORDER BY ts LIMIT 1"
 )
 
 Task = dict[str, Any]  # id, repository, base_commit, fix_commit; the fixture's has its report

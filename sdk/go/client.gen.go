@@ -3347,6 +3347,9 @@ type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput = wire.KnowledgeSourceCheckOutput
 
+// KnowledgeSourceContainer is a model used by Loom operations.
+type KnowledgeSourceContainer = wire.KnowledgeSourceContainer
+
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
 type KnowledgeSourceCopyCounts = wire.KnowledgeSourceCopyCounts
 

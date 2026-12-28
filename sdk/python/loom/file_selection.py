@@ -616,16 +616,23 @@ _OTHER_OWNER = re.compile(
 )
 
 
+def class_request(text: str) -> bool:
+    """Catch a second request, including a passive one in the report."""
+    return bool(
+        re.search(
+            r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
+            r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
+            r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
+            r"first|second|last|included|shown|listed|provided)\b",
+            text,
+            re.I,
+        )
+    )
+
+
 def class_report(text: str) -> bool:
     """A first-person or passive request can name an additional location."""
-    if re.search(
-        r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
-        r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
-        r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
-        r"first|second|last|included|shown|listed|provided)\b",
-        text,
-        re.I,
-    ):
+    if class_request(text):
         return False
     # Keep digit and underscore checks on the prose, outside identifiers.
     anchors = _ordered_anchors(text)

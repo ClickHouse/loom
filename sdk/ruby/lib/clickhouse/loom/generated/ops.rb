@@ -2865,7 +2865,7 @@ module ClickHouse
         end
 
         # `knowledge.query` (viewer, read-only).
-        # Calculate over the live snapshots of ingested datasets with a typed
+        # Use a typed plan to count indexed documents, group items by facet or
         # Required: org, namespace, datasets.
         def query(body = nil, request_options: nil, **fields)
           call_op("knowledge.query", body, fields, request_options)

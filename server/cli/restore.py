@@ -1619,7 +1619,8 @@ async def _leave_held_back(journal: JournalRun) -> int:
     read of the memory write path refuses the intake it may reach where it lists a ledger
     row of the erasure with no terminal state, its ClickHouse row with no Postgres
     authority, which a waiting row is, and its Postgres row under it, until the run after
-    the hold is placed again replays or requeues the erasure and it completes. An erasure
+    the hold is placed again replays or requeues the erasure and it completes, or a later
+    erasure of the same scope completes and ends its wait (`saga._end_waits`). An erasure
     with no such row refuses none: one the Postgres ledger records as completed or
     abandoned, or with no Postgres authority one the restored ledger holds no such row of.
     1 when the write failed, and the run is run again."""

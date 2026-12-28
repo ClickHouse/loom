@@ -28225,7 +28225,7 @@ class AutomaticOut(TypedDict, total=False):
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28247,7 +28247,7 @@ class KnowledgeQueryInput(TypedDict, total=False):
 
 class QueryDataset(TypedDict, total=False):
     alias: NotRequired[str]
-    kind: NotRequired[Literal["dataset", "facets"]]
+    kind: NotRequired[Literal["dataset", "facets", "documents"]]
     source_uri: NotRequired[Optional[str]]
     dataset_id: NotRequired[Optional[str]]
     sources: NotRequired[Optional[list[str]]]
@@ -28305,7 +28305,7 @@ class QueryOrder(TypedDict, total=False):
 
 
 class KnowledgeQueryBody(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -30713,6 +30713,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
     identities: NotRequired[Optional["KnowledgeSourceIdentities"]]
+    containers: NotRequired[list["KnowledgeSourceContainer"]]
+    containers_total: NotRequired[int]
+    lagging_container: NotRequired[str]
 
 
 class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
@@ -30847,6 +30850,21 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
     kept_out: NotRequired[Optional[int]]
     depth_cut: NotRequired[Optional[int]]
     cycle_cut: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceContainer(TypedDict, total=False):
+    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
+
+    id: Required[str]
+    name: NotRequired[str]
+    health: Required[Literal["ok", "failing", "rate_limited", "no_access", "stopped"]]
+    error: NotRequired[str]
+    synced_through: NotRequired[str]
+    health_since: NotRequired[str]
+    first_seen: NotRequired[str]
+    failures: NotRequired[int]
+    failing_items: NotRequired[int]
+    failing_item_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -31509,6 +31527,7 @@ class OrgSourceRow(TypedDict, total=False):
     last_full_at: NotRequired[str]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    lagging_container: NotRequired[str]
 
 
 class OrgLiveRow(TypedDict, total=False):

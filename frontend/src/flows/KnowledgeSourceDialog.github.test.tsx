@@ -138,9 +138,11 @@ describe("a GitHub add", () => {
     ]);
     expect(checklist().parentElement).toHaveAttribute("aria-live", "polite");
     // Each line's icon; its own drawing is nested in it.
-    const icons = checklist().querySelectorAll("li > div > svg");
-    expect(icons).toHaveLength(6);
-    for (const icon of icons) expect(icon).toHaveAttribute("aria-hidden", "true");
+    for (const line of lines) {
+      const icons = line.querySelectorAll("svg:not(svg svg)");
+      expect(icons).toHaveLength(1);
+      expect(icons[0]).toHaveAttribute("aria-hidden", "true");
+    }
     expect(lines[5]).toHaveTextContent("Index: every issue is copied and kept current");
     expect(add).toBeEnabled();
     const body = lastBody();

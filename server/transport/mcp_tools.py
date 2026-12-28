@@ -752,10 +752,6 @@ def _context_description(op_name: str) -> str:
 
     return (
         CONTEXT_TOOL_DESCRIPTIONS[op_name]
-        .replace(
-            "{text_count}",
-            "Use insights.query to count text matches. " if settings.analysis_runs() else "",
-        )
         .replace("{top_k_max}", str(settings.search_top_k_max))
         .replace("{items_max}", str(settings.knowledge_fetch_max_items))
         .replace("{seeds_max}", str(settings.knowledge_links_traverse_max_seeds))

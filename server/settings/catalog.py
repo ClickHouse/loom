@@ -1371,9 +1371,9 @@ class ClickHouseSettings(BaseModel):
     # environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access
     # management: no finding says the profile differs.
     # --- analysis statements (insights.query) ---
-    # Allow viewers to submit SQL through insights.query. Off by default. When off,
+    # Allow scoped insights.query reports on a full server. When off,
     # Loom skips analyst setup and probes and the op returns ANALYSIS_UNAVAILABLE.
-    ch_analysis_enabled: bool = False
+    ch_analysis_enabled: bool = True
     # Seconds one insights.query statement may run.
     ch_analysis_max_execution_s: float = Field(default=10.0, ge=0.1, le=300.0)
     # Rows one statement may scan; past it the statement fails (422), never a partial answer.
