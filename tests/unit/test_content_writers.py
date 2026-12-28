@@ -1836,7 +1836,8 @@ async def test_a_handover_whose_release_fails_answers_500_and_the_holder_lets_th
         )
     assert answer.status_code == 500
     assert holder.buckets == {} and b.stopping
-    assert "could not hand a lease over: BackendUnavailableError" in caplog.text
+    line = "could not hand a lease over: BackendUnavailableError: the shard cannot be read"
+    assert line in caplog.text
     # The operation reads that answer as no token and waits the row out (`take_for_operation`).
     _through(monkeypatch, handler=lambda _r: httpx.Response(500, content=answer.content))
     lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)

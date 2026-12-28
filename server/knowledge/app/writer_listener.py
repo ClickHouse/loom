@@ -130,7 +130,7 @@ async def _hand_over(request: Request) -> JSONResponse:
     try:
         handed = await content_writer.hand_over(name, holder, nonce, address)
     except Exception as e:  # noqa: BLE001 — the operation reads an error as no token
-        log.warning("the writer listener could not hand a lease over: %s", type(e).__name__)
+        log.warning("the writer listener could not hand a lease over: %s: %s", type(e).__name__, e)
         return _refused(500, "INTERNAL_ERROR", "the bucket's writer could not stop")
     if handed is None:
         return JSONResponse({"token": None})
