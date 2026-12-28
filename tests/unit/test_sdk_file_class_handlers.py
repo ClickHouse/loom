@@ -338,3 +338,37 @@ def test_unavailable_checks_preserve_compound_names(
     for owner in (catalog, eager, lazy):
         assert owner.shortlist(query, expected_commit=_COMMIT) == _PAIR
     reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "except UnicodeDecodeError as self:",
+        "except LookupError:",
+    ],
+)
+def test_retry_needs_an_unchanged_receiver_and_exception(replacement: str) -> None:
+    _check(_READING, _COPY, _RETRY.replace("except UnicodeDecodeError:", replacement), ())
+
+
+def test_exception_must_not_be_rebound_in_the_module() -> None:
+    _check(_READING, _COPY, "UnicodeDecodeError = LookupError\n" + _RETRY, ())
+
+
+def test_unmodeled_try_cannot_establish_a_later_match() -> None:
+    altered = _PATTERN.replace(
+        "if self.pattern",
+        "try:\n            return value\n        finally:\n            pass\n        if self.pattern",
+    )
+    _check(_CHECKS, _CATCH, altered, ())
+
+
+def test_the_condition_precedes_both_exits() -> None:
+    changed = _PATTERN.replace("        return value", "        else:\n            return value")
+    _check(_CHECKS, _CATCH, changed, _PAIR)
+
+
+@pytest.mark.parametrize("codec", ["UTF-16LE", "UTF-16-BE", "other-utf16", "utf16x"])
+def test_a_longer_codec_name_cannot_confirm_the_first_decoder(codec: str) -> None:
+    question = f"Our title uses {codec}. " + _READING.replace("UTF-8", "UTF-16")
+    _check(question, _COPY, _RETRY.replace("utf-8", "utf-16"), ())

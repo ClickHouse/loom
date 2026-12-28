@@ -5,10 +5,10 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_class_operands import _barriers
+from loom.file_class_operands import _barriers, _constant_guard
 from loom.file_intent import sentences, simple_report
 from loom.file_scoped_pairs import (
     directories_agree,
@@ -17,11 +17,10 @@ from loom.file_scoped_pairs import (
     restricted_location,
 )
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations, class_request
+from loom.file_subjects import _scope
 from loom.file_validators import _bindings, _digest, _name
 
 if TYPE_CHECKING:
-    from tree_sitter import Node
-
     from loom.file_catalog import FileCatalog
     from loom.file_scoped_pairs import Method
 
@@ -39,6 +38,7 @@ _ORIGIN = re.compile(
     rf"{_ACTION}(?:get|take|read|pull|copy|obtain) (the|that|this) ([a-z]+)(?: from)?"
 )
 _CODEC = r"(?i:utf[-_]?(?:8|16|32)|ascii|latin[-_]?1|iso[-_]?8859[-_]1)"
+_REPORTED = re.compile(rf"(?<![\w-]){_CODEC}(?![\w-])")
 _CONDITION = (
     r"(?:if|when) (?:the|those|these|its) bytes "
     rf"(?:fail to decode as|aren't valid|are not valid|cannot be decoded as) ({_CODEC})"
@@ -57,19 +57,11 @@ class Request(NamedTuple):
     paths: tuple[str, str]
     keys: tuple[tuple[str, bytes], tuple[str, bytes]]
 
-    def supported(self, methods: tuple[Method, ...]) -> bool:
-        found = Counter(
-            (method.declaration.qualified.rpartition("::")[0], key)
-            for method in methods
-            for key in method.handlers
-        )
-        return all(found[key] == 1 for key in self.keys)
-
 
 def _report(text: str) -> bool:
     if not text:
         return True
-    text = re.sub(_CODEC, "encoding", text)
+    text = _REPORTED.sub("encoding", text)
     # An error message or log is an observation, not a source directory.
     text = re.sub(r"^((?:our|the|my) logs?) show ", r"\1 contain ", text, flags=re.I)
     text = re.sub(r"\bin (?:our|the|my) logs?\b", "logged", text, flags=re.I)
@@ -91,7 +83,7 @@ def _report(text: str) -> bool:
 
 def _roles(first: str, second: str, report: str) -> tuple[str, bytes, str, bytes] | None:
     if (failure := _FAILURE.fullmatch(first)) and (prefix := _PREFIX.fullmatch(second)):
-        codecs = {_codec(v) for v in re.findall(_CODEC, report)}
+        codecs = {_codec(v) for v in _REPORTED.findall(report)}
         if len(codecs) > 1:
             return None
         return failure[1], _digest("raise:" + next(iter(codecs), "")), prefix[1], _digest("match")
@@ -106,7 +98,7 @@ def _roles(first: str, second: str, report: str) -> tuple[str, bytes, str, bytes
         codec, owner = before.groups()
     else:
         return None
-    if any(_codec(v) != _codec(codec) for v in re.findall(_CODEC, report)):
+    if any(_codec(v) != _codec(codec) for v in _REPORTED.findall(report)):
         return None
     return origin[1], _digest("copy:" + field), owner, _digest(f"retry:{field}:{_codec(codec)}")
 
@@ -177,7 +169,7 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     return None
 
 
-_COPY = re.compile(rb"\b(\w+)\.([a-z]+)\s*=\s*\1\.\w+\.\2\b")
+_COPY = re.compile(r"\b(\w+)\.([a-z]+)\s*=\s*\1\.\w+\.\2\b")
 _ERROR = re.compile(r"invalid_([a-zA-Z0-9_-]+)")
 
 
@@ -233,40 +225,91 @@ def _handling(step: ast.Try) -> Iterator[bytes]:
 
 def _actions(fn: ast.FunctionDef) -> Iterator[bytes]:
     bindings = _bindings(fn, namespace_only=True)
+    if (
+        bindings["self"] != 1
+        or bindings["UnicodeDecodeError"]
+        or any(
+            isinstance(n, (ast.Yield, ast.YieldFrom))
+            or isinstance(n, ast.AnnAssign)
+            and _name(n.target) == "UnicodeDecodeError"
+            for n in ast.walk(fn)
+        )
+    ):
+        return
     args = {a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs) if bindings[a.arg] == 1}
     exits = _barriers(fn.body)
     pending = [fn.body]
     while pending:
         for step in pending.pop():
-            if step in exits:
-                break
             match step:
                 case ast.If():
+                    if _constant_guard(step):
+                        break
                     if _prefix(step, args):
                         yield _digest("match")
                     pending.extend([step.body, step.orelse])
+                    if step in exits:
+                        break
                 case ast.Assign(
                     [ast.Attribute(ast.Name(local), field)],
                     ast.Attribute(ast.Attribute(ast.Name(receiver), _), source),
                 ) if local == receiver and field == source:
                     yield _digest("copy:" + field)
-                case ast.Try() if not bindings["UnicodeDecodeError"]:
+                case ast.Try():
                     yield from _handling(step)
+                    break
+                case ast.Assign() | ast.AnnAssign() | ast.Expr() | ast.Pass():
+                    continue
+                case _:
+                    break
 
 
-def evidence(method: Node) -> tuple[bytes, ...]:
-    """Parse a verified direct method once, only for relevant control flow."""
-    if method.end_byte - method.start_byte > 65536:
-        return ()
-    text = method.text or b""
-    if b"UnicodeDecodeError" not in text and b".match" not in text and not _COPY.search(text):
-        return ()
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError, RecursionError, OverflowError):
-        return ()
-    if len(tree.body) != 1 or not isinstance(fn := tree.body[0], ast.FunctionDef):
-        return ()
-    if not fn.args.args or fn.args.args[0].arg != "self" or fn.args.posonlyargs:
-        return ()
-    return tuple(_actions(fn))
+def sites(
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    methods: tuple[Method, ...],
+) -> frozenset[tuple[str, bytes]]:
+    """Reuse the parsed module to check names outside each verified method."""
+    if not methods or not sources:
+        return frozenset()
+    spans = {
+        (m.declaration.path, m.declaration.qualified, m.declaration.start, m.declaration.end)
+        for m in methods
+    }
+    found: Counter[tuple[str, bytes]] = Counter()
+    for path, text in sources.items():
+        if "UnicodeDecodeError" not in text and ".match" not in text and not _COPY.search(text):
+            continue
+        try:
+            if path not in trees:
+                trees[path] = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError, OverflowError):
+            continue
+        tree = trees[path]
+        names = _bindings(tree, namespace_only=True)
+        redirected = _scope(tree).redirected
+        if names["*"] or names["UnicodeDecodeError"] or "UnicodeDecodeError" in redirected:
+            continue
+        for cls in tree.body:
+            if (
+                not isinstance(cls, ast.ClassDef)
+                or names[cls.name] != 1
+                or cls.name in redirected
+                or bool(getattr(cls, "type_params", ()))
+                or cls.decorator_list
+            ):
+                continue
+            name = path[:-3].replace("/", ".") + "::" + cls.name
+            for fn in cls.body:
+                if (
+                    not isinstance(fn, ast.FunctionDef)
+                    or fn.decorator_list
+                    or bool(getattr(fn, "type_params", ()))
+                    or not fn.args.args
+                    or fn.args.args[0].arg != "self"
+                    or fn.args.posonlyargs
+                    or (path, name + "::" + fn.name, fn.lineno, fn.end_lineno) not in spans
+                ):
+                    continue
+                found.update((name, key) for key in _actions(fn))
+    return frozenset(key for key, n in found.items() if n == 1)

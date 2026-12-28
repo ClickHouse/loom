@@ -9,7 +9,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import (
-    file_class_handlers,
     file_class_questions,
     file_paired_inputs,
     file_preview_owners,
@@ -352,7 +351,6 @@ def _branch(
                     if (pair := file_class_questions.key_domain(guard, words))
                 ),
                 condition_operands=tuple(actions.condition_operands),
-                handlers=file_class_handlers.evidence(fn),
                 invocations=tuple(actions.invocations.values()),
                 observations=tuple(
                     call
