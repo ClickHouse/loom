@@ -3786,9 +3786,10 @@ async def test_conflict_backlog_counts_a_published_postgres_head_without_a_vecto
 
 
 @pytest.mark.usefixtures("pg_authority", "process_ch")
-@pytest.mark.parametrize("relabel_winner", [False, True])
-async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
-    call: Any, org: str, monkeypatch: Any, relabel_winner: bool
+@pytest.mark.parametrize("change_winner", [False, True])
+@pytest.mark.parametrize("change", ["label", "date"])
+async def test_bulk_write_rechecks_both_versions_under_postgres(
+    call: Any, org: str, monkeypatch: Any, change_winner: bool, change: str
 ) -> None:
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -3817,18 +3818,25 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
         expected_sha256=str(new_row.content_sha256),
         peer_sha256={old["memory_id"]: str(old_row.content_sha256)},
     )
+    old_row, new_row = await head(old["memory_id"]), await head(new["memory_id"])
+    assert old_row is not None and new_row is not None
+    versions = {old["memory_id"]: old_row.version, new["memory_id"]: new_row.version}
     original_heads = lifecycle.heads_by_ids_for_write
-    relabelled = False
-    target = new["memory_id"] if relabel_winner else old["memory_id"]
+    changed = False
+    target = new["memory_id"] if change_winner else old["memory_id"]
 
-    async def relabel_before_guard(*args: Any, **kwargs: Any) -> Any:
-        nonlocal relabelled
-        if not relabelled:
-            relabelled = True
+    async def change_before_guard(*args: Any, **kwargs: Any) -> Any:
+        nonlocal changed
+        if not changed:
+            changed = True
             await lifecycle.write_versions_by_ids(
                 org,
                 [target],
-                lambda row: {"sensitivity": "high"},
+                lambda row: (
+                    {"sensitivity": "high"}
+                    if change == "label"
+                    else {"valid_at": datetime(2026, 1, 2)}
+                ),
                 namespace=ns,
                 ch=ch,
                 strong=True,
@@ -3836,7 +3844,7 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             )
         return await original_heads(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", relabel_before_guard)
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", change_before_guard)
     protected: set[str] = set()
     result = await conflicts_ops._resolve_conflict(
         ConflictsResolveInput(
@@ -3850,15 +3858,25 @@ async def test_bulk_write_rechecks_relabelled_guard_under_postgres(
             new["memory_id"]: str(new_row.content_sha256),
             old["memory_id"]: str(old_row.content_sha256),
         },
+        expected_versions=versions,
         write_fence_protected=protected,
     )
-    assert not result.resolved and protected == {target}
+    assert changed and not result.resolved
+    assert protected == ({target} if change == "label" else set())
     old_after, new_after = await head(old["memory_id"]), await head(new["memory_id"])
     assert old_after is not None and new_after is not None
     assert old_after.tombstoned_at is None and new_after.tombstoned_at is None
     assert old_after.content_sha256 == old_row.content_sha256
     assert new_after.content_sha256 == new_row.content_sha256
     assert old_after.status == new_after.status == "conflicted"
+    for row in (old_after, new_after):
+        mid = str(row.memory_id)
+        if mid == target:
+            assert row.version > versions[mid]
+            if change == "date":
+                assert row.valid_at == datetime(2026, 1, 2)
+        else:
+            assert row.version == versions[mid]
 
 
 @pytest.mark.usefixtures("pg_authority")

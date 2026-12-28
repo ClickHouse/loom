@@ -369,7 +369,8 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # unlisted, and a write drawn from restricted items is settled as `per_item_outcome: auto`
 # settles it. The coding tier leaves out decision.record's `owner`, `due` and `evidence`
 # too: a coding session records its own choice, and a client with an owner, a date or a turn
-# to name still sends them. The atomic tier leaves out the entity type alone. `context` alone
+# to name still sends them. The atomic tier leaves out the entity type, and the overflow
+# options of working_memory.append, which its text there does not name. `context` alone
 # lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded`
 # off each listing that joins `context` to another tier, since `core+context` has no room
 # for it.
@@ -392,7 +393,10 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
     "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
-    "atomic": {_LOOM_SEARCH_TOOL_NAME: frozenset(_ENTITY_TYPE_OPTION)},
+    "atomic": {
+        _LOOM_SEARCH_TOOL_NAME: frozenset(_ENTITY_TYPE_OPTION),
+        "working_memory.append": frozenset({"on_overflow", "compact_summary", "ttl_seconds"}),
+    },
 }
 
 

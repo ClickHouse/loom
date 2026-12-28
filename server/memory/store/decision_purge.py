@@ -184,6 +184,10 @@ DECISION_PURGE_TABLES: Final = {
         " erasure (set_edge_state)"
     ),
 }
+_REQUEST_REASON: Final = (
+    "a request to publish a memory names it by id and content hash, never its text; one left"
+    " open admits nobody once the version it names is gone"
+)
 # Tables naming a memory by key or id that the purge leaves, and why.
 NOT_PURGED: Final = {
     "loom.agent_events": "event log rows name a key hash (decision:<hex>), never decision text",
@@ -215,6 +219,7 @@ NOT_PURGED: Final = {
     "loom.memory_user_corrections": "a person's correction of their own memories",
     "loom.memory_webhook_outbox": "delivery queue with a TTL",
     "loom.procedure_runs": "runs of procedures, never extractor decisions",
+    "loom.publication_requests": _REQUEST_REASON,
     "loom.shared": "a promoted copy is a person's write (memory.promote)",
     "loom.shared_versions": "history of promoted copies, as loom.shared",
 }
@@ -283,6 +288,7 @@ DERIVED_NOT_PURGED: Final = {
     "loom.memory_usage_events": "usage events by id, no content",
     "loom.memory_usage_totals": "usage totals by id, no content",
     "loom.memory_webhook_outbox": "delivery queue with a TTL",
+    "loom.publication_requests": _REQUEST_REASON,
     "loom.decision_sources": (
         "a derived extractor decision's edges quote its own document; the cascade drops them"
         " once that document goes"

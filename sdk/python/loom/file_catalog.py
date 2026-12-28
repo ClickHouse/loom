@@ -11,6 +11,7 @@ from typing import Any
 
 from loom.file_annotations import names_annotation
 from loom.file_callback_recovery import needs_recovery
+from loom.file_class_questions import request as class_question
 from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
@@ -323,6 +324,7 @@ class FileCatalog:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
+                or class_question(self, query)
                 or string_request(self, query, named=True) is not None
             ):
                 return ()

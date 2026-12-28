@@ -4,7 +4,8 @@ Under the Postgres authority, a deployment with content shards keeps each conten
 namespace's documents in a shard: a ClickHouse database in a content warehouse, apart from
 the cell's own service. This page describes the tables every shard holds, how the migration
 runner applies them, and how the erasure, label and governance registries classify them.
-The [content directory](content-directory.md) maps each namespace to its shards.
+The [content directory](content-directory.md) maps each namespace to its shards, and each
+namespace's [writers](content-writers.md) make every change to its documents there.
 
 ClickHouse-only and Loom Lite never create or read a content database: only the content
 modules and the fault gate call the shard schema's runner
@@ -296,7 +297,7 @@ any copy address where the stamps were not read; any other address carrying a wi
 withheld pairs and tags take as many parameters as a form field's size needs, as main's do.
 The namespaces the request's audience cut, and their derived shadows, leave its scope, as
 main's `hides_address` cuts them, and a strict caller is refused where main's strict `kept`
-refuses (`access_scope.refuses`); the documents' tags are the heads' own, read by the
+refuses (`Withheld.refuses`); the documents' tags are the heads' own, read by the
 statement that applies them. The vector leg may subtract the `ALL` bitmap rows of the
 withheld copy sources (`AccessScope.withheld_sources`), which only saves reads.
 

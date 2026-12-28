@@ -223,6 +223,13 @@ describe("DeploymentSettings", () => {
     }
   });
 
+  it("labels restart settings before a change and links to repository settings", async () => {
+    render(<DeploymentSettings />);
+    expect(await screen.findByText("Restart required")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Change ch_host" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Repositories" })).toHaveAttribute("href", "/repositories");
+  });
+
   it("offers the MCP reply ceiling as a live setting, with what it bounds", async () => {
     const ceiling = row({
       name: "mcp_reply_max_chars",

@@ -1320,6 +1320,7 @@ test.describe("open overlays", () => {
     await page.goto("/repositories?repo=code-clickhouse&tab=settings");
     await expect(page.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("table", { name: "This branch settings" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Change Depends on" })).toHaveCount(0);
     expect(await violations(page)).toEqual([]);
   });
 

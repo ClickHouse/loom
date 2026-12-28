@@ -3,7 +3,8 @@ source keys of `loom.content_source_keys` and the org's speaker key in
 `loom.content_speaker_keys` (docs/architecture/storage-authority.md, "Content shard keys").
 
 A request reads its keys by number (`read_keys`), and a writer's batch gets the key that
-seals its new versions, made where there is none (`writer_keys`). A caller holds the keys
+seals its new versions, made where there is none (`writer_keys`), reading them with the
+keys it opens and its namespace's holds in one statement (`batch_keys`). A caller holds the keys
 for its batch or request alone: nothing here keeps one. ClickHouse-only and Loom Lite never
 call this module.
 """
@@ -11,6 +12,7 @@ call this module.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -18,6 +20,8 @@ from server.core.content_keys import lock_for_keys, mark_deleted, newest_wrap_sq
 from server.core.listed_names import quoted_name
 from server.core.seal import WRAP_MODE, wrap_key_sql
 from server.knowledge.domain.content_seal import DIRECT, SourceKey, SpeakerKey
+from server.knowledge.domain.legal_holds import MAX_ACTIVE_HOLDS
+from server.knowledge.store.pg_legal_holds import row_from_json
 
 # A source key's address and number.
 Address = tuple[str, UUID]
@@ -127,6 +131,80 @@ _SPEAKER_KEY = f"""
 SELECT decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
 FROM loom.content_speaker_keys k WHERE k.org = $1
 """
+
+
+# A content writer's batch's one key statement: the key that seals new versions at each
+# address that has one ($2, $3), the key of each stored version it opens by number ($5, $6,
+# $7), and the active holds of the namespace whose holds keep its documents ($8), one more
+# than a build takes so the writer sees too many.
+_BATCH = f"""
+(SELECT 'seal' AS kind, m.namespace, m.source_id, last.key_no::integer AS key_no,
+        decrypt(last.wrapped, {wrap_key_sql("last", "generation")}, '{WRAP_MODE}') AS key,
+        NULL::text AS hold
+ FROM unnest($2::text[], $3::uuid[]) AS m(namespace, source_id)
+ CROSS JOIN LATERAL {_LAST} AS last
+ WHERE last.wrapped IS NOT NULL AND {_WRITABLE})
+UNION ALL
+(SELECT 'read', k.namespace, k.source_id, k.key_no::integer,
+        decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}'), NULL::text
+ FROM unnest($5::text[], $6::uuid[], $7::smallint[]) AS m(namespace, source_id, key_no)
+ JOIN loom.content_source_keys k
+   ON k.org = $1 AND k.namespace = m.namespace AND k.source_id = m.source_id
+  AND k.key_no = m.key_no
+ WHERE k.wrapped IS NOT NULL)
+UNION ALL
+(SELECT 'hold', NULL::text, NULL::uuid, NULL::integer, NULL::bytea, row_to_json(h)::text
+ FROM loom.legal_holds h
+ WHERE h.org = $1 AND h.namespace = $8 AND h.state = 'active'
+ LIMIT {MAX_ACTIVE_HOLDS + 1})
+"""
+
+
+@dataclass(frozen=True)
+class BatchKeys:
+    """What a writer's batch read in its key statement: the sealing key and its number at
+    each address that has one, the keys of the stored versions it opens, by number, and the
+    active hold rows of its namespace (as `pg_legal_holds.row_from_json` gives them)."""
+
+    sealing: dict[Address, tuple[int, SourceKey]]
+    read: dict[SourceKeyRef, SourceKey]
+    holds: list[dict[str, Any]]
+
+
+async def batch_keys(
+    conn: Any,
+    org: str,
+    addresses: Iterable[Address],
+    refs: Iterable[SourceKeyRef],
+    holds_namespace: str,
+) -> BatchKeys:
+    """A content writer's batch's keys and holds in one read-only statement that makes no
+    key and takes no lock (`_BATCH`). An address with no key yet is left out: the writer
+    makes it with `writer_keys`, on the first batch that writes there. A ref left out was
+    erased. Its caller holds the writer lease an erasure takes before it deletes keys."""
+    columns = _addresses(addresses)
+    wanted = sorted(set(refs))
+    rows = await conn.fetch(
+        _BATCH,
+        org,
+        *columns,
+        list(WRITABLE),
+        [r[0] for r in wanted],
+        [r[1] for r in wanted],
+        [r[2] for r in wanted],
+        holds_namespace,
+    )
+    found = BatchKeys({}, {}, [])
+    for r in rows:
+        if r["kind"] == "hold":
+            found.holds.append(row_from_json(str(r["hold"])))
+            continue
+        key = SourceKey(_unwrapped(org, r))
+        if r["kind"] == "seal":
+            found.sealing[(str(r["namespace"]), r["source_id"])] = (int(r["key_no"]), key)
+        else:
+            found.read[(str(r["namespace"]), r["source_id"], int(r["key_no"]))] = key
+    return found
 
 
 def _addresses(addresses: Iterable[Address]) -> list[list[Any]]:

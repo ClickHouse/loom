@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_conflicts, file_keyed_records, file_result_uses
+from loom import file_conflicts, file_flow_roles, file_keyed_records, file_result_uses
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
 from loom.file_tail import TailIndex, tail_request
@@ -141,7 +141,7 @@ class Handoff(NamedTuple):
     target: _Span
     retained: bytes = b""
     conflicts: tuple[bytes, ...] = ()
-    use: file_result_uses.Use | file_keyed_records.Records | None = None
+    use: file_result_uses.Evidence | None = None
 
 
 def _body(
@@ -320,6 +320,13 @@ def pair_paths(query: str, links: tuple[Handoff, ...], terms: _Terms) -> tuple[s
         }
         return _locations(query, choices.pop()) if len(choices) == 1 else ()
     if links and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_flow_roles.Request):
+            choices = {
+                (e.target.path, e.caller.path)
+                for e in links
+                if isinstance(e.use, file_flow_roles.Use) and flow.matches(e.use)
+            }
+            return _locations(query, choices.pop()) if len(choices) == 1 else ()
         if isinstance(flow, file_keyed_records.Request):
             pairs = {
                 (e.target.path, e.caller.path)

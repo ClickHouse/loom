@@ -236,6 +236,10 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
     ("server/memory/app/set_commit.py", "_insert_embedding"): (
         "_insert_row_and_vector inserts the row its caller built with search_document_row"
     ),
+    ("server/memory/app/set_commit.py", "_insert_stub"): (
+        "set_after_answer._document_stub builds the stub with search_document_row and "
+        "_land_plain_clickhouse hands it over"
+    ),
     ("server/memory/app/bulk_set.py", "_insert_batch"): (
         "bulk_set's embed phase builds each row with build_embedding_row into "
         "_BulkWriteState.embedding_rows; _insert_batch only inserts them"

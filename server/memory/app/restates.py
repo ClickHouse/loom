@@ -50,8 +50,10 @@ from server.memory.domain.conflicts import (
     ConflictResult,
     WriteConfig,
     canonical,
+    compatible_claims,
     kept_versions,
     query_max_distance,
+    same_written_values,
 )
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES, is_embedded
@@ -216,8 +218,8 @@ def candidates(
 ) -> list[dict[str, Any]]:
     """The peers of the replaced text a replacement flags: unpinned, decided, at or above
     the conflict threshold, neither the successor nor a peer its own verdict named, and not
-    a restatement of the new value (its text in another case, spacing or punctuation, or
-    its content in another key order)."""
+    compatible with the new value. The post-write check must agree with the
+    write even when it found the peer through the old value alone."""
     new_canonical, new_sha = canonical(new_value), sha256_value_json(new_value)
     out = []
     for r in rows:
@@ -228,8 +230,9 @@ def candidates(
             and 1.0 - float(r["dist"]) >= threshold
             and mid != successor_id
             and mid not in verdict_peer_ids
-            and canonical(value) != new_canonical
             and sha256_value_json(value) != new_sha
+            and not (canonical(value) == new_canonical and same_written_values(value, new_value))
+            and not compatible_claims(value, new_value)
         ):
             out.append(r)
     return out

@@ -492,6 +492,8 @@ async def _conflict_resolver(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = [(ORG, NS, "bot", "alice", "s1", "fact")] if c["held"] else []
     await queue.owed_rows(limit=10, held=held, ch=ch)
     await queue.unjudged_conflicted_rows(limit=10, held=held, ch=ch)
+    value = ("00000000-0000-0000-0000-000000000001", "a" * 64)
+    await queue.asserted_versions(ORG, NS, [value], ch=ch)
 
 
 async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:
