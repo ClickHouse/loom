@@ -2204,12 +2204,12 @@
         "code_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths."
+          "description": "Content-based reconciliation (code/app/index/reconcile.py): each interval, list the paths at the branch head with no row or an older one, and ingest up to `code_reconcile_heal_per_pass` of them, the paths with no row first."
         },
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Missing and stale paths ingested per run, the missing ones first; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,

@@ -5301,6 +5301,7 @@ a2a527a67d1e	SELECT namespace, agent, user_id, session_id, memory_key, memory_ty
 a2ac0bf55617	SELECT count() AS n FROM loom.knowledge_source_passes WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 a2ac8daa3981	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND tombstoned_at >= toDateTime({since:UIn
 a2b1e11d7871	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+a2b94fce2e01	SELECT DISTINCT org, id FROM loom.erasure_requests WHERE (org, id) IN {pairs:Array(Tuple(String, UUID))} AND requested_at > now() - INTERVAL ? DAY AND (scope_type != ? OR requested_at > now() - INTERV
 a2c18ba15199	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 a2c1b67377a0	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 a2c23ed38951	SELECT count() AS n FROM loom.memory_copy_rules WHERE org = {org:String} AND (namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})

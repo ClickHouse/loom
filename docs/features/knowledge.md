@@ -4050,9 +4050,10 @@ HTTP only, and in the dashboard from the source's Access section; a namespace so
 whose items carry no list, refuses it 422. Turning it off is journalled as a restrictive
 change before it is stored, and a refused record refuses the change. Turning it back on is
 journalled as a widening one after, and a refused record leaves it on and is named in
-`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
-not read it.
-`knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
+`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does not
+read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`,
+and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
+read.
 
 ### A shared source read per item
 

@@ -2435,15 +2435,16 @@ class CodeSettings(BaseModel):
     # Name of the repo-local ignore file whose patterns are never indexed.
     code_ingest_ignore_file: str = ".loomignore"
     # --- reconciliation and re-chunking ---------------------------------------
-    # Content-based reconciliation (code/app/index/reconcile.py): each
-    # interval, compare every path's chunk commit with the branch head and
-    # re-ingest up to `code_reconcile_heal_per_pass` stale paths.
+    # Content-based reconciliation (code/app/index/reconcile.py): each interval, list the
+    # paths at the branch head with no row or an older one, and ingest up to
+    # `code_reconcile_heal_per_pass` of them, the paths with no row first.
     code_reconcile_enabled: bool = True
     # Seconds between reconciliation runs per namespace, and between the retirement scans
     # of the paths an entry's rules refuse, which run with reconciliation on or off.
     code_reconcile_interval_seconds: int = 3600
-    # Stale paths re-ingested per run; also the rows a retirement scan reads a page and the
-    # refused paths a pass retires, with reconciliation on or off.
+    # Missing and stale paths ingested per run, the missing ones first; also the rows a
+    # retirement scan reads a page and the refused paths a pass retires, with reconciliation
+    # on or off.
     code_reconcile_heal_per_pass: int = 200
     # Max distinct chunk commits a run compares; past it the stale set is a floor
     # (`truncated`).

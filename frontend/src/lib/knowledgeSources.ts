@@ -974,7 +974,9 @@ export interface KnowledgeSource {
    *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
    *  absent otherwise. */
   exclude_authors?: string[] | null;
-  /** Who may publish rows drawn from the source's items; absent from an older server. */
+  /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
+   *  controls could not be read, which `degraded` names (`disclosure_unread`); absent from
+   *  an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;

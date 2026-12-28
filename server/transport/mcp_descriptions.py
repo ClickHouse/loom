@@ -3357,7 +3357,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "catalog fields, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
         "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
         "AS aliases. No arbitrary SQL. Compare sets with SELECT (SELECT count() FROM "
-        "docs_a), (SELECT count() FROM docs_b). Show the statement its "
+        "docs_a), (SELECT count() FROM docs_b); count each document of docs_all once, under "
+        "the first set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', "
+        "'other') AS c, count() AS n FROM docs_all GROUP BY c. Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
     ),
@@ -3576,5 +3578,7 @@ TOOL_DESCRIPTIONS["insights.query"] = (
     "AS aliases. No arbitrary SQL, joins, WITH or SETTINGS. Set limit to cap rows. "
     "Name document sets in doc_sets (source_uri, title, tags, source_link, dated_at, "
     "created_at). Compare them with SELECT (SELECT count() FROM docs_a), "
-    "(SELECT count() FROM docs_b). Cite sql_digest with the statement."
+    "(SELECT count() FROM docs_b); count each document of docs_all once, under the first "
+    "set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', 'other') AS c, "
+    "count() AS n FROM docs_all GROUP BY c. Cite sql_digest with the statement."
 )

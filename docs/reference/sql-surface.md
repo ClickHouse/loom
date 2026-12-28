@@ -276,6 +276,27 @@ Read the set directly to include mirrored documents. The `loom.documents` table
 holds only the namespace's own documents. To compare two filters name both sets
 and send `SELECT (SELECT count() FROM docs_a), (SELECT count() FROM docs_b)`.
 
+Those counts overlap where a document is in both sets. To count each document of
+one set once, under the first of several sets that holds it, select a `multiIf`
+categorisation from that set:
+
+```json
+{
+  "sql": "SELECT multiIf(source_uri IN docs_oom, 'oom', source_uri IN docs_disk, 'disk', 'other') AS cause, count() AS n FROM docs_incidents GROUP BY cause ORDER BY n DESC",
+  "doc_sets": {
+    "incidents": { "tags": ["incident"] },
+    "oom": { "contains": "out of memory", "tags": ["incident"] },
+    "disk": { "contains": "disk full", "tags": ["incident"] }
+  }
+}
+```
+
+Each test is `source_uri IN docs_<name>` followed by a single-quoted label, the last
+string labels a document no tested set holds, and the field takes an `AS` alias. So
+the counts sum to the documents of `docs_incidents`. Each tested set repeats the filters
+of `docs_incidents`, so its cap (below) is spent on those documents: a tested set that was
+cut (`truncated`) moves the documents it lost to a later label.
+
 A set's titles and tags, and those of `loom.documents`, are served as stored. So where
 the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
 that the caller's grant does not list, and the caller is no admin of the namespace, a call
@@ -283,8 +304,8 @@ with `doc_sets` or a report reading `documents` answers `AUTH_INSUFFICIENT` with
 `reason` `field_class_not_granted` before reading the documents.
 
 A name is a lower-case letter followed by up to 30 lower-case letters, digits or
-underscores. The report must read every set it names after `FROM`, and name every
-`docs_<name>` it reads. Otherwise the call answers `VALIDATION_FAILED` with
+underscores. The report must read every set it names, after `FROM` or in a
+categorisation's tests, and name every `docs_<name>` it reads. Otherwise the call answers `VALIDATION_FAILED` with
 `reason` `doc_set_unreferenced` or `doc_set_unsupplied` and the set's `name`. A call names
 at most `insights_doc_sets_max` sets (8 by default, up to 32), and past it answers
 `limit_exceeded` naming the setting. A set's filters are refused as the search refuses

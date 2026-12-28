@@ -910,8 +910,11 @@ TABLE_MODULES: dict[str, str] = {
     # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
     # and a namespace's count of chunk rows. A write's stored vectors of the inputs it
     # embeds (a vector, never a document's text), and the copy rows of the chunks a
-    # search's scope selects or a page read at their keys.
-    "server/knowledge/store/vector_copy.py": "writer, count, through: knowledge.app.search._where",
+    # search's scope selects or a page read at their keys. A derived shadow's fill copies
+    # the vectors of its chunk rows, a withheld copy's too, and the fill and the re-stamp
+    # read the keys of its chunk rows to delete the copy rows of chunks gone meanwhile.
+    "server/knowledge/store/vector_copy.py": "writer, retirement and sync, count, "
+    "through: knowledge.app.search._where",
     "server/knowledge/store/vector_index.py": "writer",
     # The vector method watch counts each scope's chunk rows of the serving model, every
     # org's at once, and names no document.

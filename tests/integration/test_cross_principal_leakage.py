@@ -129,6 +129,7 @@ from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
 from tests.integration.test_private_reads import _noted as _private_note_landed
 from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
+from tests.integration.test_search_fanout_limit import lowered as lowered  # the fixture
 from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22410,6 +22411,101 @@ async def test_a_parked_page_names_only_the_namespaces_its_caller_reads_when_it_
     assert later not in json.dumps(page)
     kept = [key for key in staged._keys(before) if key.startswith(f"note-{first}-")]
     assert kept and staged._keys(page) == kept
+
+
+# The `memory_search_fanout_max_namespaces` the case below runs under.
+_FANOUT_NAMESPACES = 2
+
+
+@pytest.fixture
+def fanout_limit(lowered: Any) -> int:
+    """`memory_search_fanout_max_namespaces` at `_FANOUT_NAMESPACES` for the length of the
+    test, set for the whole deployment and cleared afterwards (`lowered`), each change
+    waited out for one override refresh before the test runs on. A case that sizes its
+    namespaces by this value does not depend on the limit the deployment was started
+    with."""
+    lowered("memory_search_fanout_max_namespaces", _FANOUT_NAMESPACES)
+    return _FANOUT_NAMESPACES
+
+
+async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    control_plane_url: str, mint_test_token: Any, fanout_limit: int
+) -> None:
+    """A page of a search ordered by date names only namespaces its caller reads when the
+    page is served. The first answer's conversations leg names the namespaces its limit
+    left unread, and the caller's grant on one of them is revoked before the page of the
+    next documents is read. Fails when that page names the namespace, in a leg or in its
+    summary; or when it lists the leg with another state or reason, drops a name the
+    caller still reads, reads complete, or lists no document."""
+    from tests.integration import test_parked_pages as pages
+    from tests.integration import test_search_page_coverage as staged
+
+    org, tag = unique_org("leak-listed-names"), uuid.uuid4().hex[:6]
+    first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
+    # As many names as the conversations leg reads beside the first under the limit the
+    # deployment holds for the test, so that limit leaves the last one unread.
+    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit)]
+    admin = mint_test_token(
+        org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
+    )
+    # The documents' writer has a token of its own: a write is a read of its namespace.
+    author = mint_test_token(org=org, namespaces=[first], roles=["writer"], subject="sa:first")
+    grant = {"org": org, "namespace": later, "subject": reader}
+    token = staged._scoped_token(org, first, *between, later, subject=reader)
+    asked = {
+        "org": org,
+        "namespace": first,
+        "query": pages.QUERY,
+        "order": "recent",
+        "namespace_scope": "all_mine",
+        "top_k": 1,
+        "coverage": "full",
+    }
+
+    def unread(out: dict[str, Any]) -> tuple[str, str | None, list[str] | None]:
+        """What the conversations leg of `out` says it left unread: its state, why, and
+        where."""
+        leg = next(leg for leg in out["coverage"]["legs"] if leg["leg"] == "conversations")
+        return leg["state"], leg.get("reason"), leg.get("namespaces")
+
+    async with (
+        pages._client(control_plane_url, admin) as owner,
+        pages._client(control_plane_url, author) as writer,
+        pages._client(control_plane_url, token) as http,
+    ):
+        # The token's claim on a namespace lasts as long as its subject's grant there.
+        await pages._post(owner, "grants.create", {**grant, "role": "viewer"})
+        await pages._documents(writer, org, first, 3)
+
+        async def listed() -> dict[str, Any] | None:
+            out = await pages._post(http, "search.query", asked)
+            follows = (out["knowledge"].get("cut") or {}).get("next")
+            # The lowered limit binds once the server has read its overrides again.
+            bound = unread(out)[0] == "partial"
+            return out if out["knowledge"]["results"] and follows and bound else None
+
+        answer = await eventually(listed, max_wait=30, description="a page of next documents")
+        state, reason, names = unread(answer)
+        assert (state, reason) == ("partial", "fanout_limit") and names, answer["coverage"]
+        assert later in names
+        # In the view that names every namespace, as the first answer was asked.
+        follow = {**answer["knowledge"]["cut"]["next"]["arguments"], "coverage": "full"}
+        before = await pages._page(http, "search.query", follow)
+        assert unread(before) == (state, reason, names), before["coverage"]
+
+        async def refused() -> bool:
+            alone = {**asked, "namespace": later, "namespace_scope": "this"}
+            return (await http.post("/v1/search.query", json=alone)).status_code == 403
+
+        await pages._post(owner, "grants.revoke", grant)
+        await eventually(refused, max_wait=30, description="the revoke is read")
+        page = await pages._page(http, "search.query", follow)
+    assert "abstain_code" not in page
+    still = [name for name in names if name != later] or None
+    assert unread(page) == (state, reason, still), page["coverage"]
+    assert page["coverage"]["complete"] is False
+    assert later not in json.dumps(page)
+    assert page["knowledge"]["results"]
 
 
 async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller_reads(

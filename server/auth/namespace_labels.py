@@ -310,11 +310,13 @@ async def _judged(
 
 async def _passes_before_labels(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """Whether the gate's steps before the label step admit `namespace`: its caller reads
-    it by its own check and the request's audience reads it too."""
+    it by its own check and the request's audience step does not cut it
+    (`authz.audience_cuts`)."""
     from server.auth import authz
+    from server.operations.base import Role
 
     return bool(await _caller_reads(auth, org, namespace)) and not (
-        await authz.audience_withholds(org, namespace)
+        await authz.audience_cuts(auth, Role.VIEWER, org, namespace)
     )
 
 

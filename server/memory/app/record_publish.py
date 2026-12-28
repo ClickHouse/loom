@@ -12,7 +12,7 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import jobs, pg_lease
+from server.core import jobs, pg_lease, rmt_carry
 from server.core.error_summary import error_summary
 from server.memory.domain.record_kinds import KINDS
 from server.memory.store import pg_records
@@ -34,10 +34,13 @@ PUBLISHER = pg_publish_jobs.Publisher(pg_records.KIND, pg_records.RECORDS, send=
 
 async def send_held(job: jobs.Job, **made: Any) -> None:
     """Send the rows of the writer's held job under its lease, then delete the job
-    (`jobs.finish_held`). A send that fails or outlasts the lease releases the job to the
+    (`jobs.finish_held`), or leave it done (`jobs.complete`) when an insert was, or may have
+    been, sent again after a dropped connection: the first one may still run on the server,
+    and a fence waits it out. A send that fails or outlasts the lease releases the job to the
     publish loop and raises PublicationPending with `made`."""
     try:
-        with pg_lease.leased(job.deadline):
+        pg_lease.check_lease(job.deadline)
+        with rmt_carry.claim_writes(job.deadline, keep_resent=True) as unanswered:
             await send([job])
     except Exception as e:  # noqa: BLE001 — the commit stands; the publish loop sends the job
         try:
@@ -48,11 +51,11 @@ async def send_held(job: jobs.Job, **made: Any) -> None:
             log.warning("record job %s not released: %s", job.id, error_summary(lost))
         raise pg_lease.PublicationPending.after(e, **made) from None
     try:
-        await jobs.finish_held(job)
+        await jobs.end_held(job, unanswered)
     except jobs.JobLost:
         pass  # fenced while the send ran: the fence waited it out and cleaned after it
     except Exception as e:  # noqa: BLE001 — the rows are in; the loop resends once the lease ends
-        log.warning("record job %s not completed: %s", job.id, error_summary(e))
+        log.warning("record job %s not ended: %s", job.id, error_summary(e))
 
 
 async def retire(org: str, namespace: str, keys: Sequence[str], *, kind: str, status: str) -> None:

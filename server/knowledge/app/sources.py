@@ -2703,14 +2703,26 @@ async def _fill_disclosure(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
 ) -> None:
     """The `disclosure` option of each mirrored source, from its stored controls
-    (`source_controls.disclosures`): a mirrored source has no governance view to fill the
-    field from, and it is the one access that stores the option."""
-    from server.knowledge.app import source_controls  # it imports this module
-
-    options = await source_controls.disclosures(org, namespace, found)
-    for src, entry in zip(found, entries, strict=True):
-        if src.name in options:
-            entry.disclosure = options[src.name]
+    (`controls_domain.disclosure_of`): a mirrored source has no governance view to fill
+    the field from, and it is the one access that stores the option. One statement,
+    whatever the count, and none with no mirrored source. A failed read answers `off` for
+    each, never the default, which allows disclosure, and is noted in `degraded`."""
+    mirrored = [
+        (src, entry)
+        for src, entry in zip(found, entries, strict=True)
+        if src.access == domain.MIRRORED_ACCESS
+    ]
+    if not mirrored:
+        return
+    try:
+        rows = await controls_store.read_controls(org, namespace, [src.name for src, _ in mirrored])
+    except Exception as e:  # noqa: BLE001 — the list or inspect answers; the option reads `off`
+        degradations.partial("knowledge.source", "disclosure_unread", e)
+        for _, entry in mirrored:
+            entry.disclosure = "off"
+        return
+    for src, entry in mirrored:
+        entry.disclosure = controls_domain.disclosure_of(rows.get(src.name), src.source_id)
 
 
 async def _fill_controls(
@@ -2721,10 +2733,12 @@ async def _fill_controls(
 ) -> None:
     """The inspect fields of the source's controls: its governance fields
     (`_fill_governance`), its stored `disclosure` option when it is mirrored
-    (`_fill_disclosure`), then its `unfurl` option (`source_unfurl.view`, from the
-    controls its governance view read, when it has one)."""
+    (`_fill_disclosure`, read sequentially: a replica behind the update that set the
+    option would answer the one before it), then its `unfurl` option
+    (`source_unfurl.view`, from the controls its governance view read, when it has one)."""
     _fill_governance([src], [output], views)
-    await _fill_disclosure(src.org, src.namespace, [src], [output])
+    with sequential_reads():
+        await _fill_disclosure(src.org, src.namespace, [src], [output])
     output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
 
 

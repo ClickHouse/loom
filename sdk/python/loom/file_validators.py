@@ -364,7 +364,9 @@ def validation_paths(
 
 
 def _bindings(
-    scope: ast.Module | ast.ClassDef | ast.FunctionDef, *, namespace_only: bool = False
+    scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    namespace_only: bool = False,
 ) -> Counter[str]:
     """Count writes in this namespace without visiting unrelated methods."""
     names: Counter[str] = Counter()

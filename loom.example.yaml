@@ -2705,9 +2705,9 @@ settings:
 
   # --- reconciliation and re-chunking ---
 
-  # Content-based reconciliation (code/app/index/reconcile.py): each interval, compare
-  # every path's chunk commit with the branch head and re-ingest up to
-  # `code_reconcile_heal_per_pass` stale paths. [restart]
+  # Content-based reconciliation (code/app/index/reconcile.py): each interval, list the
+  # paths at the branch head with no row or an older one, and ingest up to
+  # `code_reconcile_heal_per_pass` of them, the paths with no row first. [restart]
   # code_reconcile_enabled: true
 
   # Seconds between reconciliation runs per namespace, and between the retirement scans
@@ -2715,8 +2715,9 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
-  # the refused paths a pass retires, with reconciliation on or off. [restart]
+  # Missing and stale paths ingested per run, the missing ones first; also the rows a
+  # retirement scan reads a page and the refused paths a pass retires, with
+  # reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor

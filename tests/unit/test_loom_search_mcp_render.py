@@ -1302,6 +1302,36 @@ def test_a_page_counts_no_zero_for_a_section_read_partly_that_it_serves_no_hit_o
     )
 
 
+def test_a_page_names_no_section_read_partly_for_the_audience_that_it_serves_no_hit_of() -> None:
+    """A page that serves no hit of a section read partly for the request's audience
+    prints no count for it, and its coverage summary, which names no leg read partly for
+    an audience, does not name it either: the text says the answer is not complete and
+    nothing of the section. Fails when the count line prints a zero for that section, or
+    when the summary of a read cut to an audience names the leg."""
+    from server.core.read_envelope import ABSENCE_SENTENCE, coverage_add_leg, finish_coverage
+    from server.transport.mcp_tools import search_answer
+
+    cov = Coverage(complete=True, summary="")
+    coverage_add_leg(cov, LegCoverage(leg="memory", state="searched", hits=1))
+    coverage_add_leg(cov, LegCoverage(leg="knowledge", state="partial", reason="audience", hits=0))
+    finished = finish_coverage(cov, empty=False, view="summary", narrowed=True)
+    assert finished.complete is False
+    payload = {
+        **_reviewed_payload(1),
+        **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
+        "coverage": finished.model_dump(mode="json", exclude_none=True),
+    }
+
+    def text(**arguments: Any) -> list[str]:
+        out = search_answer(payload, {"query": "freeze", **arguments}, "team")
+        return str(out["content"][0]["text"]).splitlines()
+
+    summary, counts = text(page="page/p@2")[:2]
+    assert summary == f"Searched memory. {ABSENCE_SENTENCE}"
+    assert counts == "loom_search 'freeze': 1 memory hit."
+    assert text()[1] == "loom_search 'freeze': 1 memory, 0 knowledge hit."
+
+
 @pytest.mark.parametrize("explain", [False, True])
 def test_the_lean_result_keeps_skipped(explain: bool) -> None:
     """Fails when the structured result drops `skipped` from a section with no results:
