@@ -43,6 +43,7 @@ import {
 } from "../../lib/sourceUnread";
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
+import { UnresolvedReport } from "./UnresolvedReport";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
 
 const CheckLinkDialog = lazy(() => import("../CheckLinkDialog").then((m) => ({ default: m.CheckLinkDialog })));
@@ -334,9 +335,9 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
  * did not read, **Check a link**, which says where Loom stands on pasted links across the
  * place's sources, the controls over what it reads (a Slack source's channels, and those
  * its follow item found that wait for their notice), what its last turn did to its items'
- * links, the blocks it left out of a page store's copies and the embedded parts a
- * mirrored source's copies left out. Another reader is told how many channels wait, never
- * which.
+ * links, its unresolved references (read when that panel opens), the blocks it left out
+ * of a page store's copies and the embedded parts a mirrored source's copies left out.
+ * Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -397,6 +398,7 @@ export function Coverage({
         </Suspense>
       )}
       {admin && <LinksLastPass detail={detail} />}
+      <UnresolvedReport place={{ org, namespace }} sourceName={detail.name} caller={caller} />
       {admin && <BlocksLeftOut detail={detail} />}
       {admin && <PartsLeftOut detail={detail} />}
       {controls ? (

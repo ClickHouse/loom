@@ -8004,7 +8004,7 @@ impl crate::Client {
     pub async fn working_memory_append(
         &self,
         request: crate::WorkingMemoryAppendInput,
-    ) -> Result<crate::WorkingMemoryMutationOutput, crate::Error> {
+    ) -> Result<crate::WorkingMemoryAppendOutput, crate::Error> {
         self.working_memory_append_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -8015,7 +8015,7 @@ impl crate::Client {
         &self,
         request: crate::WorkingMemoryAppendInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::WorkingMemoryMutationOutput>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::WorkingMemoryAppendOutput>, crate::CallFailure> {
         self.call("working_memory.append", &request, options).await
     }
     /// Call `working_memory.replace`.
@@ -8035,6 +8035,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkingMemoryMutationOutput>, crate::CallFailure> {
         self.call("working_memory.replace", &request, options).await
+    }
+    /// Call `working_memory.compact`.
+    pub async fn working_memory_compact(
+        &self,
+        request: crate::WorkingMemoryCompactInput,
+    ) -> Result<crate::WorkingMemoryCompactOutput, crate::Error> {
+        self.working_memory_compact_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `working_memory.compact` with per-request options and metadata.
+    pub async fn working_memory_compact_with_options(
+        &self,
+        request: crate::WorkingMemoryCompactInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkingMemoryCompactOutput>, crate::CallFailure> {
+        self.call("working_memory.compact", &request, options).await
     }
     /// Call `working_memory.delete`.
     pub async fn working_memory_delete(
@@ -11400,6 +11418,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
         self.call("knowledge.vector_search_set", &request, options)
+            .await
+    }
+    /// Call `knowledge.vector_search_report`.
+    pub async fn knowledge_vector_search_report(
+        &self,
+        request: crate::VectorSearchReportInput,
+    ) -> Result<crate::VectorSearchReportOutput, crate::Error> {
+        self.knowledge_vector_search_report_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_report` with per-request options and metadata.
+    pub async fn knowledge_vector_search_report_with_options(
+        &self,
+        request: crate::VectorSearchReportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchReportOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_report", &request, options)
             .await
     }
     /// Call `knowledge.grep`.

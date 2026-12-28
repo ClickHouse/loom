@@ -1,11 +1,13 @@
 /**
  * An org-scope confirm's words above its reach: a memory-facts action says its dry run's
  * consequence, whichever path asks, below any lead the caller gives, and neither is dropped.
+ * A dry run's refusal throws as the change's own; any other failure as a reach not read.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ORG_LAYER, type Reach } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { confirmReach, reachConfirmed } from "./ReachConfirm";
+import { ApiError } from "../../lib/errors";
+import { confirmReach, ReachUnread, reachConfirmed } from "./ReachConfirm";
 
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 
@@ -41,5 +43,42 @@ describe("confirmReach", () => {
   it("leads no other action with the consequence", async () => {
     await reachConfirmed(ORG, "blocks", "hide", async () => ({ reach, consequence: "blocks is hidden." }));
     expect(asked()).toBe(lines[0]);
+  });
+});
+
+describe("reachConfirmed", () => {
+  const failing = (err: unknown) => () => Promise.reject(err);
+
+  // Fails if a refusal, which the caller says as the change's own (on its field, as who
+  // changed the term, as the upgrade's line), reaches it as a reach not read.
+  it.each([
+    ["a refusal", new ApiError({ status: 422, code: "VALIDATION_ERROR", detail: { reason: "alias_taken" } })],
+    ["a term changed since it was read", new ApiError({ status: 409, code: "PRECONDITION_FAILED" })],
+    ["a server without the op", new ApiError({ status: 404, code: "UNKNOWN_OP" })],
+    [
+      "an unfinished upgrade",
+      new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
+    ],
+  ])("throws %s as it came", async (_case, err) => {
+    await expect(reachConfirmed(ORG, "blocks", "hide", failing(err))).rejects.toBe(err);
+    expect(confirmAction).not.toHaveBeenCalled();
+  });
+
+  // Fails if any other failure of the dry run, after which nothing was saved, reaches the
+  // caller as a failure it words as a write's, or without its cause.
+  it.each([
+    ["a lost connection", new TypeError("Failed to fetch")],
+    ["a server error", new ApiError({ status: 500, code: "INTERNAL_ERROR" })],
+    ["a busy server", new ApiError({ status: 503, code: "OVERLOADED" })],
+  ])("throws %s as a reach it could not read", async (_case, err) => {
+    const checking = vi.fn();
+    const asked = reachConfirmed(ORG, "blocks", "hide", failing(err), checking);
+    await expect(asked).rejects.toBeInstanceOf(ReachUnread);
+    await expect(asked).rejects.toMatchObject({
+      message: "Could not check where blocks reaches. Nothing was saved.",
+      cause: err,
+    });
+    expect(checking.mock.calls).toEqual([[true], [false]]);
+    expect(confirmAction).not.toHaveBeenCalled();
   });
 });

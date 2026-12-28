@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { cachePathFor, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { tmpStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -317,6 +317,57 @@ test("each off switch passes, named, where the base would warn", async (t) => {
   });
 });
 
+test("a warm negative cache on a checkout with no remote stays no_remote", async (t) => {
+  const bare = temp(t, "loom-check-noremote-");
+  git(bare, "init", "-q");
+  await session(t, {}, async ({ tmp, url }) => {
+    // What resolveIndexedRepo writes when the lookup never asked: no repo name.
+    writePrivateFile(
+      cachePathFor(bare, tmp, { serverUrl: url, token: TOKEN }),
+      JSON.stringify({ ts: Date.now(), indexed: false }),
+    );
+    const r = await codeCheck({ cwd: bare });
+    assert.equal(r.lookup.reason, "no_remote");
+    assert.match(lines(r).checkout[1], /no git remote Loom can match/);
+    assert.equal(lines(r).checkout[1].includes("not in this Loom's code index"), false);
+  });
+});
+
+test("a cached miss expires when the checkout gains an indexed origin", async (t) => {
+  const { dir, sha } = repository(t);
+  git(dir, "remote", "remove", "origin");
+  const answers = {
+    "/v1/code.repos": { repos: [{ org: "o", namespace: "code-y", repo: "x/y", branch: "main", readable: true }] },
+    "/v1/code.index_status": { git_head: sha },
+  };
+  await session(t, { answers }, async ({ seen }) => {
+    assert.equal((await resolveIndexedRepo(dir)).indexed, false);
+    assert.equal((await codeCheck({ cwd: dir })).lookup.reason, "no_remote");
+    assert.deepEqual(seen, []);
+    git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
+    assert.equal((await codeCheck({ cwd: dir })).repository?.namespace, "code-y");
+    assert.equal((await resolveIndexedRepo(dir)).namespace, "code-y");
+    assert.equal(seen.filter((request) => request.url === "/v1/code.repos").length, 2);
+  });
+});
+
+test("a negative cache with no repo names the checkout's remote", async (t) => {
+  const { dir } = repository(t);
+  await session(t, {}, async ({ tmp, url }) => {
+    writePrivateFile(
+      cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }),
+      JSON.stringify({ ts: Date.now(), indexed: false }),
+    );
+    const r = await codeCheck({ cwd: dir });
+    assert.equal(r.lookup.reason, "not_indexed");
+    assert.equal(r.lookup.repo, "x/y");
+    assert.match(
+      lines(r).checkout[1],
+      /: x\/y is not in this Loom's code index, so Read and Grep run locally\. Use Repositories → Add repository/,
+    );
+  });
+});
+
 test("a checkout with no index to answer from says why", async (t) => {
   const { dir } = repository(t);
   const bare = temp(t, "loom-check-bare-");
@@ -327,9 +378,15 @@ test("a checkout with no index to answer from says why", async (t) => {
   git(local, "remote", "add", "origin", "C:\\repo\\app");
   const outside = temp(t, "loom-check-outside-");
   const refused = { repo: "x/y", namespace: "code-x", reason: "not_member" };
-  const unnamed = /: no git remote that names a repository to match an index by: every call runs$/;
+  const unnamed =
+    /: This checkout has no git remote Loom can match, so Read and Grep run locally\. Add a remote first\./;
   const cases = [
-    [{ roots: { [dir]: { indexed: false } } }, dir, "PASS", /not in this Loom's code index: every call runs$/],
+    [
+      { roots: { [dir]: { indexed: false } } },
+      dir,
+      "WARN",
+      /x\/y is not in this Loom's code index, so Read and Grep run locally\. Use Repositories → Add repository/,
+    ],
     [
       { roots: { [dir]: { indexed: false, unreadable: refused } } },
       dir,
@@ -337,8 +394,8 @@ test("a checkout with no index to answer from says why", async (t) => {
       /code-x, which this token cannot read/,
     ],
     [{ roots: { [dir]: { indexed: false, unresolved: true } }, answers: {} }, dir, "WARN", /lookup got no answer/],
-    [{}, bare, "PASS", unnamed],
-    [{}, local, "PASS", unnamed],
+    [{}, bare, "WARN", unnamed],
+    [{}, local, "WARN", unnamed],
     [{ env: { LOOM_API_KEY: undefined } }, dir, "WARN", /no Loom token, so the hook looks nothing up/],
   ];
   for (const [opts, cwd, grade, words] of cases) {
@@ -477,6 +534,7 @@ test("loom-code-check.mjs --json prints parseable JSON and exits 0 without a tok
     [
       ["checkout", "WARN"],
       ["reporting", "PASS"],
+      ["thresholds", "PASS"],
     ],
   );
   const text = spawnSync(process.execPath, [CHECK, "--cwd", dir], {

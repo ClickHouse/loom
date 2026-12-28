@@ -498,7 +498,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.tracker.domain.store_loom:_edges_projection",
             "server.tracker.domain.store_loom:_family_documents",
             "server.tracker.domain.store_loom:_item_projection",
+            "server.tracker.domain.store_loom:_linked_items",
             "server.tracker.domain.store_loom:_projection",
+            "server.tracker.domain.store_loom:_strong_links",
+            "server.tracker.domain.store_loom:_table_links",
             "server.tracker.domain.store_loom:edge_counts_sql",
             "server.tracker.domain.store_loom:facet_counts_sql",
             "server.tracker.domain.store_loom:items_sql",
@@ -740,6 +743,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _SOURCE,
     ),
+    "server.knowledge.store.documents:shared_items": (
+        "a sync turn's count of the items two registrations of one upstream both hold: it "
+        "serves no row, `knowledge.source.inspect` names the other registration only where "
+        "the caller reads its namespace, and a count against copies read per item goes only "
+        "to a caller shown mirror figures"
+    ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
         "delete whatever a reader may see; inspect, which names them to every reader of the "
@@ -971,6 +980,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
         "label scope admits"
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.pg_memory:set_head_counts",
+            "server.memory.store.reads:set_row_counts",
+        ),
+        (
+            "counts some shadows' rows under some of their label sets, less those the "
+            "request's removal entries leave out (`shadow_removals_and`): its caller passes "
+            "only the sets its request's label scope admits"
+        ),
     ),
     # An item's links, facets and derivation record, which copy the owner head's label
     # columns: the reads that serve them go through the owner's head, and the rest belong

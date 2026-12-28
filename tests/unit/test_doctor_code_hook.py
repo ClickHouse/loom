@@ -382,7 +382,38 @@ def test_the_real_check_answers_the_doctor(
             f"not inside a git checkout: the hook judges nothing here (checked with {PLUGIN})",
         ),
         ("client:code-hook:reporting", "PASS", "on: nothing waits to be posted"),
+        (
+            "client:code-hook:thresholds",
+            "PASS",
+            "a whole-file read of at most 800 lines runs locally (default); "
+            "a ranged read runs locally (read cap 0, default)",
+        ),
     ]
+
+
+@pytest.mark.skipif(REAL_NODE is None, reason="needs node")
+def test_doctor_uses_the_claude_plugins_read_limits(
+    home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        hooks.shutil, "which", lambda name, path=None, **kw: REAL_NODE if name == "node" else None
+    )
+    _install_claude_plugin(home, PLUGIN)
+    settings = {
+        "LOOM_SHUNT_MAX_LINES": "90",
+        "LOOM_SHUNT_READ_CAP": "400",
+        "LOOM_SHUNT_REPORT": "off",
+    }
+    (home / ".claude" / "settings.json").write_text(json.dumps({"env": settings}))
+    env = {"HOME": str(home), "TMPDIR": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+    lines = {name: text for name, _, text in dc.code_hook_checks(home, env, home)}
+    assert "at most 90 lines" in lines["client:code-hook:thresholds"]
+    assert "longer than 400 lines" in lines["client:code-hook:thresholds"]
+    assert "off by LOOM_SHUNT_REPORT" in lines["client:code-hook:reporting"]
+    assert "LOOM_SHUNT_READ_CAP" not in env
+    env.update(CLAUDECODE="1", LOOM_SHUNT_READ_CAP="0")
+    lines = {name: text for name, _, text in dc.code_hook_checks(home, env, home)}
+    assert "read cap 0, env" in lines["client:code-hook:thresholds"]
 
 
 # ---- no check script beside a token a header cannot carry ---------------------------

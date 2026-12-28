@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import ingest_reconcile as reconcile
+from server.code.app.index import pass_commit
 from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunks, rewritten_chunks
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
@@ -75,6 +76,10 @@ async def test_write_symbol_diff_keeps_rewrites_and_tombstones() -> None:
     assert stats.symbol_names_added == [] and stats.symbol_names_removed == ["gone"]
     assert stats.symbols_tombstoned_ids == ["id-gone"]
     assert [s["symbol_id"] for s in stats.symbol_summaries] == ["id-kept", "id-moved"]
+    # the keys the pack lists a kept file's live symbols with
+    assert {frozenset(s) for s in stats.symbol_summaries} == {
+        frozenset(pass_commit._PACK_SYMBOL_KEYS)
+    }
 
     # the same symbols over the rows just written: every key is kept
     settled = _Repo({"code_symbols": [live["id-kept"], rewritten]})

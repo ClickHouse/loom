@@ -1,4 +1,4 @@
-"""Check a pair of independently requested classes against live method previews."""
+"""Check explicitly requested classes against live method previews."""
 
 from __future__ import annotations
 
@@ -7,8 +7,14 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom.file_intent import ClassRole, class_roles
-from loom.file_scoped_pairs import OTHER_CLASS_TARGET, indexed_class, indexed_method
+from loom.file_intent import ClassRole, class_role, class_roles, sentences
+from loom.file_scoped_pairs import (
+    OTHER_CLASS_TARGET,
+    directories_agree,
+    indexed_class,
+    indexed_method,
+    unscoped_report,
+)
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -56,17 +62,14 @@ class _Member(NamedTuple):
 
 
 class Members(NamedTuple):
-    first: _Member
-    second: _Member
-
-    @property
-    def files(self) -> tuple[str, str]:
-        return self.first.method.path, self.second.method.path
+    matches: tuple[_Member, ...]
 
     def paths(
         self, methods: tuple[Method, ...] = (), leads: _Leads | None = None
     ) -> tuple[str, ...]:
-        return self.files if all(m.supported(methods, leads) for m in self) else ()
+        if not all(m.supported(methods, leads) for m in self.matches):
+            return ()
+        return tuple(m.method.path for m in self.matches)
 
 
 def _match(
@@ -117,7 +120,7 @@ def _match(
             not direct and (len(label) < 2 or ordered[0] in label)
         ):
             return None
-        # Only methods with a branch enter the local syntax index.
+        # A partial preview match needs a method with a branch.
         if complete and not any(
             isinstance(node, ast.If)
             for statement in body or ()
@@ -128,11 +131,21 @@ def _match(
     return _Member(method, action, details, direct, exact)
 
 
-def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, ClassRole] | None:
+def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, ...] | None:
     """A file-level match cannot override a conflict in a requested method."""
-    roles = class_roles(query)
+    roles: tuple[ClassRole, ...] | None = class_roles(query)
     if not roles:
-        return None
+        parts = sentences(query)
+        if (
+            len(parts) != 2
+            or parts[0].asked
+            or len(_ordered_anchors(query)) < 2
+            or not unscoped_report(parts[0].text)
+            or not (role := class_role(parts[1].action))
+            or _ordered_anchors(role.action)
+        ):
+            return None
+        roles = (role,)
     owners = {_python_method_owner(row) for row in preview["results"]}
     return roles if all(role.name in owners for role in roles) else None
 
@@ -140,7 +153,7 @@ def method_roles(query: str, preview: Mapping[str, Any]) -> tuple[ClassRole, Cla
 def requested_members(
     catalog: FileCatalog,
     query: str,
-    roles: tuple[ClassRole, ClassRole],
+    roles: tuple[ClassRole, ...],
     files: Mapping[str, str],
     preview: Mapping[str, Any],
     terms: _Terms,
@@ -150,11 +163,19 @@ def requested_members(
     if files.keys() - {m.path for m in catalog._modules}:
         return None
     rows = {r["path"]: r for r in preview["results"] if r["path"] in files}
-    a, b = (_match(catalog, rows, role, terms) for role in roles)
-    if not a or not b:
+    matches = []
+    for role in roles:
+        member = _match(catalog, rows, role, terms)
+        if not member or (
+            len(roles) == 1
+            and (
+                not member.exact
+                or not directories_agree(catalog, sentences(query)[0].text, member.method.path)
+            )
+        ):
+            return None
+        matches.append(member)
+    matches.sort(key=lambda m: tuple(files).index(m.method.path))
+    if not _locations(query, tuple(m.method.path for m in matches)):
         return None
-    if not _locations(query, (a.method.path, b.method.path)):
-        return None
-    if tuple(files).index(a.method.path) > tuple(files).index(b.method.path):
-        return Members(b, a)
-    return Members(a, b)
+    return Members(tuple(matches))

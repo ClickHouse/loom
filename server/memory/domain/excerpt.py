@@ -10,13 +10,60 @@ every content hash is taken over that form. The excerpt reads those escapes back
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Collection
 
+from server.knowledge.domain.snippet import sentence_window
 from server.memory.domain.import_keys import is_import_key
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.settings import settings
 
 EXCERPT_LIMIT = 1200
+
+
+def excerpt_value(excerpt: str, key: str) -> str:
+    """The value without the search key, with real line breaks for a JSON string."""
+    # A pack may already have moved the key to the citation before fitting the line.
+    text = excerpt.removesuffix(f" (#{key})") if key else excerpt
+    if not text.startswith('"'):
+        return text
+    # A clip can end inside an escape. Decode only complete escapes, keeping
+    # the trailing fragment and any lone surrogate as written.
+    if text.endswith('"'):
+        try:
+            return str(json.loads(text)).encode("utf-8", "backslashreplace").decode()
+        except ValueError:
+            pass  # A clipped string may end at an escaped quote.
+    return JSON_ESCAPE.sub(_string_escape, text[1:])
+
+
+def _string_escape(match: re.Match[str]) -> str:
+    try:
+        value = str(json.loads(f'"{match[0]}"'))
+    except ValueError:
+        return match[0]
+    return match[0] if len(value) == 1 and 0xD800 <= ord(value) <= 0xDFFF else value
+
+
+def query_snippet(
+    excerpt: str, terms: Collection[str], chars: int, *, value: str | None = None, key: str = ""
+) -> str:
+    """Keep the matching part of the value, or the stored prefix on a lexical miss."""
+    if len(excerpt) <= chars and value is None:
+        return excerpt
+    text = value if value is not None else excerpt_value(excerpt, key)
+    # Both cut marks count against the limit.
+    span = sentence_window(text, chars=chars - 2, terms=terms) if chars > 2 else None
+    if span is None:
+        if len(excerpt) <= chars:
+            return excerpt
+        return excerpt[: chars - 1].removesuffix("\r") + "…"
+    if len(text) <= chars:
+        return text
+    start, end = span
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
 
 # The most characters one character takes in the stored JSON: a surrogate pair,
 # `\ud83d\ude00`.

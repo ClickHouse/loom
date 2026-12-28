@@ -15,15 +15,15 @@ the read served, is named in the answer's `degraded` and marks the tally
 not read, mark it too (`note_audience_uncounted`), and so does what else the audience cost
 a read that no count covers, such as the mirrored copies of the namespaces it reads.
 
-Label admission, which runs outside the planes, notes through the request's reach
-(`reach.note_uncounted`) the labelled rows the audience cost a read under it: the shadows
-whose label sets the caller reads and the audience does not, which a search counts under
-`label` and settles (`labels_counted`), and rows no read counts, which mark the tally. A
-shadow a read left out and no count settled marks it too (`Tally.audience_uncounted`). The
-leg then reports that it lost part of its scope to the audience. A leg that ranks those
-candidates beside its page hands them over with the page (`rank_withheld`); a search of
-several passes counts them once, after its last pass, against the page its passes serve
-together (`passes`).
+Label admission, which runs outside the planes, notes through the request's reach the
+labelled rows the audience cost a read under it: the shadows whose label sets the caller
+reads and the audience does not (`reach.note_label_withheld`), which a search counts under
+`label` and settles (`labels_counted`), and rows no read counts (`reach.note_uncounted`),
+which mark the tally. A shadow a read left out and no count settled marks it too
+(`Tally.audience_uncounted`). The leg then reports that it lost part of its scope to the
+audience. A leg that ranks those candidates beside its page hands them over with the page
+(`rank_withheld`); a search of several passes counts them once, after its last pass,
+against the page its passes serve together (`passes`).
 """
 
 from __future__ import annotations
@@ -58,8 +58,8 @@ class Tally:
     # A read marked part of what the request's audience withheld uncounted: how many is
     # unknown.
     uncounted: bool = False
-    # The shadows whose rows a read left out for their label (`reach.note_uncounted`), and
-    # those a count read (`labels_counted`).
+    # The shadows whose rows a read left out for their label (`reach.note_label_withheld`),
+    # and those a count read (`labels_counted`).
     labels_taken: set[str] = field(default_factory=set)
     labels_counted: set[str] = field(default_factory=set)
     # The namespaces whose mirrored sources a read for the audience asked about
@@ -91,19 +91,15 @@ def collect(tally: Tally | None = None) -> Iterator[Tally]:
     tally = Tally() if tally is None else tally
     token = _tally.set(tally)
     try:
-        with reach.counting_uncounted(functools.partial(_mark, tally)):
+        with reach.counting_uncounted(functools.partial(_mark, tally), tally.labels_taken.update):
             yield tally
     finally:
         _tally.reset(token)
 
 
-def _mark(tally: Tally, shadows: frozenset[str] = frozenset()) -> None:
-    """Mark `tally` uncounted, or with `shadows`, note those shadows' rows withheld for
-    their label, uncounted until a count reads them (`labels_counted`)."""
-    if shadows:
-        tally.labels_taken.update(shadows)
-    else:
-        tally.uncounted = True
+def _mark(tally: Tally) -> None:
+    """Mark `tally` uncounted."""
+    tally.uncounted = True
 
 
 def counting() -> bool:

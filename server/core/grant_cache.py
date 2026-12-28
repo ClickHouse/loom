@@ -854,9 +854,11 @@ async def _read(org: str, subject: str) -> GrantMap:
     the statement's less an address that spells another subject (`account_address_refusal`).
     Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
     (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
-    has no ties to read, nor has the public principal. A row under a tied `public` ranks 0
-    for anyone but the public principal: that row is its grant, which opens a collection to
-    every caller (`sharing`), never this subject's."""
+    has no ties to read, nor has the public principal, and under ClickHouse-only reads its
+    rows alone (`_ONE_SPELLING_GRANTS`). A row under a tied `public` ranks 0 for anyone but
+    the public principal: that row is its grant, which opens a collection to every caller
+    (`sharing`), never this subject's. No row refuses, as a failed read does: the statement
+    always answers one."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -865,16 +867,16 @@ async def _read(org: str, subject: str) -> GrantMap:
         return await _read_in_postgres(org, subject, human)
     with own_write_reads():
         row = await get_client().query_one(
-            _TIES_AND_RANKS,
+            _PERSON_GRANTS if human else _ONE_SPELLING_GRANTS,
             params={
                 "org": org,
                 "sub": subject,
-                "human": human,
                 "public": PUBLIC,
                 "aliases": _alias_limit(),
             },
         )
-    row = row or {}
+    if row is None:
+        raise _grants_unread()
     grants = row.get("grants") or []
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank, _ in grants},
@@ -893,7 +895,7 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
-    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_TIES_AND_RANKS` is
+    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_GRANTS` is
     ClickHouse-only's."""
     from server.core import pg
 
@@ -1014,11 +1016,12 @@ FROM tied AS t, LATERAL (
 ) AS g"""
 
 
-# The grant map's read under ClickHouse-only: the spellings that tie to the subject
+# A person's spellings under ClickHouse-only, as one row: those that tie to the subject
 # (`ties`), from the registry beside `loom.sso_links`, with the persons of its held accounts
 # (`ties.3`) and the verified aliases that tie them (`aliased`, by the rule `GrantMap`
-# states), then its rows folded per namespace.
-_TIES = """
+# states). A `held` spelling sets the rank, a `capping` one only caps.
+_SPELLINGS = (
+    """
             WITH (
                 SELECT (
                     arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
@@ -1037,7 +1040,7 @@ _TIES = """
                            active AS live,
                            {verified} AS verified
                     FROM loom.namespaces FINAL
-                    WHERE {human:Bool} AND org = {org:String}
+                    WHERE org = {org:String}
                       AND ((contact_email != ''
                             AND has([lower(owner_email), lower(contact_email)], {sub:String}))
                            OR has(released_aliases, {sub:String}))
@@ -1067,38 +1070,59 @@ _TIES = """
             ) AS holders,
             arrayMap(p -> p.2, arrayFilter(
                 p -> NOT arrayExists(h -> h.2 = p.2 AND h.1 != p.1, holders), proved
-            )) AS aliased,
-            arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
-            ties.2 AS capping
-"""
-_TIES_AND_RANKS = (
-    (
-        _TIES
-        + """            SELECT groupArray((namespace, rank, classes)) AS grants,
-                   arrayConcat(held, capping) AS spellings,
-                   held,
+            )) AS aliased
+            SELECT arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
+                   ties.2 AS capping
+""".replace("{verified}", VERIFIED_EMAIL_SQL)
+    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
+    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
+)
+# A subject of one spelling (an agent, a service account, a group) and the public principal
+# have no ties to read.
+_ONE_SPELLING = "SELECT [{sub:String}] AS held, CAST([], 'Array(String)') AS capping"
+# The subject's rows under ClickHouse-only, folded per namespace: the org's grants joined to
+# the spellings row (`{spellings}`), a FROM subquery the analyzer resolves once, where it
+# resolves an aliased scalar subquery at each use. The join is `ALL`, whatever strictness a
+# profile sets. A spelling with no row joins with no namespace ('', or NULL under
+# `join_use_nulls`), which `grants` leaves out. Setting
+# `empty_result_for_aggregation_by_empty_set` to 0 keeps the row of an aggregation over no
+# rows, which a person's scalar subqueries need.
+_GRANTS = """
+            SELECT arrayFilter(
+                       n -> n.1 != '', groupArray((namespace, rank, classes))
+                   ) AS grants,
+                   arrayConcat(any(tied_held), any(tied_capping)) AS spellings,
+                   any(tied_held) AS held,
                    min(ends) AS expires_at
             FROM (
                 SELECT namespace,
+                       any(held) AS tied_held,
+                       any(capping) AS tied_capping,
                        max(if(admits, {rank}, 0)) AS rank,
                        arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes,
                        minIf(expires_at, admits) AS ends
                 FROM (
-                    SELECT namespace, role, field_classes, expires_at,
-                           {live} AND has(held, lower(subject))
-                               AND (lower(subject) != {public:String}
+                    SELECT s.held AS held, s.capping AS capping, g.namespace AS namespace,
+                           g.role AS role, g.field_classes AS field_classes,
+                           g.expires_at AS expires_at,
+                           g.live AND has(s.held, s.spelling)
+                               AND (s.spelling != {public:String}
                                     OR {sub:String} = {public:String}) AS admits
-                    FROM loom.namespace_grants FINAL
-                    WHERE org = {org:String}
-                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                    FROM (
+                        SELECT namespace, lower(subject) AS spelling, role, field_classes,
+                               expires_at, {live} AS live
+                        FROM loom.namespace_grants FINAL
+                        WHERE org = {org:String}
+                    ) AS g
+                    ALL RIGHT JOIN (
+                        SELECT held, capping, spelling
+                        FROM ({spellings})
+                        ARRAY JOIN arrayDistinct(arrayConcat(held, capping)) AS spelling
+                    ) AS s ON g.spelling = s.spelling
                 )
                 GROUP BY namespace
             )
-            """
-    )
-    .replace("{live}", LIVE_GRANT)
-    .replace("{rank}", GRANT_RANK_SQL)
-    .replace("{verified}", VERIFIED_EMAIL_SQL)
-    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
-    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
-)
+            SETTINGS empty_result_for_aggregation_by_empty_set = 0
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL)
+_PERSON_GRANTS = _GRANTS.replace("{spellings}", _SPELLINGS)
+_ONE_SPELLING_GRANTS = _GRANTS.replace("{spellings}", _ONE_SPELLING)
