@@ -25157,6 +25157,81 @@ def test_a_minted_token_s_audit_row_names_only_the_namespaces_its_reader_s_org_r
     assert row["row_hash"] == "", row
 
 
+def test_a_consent_s_audit_row_names_only_the_namespaces_its_reader_s_org_read_shows(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """A person's consent for a bot is audited by an `auth.delegation_granted` row, filed
+    under `-`, that lists each namespace the consent covers with the bot's role on it
+    (`ns_roles`). An org admin who holds no grant on a restricted namespace the consent
+    covers gets the row with that namespace's pair counted (`ns_roles_hidden`) and the
+    namespace named nowhere in the answer, and no `row_hash` beside it. The control: the
+    org admin who holds the grant gets the row as stored, with both pairs and its hash."""
+    from server.auth import consent
+
+    event = "auth.delegation_granted"
+    org, tag = unique_org("consent-audit"), uuid.uuid4().hex[:6]
+    desk, vault = f"desk-{tag}", f"file-{tag}"
+    boss_subject, vera_subject = f"boss-{tag}@example.com", f"vera-{tag}@example.com"
+    bot, pat = f"helper{tag}x", f"pat-{tag}@example.com"
+
+    def person(subject: str, namespaces: list[str], *roles: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=list(roles),
+            subject=subject,
+            is_service_account=False,
+        )
+
+    boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
+    vera = person(vera_subject, [desk, vault], "org_admin", "admin", "writer")
+    # Before the org's first call: the server reads which namespaces are restricted when
+    # a call first needs it, and keeps that answer for a while.
+    _restricted(org, vault, vera_subject)
+    body = {"org": org, "namespace": desk, "owner_email": vera_subject}
+    r = _post(control_plane_url, vera, "namespace.register", body)
+    assert r.status_code == 200, r.text[:300]
+    acl_change_adopted()
+    roles = [(desk, "viewer"), (vault, "viewer")]
+    seen = consent.Seen()
+
+    async def consented() -> None:
+        """The consent's row, then its audit row, as an approval writes them."""
+        await consent.record(org, bot, pat, roles=roles, days=7, seen=seen)
+        assert seen.landed and seen.consent is not None
+        await consent.announce(seen.consent, renewed=seen.renewed)
+
+    _in_process.run(consented)
+
+    def listed(token: str, who: str) -> tuple[httpx.Response, dict[str, Any]]:
+        """`token`'s read of the org's consent rows, once it holds the row, which lands
+        after its write returns; the answer and the row."""
+        got: list[httpx.Response] = []
+        call = {"org": org, "event_type": event, "limit": 10}
+
+        def landed() -> bool:
+            got.append(_past_own_pace(control_plane_url, token, "audit.list", call))
+            return got[-1].status_code == 200 and len(got[-1].json()["rows"]) == 1
+
+        wait_until(landed, max_wait=30, interval=0.5, description=f"{who} lists the consent")
+        return got[-1], got[-1].json()["rows"][0]
+
+    # The positive control: the consent is audited under `-`, with both namespaces.
+    _, whole = listed(vera, "the org admin who holds the grant")
+    stored = json.loads(whole["subject"])
+    assert whole["namespace"] == "-" and whole["row_hash"], whole
+    assert (stored["bot"], stored["person"]) == (bot, pat), stored
+    assert stored["ns_roles"] == [[desk, "viewer"], [vault, "viewer"]], stored
+    answer, row = listed(boss, "the org admin who holds no grant")
+    assert vault not in answer.text, answer.text[:600]
+    assert json.loads(row["subject"]) == {
+        **stored,
+        "ns_roles": [[desk, "viewer"]],
+        "ns_roles_hidden": 1,
+    }
+    assert row["row_hash"] == "", row
+
+
 @pytest.mark.usefixtures("unhurried")
 @pytest.mark.parametrize("read", list(PRIVATE_NOTE_READS))
 async def test_a_private_note_reaches_no_other_reader_of_the_team_it_is_about(
