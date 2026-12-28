@@ -10,7 +10,8 @@ A call on an open request's version asked of other people opens it anew, a call 
 row's open request on another version as withdrawn and closes it only when it opens the
 next, so a dry run and a refused call store nothing, and a dry run naming no target names
 who could publish the row to its open request's target. Only the
-holder's own call declines. The worklist's cap is the cap of the read of every request
+holder's own call declines, and it reads its request first, so a decline of a request that
+cannot be read fails. The worklist's cap is the cap of the read of every request
 naming the caller, and the Requests view lists every request naming the caller, reading the
 rows of one shadow in one read and their items in one read. The Requests view and the
 worklist leave out a request whose row's live head is not the version it names, and close
@@ -220,6 +221,38 @@ async def test_only_the_holders_own_call_declines(
     monkeypatch.setattr(publish_requests.reviewers, "own_call", lambda: True)
     assert (await publish_requests.handle_publish_decline(sent)).declined
     assert read == ["acme"] and requests["closed"] == [{"r1": store.DECLINED}]
+
+
+# Fails when a decline of a request its store cannot read is answered as for a missing one,
+# which the requests naming the caller, read as none while their store does not answer,
+# would make of it; or when a request that names someone else, is closed or is not stored
+# is closed.
+async def test_a_decline_reads_its_request_before_the_requests_naming_the_caller(
+    monkeypatch: pytest.MonkeyPatch, requests: dict[str, Any]
+) -> None:
+    now: dict[str, Any] = {"named": (), "stored": ConnectionError("store unreachable")}
+
+    async def named_requests(org: str) -> tuple[OpenRequest, ...]:
+        return now["named"]
+
+    async def by_id(org: str, request_id: str) -> store.Request | None:
+        if isinstance(now["stored"], Exception):
+            raise now["stored"]
+        return now["stored"]
+
+    monkeypatch.setattr(publish_requests, "named_requests", named_requests)
+    monkeypatch.setattr(publish_requests.store, "by_id", by_id)
+    monkeypatch.setattr(publish_requests, "_own_call", lambda: True)
+    sent = MemoryPublishDeclineInput(org="acme", request_id="r1")
+    with pytest.raises(ConnectionError):
+        await publish_requests.handle_publish_decline(sent)
+    now["stored"] = _request("r1", "t")
+    assert not (await publish_requests.handle_publish_decline(sent)).declined
+    now["named"] = (_open("r1", "t"),)
+    for stored in (_request("r1", "t", store.DECLINED), None):
+        now["stored"] = stored
+        assert not (await publish_requests.handle_publish_decline(sent)).declined
+    assert requests["closed"] == []
 
 
 @pytest.fixture

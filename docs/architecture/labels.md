@@ -3668,7 +3668,10 @@ page and takes no `limit`. Each is read as the caller reads the requested versio
 Decline (`memory.publish_decline {request_id}`) closes it as `declined` for every holder; a
 request not naming the caller is answered `declined: false`, as a missing one is. Only the
 holder's own call declines, as only the person's own call requests: an agent's token or a bot
-acting for them is refused 403 `person_only` before anything is read.
+acting for them is refused 403 `person_only` before anything is read. A decline reads its
+request before the requests naming the caller, which read as none while their store does
+not answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the
+Postgres authority, and is not answered `declined: false`.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
