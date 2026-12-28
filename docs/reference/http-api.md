@@ -876,7 +876,8 @@ however often it is sent with its key:
 - A dry run of `skill.decide`, and a `memory.set` or `memory.update_by_id` that names
   `disclosure`, store no answer and take no claim either: the handler alone decides such
   a call, so a retry with the same key is decided again and a key sent again is never a
-  conflict.
+  conflict. A disclosure sent again is checked on the row as it is then, and a confirm
+  sent again after it landed writes what the same call sent with no key writes.
 - The answer is stored once the call has run. When that store fails, a retry runs the
   call again, except for the writes that record their key with what they write:
   `memory.update` and `memory.update_by_id` (on the revision they write, or in its

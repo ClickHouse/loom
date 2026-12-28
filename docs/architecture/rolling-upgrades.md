@@ -25819,20 +25819,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       state the first call left, an accept that revised the memory included: N answers a
       change that does not wait before it compares the version the call names, where
       N-1's handler answers such a repeat 409 `MEMORY_MOVED`. A repeated disclosure is
-      checked again on the row as it is then. The other calls of `memory.set`,
-      `memory.update_by_id` and `skill.decide` keep their stored answer on both builds.
-      N-1 stores the answer of each of these calls for 24 hours and serves it, with
-      `X-Idempotent-Replay: true`, to a repeat the role gate admits, by the same caller,
-      who holds each role the first call's handler was admitted at on a namespace, and,
-      for `memory.update_by_id`, the op's role on the namespace the answer records. A
-      call is answered by the build of the replica it reaches: while both serve, a
-      repeat that reaches an N-1 replica can be served the answer N-1 stored for the
-      key, and one that reaches N runs. N takes no in-progress claim for these calls, so
-      a duplicate that reaches N while the first call runs is answered by the handler,
-      where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with another body
-      runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Each of these ops is
-      idempotent, so by default an SDK resends a call after a timeout, under the call's
-      key: where the first attempt reached N-1, N-1 answers the resend 503
+      checked again on the row as it is then, and a confirm repeated after it landed
+      writes what the same call sent with no key writes. The other calls of
+      `memory.set`, `memory.update_by_id` and `skill.decide` keep their stored answer on
+      both builds. N-1 stores the answer of each of these calls for 24 hours and serves
+      it, with `X-Idempotent-Replay: true`, to a repeat the role gate admits, by the
+      same caller, who holds each role the first call's handler was admitted at on a
+      namespace, and, for `memory.update_by_id`, the op's role on the namespace the
+      answer records. A call is answered by the build of the replica it reaches: while
+      both serve, a repeat that reaches an N-1 replica can be served the answer N-1
+      stored for the key, and one that reaches N runs. N takes no in-progress claim for
+      these calls, so a duplicate that reaches N while the first call runs is answered
+      by the handler, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with
+      another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Each of these ops
+      is idempotent, so by default an SDK resends a call after a timeout, under the
+      call's key: where the first attempt reached N-1, N-1 answers the resend 503
       `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. A first
       call on N leaves no claim and no answer, so a repeat of it that reaches N-1 runs
       the handler there, and N-1 stores that call's answer for 24 hours. An answer N-1

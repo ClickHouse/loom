@@ -4104,7 +4104,8 @@ or its holders changed the call opens a request, and once the row is gone it ans
 a preview or a confirm (`Operation.keeps_answer`): its handler alone checks the person's
 dashboard session and their rights over each item and the target, so a call sent again with
 its idempotency key is checked again on the row as it is then, and the two ops' other calls
-keep their answer.
+keep their answer. A confirm sent again after it landed runs as the same call sent with no
+key does and writes what that call writes.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
