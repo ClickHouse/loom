@@ -1115,6 +1115,7 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
         "pg_conversation_states.delete",
         "conversations.tombstone",
         "class_vectors.drop_conversations",
+        "memory_chunks.tombstone",
         "raw_evidence.delete",
         "link_suggestions.delete",
         "change_requests.delete",

@@ -183,7 +183,7 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
             base,
             administrator,
             "knowledge.source.update",
-            {**at, "modes": {DATA_SET: {"name": "rolling"}}},
+            {**at, "modes": {DATA_SET: {"name": "rolling", "days": 30}}},
         )
         assert widened.status_code == 200, widened.text[:300]
         (data_set,) = widened.json()["contract"]["data_sets"]
