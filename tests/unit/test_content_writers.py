@@ -685,7 +685,7 @@ async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record
 
 
 async def test_a_failed_head_insert_answers_outcome_unknown_and_a_failed_close_writer_starting(
-    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     fakes.fail = "heads"
@@ -694,15 +694,40 @@ async def test_a_failed_head_insert_answers_outcome_unknown_and_a_failed_close_w
     second = cw.write("acme", "team", 0, [_write("doc://b")], sync=False)
     answers = await asyncio.gather(first, second, return_exceptions=True)
     assert [type(a) for a in answers] == [cw.OutcomeUnknown, cw.OutcomeUnknown]
+    assert f"content writer {b.name}: head insert failed: heads insert failed" in caplog.text
     # The close of that batch fails the same way before the next batch sends anything:
     # that batch answers writer_starting, as none of its entries was sent.
     fakes.fail = "heads"
     fakes.calls.clear()
-    with pytest.raises(cw.WriterStarting):
+    with pytest.raises(cw.WriterStarting) as e:
         await cw.run(b, [_write("doc://c")])
+    assert isinstance(e.value.__cause__, cw.OutcomeUnknown)
+    assert isinstance(e.value.__cause__.__cause__, RuntimeError)
     [close] = _logs(fakes)
     assert [h["state"] for h in cb.rows_of(close.payload)["heads"]] == ["withdrawn"] * 2
     assert "segments" not in _tables(fakes) and "heads_of" not in [n for n, _ in fakes.calls]
+
+
+async def test_a_close_marks_the_recount_before_withdrawn_heads_whose_recheck_is_unanswered(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The batch's term counts may have landed without its segments and heads.
+    fakes.fail = "segments"
+    b = _bucket()
+    with pytest.raises(RuntimeError):
+        await cw.run(b, [_write()])
+
+    async def cut(_lease: leases.RowLease) -> bool:
+        raise ConnectionError("the renewal was cut")
+
+    # The close's withdrawn heads land, and the renewal that re-checks the lease is cut.
+    monkeypatch.setattr(leases, "renew_writer_row", cut)
+    fakes.calls.clear()
+    with pytest.raises(cw.WriterStarting):
+        await cw.run(b, [_write("doc://b")])
+    names = [n for n, _ in fakes.calls]
+    assert names.index("pass_marks") < names.index("log") < names.index("heads")
+    assert b.unclosed is None and cw.held_bucket("acme", "team", 0) is b
 
 
 async def test_a_batch_whose_heads_landed_unanswered_is_closed_without_a_withdrawal(

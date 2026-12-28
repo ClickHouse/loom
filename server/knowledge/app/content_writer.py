@@ -440,16 +440,16 @@ async def close_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
     cell = ch.get_client()
     below = cb.head_version(b.epoch, 0)
     last = await batch_logs.newest_below(cell, b.entry.org_id, b.entry.ns_id, b.bucket, below)
-    if last is not None and last.kind == batch_logs.CLOSING:
-        return
     if last is None:
         with _sending(b):
             await mark_recount(shard, **b.ids(), **b.names())
         return
+    if last.kind == batch_logs.CLOSING:
+        return
     heads = cb.rows_of(last.payload).get("heads", [])
     landed, withdrawn = await _outcome(b, shard, heads, last.head_version, below)
     with _sending(b):
-        if await _heads_refused(b, shard, withdrawn):
+        if await _insert_heads(b, shard, withdrawn):
             await _placement_refused(b)
         await mark_recount(shard, **b.ids(), **b.names())
     closing = batch_logs.Log(
@@ -483,17 +483,19 @@ async def _outcome(
 
 
 async def _close_own(b: Bucket, shard: ch.ContentShardClient) -> None:
-    """Close `b`'s unclosed batch once its sends can no longer run: when it did not land,
-    commit its `withdrawn` heads as a batch of their own; then mark the namespace for the
-    recount, since its `term_df` deltas may have landed."""
+    """Close `b`'s unclosed batch once its sends can no longer run: mark the namespace for
+    the recount, since its `term_df` deltas may have landed; then, when it did not land,
+    commit its `withdrawn` heads as a batch of their own."""
     unclosed = b.unclosed
     assert unclosed is not None
     version = await _next_version(b, shard)
     landed, withdrawn = await _outcome(b, shard, unclosed.heads, unclosed.at, version)
-    if withdrawn:
-        await _commit(b, shard, _Built(rows={"heads": withdrawn}), version)
+    # The mark first: a re-check that raises once the withdrawn heads landed leaves no
+    # unclosed batch to send it.
     with _sending(b):
         await mark_recount(shard, **b.ids(), **b.names())
+    if withdrawn:
+        await _commit(b, shard, _Built(rows={"heads": withdrawn}), version)
     b.unclosed = None
     b.prev_landed = b.prev_landed or landed
 
@@ -625,9 +627,9 @@ async def run(b: Bucket, entries: list[Entry]) -> list[Refusal | None]:
     if b.unclosed is not None:
         try:
             await _close_own(b, shard)
-        except OutcomeUnknown:
-            # The close's outcome: none of this batch's entries was sent.
-            raise WriterStarting(_ttl() / 6) from None
+        except OutcomeUnknown as unknown:
+            # Only the close's outcome is unknown: this batch sent nothing.
+            raise WriterStarting(_ttl() / 6) from unknown
     await _refresh(b)
     # Step 1: the heads.
     wanted = {e.doc_key for e in ordered} | {k for e in ordered for k, _ in e.built_from}
@@ -1080,9 +1082,10 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
             if isinstance(a, BaseException):
                 raise a
         try:
-            refused = await _heads_refused(b, shard, rows["heads"], erasure=erasure)
+            refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
         except Exception as e:
             # A cut connection or a driver error: the heads may have landed.
+            log.warning("content writer %s: head insert failed: %s", b.name, e)
             raise OutcomeUnknown() from e
         if refused:
             await _placement_refused(b)
@@ -1099,15 +1102,15 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
             await shard_writes.insert(shard, "sync_entries", group)
 
 
-async def _heads_refused(
+async def _insert_heads(
     b: Bucket,
     shard: ch.ContentShardClient,
     heads: Sequence[Mapping[str, Any]],
     *,
     erasure: bool = False,
 ) -> bool:
-    """Insert `heads` under the namespace's placement guard: whether the guard refused them.
-    No head row lands once the namespace is dropping or moving away."""
+    """Insert `heads` under the namespace's placement guard, and return whether the guard
+    refused them. No head row lands once the namespace is dropping or moving away."""
     try:
         with ch.insert_guard(content_placement.head_guard(b.entry, erasure=erasure)):
             await shard_writes.insert(shard, "heads", heads)

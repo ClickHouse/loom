@@ -105,12 +105,12 @@ In both cases the namespace is marked for the recount of its term counts.
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
 failed, before its next batch or its release, once the batch's sends can no longer run. It
-checks the batch as a take does and, for one that did not land, writes the `withdrawn` heads
-as a batch of their own, logged like any other; it marks the recount too. A close whose own
-outcome is unknown answers the batch it runs before `writer_starting`, since none of that
-batch's entries was sent. A `withdrawn` head never names an acknowledged state: step 1 and
-the hold check skip it, so a document's head stays its acknowledged one, and only an erasure
-step acts on a withdrawn version.
+checks the batch as a take does, marks the recount, and then, for one that did not land,
+writes the `withdrawn` heads as a batch of their own, logged like any other. A close whose
+own outcome is unknown answers the batch it runs before `writer_starting`, since none of
+that batch's entries was sent. A `withdrawn` head never names an acknowledged state: step 1
+and the hold check skip it, so a document's head stays its acknowledged one, and only an
+erasure step acts on a withdrawn version.
 
 ## The batch
 
