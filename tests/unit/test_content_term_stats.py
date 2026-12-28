@@ -32,6 +32,7 @@ from server.workers import pass_context, supervisor
 from server.workers.registry import worker_spec
 from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
+from tests.unit.schema_ddl import column_names
 
 _KEYS = 1 << 64
 
@@ -586,6 +587,22 @@ async def test_the_refresh_copies_an_hours_terms_with_the_corpus_row_and_drops_t
     # Nothing settled: nothing written.
     again, ctx = await _pass()
     assert again.hours == 0 and ctx.idle and cell.inserts == 1
+
+
+def test_the_rollup_row_fills_every_column_of_loom_content_term_stats_but_its_stamp() -> None:
+    page_row = {
+        "org": "org-a",
+        "namespace": "ns1",
+        "org_id": 5,
+        "ns_id": 1,
+        "term": A,
+        "chunks": 2,
+        "postings": 2,
+        "crossings": [(3, 0, 2)],
+    }
+    row = content_term_stats._row(page_row, 1)
+    # `refreshed` keeps its DEFAULT: the write time is the slice's stamp.
+    assert set(row) == set(column_names("content_term_stats")) - {"refreshed"}
 
 
 async def test_the_refresh_is_idempotent_and_picks_up_a_delta(world: Any) -> None:
