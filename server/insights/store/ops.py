@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import capacity_class
+from server.core import capacity_class, pg_registry
 from server.core.ch_names import database
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import build_check
@@ -48,10 +48,11 @@ async def capacity_class_reading(*, ch: _CHClient | None = None) -> capacity_cla
     """The deployment's vector rows, document rows and namespaces, from part metadata and
     the namespaces table (`capacity_class.READING_SQL`): no tenant row's content is read."""
     ch = ch or _default_client()
-    row = await ch.query_one(
-        f"SELECT {capacity_class.READING_SQL}",
-        params={"loom_db": database(), "vector_tables": list(sized_tables())},
-    )
+    params: dict[str, Any] = {"loom_db": database(), "vector_tables": list(sized_tables())}
+    with pg_registry.patching(("active",), "active") as registry:
+        source = await registry.source(params)
+        sql = capacity_class.READING_SQL.replace("loom.namespaces FINAL", source)
+        row = await ch.query_one(f"SELECT {sql}", params=params)
     return capacity_class.parse_reading(row or {})
 
 
