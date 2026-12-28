@@ -139,8 +139,8 @@ also forward it to the Copilot harness.
 
 For a named profile, VS Code Insiders, or a different user data location:
 
-1. Copy the dashboard's **VS Code** entry. It carries your server's URL and token; add
-   `?toolset=coding&schema_profile=compact` to its `url` for a session that uses the code index.
+1. Copy the dashboard's **VS Code** entry. With **Client default** selected, its URL
+   includes `?toolset=coding&schema_profile=compact`.
 2. Open the intended profile and run **MCP: Open User Configuration**. It opens that
    profile's editor-managed `mcp.json`, not the Copilot file.
 3. Add the entry under `servers`, keeping the other entries.

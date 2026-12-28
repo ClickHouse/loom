@@ -13,7 +13,7 @@
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { MAX_AGE_MS, spoolBacklog } from "./code-events.mjs";
 import { gitBefore, localChanges, readCheckoutTally, repositoryOff } from "./code-policy.mjs";
-import { localFirstOn, shuntLimits } from "./code-shunt.mjs";
+import { localFirstOn, shuntLimits, skipNoticeText } from "./code-shunt.mjs";
 import { installLocalFirst } from "./plugin-options.mjs";
 import {
   decodeTokenClaims,
@@ -152,8 +152,7 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
  *  writes no cache; null when the checkout has no remote to match an index by. */
 async function checkoutEntry(root, token, deadline) {
   const cached = readCache(root);
-  const remotes = checkoutRemotes(root);
-  if (!remotes.length && !cached?.indexed) return null;
+  if (!cached?.indexed && !checkoutRemotes(root).length) return null;
   if (cached && !cached.unresolved) return cached;
   const timeoutMs = Math.max(500, Math.floor((deadline - Date.now()) * LOOKUP_SHARE));
   return (await lookupIndexedRepo(root, { token, cache: false, consumer: CONSUMER, timeoutMs })).entry;
@@ -222,11 +221,6 @@ function lookupWords(lookup) {
   switch (lookup.reason) {
     case "no_token":
       return ["WARN", "no Loom token, so the hook looks nothing up and every call runs. Fix: the token line."];
-    case "no_remote":
-      return [
-        "WARN",
-        "this checkout has no git remote Loom can match, so Read and Grep run locally. Fix: add a remote, then index the repository with loom code init.",
-      ];
     case "unanswered":
       return ["WARN", "the repository lookup got no answer, so every call runs until it does. Fix: the server line."];
     case "unreadable":
@@ -234,13 +228,11 @@ function lookupWords(lookup) {
         "WARN",
         `${lookup.repo} is indexed here as ${lookup.namespace}, which this token cannot read, so every call runs. Fix: ask for a reader grant on ${lookup.namespace}.`,
       ];
-    default: {
-      const name = lookup.repo || "this repository";
-      return [
-        "WARN",
-        `${name} is not in this Loom's code index, so Read and Grep run locally. Fix: index it with loom code init, then start a new session.`,
-      ];
-    }
+    case "not_indexed":
+    case "no_remote":
+      return ["WARN", skipNoticeText(lookup.reason, lookup)];
+    default:
+      return ["PASS", "no repository lookup requested"];
   }
 }
 
@@ -359,7 +351,7 @@ export function codeCheckLines(r) {
     "PASS",
     `a whole-file read of at most ${limits.maxLines} lines runs locally (${limits.maxLinesFrom}); ${ranged}`,
   );
-  const counts = readCheckoutTally(r.checkout?.root);
+  const counts = on ? readCheckoutTally(r.checkout?.root) : {};
   const parts = Object.entries(counts)
     .filter(([, n]) => Number(n) > 0)
     .map(([reason, n]) => `${reason} ${n}`);

@@ -2089,3 +2089,40 @@ def test_claude_config_dir_holds_the_capture_env_and_the_plugin_record(
         json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}})
     )
     assert cli._plugin_mounts_the_server(force=False)
+
+
+@pytest.mark.parametrize(
+    ("flag", "key", "value"),
+    [
+        ("--shunt-max-lines", "shunt_max_lines", 50),
+        ("--shunt-read-cap", "shunt_read_cap", 0),
+    ],
+)
+def test_threshold_only_install_preserves_the_capture_destination(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flag: str, key: str, value: int
+) -> None:
+    import argparse
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "resolve_install_path", lambda client: tmp_path / "mcp.json")
+    config = tmp_path / ".loom" / "config.json"
+    config.parent.mkdir()
+    saved = {"url": "https://first.example", "token": "first", "record_sessions": True}
+    config.write_text(json.dumps(saved))
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    args = parser.parse_args(
+        [
+            "--client",
+            "vscode",
+            "--no-hook",
+            "--server-url",
+            "https://second.example",
+            "--token",
+            "second",
+            flag,
+            str(value),
+        ]
+    )
+    assert cli._cmd_install(args) == 0
+    assert json.loads(config.read_text()) == {**saved, key: value}

@@ -116,7 +116,7 @@ changes, and the entry for other clients, is in
    {
      "mcpServers": {
        "loom": {
-         "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=compact",
+         "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=standard",
          "headers": {
            "Authorization": "Bearer <token>",
            "X-Loom-Code-Scope": "acme/code-myrepo"
@@ -140,7 +140,9 @@ changes, and the entry for other clients, is in
 
    The [code-scope header](../../reference/mcp.md#sessions-and-identity) selects the namespace for
    `code.*` calls that omit it; authorization still checks the token's access there.
-   Memory writes that omit a namespace use the token's save namespace.
+   The standard profile keeps memory and code tools listed together. With this
+   header, the compact profile lists only code tools. Memory writes that omit a
+   namespace use the token's save namespace.
 
 3. Restart Cursor, enable Loom in its MCP settings, and start a fresh chat. For Cursor
    CLI, run these from the checkout root:

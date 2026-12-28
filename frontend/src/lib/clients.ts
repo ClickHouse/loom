@@ -65,7 +65,7 @@ export const CODING_TOOLSET_CLIENTS: ReadonlySet<ClientId> = new Set([
 ]);
 
 /** Compact tool schemas for a coding client that does not run a Loom plugin. */
-export const COMPACT_SCHEMA_PROFILE = "compact";
+const COMPACT_SCHEMA_PROFILE = "compact";
 
 // Codex reads the bearer from an environment variable it is told the NAME of;
 // the token itself never sits in ~/.codex/config.toml.
@@ -84,7 +84,7 @@ export function withToolset(mcpUrl: string, toolset: string): string {
 }
 
 /** Append `&schema_profile=<profile>` unless the URL already names one. */
-export function withSchemaProfile(mcpUrl: string, profile: string): string {
+function withSchemaProfile(mcpUrl: string, profile: string): string {
   if (/[?&]schema_profile=/.test(mcpUrl)) return mcpUrl;
   return `${mcpUrl}${mcpUrl.includes("?") ? "&" : "?"}schema_profile=${profile}`;
 }
@@ -106,8 +106,7 @@ export function setToolset(mcpUrl: string, toolset: string): string {
  *  with the coding toolset and the plugin schema profile, keeping a `toolset` or
  *  `schema_profile` the URL already names. */
 export function claudePluginEndpoint(mcpUrl: string): string {
-  const endpoint = withToolset(mcpUrl, CODING_TOOLSET);
-  return /[?&]schema_profile=/.test(endpoint) ? endpoint : `${endpoint}&schema_profile=plugin`;
+  return withSchemaProfile(withToolset(mcpUrl, CODING_TOOLSET), "plugin");
 }
 
 /** The one command that registers Loom in Claude Code: user scope, stored in

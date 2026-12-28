@@ -317,6 +317,10 @@ record of the reads and searches it checked (paths, line ranges and search patte
 prompt or file content) stays until the server has stored it, at most seven days
 (`LOOM_SHUNT_REPORT=off` keeps none).
 
+The [code hook diagnostics](../../guides/code-hook-in-other-clients.md#check-it)
+use a bounded log of checkout identifiers and decision reasons in `~/.loom/state/`
+unless `LOOM_SHUNT_REPORT=off`.
+
 Under `~/.loom/state/` the plugin keeps one small file for each notice shown once and each
 attention line shown weekly, per server, org and namespace: when it was shown, with a
 count or a version. It holds no prompt or memory content

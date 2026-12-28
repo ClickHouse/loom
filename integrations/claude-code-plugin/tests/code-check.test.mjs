@@ -322,7 +322,10 @@ test("a warm negative cache on a checkout with no remote stays no_remote", async
   git(bare, "init", "-q");
   await session(t, {}, async ({ tmp, url }) => {
     // What resolveIndexedRepo writes when the lookup never asked: no repo name.
-    writePrivateFile(cachePathFor(bare, tmp, { serverUrl: url, token: TOKEN }), JSON.stringify({ ts: Date.now(), indexed: false }));
+    writePrivateFile(
+      cachePathFor(bare, tmp, { serverUrl: url, token: TOKEN }),
+      JSON.stringify({ ts: Date.now(), indexed: false }),
+    );
     const r = await codeCheck({ cwd: bare });
     assert.equal(r.lookup.reason, "no_remote");
     assert.match(lines(r).checkout[1], /no git remote Loom can match/);
@@ -333,13 +336,16 @@ test("a warm negative cache on a checkout with no remote stays no_remote", async
 test("a negative cache with no repo names the checkout's remote", async (t) => {
   const { dir } = repository(t);
   await session(t, {}, async ({ tmp, url }) => {
-    writePrivateFile(cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }), JSON.stringify({ ts: Date.now(), indexed: false }));
+    writePrivateFile(
+      cachePathFor(dir, tmp, { serverUrl: url, token: TOKEN }),
+      JSON.stringify({ ts: Date.now(), indexed: false }),
+    );
     const r = await codeCheck({ cwd: dir });
     assert.equal(r.lookup.reason, "not_indexed");
     assert.equal(r.lookup.repo, "x/y");
     assert.match(
       lines(r).checkout[1],
-      /: x\/y is not in this Loom's code index, so Read and Grep run locally\. Fix: index it with loom code init, then start a new session\.$/,
+      /: x\/y is not in this Loom's code index, so Read and Grep run locally\. Use Repositories → Add repository/,
     );
   });
 });
@@ -355,13 +361,13 @@ test("a checkout with no index to answer from says why", async (t) => {
   const outside = temp(t, "loom-check-outside-");
   const refused = { repo: "x/y", namespace: "code-x", reason: "not_member" };
   const unnamed =
-    /: this checkout has no git remote Loom can match, so Read and Grep run locally\. Fix: add a remote, then index the repository with loom code init\.$/;
+    /: This checkout has no git remote Loom can match, so Read and Grep run locally\. Add a remote first\./;
   const cases = [
     [
       { roots: { [dir]: { indexed: false } } },
       dir,
       "WARN",
-      /x\/y is not in this Loom's code index, so Read and Grep run locally\. Fix: index it with loom code init, then start a new session\.$/,
+      /x\/y is not in this Loom's code index, so Read and Grep run locally\. Use Repositories → Add repository/,
     ],
     [
       { roots: { [dir]: { indexed: false, unreadable: refused } } },

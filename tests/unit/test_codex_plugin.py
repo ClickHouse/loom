@@ -301,6 +301,16 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     assert (CODEX / "bin" / "loom-node").is_file()
 
 
+def test_codex_server_override_keeps_the_plugin_profile() -> None:
+    page = (ROOT / "docs/features/integrations/codex.md").read_text()
+    block = next(
+        b for b in re.findall(r"```toml\n(.*?)```", page, re.S) if "http_headers_helper" in b
+    )
+    override = tomllib.loads(block)["mcp_servers"]["loom"]
+    shipped = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
+    assert override["url"].split("?")[1] == shipped["url"].split("?")[1]
+
+
 def test_codex_plugin_entry_gives_large_replies_their_token_limit() -> None:
     """The plugin's entry gives each large-reply tool the output token limit a
     `loom install` entry gives it, so a whole reply reaches the model."""

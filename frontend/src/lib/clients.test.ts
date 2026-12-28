@@ -95,6 +95,12 @@ describe("formatMcpConfig — Cursor", () => {
   });
 });
 
+it("preserves an explicit schema profile on a coding client", () => {
+  const mcpUrl = `${URL}?schema_profile=standard`;
+  const cfg = formatMcpConfig({ client: "vscode", token: T, mcpUrl });
+  expect(rec(rec(cfg.block.servers).loom).url).toBe(`${mcpUrl}&toolset=coding`);
+});
+
 describe("formatMcpConfig — every other client keeps the bare URL", () => {
   const others = CLIENTS.map((c) => c.id).filter((id) => !CODING_TOOLSET_CLIENTS.has(id));
 

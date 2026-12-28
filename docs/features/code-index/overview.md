@@ -650,7 +650,7 @@ Clients:
 
 - The Claude Code and Codex plugins ([claude-code.md](../integrations/claude-code.md),
   [codex.md](../integrations/codex.md)) resolve the checkout's remote to its code
-  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding&schema_profile=compact`.
+  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding&schema_profile=plugin`.
   In an indexed checkout their code hook, by default, refuses two kinds of call with
   the index's answer: a whole-file read of a file over 800 lines, with the file's
   declarations, and a one-file grep for a symbol, with its definition, once per symbol

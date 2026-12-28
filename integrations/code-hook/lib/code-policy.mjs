@@ -40,13 +40,14 @@
 // 2.5 s; code.changed_paths 1.5 s and each git call 1.5 s. None runs into the
 // last moments before the caller's deadline.
 //
-// Side effects, all in $TMPDIR: the shared repository cache
+// In $TMPDIR: the shared repository cache
 // (lib/repo-scope.mjs); per-session denial budgets (the read-window cap,
 // symbol greps and each tracker search query's denial) and the whole files
 // whose lookup gave no declarations, with why (sessionStatePath
 // "shunt-cap"); the session's answered calls (sessionStatePath
 // "code-answers"); the committed part of a checkout's local set and the
 // server's changed paths ("code-local", "code-changed"); and the event spool.
+// Doctor reads recent reason counts from a private log under ~/.loom/state.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -81,14 +82,12 @@ import {
   readAnswer,
   readSpan,
   refusalText,
-  claimSkipNotice,
   shuntLimits,
   skipNoticeText,
   soleDefinition,
   spendCapBudget,
   symbolAnswer,
   symbolInPattern,
-  SKIP_NOTICE_REASONS,
 } from "./code-shunt.mjs";
 import {
   LOCAL_DIFF_CAP,
@@ -102,8 +101,16 @@ import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache } from "./repo-due.mjs";
 import { checkoutRemotes, resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
 import { isCompoundCommand } from "./shell-command.mjs";
-import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessionState } from "./tmp-state.mjs";
-import { durableStateDir, writeDurableJson } from "./attention.mjs";
+import {
+  readJsonFile,
+  readPrivateFile,
+  readSessionState,
+  tmpStatePath,
+  writeJsonFile,
+  writePrivateFile,
+  writeSessionState,
+} from "./tmp-state.mjs";
+import { durableStateDir } from "./attention.mjs";
 
 export * from "./code-contract.mjs";
 // A host that runs the policy in its own process (opencode/plugin.mjs) marks
@@ -221,13 +228,11 @@ export function indexedCheckout(call, deadline) {
 
 /** Why `repo` is not an index the hook can answer from. */
 function missOf(root, repo) {
-  const remotes = checkoutRemotes(root);
-  const named = String(repo?.unreadable?.repo || repo?.repo || remotes[0]?.slug || "");
-  let reason = "not_indexed";
-  if (!remotes.length && !repo?.unreadable) reason = "no_remote";
-  else if (!repo || repo.unresolved) reason = "unanswered";
-  else if (repo.unreadable) reason = "unreadable";
-  return { reason, root, repo: named, namespace: String(repo?.unreadable?.namespace || repo?.namespace || "") };
+  if (!resolveToken()) return { reason: "no_token", root };
+  if (!repo || repo.unresolved) return { reason: "unanswered", root };
+  if (repo.unreadable) return { reason: "unreadable", root };
+  const remote = checkoutRemotes(root)[0];
+  return remote ? { reason: "not_indexed", root, repo: remote.slug } : { reason: "no_remote", root };
 }
 
 async function lookUpCheckout(call, deadline) {
@@ -250,58 +255,70 @@ async function lookUpCheckout(call, deadline) {
   if (repo?.indexed && repo.namespace) return { repo: { ...repo, root, off }, miss: null };
   // The hook is off by choice: no notice and no tally for a lookup that was not asked.
   if (off) return { repo: null, miss: null };
-  const miss = missOf(root, repo);
-  // No token means the lookup never asked. That is not "not indexed": the
-  // index notice would tell the session to run `loom code init`.
-  if (!resolveToken()) return { repo: null, miss: { ...miss, reason: "no_token" } };
-  return { repo: null, miss };
+  return { repo: null, miss: missOf(root, repo) };
 }
 
-const TALLY_FILE = "shunt-tally.json";
-const TALLY_ROOTS = 32;
+const TALLY_FILE = "shunt-tally.log";
+const TALLY_BYTES = 128 * 1024;
 
-/** The recent local-run counts for `root`, or {}. */
-export function readCheckoutTally(root, dir = durableStateDir()) {
-  if (!root) return {};
-  const saved = readJsonFile(path.join(dir, TALLY_FILE), {});
-  const row = saved?.roots?.[root];
-  return row?.counts && typeof row.counts === "object" ? row.counts : {};
+// One private append per call keeps concurrent hooks from overwriting each other.
+// Keep the previous log at rotation so the latest 1,000 decisions remain available.
+function checkoutKey(root) {
+  return crypto.createHash("sha256").update(root).digest("hex").slice(0, 16);
 }
 
-/** Count one local-run or answered call for `root`. A tally that cannot be
- *  written changes nothing the call does. */
-function noteTally(root, reason, dir = durableStateDir()) {
-  if (!root || !reason || !/^[a-z_]{1,40}$/.test(reason)) return;
+function noteTally(root, reasons) {
+  if (!reasons.length || !envSwitch("LOOM_SHUNT_REPORT", true)) return;
   try {
+    const dir = durableStateDir();
     const file = path.join(dir, TALLY_FILE);
-    const saved = readJsonFile(file, {});
-    const roots = saved?.roots && typeof saved.roots === "object" ? { ...saved.roots } : {};
-    const prev = roots[root]?.counts && typeof roots[root].counts === "object" ? roots[root].counts : {};
-    const counts = { ...prev, [reason]: (Number(prev[reason]) || 0) + 1 };
-    roots[root] = { counts, at: Date.now() };
-    const kept = Object.entries(roots)
-      .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0))
-      .slice(0, TALLY_ROOTS);
-    writeDurableJson(file, { roots: Object.fromEntries(kept) }, dir);
+    const key = checkoutKey(root);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (fs.lstatSync(file, { throwIfNoEntry: false })?.size >= TALLY_BYTES) {
+      fs.renameSync(file, file + ".previous");
+    }
+    writePrivateFile(file, reasons.map((reason) => key + " " + reason + "\n").join(""), { append: true });
   } catch {
-    // The tally is a doctor hint. A failure here must not change the verdict.
+    // A missing count must never change a hook verdict.
   }
 }
 
-/** Allow, and on the first read or search of this session for a checkout that
- *  is not indexed or has no remote, a notice the adapter may show. */
+/** The reasons for this checkout in the last 1,000 decisions across checkouts. */
+export function readCheckoutTally(root) {
+  if (!root) return {};
+  const file = path.join(durableStateDir(), TALLY_FILE);
+  const prefix = checkoutKey(root) + " ";
+  const counts = Object.create(null);
+  const lines = [];
+  for (const source of [file + ".previous", file]) {
+    try {
+      lines.push(...readPrivateFile(source).trimEnd().split("\n"));
+    } catch {
+      // Either log may be absent.
+    }
+  }
+  for (const line of lines.slice(-1000)) {
+    if (!line.startsWith(prefix)) continue;
+    const reason = line.slice(prefix.length);
+    if (/^[a-z_]{1,40}$/.test(reason)) counts[reason] = (counts[reason] || 0) + 1;
+  }
+  return counts;
+}
+
 function allowWithSkipNotice(call, miss) {
   if (!miss) return ALLOW;
-  if (call.kind !== "read" && call.kind !== "grep" && call.kind !== "shell") return ALLOW;
-  noteTally(miss.root, miss.reason);
-  if (!SKIP_NOTICE_REASONS.includes(miss.reason)) return ALLOW;
-  const sessionId = sessionKey(call);
-  const state = readSessionState("shunt-skip", sessionId);
-  const claim = claimSkipNotice(state.shown, `${miss.root}|${miss.reason}`);
-  if (!claim.show) return ALLOW;
-  writeSessionState("shunt-skip", sessionId, { shown: claim.shown });
-  const notice = skipNoticeText(miss.reason, { repo: miss.repo });
-  return notice ? { action: "allow", events: [], notice } : ALLOW;
+  noteTally(miss.root, [miss.reason]);
+  if (!call.session_id || (call.client !== "claude-code" && call.client !== "codex")) return ALLOW;
+  const text = skipNoticeText(miss.reason, miss);
+  if (!text) return ALLOW;
+  // Parallel reads compete for one empty marker. No checkout path goes into the file.
+  const marker = tmpStatePath("shunt-skip", JSON.stringify([call.session_id, miss.root]), { ext: ".claim" });
+  try {
+    fs.closeSync(fs.openSync(marker, "wx", 0o600));
+  } catch {
+    return ALLOW;
+  }
+  return { action: "allow", events: [], notice: "Loom code index: " + text };
 }
 
 /** Per-session counts, {key: n}: three denial budgets, over-cap reads (the
@@ -862,6 +879,7 @@ export async function judge(call, ctx) {
   if (shell && !bulks.length && (!shuntOn() || !lookupDue(call.cwd))) return ALLOW;
   if (call.kind === "grep" && !envSwitch("LOOM_SHUNT_GREP", true)) return ALLOW;
   const found = await startCheckout(call, ctx.deadline);
+  if (shell && !bulks.length) return ALLOW;
   const repo = found?.repo ?? null;
   // No freshness stand-down: neither commit distance nor an overdue mirror
   // fetch turns the hook off; the unchanged check decides file by file.
@@ -913,7 +931,10 @@ export async function judge(call, ctx) {
   }
   appendEvents(scope, call, events);
   sweepIdleSpools();
-  for (const item of items) noteTally(repo.root, item.text ? "hit" : item.event?.reason);
+  noteTally(
+    repo.root,
+    events.map((event) => (event.decision === "answered" ? "hit" : event.reason)),
+  );
   if (answer) return { action: "deny", text: answer.text, events, scope };
   if (rewrite) return { action: "rewrite", input: rewrite.input, events, scope };
   return { action: "allow", events, scope };

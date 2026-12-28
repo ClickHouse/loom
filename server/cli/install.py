@@ -43,6 +43,7 @@ from server.identity.app.token_clients import (
     CODEX_TOKEN_ENV,
     CODING_CLIENTS,
     CODING_TOOLSET,
+    COMPACT_SCHEMA_PROFILE,
     codex_config_toml,
     codex_tool_tables,
     config_key,
@@ -104,18 +105,6 @@ def _bounded_int(value: str, *, minimum: int, maximum: int = 100_000) -> int:
     return n
 
 
-def _schema_for_install(client: str, toolset: str, explicit: str) -> str:
-    """The schema profile on a client's MCP URL. An explicit flag wins. A coding
-    client, or any client mounted on the coding toolset, defaults to compact so
-    the listing stays the shorter one. Any other client omits the parameter."""
-    if explicit:
-        return explicit
-    parts = set(toolset.split("+")) if toolset else set()
-    if client in _CODING_INSTALL_CLIENTS or CODING_TOOLSET in parts:
-        return "compact"
-    return ""
-
-
 def _toolset_arg(value: str) -> str:
     """`--toolset`: a listing name, or a `+` union of curated rosters
     (`coding+tracker`); '' keeps the client's default."""
@@ -136,6 +125,8 @@ def _install_mcp_url(server_url: str, toolset: str, schema_profile: str = "") ->
     profile ride the URL so one deployment serves a chat client `core` and a
     coding client `coding` with the compact listing)."""
     mcp_url = server_url.rstrip("/") + "/mcp"
+    if not schema_profile and CODING_TOOLSET in toolset.split("+"):
+        schema_profile = COMPACT_SCHEMA_PROFILE
     query = []
     if toolset:
         query.append(f"toolset={toolset}")
@@ -242,8 +233,6 @@ def _install_claude_code_mcp(
 
     if _plugin_mounts_the_server(force):
         return True
-    if not schema_profile and CODING_TOOLSET in set(toolset.split("+")):
-        schema_profile = "compact"
     mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     argv = _claude_mcp_add_argv(name=name, mcp_url=mcp_url)
     line = _shell_words(argv)
@@ -350,8 +339,6 @@ def _install_codex_mcp(
     import shutil
     import subprocess
 
-    if not schema_profile and CODING_TOOLSET in set(toolset.split("+")):
-        schema_profile = "compact"
     mcp_url = _install_mcp_url(server_url, toolset, schema_profile)
     argv = _codex_mcp_add_argv(name=name, mcp_url=mcp_url)
     line = _shell_words(argv)
@@ -521,7 +508,8 @@ def _install_one(
     # Coding agents default to the coding toolset and the compact schema, as the
     # dashboard and the token setup give them.
     toolset = toolset or (CODING_TOOLSET if client in _CODING_INSTALL_CLIENTS else "")
-    schema_profile = _schema_for_install(client, toolset, schema_profile)
+    if not schema_profile and client in _CODING_INSTALL_CLIENTS:
+        schema_profile = COMPACT_SCHEMA_PROFILE
     if client == "claude-code":
         return _install_claude_code_mcp(
             server_url=server_url,
@@ -921,8 +909,6 @@ def _cmd_install(args: argparse.Namespace) -> int:
         or getattr(args, "shunt_read_cap", None) is not None
     ):
         if not write_loom_config(
-            args.server_url,
-            token,
             label="code hook",
             dry_run=args.dry_run,
             shunt_max_lines=args.shunt_max_lines,

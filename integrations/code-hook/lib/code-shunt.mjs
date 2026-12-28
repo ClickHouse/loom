@@ -43,7 +43,7 @@ export const READ_CAP_DENIALS_PER_FILE = 2;
 // range is skipped, so a bad setting leaves the default in force. A boolean
 // and a blank string are not integers: Number(true) is 1 and Number(" ") is 0.
 export function shuntLimit(raw, min = 0, max = 100000) {
-  if (raw == null || raw === "" || typeof raw === "boolean") return null;
+  if (typeof raw !== "number" && typeof raw !== "string") return null;
   if (typeof raw === "string" && raw.trim() === "") return null;
   const n = Number(raw);
   if (!Number.isInteger(n) || n < min || n > max) return null;
@@ -65,35 +65,16 @@ export function shuntLimits(env = process.env, config = {}) {
   };
 }
 
-// Checkout misses the hook tells the session about once. An unanswered lookup
-// stays silent: the server being unreachable must not add a line to every call.
-export const SKIP_NOTICE_REASONS = Object.freeze(["not_indexed", "no_remote"]);
-
-/** The one line a session is told when the checkout is not indexed, or has no
- *  remote Loom can match. "" for any other reason. */
+/** Only a definite miss warrants advice. A lookup that timed out stays silent. */
 export function skipNoticeText(reason, { repo = "" } = {}) {
-  const who = String(repo || "").trim();
-  if (reason === "not_indexed") {
-    const name = who || "this repository";
-    return (
-      `Loom code index: ${name} is not in this Loom's code index, so Read and Grep run locally. ` +
-      "Index it with loom code init, then start a new session."
-    );
-  }
+  const fix = "Use Repositories → Add repository in the dashboard or ask your operator to index it.";
   if (reason === "no_remote") {
-    return (
-      "Loom code index: this checkout has no git remote Loom can match, so Read and Grep run locally. " +
-      "Add a remote, then index the repository with loom code init."
-    );
+    return "This checkout has no git remote Loom can match, so Read and Grep run locally. Add a remote first. " + fix;
+  }
+  if (reason === "not_indexed") {
+    return (repo || "This repository") + " is not in this Loom's code index, so Read and Grep run locally. " + fix;
   }
   return "";
-}
-
-/** Whether `key` (checkout plus reason) is still due this session. */
-export function claimSkipNotice(shown, key) {
-  const list = Array.isArray(shown) ? shown.filter((item) => typeof item === "string") : [];
-  if (!key || list.includes(key)) return { show: false, shown: list };
-  return { show: true, shown: [...list, key] };
 }
 
 // The token budget of the code.outline call behind a read refusal: the

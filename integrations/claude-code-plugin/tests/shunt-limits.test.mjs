@@ -3,13 +3,7 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  DEFAULT_MAX_LINES,
-  DEFAULT_READ_CAP,
-  claimSkipNotice,
-  shuntLimits,
-  skipNoticeText,
-} from "../lib/code-shunt.mjs";
+import { DEFAULT_MAX_LINES, DEFAULT_READ_CAP, shuntLimits, skipNoticeText } from "../lib/code-shunt.mjs";
 
 test("a missing or bad setting leaves the measured defaults", () => {
   assert.deepEqual(shuntLimits({}, {}), {
@@ -27,6 +21,7 @@ test("a boolean or a blank setting leaves the default", () => {
   const blank = shuntLimits({}, { shunt_max_lines: "   ", shunt_read_cap: true });
   assert.equal(blank.maxLines, DEFAULT_MAX_LINES);
   assert.equal(blank.maxLinesFrom, "default");
+  assert.equal(shuntLimits({}, { shunt_max_lines: [] }).maxLines, DEFAULT_MAX_LINES);
   assert.equal(blank.readWindow, DEFAULT_READ_CAP);
   assert.equal(blank.readWindowFrom, "default");
   const skipped = shuntLimits({ LOOM_SHUNT_MAX_LINES: false, LOOM_SHUNT_READ_CAP: " " }, { shunt_max_lines: 10 });
@@ -50,14 +45,9 @@ test("the environment wins over the config file, and the file wins over the defa
   assert.equal(fromEnv.readWindowFrom, "env");
 });
 
-test("a checkout is named once, and an unanswered lookup says nothing", () => {
+test("a definite miss names the checkout and an unanswered lookup says nothing", () => {
   assert.equal(skipNoticeText("unanswered", { repo: "acme/app" }), "");
   assert.match(skipNoticeText("not_indexed", { repo: "acme/app" }), /acme\/app is not in this Loom's code index/);
-  assert.match(skipNoticeText("not_indexed", { repo: "acme/app" }), /loom code init/);
+  assert.match(skipNoticeText("not_indexed", { repo: "acme/app" }), /Repositories → Add repository/);
   assert.match(skipNoticeText("no_remote"), /no git remote/);
-  const first = claimSkipNotice([], "/repo|not_indexed");
-  assert.equal(first.show, true);
-  const again = claimSkipNotice(first.shown, "/repo|not_indexed");
-  assert.equal(again.show, false);
-  assert.equal(claimSkipNotice(again.shown, "/repo|no_remote").show, true);
 });
