@@ -1212,7 +1212,7 @@ active record, the one the record history answers as the key's newest.
 | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Record keys (`SCHEMA_FIELDS`, optional)                      | `decision_maker_basis`, `decision_maker_ref`, `owner`, `owner_basis`, `owner_ref`, `due`, `due_basis`, `due_text`; `scope`, `origin_item`, `source_gone`, `rederived_from`, `scrubbed`, `revision`. A namespace's schema gains them on its next decision write.                                                         |
 | `loom.decision_sources` columns                              | `said_at` (when the source said the decision: its outcome quote's time, else its item time), `speaker` and `speaker_keys` (the outcome quote's speaker as the source holds it, and the speaker's person keys), `record_ids` (the versions it supports), `scope`, `stance`. Each quote may name the version it supports. |
-| `loom.decision_proposals`                                    | A version a source stated that waits for a reviewer: the record it would supersede, the proposed record, the source and its quotes, its state. A key holds at most one pending proposal.                                                                                                                                |
+| `loom.decision_proposals`                                    | A version a source stated that waits for a reviewer: the record it would supersede, the proposed record and the class its statement declared, the source and its quotes, its state. A key holds at most one pending proposal.                                                                                           |
 | People tags (`decision:owner:<key>`, `decision:maker:<key>`) | One per person key of the current record's owner and decision maker, on the decision's memory row. Reserved tags: a caller's are dropped in any case and the stored row's kept.                                                                                                                                         |
 
 A person is stored as a name in the plain field and as a compact JSON string
@@ -1390,7 +1390,15 @@ version on each of the key's edges that names none (`decision_sources.pin_edges`
 the proposed record as the next version under the writer's identity through
 `rewrite_decision`, said at the proposal's `said_at`, with its `field` and `asserted`
 people fields `reviewed`, records a `correct` review naming the fields it changed, and
-turns the proposal `accepted`. A `decline` writes no version and no review record. Either
+turns the proposal `accepted`. The version is the proposal's record as stored, the words
+of its source: an accept takes no `fields`, so the reviewer changes none of them. Its row
+and its record therefore store the strictest of three classes (`kept_class`): the class
+the proposal stores, which its statement declared, the row's and the active record's. The
+words of an `external` source accepted over a decision written in Loom are stored
+`external`, as the version that statement writes directly is. A proposal that stores no
+class (its statement declared none, or a build that keeps none stored it) is written with
+the other two alone. A class Loom does not know is read as `imported`, the proposal's as
+the row's and the record's. A `decline` writes no version and no review record. Either
 stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
 mined text, and the reviewer's act lives in the review record and the audit row, which
 name the proposal and which an erasure of the reviewer reaches. A correction stores each
@@ -1969,4 +1977,5 @@ brings back are N's (rule 320). `supersedes` and the resting documents of an ans
 (rule 368). The version columns, the proposals table, the record keys and the people tags
 are N's (rule 537); placement, folding, the `email` and `issue` origins and the cascade's
 judgment version by version wait for every live server to keep one record per mined
-decision (rule 923).
+decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
+none, and N accepts it with the decision's class alone (rule 996).

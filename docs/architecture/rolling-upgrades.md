@@ -24716,6 +24716,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_vector_search_option.py` check N's side; the mixed-version gate
      does not check this rule.
 
+996. **An accepted revision stores the class of the statement that proposed it**
+     (migration `500_decision_proposal_class.sql`, one column with a default; no wire
+     field added or removed). N stores, on each proposal it writes to
+     `loom.decision_proposals`, the class its mined statement declares (`source_class`:
+     `derived`, `external` or `imported`), and N's accept writes the proposed record as
+     the decision's version, its row and its record, with the strictest of that class,
+     the row's and the active record's, as the version the statement writes directly is
+     stored. N-1 writes a proposal with no class, which reads `''`, and N accepts such a
+     proposal with the row's class and the record's alone, as N-1 accepts every one.
+     N-1 neither reads nor writes the column: its accept of a proposal N wrote stores
+     the version with the row's class and the record's alone, and its state change of
+     one (to `superseded`, `accepted` or `declined`) writes the row without the class,
+     into a state no accept reads. So while both builds serve, whether the words of an
+     `external` source accepted over a decision written in Loom are stored `external`
+     depends on the replica that takes the accept. No gate holds the rollout: a proposal
+     N wrote is accepted with its class once every server runs N, and one N-1 wrote, or
+     one stored before the migration, holds no class whenever it is accepted. A rollback
+     needs no step: N-1 leaves the column as stored, and a pending proposal keeps its
+     class for a later N. `tests/unit/test_decision_lineage_write.py`,
+     `tests/unit/test_decision_review_revisions.py`,
+     `tests/unit/test_decision_proposals_store.py` and
+     `tests/unit/test_decision_proposals_sql.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

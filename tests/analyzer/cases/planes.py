@@ -3630,6 +3630,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         proposal_id=_UUID,
         base_record_id=_UUID,
         record_json='{"outcome": "x"}',
+        source_class="derived",
         said_at=_DT,
         doc_namespace=NS,
         source_uri="a.md",
