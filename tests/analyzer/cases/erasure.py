@@ -3,10 +3,10 @@ count + mutation under the user and namespace scopes, as a single namespace and 
 namespace list, and under the session scope, lightweight vs part-rewrite; the vector copy
 step's re-centre reads, its centroid generation reads and deletes, a user's delete of the
 trained document centroids, and its delete of the rows a namespace and model at a time;
-the census (the Substrate registry), the exports, the request ledger reads; under a legal
-hold, the reads of what it keeps, the document steps and counts under each filter mode,
-and the hold-wait rows; a person's entity rows, the plan's reads and the step's deletes
-and counts."""
+the census (the Substrate registry), the exports, the request ledger reads, the entry
+list's reads; under a legal hold, the reads of what it keeps, the document steps and
+counts under each filter mode, and the hold-wait rows; a person's entity rows, the plan's
+reads and the step's deletes and counts."""
 
 from __future__ import annotations
 
@@ -1034,6 +1034,25 @@ def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     return _ROWS(sql, params)
 
 
+def _entry_list_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One account that holds the user id and one verified alias of it, so each of the
+    entry list's four reads is sent."""
+    if "FROM loom.person_aliases" in sql:
+        alias = {"org": ORG, "person": "u1", "address": "u1@old.example.com", "origin": "admin"}
+        return [alias | {"state": "verified", "entered_by": "ci", "proved_at": None, "version": 1}]
+    account = {"owner_email": "u1", "contact_email": "u1@example.com"}
+    return [account | {"active": True, "verified": True}]
+
+
+async def _entry_list(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The entry list of a user erasure: the ties of the user's account in any state, the
+    accounts that hold each spelling, the alias rows of that account and the accounts
+    that decide an alias's admission."""
+    from server.erasure.app import saga_steps
+
+    await saga_steps.naming_spellings(ORG, "u1", ["u1", "u1@example.com"])
+
+
 def cases() -> list[Case]:
     steps: list[Case] = []
     for module in STEP_MODULES:
@@ -1187,4 +1206,11 @@ def cases() -> list[Case]:
             rows=_entity_rows,
         ),
         Case("erasure.outside_rows", "server.erasure.store.outside_rows", _outside_rows, {}),
+        Case(
+            "erasure.entry_list",
+            "server.auth.alias_rows",
+            _entry_list,
+            {},
+            rows=_entry_list_rows,
+        ),
     ]
