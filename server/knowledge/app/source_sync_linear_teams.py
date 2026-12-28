@@ -137,7 +137,6 @@ from server.knowledge.app import (
     source_sync_mirror,
 )
 from server.knowledge.app import source_sync as sync
-from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, kinds, source_fields
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES, ItemMeta
 from server.knowledge.domain.kinds import linear as kind
@@ -321,17 +320,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     t.moves = _strings(detail.get(MOVES))
     t.resume = _strings(detail.get(REMOVALS))
     await _classify(t)
-    try:
-        t.key = await source_ops.credential_for(src, deadline=run.budget.stop_after)
-    except mirror_readiness.NotServing:
-        raise  # a wait for mirror readiness, no refused credential (`sync._sync_turn`)
-    except (ValidationError, TimeoutError):
-        result.fail("credential_invalid", "the source connection is unavailable")
+    if (key := await sync.open_credential(src, result, run)) is None:
         return result
-    if not t.key:
-        # Fail closed: a credential that no longer opens is never read as "no auth".
-        result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
-        return result
+    t.key = key
     try:
         t.org_id = str(detail.get(ORG) or "") or await linear.organization_id(t.key)
         listed = await linear.teams(t.key, kind.team_ids(src))

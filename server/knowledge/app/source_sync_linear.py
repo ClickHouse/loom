@@ -37,7 +37,6 @@ from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import mirror_readiness, source_sync_linear_teams
 from server.knowledge.app import source_sync as sync
-from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
@@ -90,19 +89,7 @@ async def _project_turn(
     # one) only grants the given-up documents their retry.
     result.full = bool(detail.get("full")) or not state.get("state_value") or sync.full_due(detail)
     sync.start_waits(result, detail)
-    try:
-        key = await source_ops.credential_for(
-            src,
-            deadline=run.budget.stop_after,
-        )
-    except mirror_readiness.NotServing:
-        raise  # a wait for mirror readiness, no refused credential (`sync._sync_turn`)
-    except (ValidationError, TimeoutError):
-        result.fail("credential_invalid", "the source connection is unavailable")
-        return result
-    if not key:
-        # Fail closed: a credential that no longer opens is never read as "no auth".
-        result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+    if (key := await sync.open_credential(src, result, run)) is None:
         return result
     projects = item_ids(src.items, "project")
     listed_at = datetime.now(UTC)

@@ -2477,6 +2477,24 @@ async def _queue_heads(
             queue.pop(uri, None)
 
 
+async def open_credential(src: KnowledgeSource, turn: TurnResult, run: Pass) -> Credential | None:
+    """A turn's credential for `src`, or None when it does not open, with the reason on
+    `turn`. Mirror readiness that is not green raises `mirror_readiness.NotServing`, a
+    wait, no refused credential (`_sync_turn`)."""
+    try:
+        credential = await source_ops.credential_for(src, deadline=run.budget.stop_after)
+    except mirror_readiness.NotServing:
+        raise
+    except (ValidationError, TimeoutError):
+        turn.fail("credential_invalid", "the source connection is unavailable")
+        return None
+    if not credential:
+        # Fail closed: a credential that no longer opens is never read as "no auth".
+        turn.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+        return None
+    return credential
+
+
 async def open_listing(
     src: KnowledgeSource,
     turn: TurnResult,
@@ -3668,15 +3686,10 @@ async def _fetch_and_write(
         # reconversion, or its redo after a write cut before its chunks) is mined again;
         # a write that fails leaves the old copy and its old key.
         extra["text_sha256"] = sha256_text(f"{f.get('name') or ''}\n{fetched.content}")
-    if fetched.ingested_format == "transcript" and (gate := source_gate.current()) is not None:
-        # Under `discussions` a Drive file is known to be a meeting only once its export is
-        # read: one past retention, or attended by a person a rule names, is not written,
-        # and remembered so the next listing at this modified time skips it with no fetch.
-        seen = _export_meta(src, gate, f, uri, fetched.content)
-        if reason := gate.check(seen):
-            gate.remember(reason, seen)
-            turn.skipped += 1
-            return "skipped"
+    if fetched.ingested_format == "transcript" and _export_gated(
+        src, f, uri, fetched.content, turn
+    ):
+        return "skipped"
     try:
         if fetched.ingested_format == "transcript":  # a Meet export: a meeting with its turns
             # No author: the file's owner holds the export, and a meeting has no creator.
@@ -3717,6 +3730,23 @@ async def _fetch_and_write(
         turn.comments_cut += fetched.comments_cut
         turn.comments_unread += fetched.comments_unread
     return counted(turn, written)
+
+
+def _export_gated(
+    src: KnowledgeSource, f: dict[str, Any], uri: str, content: str, turn: TurnResult
+) -> bool:
+    """Whether the gate keeps out a Meet export, counted as skipped. Under `discussions` a
+    Drive file is known to be a meeting only once its export is read: one past retention,
+    or attended by a person a rule names, is not written, and remembered so the next
+    listing at this modified time skips it with no fetch."""
+    if (gate := source_gate.current()) is None:
+        return False
+    seen = _export_meta(src, gate, f, uri, content)
+    if not (reason := gate.check(seen)):
+        return False
+    gate.remember(reason, seen)
+    turn.skipped += 1
+    return True
 
 
 def _export_meta(

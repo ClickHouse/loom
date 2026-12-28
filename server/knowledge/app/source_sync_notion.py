@@ -54,7 +54,6 @@ from server.core.hashing import sha256_text
 from server.knowledge.app import mirror_readiness, native_write
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion_unshare as unshare
-from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert, failures
 from server.knowledge.domain.kinds import notion as kind
 from server.knowledge.domain.kinds.base import NativeDocument
@@ -159,19 +158,7 @@ async def _turn(
         bool(detail.get("full")) or not sync.valid_stamp(stamp) or sync.full_due(detail)
     )
     sync.start_waits(result, detail)
-    try:
-        token = await source_ops.credential_for(
-            src,
-            deadline=run.budget.stop_after,
-        )
-    except mirror_readiness.NotServing:
-        raise  # a wait for mirror readiness, no refused credential (`sync._sync_turn`)
-    except (ValidationError, TimeoutError):
-        result.fail("credential_invalid", "the source connection is unavailable")
-        return result
-    if not token:
-        # Fail closed: a credential that no longer opens is never read as "no auth".
-        result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+    if (token := await sync.open_credential(src, result, run)) is None:
         return result
     if workspace:
         from server.knowledge.app import source_sync_notion_workspace  # it imports this module
