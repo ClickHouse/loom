@@ -32,7 +32,15 @@ from server.core.grant_sql import (
     unended_grant,
 )
 from server.core.pg_registry import folded_or_wide
-from server.core.principals import AGENT, EVERYONE, GROUP, PUBLIC, SERVICE_ACCOUNT, has_aliases
+from server.core.principals import (
+    AGENT,
+    EVERYONE,
+    GROUP,
+    PLATFORM,
+    PUBLIC,
+    SERVICE_ACCOUNT,
+    has_aliases,
+)
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.grants import GrantCover, GrantPerson, GrantState, PendingGrant
 
@@ -824,21 +832,27 @@ def _with_also(row: dict[str, Any]) -> dict[str, Any]:
 
 # Grants that open a collection to more people than they name: the org (`everyone`, `*`),
 # every caller (`public`), a group, and an agent (every end user signed in under it). With
-# service accounts, they are the subjects that are not one person; `user:<id>` is an end
-# user, so a person.
+# service accounts and operators (`platform:`, no member of the org), they are the subjects
+# that are not one of the org's people; `user:<id>` is an end user, so a person.
 _SHARED_WIDER = (
     f"lowerUTF8(subject) IN ('{EVERYONE}', '{PUBLIC}', '*') "
     f"OR startsWith(lowerUTF8(subject), '{GROUP}') "
     f"OR startsWith(lowerUTF8(subject), '{AGENT}')"
 )
-_NOT_A_PERSON = f"{_SHARED_WIDER} OR startsWith(lowerUTF8(subject), '{SERVICE_ACCOUNT}')"
+_NOT_A_PERSON = (
+    f"{_SHARED_WIDER} OR startsWith(lowerUTF8(subject), '{SERVICE_ACCOUNT}') "
+    f"OR startsWith(lowerUTF8(subject), '{PLATFORM}')"
+)
 # The same on the Postgres head: the prefixes are ASCII, so lower() folds them alike.
 _PG_SHARED_WIDER = (
     f"lower(subject) IN ('{EVERYONE}', '{PUBLIC}', '*') "
     f"OR starts_with(lower(subject), '{GROUP}') "
     f"OR starts_with(lower(subject), '{AGENT}')"
 )
-_PG_NOT_A_PERSON = f"{_PG_SHARED_WIDER} OR starts_with(lower(subject), '{SERVICE_ACCOUNT}')"
+_PG_NOT_A_PERSON = (
+    f"{_PG_SHARED_WIDER} OR starts_with(lower(subject), '{SERVICE_ACCOUNT}') "
+    f"OR starts_with(lower(subject), '{PLATFORM}')"
+)
 
 
 # `_PEOPLE_PAGE` over a collection's lineage (it and its ancestors): a parent's grant
@@ -853,9 +867,9 @@ async def member_count(
 ) -> tuple[int, int]:
     """Returns `(people, shared)`. `people` is the people holding an active grant on any
     namespace of `lineage` (a namespace and, for a collection, its ancestors), folded as
-    `people_page` folds them with `held`; `shared` is the active grants to everyone, a
-    group or an agent, whose members are not listed. A pending request alone is not
-    counted."""
+    `people_page` folds them with `held`, less service accounts and operators; `shared` is
+    the active grants to everyone, a group or an agent, whose members are not listed. A
+    pending request alone is not counted."""
     ch = ch or _default_client()
     if pg.enabled():
         subjects, folds = await _persons(org, lineage, held)
@@ -893,18 +907,20 @@ async def reader_counts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
     """For each of `namespaces` that holds one, its live, active grants whose subject is not
-    a service account: a person, everyone, a group or an agent. A namespace with none has
-    no entry. The sum over a lineage is zero exactly when `member_count` answers (0, 0).
-    One statement for the names one parameter carries (`ch_params`), and one more for
-    each further such list."""
+    a service account or an operator: a person, everyone, a group or an agent. A namespace
+    with none has no entry. The sum over a lineage is zero exactly when `member_count`
+    answers (0, 0). One statement for the names one parameter carries (`ch_params`), and
+    one more for each further such list."""
     if pg.enabled():
         found = await pg.fetch_rows(
             "SELECT namespace, count(*) AS readers FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}"
-            " AND NOT starts_with(lower(subject), $3) GROUP BY namespace",
+            " AND NOT starts_with(lower(subject), $3) AND NOT starts_with(lower(subject), $4)"
+            " GROUP BY namespace",
             org,
             namespaces,
             SERVICE_ACCOUNT,
+            PLATFORM,
         )
         return {str(r["namespace"]): int(r["readers"]) for r in found}
     client = ch or _default_client()
@@ -914,8 +930,8 @@ async def reader_counts(
             "SELECT namespace, count() AS readers FROM loom.namespace_grants FINAL "
             "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
             f"AND {LIVE_GRANT} AND NOT startsWith(lowerUTF8(subject), {{sa:String}}) "
-            "GROUP BY namespace",
-            params={"org": org, "names": names, "sa": SERVICE_ACCOUNT},
+            "AND NOT startsWith(lowerUTF8(subject), {platform:String}) GROUP BY namespace",
+            params={"org": org, "names": names, "sa": SERVICE_ACCOUNT, "platform": PLATFORM},
         )
         counts.update((str(r["namespace"]), int(r["readers"])) for r in rows)
     return counts
@@ -1303,9 +1319,9 @@ async def org_people_among(
     org: str, candidates: Sequence[str], *, ch: _CHClient | None = None
 ) -> tuple[int, frozenset[str]]:
     """How many people hold a live grant in `org`, each spelling lower-cased (no group,
-    agent, service account, `everyone` or `public`), and which of `candidates`, lower-cased,
-    are among them: what a grant to `everyone` admits, read without listing the org's
-    people. Read past every write a replica acknowledged."""
+    agent, service account, operator, `everyone` or `public`), and which of `candidates`,
+    lower-cased, are among them: what a grant to `everyone` admits, read without listing
+    the org's people. Read past every write a replica acknowledged."""
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT count(*) AS people,"
