@@ -373,11 +373,10 @@ async def lookup_target(
     namespace: str,
     memory_id: str,
     *,
+    scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> ConflictTarget | None:
-    """Fetch one target row's id + conflict_with set + status, in `namespace` (a
-    namespace restored from another's snapshot keeps its memory ids); a row its label
-    scope leaves out is None.
+    """Read the newest visible copy. A restore under another agent keeps the id.
 
     Used by `conflicts.propose_revision`. A resolve reads the authority's head
     instead (`conflicts_ops._sides`): its answer decides a retirement.
@@ -390,7 +389,9 @@ async def lookup_target(
         SELECT memory_id, conflict_with, status
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {in_label} AND memory_id = {{mid:UUID}}
-          AND tombstoned_at IS NULL
+          AND tombstoned_at IS NULL AND sensitivity != 'high'
+          {scope_and(scope, params)}
+        ORDER BY version DESC
         LIMIT 1
         """,
         params=params,
@@ -415,7 +416,7 @@ async def revision_rows(
         return [dict(h, mid=str(h["memory_id"])) for h in heads]
 
     ch = ch or _default_client()
-    target = await lookup_target(org, namespace, memory_id, ch=ch)
+    target = await lookup_target(org, namespace, memory_id, scope=scope, ch=ch)
     if target is None:
         return []
     peers = [p for p in target.conflict_with if not peer_id or p == peer_id]
@@ -425,18 +426,23 @@ async def revision_rows(
     in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
-        -- Naming the alias memory_id would shadow the UUID column in the filter.
         SELECT toString(memory_id) AS mid, memory_key, value,
                pinned, created_at, status, requires_review, conflict_with
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND {names}
-          AND {wanted}
-          AND tombstoned_at IS NULL
-          -- A high value is readable by key only, not as a revision suggestion.
-          AND sensitivity != 'high'
-          {in_scope}
-        ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC
+        FROM (
+            SELECT memory_id, memory_key, value, pinned, created_at, status,
+                   requires_review, conflict_with
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}}
+              AND {names}
+              AND {wanted}
+              AND tombstoned_at IS NULL
+              AND sensitivity != 'high'
+              {in_scope}
+            -- Restored copies share a creation time. The version orders them.
+            ORDER BY version DESC
+            LIMIT 1 BY memory_id
+        )
+        ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC, memory_id
         """,
         params=params,
     )

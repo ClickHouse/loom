@@ -223,6 +223,63 @@ async def test_bulk_review_uses_hashes_from_the_compared_objects(
 
 
 @pytest.mark.asyncio
+async def test_conflict_advice_reads_the_pair_from_the_later_restore(
+    control_plane_url, mint_test_token
+) -> None:
+    """A later snapshot has both flags. The earlier one still holds the first id."""
+    from loom import Agent
+
+    org = unique_org("restored-pair")
+    token = mint_test_token(org=org, namespaces=["*"], roles=["admin", "writer", "org_admin"])
+    ns, target = "rules", "copy"
+    async with Agent(
+        org=org, namespace=ns, agent="first", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite",
+            conflict_threshold=0.60,
+            default_conflict_policy="manual_review",
+        )
+
+        async def restore(agent: str) -> None:
+            payload = await a.transport.post(
+                "/v1/namespace.snapshot", {"org": org, "namespace": ns, "include_audit_tail_n": 0}
+            )
+            restored = await a.transport.post(
+                "/v1/namespace.restore",
+                {"org": org, "target_namespace": target, "rebind_agent": agent, "payload": payload},
+            )
+            assert restored["restored"]
+
+        first = await a.memory.set(
+            "limit",
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            memory_type="semantic",
+            labels=[],
+            wait_for_verdict=True,
+        )
+        await _wait_for_embedding(a, "maximum retry count", "limit")
+        await restore("earlier")
+        second = await a.memory.set(
+            "other",
+            "The maximum retry count for the sync service is 40 attempts per batch.",
+            memory_type="semantic",
+            labels=[],
+            wait_for_verdict=True,
+        )
+        assert (await a.memory.get("limit"))["status"] == "conflicted"
+        await restore("later")
+        left, right = first["memory_id"], second["memory_id"]
+        for mid, peer in [(left, right), (right, left)]:
+            advice = await a.transport.post(
+                "/v1/conflicts.propose_revision",
+                {"org": org, "namespace": target, "memory_id": mid, "peer_id": peer},
+            )
+            assert [r["memory_id"] for r in advice["memories"]] == [mid, peer]
+            assert [s["decision"] for s in advice["suggestions"]] == ["allow"]
+
+
+@pytest.mark.asyncio
 async def test_conflict_advice_reads_only_the_context_its_writer_requested(
     control_plane_url, mint_test_token
 ) -> None:

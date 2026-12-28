@@ -167,10 +167,12 @@ def _row(
     kind: str = "semantic",
     peers: str = "[]",
     user: str = "-",
+    agent: str = "a",
+    version: int = 1,
 ) -> str:
     return (
-        f"('o', 'n', 'a', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
-        f"'{sensitivity}', 1, {peers})"
+        f"('o', 'n', '{agent}', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
+        f"'{sensitivity}', {version}, {peers})"
     )
 
 
@@ -185,6 +187,27 @@ async def test_the_conflicts_queue_lists_a_high_row_without_its_value() -> None:
     )
     rows = await conflicts.list_conflicted("o", "n", scope=WHOLE_NAMESPACE, ch=ch)
     assert {r["memory_key"]: r["value"] for r in rows} == {"vault": None, "note": "plain words"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_agent", ["a", "z"])
+async def test_revision_advice_selects_one_visible_version_per_restored_id(new_agent: str) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    # A restore under another agent keeps the id and creation time.
+    ch = _memory(
+        _row(_A, "limit", "3", agent="m"),
+        _row(_B, "other", "4", agent="m"),
+        _row(_A, "limit", "5", status="conflicted", peers=f"['{_B}']", agent=new_agent, version=2),
+        _row(_B, "other", "6", status="conflicted", peers=f"['{_A}']", agent=new_agent, version=2),
+        _row(_A, "limit", "7", agent="x", version=3, sensitivity="high"),
+    )
+    result = await conflicts.revision_rows("o", "n", _A, peer_id=_B, scope=WHOLE_NAMESPACE, ch=ch)
+    assert [(r["mid"], r["value"], r["status"]) for r in result] == [
+        (_A, "5", "conflicted"),
+        (_B, "6", "conflicted"),
+    ]
 
 
 @pytest.mark.asyncio
