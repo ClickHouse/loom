@@ -996,7 +996,7 @@ async def _end_waits(run: _Run, completed_at: datetime) -> None:
     if input.scope_type == "speaker":
         return
     postgres = pg.enabled()
-    ended: list[Mapping[str, Any]] = []
+    ended: list[dict[str, Any]] = []
     for waiting in await erasure_ledger.waiting(
         input.org, input.scope_type, input.scope_value, until=run.requested_at
     ):
