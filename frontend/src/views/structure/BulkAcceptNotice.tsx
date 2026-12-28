@@ -36,8 +36,8 @@ export function pendingByStarter(
  * accepted, rejected or retired after the list was read plans `same` and stays as they left
  * it, as `loom ontology accept --source` leaves it. A viewer's Accept all is unavailable
  * with the apply op's role reason. The page says the outcome: `onAccepted` with the toast's
- * sentence, which counts the terms written, `onFailed` with the failure and whether it came
- * while the reach was read (`reading`), when only the export and plan were sent.
+ * sentence, which counts the terms written, `onFailed` with the failure: a failed export or
+ * plan as `PlanUnread`, since only those reads were sent.
  */
 export function BulkAcceptNotice({
   scope,
@@ -52,7 +52,7 @@ export function BulkAcceptNotice({
   /** The role reason Accept all is unavailable with; null for an admin. */
   applyReason: string | null;
   onAccepted: (said: string) => void;
-  onFailed: (err: unknown, starter: string, reading: boolean) => void;
+  onFailed: (err: unknown, starter: string) => void;
   onChecking: (on: boolean) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -70,9 +70,7 @@ export function BulkAcceptNotice({
       }));
     if (!ok) return;
     setBusy(starter);
-    // At the org scope the export and plan read the reach until it is asked, and send no write.
-    let reading = orgScope;
-    if (reading) onChecking(true);
+    if (orgScope) onChecking(true);
     try {
       const keys = terms.map(({ kind, name }) => ({ kind, name }));
       const answer = await applyTerms(
@@ -81,7 +79,6 @@ export function BulkAcceptNotice({
         (t) => (t.status === "pending" ? { ...t, status: "accepted" } : t),
         orgScope
           ? (plan) => {
-              reading = false;
               onChecking(false);
               return confirmBulkReach(starter, terms.length, plan.reach);
             }
@@ -95,9 +92,9 @@ export function BulkAcceptNotice({
           : docsCount("ui.structure.bulk.accepted", written, words),
       );
     } catch (err) {
-      onFailed(err, starter, reading);
+      onFailed(err, starter);
     } finally {
-      if (reading) onChecking(false);
+      if (orgScope) onChecking(false);
       setBusy(null);
     }
   };

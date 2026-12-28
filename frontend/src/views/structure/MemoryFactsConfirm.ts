@@ -1,7 +1,8 @@
 import { isOrgScope, type OntologyEntry, scopeWords, setInherited } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { docsText } from "../../lib/docsText";
-import { reachConfirmed, refusedAsTheChange, toastDryRunFailed } from "./ReachConfirm";
+import { refusedAsTheChange } from "../../lib/ontologyRefusals";
+import { reachConfirmed, toastDryRunFailed } from "./ReachConfirm";
 
 /**
  * Whether the person confirms Use for memory facts on the seed relation `e`, asked with

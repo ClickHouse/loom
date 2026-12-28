@@ -10,9 +10,8 @@ import {
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toastErrorLine } from "../../components/Toast";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
-import { humanizeError, isRolloutIncomplete } from "../../lib/errorWords";
-import { ApiError } from "../../lib/errors";
-import { isOpAbsent } from "../../lib/opAbsent";
+import { humanizeError } from "../../lib/errorWords";
+import { refusedAsTheChange } from "../../lib/ontologyRefusals";
 
 /** The reach in the server's words, one sentence a line. */
 const reachMessage = (reach: Reach | null | undefined) =>
@@ -62,14 +61,6 @@ export interface ReachLead {
   danger?: boolean;
   signal?: AbortSignal;
 }
-
-/** A dry run's failure that the change itself would meet, for the caller to say as the
- *  change's own: a refusal (422), a term changed since it was read (409), a release not yet
- *  on every server, or a server without the op. */
-export const refusedAsTheChange = (err: unknown): boolean =>
-  isOpAbsent(err) ||
-  isRolloutIncomplete(err) ||
-  (err instanceof ApiError && (err.status === 409 || err.status === 422));
 
 /**
  * An org-scope dry run that failed short of a refusal (a lost connection, a timeout, a

@@ -1125,7 +1125,8 @@ export const DOCS_TEXT = {
   "ui.structure.bulk.accepted": "Accepted {n} terms from {starter}.",
   "ui.structure.bulk.accepted_one": "Accepted 1 term from {starter}.",
   "ui.structure.bulk.nothing": "Nothing to accept: no term from {starter} is still pending in {namespace}.",
-  // A lead-in: the failure's words follow it after a colon.
+  // A lead-in: the failure's words follow it after a colon, worded as a read when only the
+  // export or plan failed.
   "ui.structure.bulk.failed": "Could not accept the terms from {starter}",
   // An org Accept all whose export or plan, which read its reach, failed short of a refusal:
   // only they were sent. The failure's words follow, worded as a read.
@@ -1260,6 +1261,11 @@ export const DOCS_TEXT = {
   "ui.structure.subtypes.reach_with_one": "Retire {name} and its subtype for {reached}?",
   "ui.structure.subtypes.reach_detach": "Make {children} top-level, then retire {name}, for {reached}?",
   "ui.structure.accept_parent_reach_title": "Accept {parent} and {name} for {reached}?",
+  // The export or plan of that reach failed short of a refusal: only they were sent. Each
+  // names every term the plan covers; the failure's words follow, worded as a read.
+  "ui.structure.subtypes.reach_failed": "Could not check where {name} and its {n} subtypes reach. Nothing was saved.",
+  "ui.structure.subtypes.reach_failed_one": "Could not check where {name} and its subtype reach. Nothing was saved.",
+  "ui.structure.accept_parent_reach_failed": "Could not check where {parent} and {name} reach. Nothing was saved.",
   // The org scope's Show reach: each term the org layer holds a row of then counts the
   // namespaces that copy, hide or shadow it.
   "ui.structure.reach_show": "Show reach",

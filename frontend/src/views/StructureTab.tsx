@@ -90,7 +90,6 @@ import {
   type DryRun,
   ReachUnread,
   reachConfirmed,
-  refusedAsTheChange,
   toastDryRunFailed,
 } from "./structure/ReachConfirm";
 import { movedWords } from "./structure/MovedNotice";
@@ -105,7 +104,7 @@ import { ApplyFileDialog } from "./structure/ApplyFileDialog";
 import { BulkAcceptNotice } from "./structure/BulkAcceptNotice";
 import { StarterDialog } from "./structure/StarterDialog";
 import { SubtypesDialog, liveChildren } from "./structure/SubtypesDialog";
-import { applyTerms, entriesMax, termsFailure } from "../lib/ontologyRefusals";
+import { applyTerms, entriesMax, PlanUnread, termsFailure } from "../lib/ontologyRefusals";
 import {
   AddTermButton,
   DraftFromCode,
@@ -1445,17 +1444,18 @@ function Vocabulary({
   // A multi-term change is one apply of the terms as exported with one field changed, each
   // keeping its recorded source; it has no Undo. A refusal, a term changed after the list
   // was read, a busy server or another save says so in the toast and the list is read again.
-  // At the org scope the export and plan read the change's reach: a failure there short of a
-  // refusal saved nothing and says `unread`, with the failure worded as a read.
+  // A failed export or plan (`PlanUnread`) saved nothing, so its failure is worded as a
+  // read: at the org scope after `unread`, which names what reach could not be checked.
   const multiFailed = useCallback(
-    (context: string, unread?: string) => (err: unknown) => {
+    (context: string, unread: string) => (err: unknown) => {
       const said = termsFailure(err, where);
       if (said) toast(said, "info");
-      else if (unread && !refusedAsTheChange(err)) toastDryRunFailed(unread, err);
-      else toastError(context, err);
+      else if (!(err instanceof PlanUnread)) toastError(context, err);
+      else if (orgScope) toastDryRunFailed(unread, err.cause);
+      else toastError(context, err.cause, { read: true });
       refresh();
     },
-    [where, refresh],
+    [where, refresh, orgScope],
   );
 
   // The subtypes dialog's two actions: retire the type with every live type below it, or
@@ -1471,10 +1471,7 @@ function Vocabulary({
     const below = detach ? children : liveBelow(latest.current.entries, e.name);
     const keys = [...below, e.name].map((name) => ({ kind: "entity_type" as const, name }));
     const checking = checkingOf(termKey(e));
-    // At the org scope the export and plan read the reach, until it is asked.
-    let reading = orgScope;
     const asked = (plan: OntologyPlan) => {
-      reading = false;
       checking(false);
       return detach
         ? confirmPlanReach(
@@ -1519,8 +1516,11 @@ function Vocabulary({
     } catch (err) {
       // The dialog closed during the export or the plan: nothing was applied, nothing failed.
       const closed = run.signal.aborted && (err as Error).name === "AbortError";
-      const unread = reading ? docsText("ui.structure.reach_failed_named", { name: e.name }) : undefined;
-      if (!closed) multiFailed(docsText("ui.structure.change_failed", { name: e.name }), unread)(err);
+      if (!closed)
+        multiFailed(
+          docsText("ui.structure.change_failed", { name: e.name }),
+          docsCount("ui.structure.subtypes.reach_failed", below.length, { name: e.name }),
+        )(err);
     } finally {
       checking(false);
       setSubtypesBusy(false);
@@ -1549,10 +1549,7 @@ function Vocabulary({
         }));
       if (!ok) return;
       const checking = checkingOf(key);
-      // At the org scope the export and plan read the reach, until it is asked.
-      let reading = orgScope;
       const reachAsked = (plan: OntologyPlan) => {
-        reading = false;
         checking(false);
         return confirmPlanReach(
           plan.reach,
@@ -1577,8 +1574,10 @@ function Vocabulary({
         document.querySelector<HTMLElement>(`[data-row-open][data-key="${CSS.escape(key)}"]`)?.focus();
         refresh();
       } catch (err) {
-        const unread = reading ? docsText("ui.structure.reach_failed_named", { name: e.name }) : undefined;
-        multiFailed(docsText("ui.structure.change_failed", { name: e.name }), unread)(err);
+        multiFailed(
+          docsText("ui.structure.change_failed", { name: e.name }),
+          docsText("ui.structure.accept_parent_reach_failed", { name: e.name, parent }),
+        )(err);
       } finally {
         checking(false);
         busy.current.delete(key);
@@ -1869,10 +1868,10 @@ function Vocabulary({
           heading()?.focus();
           refresh();
         }}
-        onFailed={(err, starter, reading) =>
+        onFailed={(err, starter) =>
           multiFailed(
             docsText("ui.structure.bulk.failed", { starter }),
-            reading ? docsText("ui.structure.bulk.reach_failed", { starter }) : undefined,
+            docsText("ui.structure.bulk.reach_failed", { starter }),
           )(err)
         }
         onChecking={checkingOf("accept-all")}

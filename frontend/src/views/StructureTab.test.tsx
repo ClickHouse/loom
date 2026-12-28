@@ -589,6 +589,46 @@ describe("StructureTab", () => {
     expect(JSON.parse(sent.document ?? "").terms.every((t: { status: string }) => t.status === "accepted")).toBe(true);
   });
 
+  // Fails if a namespace's multi-term action whose export failed says the change may have
+  // been saved: the export and plan are reads, and only the apply writes.
+  const pendingFrom = (name: string, extra: Partial<OntologyEntry> = {}) =>
+    term("entity_type", name, { status: "pending", origin: "namespace", source: "starter:engineering@1", ...extra });
+  it.each([
+    [
+      "Accept all",
+      [pendingFrom("team"), pendingFrom("incident")],
+      async () => userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" })),
+      "Could not accept the terms from engineering@1",
+    ],
+    [
+      "the parent-type dialog's action",
+      [term("entity_type", "service"), term("entity_type", "microservice", { parent_type: "service" })],
+      async () => {
+        await userEvent.click(await screen.findByRole("button", { name: "Retire service" }));
+        const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+        await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+      },
+      "Couldn't change service",
+    ],
+    [
+      "Accept service too",
+      [pendingFrom("service"), pendingFrom("microservice", { parent_type: "service" })],
+      async () =>
+        userEvent.click(await screen.findByRole("button", { name: "Accept microservice and its parent type service" })),
+      "Couldn't change microservice",
+    ],
+  ])("words a failed export of %s as a read", async (_action, entries, press, context) => {
+    signIn("admin");
+    vi.mocked(api.listOntology).mockResolvedValue({ entries, delivery: null });
+    const lost = new TypeError("Failed to fetch");
+    vi.mocked(api.exportOntology).mockRejectedValueOnce(lost);
+    render(<StructureTab />);
+    await press();
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(context, lost, { read: true }));
+    expect(toastErrorLine).not.toHaveBeenCalled();
+    expect(api.applyOntology).not.toHaveBeenCalled();
+  });
+
   it("lets a writer add a category", async () => {
     signIn("writer");
     render(<StructureTab />);
@@ -3150,7 +3190,7 @@ describe("StructureTab team vocabulary", () => {
 
       // Fails if a multi-term org action whose export or plan, the read of its reach, failed
       // short of a refusal says the change may have been saved, though only they were sent,
-      // or asks or writes after it.
+      // names fewer terms than the plan covers, or asks or writes after it.
       it.each([
         [
           "Accept all",
@@ -3172,7 +3212,7 @@ describe("StructureTab team vocabulary", () => {
             const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
             await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
           },
-          "Could not check where service reaches. Nothing was saved.",
+          "Could not check where service and its subtype reach. Nothing was saved.",
         ],
         [
           "Accept service too",
@@ -3184,7 +3224,7 @@ describe("StructureTab team vocabulary", () => {
               await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
             );
           },
-          "Could not check where microservice reaches. Nothing was saved.",
+          "Could not check where service and microservice reach. Nothing was saved.",
         ],
       ])("says nothing was saved when the reach of %s cannot be read", async (_action, press, said) => {
         signInOrgAdmin();
