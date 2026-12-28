@@ -1309,17 +1309,17 @@ async def _dry_run(
     conversation search reads the shadow's turns in its target's statement, so a set of
     `exact` on conversations' `derived` also takes every search that reads the shadow to
     full precision over the target's turns (`class_index.nearest`), which it does not
-    price. The
-    table whose parts it counts gives the part budget too (`budget.part_budget`). A
-    cleared override whose class default is a graph or clusters costs the class's scan,
-    which reads the scope (`reference.unbuilt_default`), but where it leaves the
-    documents default's graph asked for, or the namespace's graph that fills the scope's
-    partition (`methods.Switch.unbuilt_default`): no build reads the word `default` as
-    clusters, or as a graph but those, and a namespace that follows that default with
-    none asked for gets its graph from the build's discovery, past the graph minimum. A
-    set of the fallback alone (`sets_method` false) meets none of a method's refusals, so
-    a count of the parts of the table it counts, the graph's or the copy's, that it cannot
-    read leaves the table's other parts out, and a part budget it cannot read is
+    price. The table whose parts it counts gives the part budget too
+    (`budget.part_budget`). A cleared override whose class default is a graph or
+    clusters costs the class's scan, which reads the scope
+    (`reference.unbuilt_default`), but where it leaves the documents default's graph
+    asked for, or the namespace's graph that fills the scope's partition
+    (`methods.Switch.unbuilt_default`): no build reads the word `default` as clusters,
+    or as a graph but those, and a namespace that follows that default with none asked
+    for gets its graph from the build's discovery, past the graph minimum. A set of the
+    fallback alone (`sets_method` false) meets none of a method's refusals, so a count
+    of the parts of the table it counts, the graph's or the copy's, that it cannot read
+    leaves the table's other parts out, and a part budget it cannot read is
     vector_index_part_budget."""
     cls, method = change.cls, change.method
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
