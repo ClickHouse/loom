@@ -94,9 +94,9 @@ def test_a_process_that_lost_the_workers_lease_reports_no_reading(
     metrics_gauges.set_erasure_sagas(
         [("namespace", "failed", 1, 0.0), ("user_id", "in_progress", 1, 85_000.0)]
     )
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=False))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: False))
     assert _counts() == {} and _oldest() == {}
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=True))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: True))
     assert _counts()[("namespace", "failed")] == 1 and _oldest()["user_id"] == 85_000.0
 
 

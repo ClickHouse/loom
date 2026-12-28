@@ -285,7 +285,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     page = scoped[: int(input.limit)]
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
-    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope)
+    ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope, stored_in)
     ev_by_id.update(await _source_memories(ch, input, src_ids, scope))
     items: list[Any] = []
     for link, sc in page:

@@ -32,7 +32,10 @@ A directory row's `shard` is a list of entries, each a range of writer buckets a
 that holds them. A new namespace has one entry covering its one bucket. A document key's
 bucket is its range of the 64-bit key space, so doubling the count splits each range in two.
 `check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
-16 on one shard or 64 spread over shards; `set_state` checks a move's target with it.
+16 on one shard or 64 spread over shards; `set_state` checks a move's target with it. A
+change of count (`set_writer_buckets`, made while the namespace's [writers are
+stopped](content-writers.md#a-change-of-bucket-count)) rescales each entry over the same
+keys, so no document changes shard, and inserts the new buckets' lease rows released.
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's

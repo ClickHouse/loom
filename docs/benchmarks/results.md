@@ -3103,9 +3103,132 @@ whose op or setting the build lacks is withheld as "not built":
   probes, rows and bytes read, CPU, p95, recall, and the
   saturated rate, the highest of 1 to 32 a second, each sent for 60 s, whose p95 stays
   within twice the first's with no send skipped or failed. The clusters over the served
-  copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported.
+  copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported,
+  and do not count.
 - `stored-bytes`: `bench/documents_scale.py`'s leg of that name on the load mix's store,
   the bytes the document vectors take on disk: a miss of its bars fails the row.
+- `lexical`: 200 probe queries and 10 stop-word queries against the largest documents
+  scope with a page of 50, at 2 a second beside the load mix. The stop words are the
+  scope's 10 most posted terms among the 30 words most chunks hold in a sample of 10,000
+  of its chunks, split as the postings view splits a chunk, so a corpus in any language
+  has them, three to a query; only those 30 words' postings are counted. The leg is
+  withheld when the scope holds fewer than `knowledge_bm25_prune_min_chunks` chunks,
+  when fewer than 10 of the candidate words have postings in the scope, or when a stop
+  word holds no more postings than `knowledge_bm25_capped_blocks_max` blocks of 128. The
+  searches are held to 500 ms at p95 and 1 s of CPU a search, which sums every statement
+  tagged with the request's id. Each probe query that was not capped is then searched
+  again alone, one at a time, with `knowledge_bm25_prune_min_chunks` raised past any
+  namespace's chunks so every posting is scored, and the pruned top 50 must be its top
+  50 by source and chunk. Hits whose scores agree to within a millionth are compared as
+  a set. That pass asks for `search_top_k_max` hits, the most a search may ask for, so a
+  tie group that crosses the cut at 50 and ends within that page shows whole, and the
+  pruned page's hits of that group must be among them. A query whose group at the cut
+  runs to the last hit of the page may have more of it past the page, so it is not
+  judged and is listed, as a capped probe query is. Every stop-word query must come back
+  capped and partial. The setting is put back when the pass ends, whatever stops it.
+- `literal`: needs `knowledge_text_index_merges`, a restart setting, and is withheld as
+  "literal package off" without it. For each part of the largest documents scope,
+  `EXPLAIN indexes = 1` of a filter on the tokens the server's literal filter asks the
+  index for, those of a planted literal, must show the content text index keeping fewer
+  granules than it was given, or none in a part that holds no token. Then 200
+  `search.query` calls with `literal: auto` for planted literals run at 2 a second
+  beside the load mix. Each reply's documents leg must name `literal: index`, and the
+  p95 is held to 300 ms. A build whose replies name no literal path is withheld as not
+  built.
+- `cold`: a graph scope (the largest documents scope on `hnsw`), a clusters scope of the
+  same rows on `ivf` and a scan scope, searched at 4 a second beside the load mix. The
+  scan scope is the largest the class reads codes first: the largest ladder rung at or
+  below the documents scan threshold the run measured, else the server's. A warm
+  baseline of 5 minutes runs first. Each method's p99 of a search's slowest vector
+  statement, from `system.query_log`, is reported, and `vector_cold_read_ms` is stored
+  at 1.5 times the highest of them, rounded up to 10 ms, so that no warm read is named
+  `tier: cold`; a withheld baseline stores nothing. Then the restart hook restarts the
+  first replica, and later every replica at once, with that value in force until the leg
+  ends. From the hook's return on, the `knowledge.vector_search_status` of every
+  documents scope whose graph served, ready, before the restarts, searched or not, is
+  read every 5 seconds, while the mix starts and its searches run. A read that fails, as
+  one may while a restarted replica's connections recover, is counted as missed and read
+  again 5 seconds later; a graph scope none of whose reads answered fails the phase. A
+  phase ends once every graph is warm on every replica and 5 minutes have passed, or
+  after `--cold-wait-s` (30 minutes), which fails it as "graphs still cold"; the mix
+  runs for that whole time. Both times count from the first search after the hook
+  returned. A search of the graph scope sent between the first and the last status read
+  that showed it cold must name `cold` as the reason its graph was skipped. A phase in
+  which no search of the graph scope was sent while it read cold measured no cold read,
+  and is withheld as "the graphs warmed before the first search". Each method's p95 over
+  the phase is held to 1,000 ms; the latency is the request's, with no reranker, which
+  bounds the vector leg. Each row reports each method's CPU a search, the p95 and CPU of
+  the searches that read a cold graph and the share of them at `tier: cold`, each graph
+  scope's warm-up time with each restarted replica's own, and the disk read throughput
+  (`OSReadBytes` of the searches' window, and each host's block-device read metrics
+  where `system.asynchronous_metric_log` holds them). A warm-up time runs from the
+  hook's start to the first status read with every replica warm, the restarted ones
+  warmed again, and holds the wait for the vector index worker's next pass. The baseline
+  also reports the share of `--host-memory-gb` that the full-precision vectors of the
+  most searched namespaces need. Those are the fewest namespaces that took 80% of the
+  mix's searches in the baseline, a mirror's among them and the leg's own left out, and
+  their bytes are the stored bytes of the copy's `embedding` column (`chunk_ivf`, which
+  holds the full-precision vector of every namespace but a derived shadow) on one
+  replica, scaled by their share of its rows.
+- `backfill`: an hour of `knowledge.bulk_add` at 100,000 documents an hour into a new
+  documents namespace, with the run's admin token, beside the load mix with its own
+  back-fill stream off, while the largest documents scope on `hnsw` is searched once a
+  second. The new namespace is set to `hnsw` before its first write, so its build and
+  catch-up run during the writes. Rows:
+  - `writes`: the documents an hour, the most parts a chunks partition reached, and
+    the samples of the parts that failed to read, which are counted and never fail the
+    row. The row is withheld when the writes started more than 5% below their schedule.
+  - `search`: the other scope's p95, held to 1,500 ms.
+  - `intact`: every other documents scope whose graph served, ready, before the
+    writes, the searched one among them, stays `ready` with the same `built_at`, and the
+    row names them. No `MATERIALIZE INDEX` runs on a graph table, no part of their
+    graphs goes except into a merge, and the searched scope's searches read the graph
+    (`USearchSearchCount`) in every whole 5 minutes of their stream.
+  - `build`: exactly one staging `REPLACE PARTITION` into a graph table for the new
+    namespace since its method was set, and the build time from the first staging part
+    to `built_at`. A build whose staging table took no part and that replaced nothing
+    ran before the first write landed: the row is withheld, as it measured no build.
+  - `merge`: the graph's merge CPU on every replica over 30 minutes of writes at
+    `--steady-docs-per-hour` (10,000) after the build. They write at the back-fill's
+    addresses with text of their own, so each replaces a document of the back-fill: a
+    document written again with the same text is left unchanged.
+  - `copy`: withheld as "no copy back-fill in this build: nothing to upgrade". The row
+    does not count toward admission or the exit status.
+
+  When the leg ends, its namespace is set back to the scan and erased through
+  `erasure.request`, so a later run does not carry its rows or its graph.
+
+Both `cold` and `backfill` wait for passes of the `knowledge_vector_index` worker, and
+are withheld while no process runs it
+([running](./running.md#documents-class-run)). The legs read `system.query_log` and
+`system.part_log` on every replica of the server's cluster (`LOOM_CH_CLUSTER`), since a
+statement or a merge is logged on the replica that ran it; without a cluster the bench's
+ClickHouse knows, they read the connected one alone.
+
+**Admission.** After the legs, the report's `admission` lists every row's verdict, the
+rows that do not count, the legs that did not run and the settings a sweep could not set
+back (`unrestored`). `admits_class` is true only when every leg ran on an admitting
+corpus, every row that counts passed and no setting was left moved, which fails the run
+whatever its rows say. A row that does not count carries `applies: false`:
+`ivf-vs-scan`'s row at `10m`, where it does not run, its arms at `100m` that are
+reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a row
+leaves the run's exit status alone too. Any other withheld row counts, so a run that
+could not measure a row does not admit its class, and exits 3. A run in which no row
+counts, such as `ivf-vs-scan` alone at `10m`, measured nothing: it is withheld and exits
+3 as well.
+
+**The restart hook.** The cold leg runs `--restart-command` once for each name of
+`--replicas`, through a shell with `{replica}` replaced by that name, as the load mix
+runs its own ([restart hook](./running.md#restart-hook)). The operator supplies it: it
+must restart that ClickHouse replica, drop its host's page cache, and exit 0 once
+ClickHouse answers again. A restart alone leaves the vectors' pages in the page cache,
+and the leg would read warm. A hook still running after `--cold-wait-s` is stopped with
+every process it started, and fails the phase. The names come from `--replicas` alone,
+never from the cluster, so only the bench deployment's replicas restart. Without both
+flags the cold rows are withheld as "no restart hook"; a command without `{replica}`, or
+either flag without the other, refuses the setup. A graph scope's warm-up time counts
+toward the time a deployment takes to recover from a restart: searches of that scope
+read its scan until the graph is warm on every replica.
 
 **Settings.** The measured values form a plan, each setting `live` or `restart`. Without
 `--apply-settings` the run prints it and changes nothing. With it, each live setting is
@@ -3126,9 +3249,10 @@ Before any leg, the run searches a documents scope it loaded through the server 
 refuses a server that returns no hit: every leg moves the settings of that server, and
 `--apply-settings` stores there what was measured on the run's ClickHouse.
 
-Exit 0 when every row passes, 1 on a failed or unresolved row or a setting a leg left
-moved, 2 when the server, a token or the store refuses the setup, 3 for a refused
-admission or a withheld run. How to run it: [running](./running.md#documents-class-run).
+Exit 0 when every row that counts passes, 1 on a failed or unresolved row or a setting a
+leg left moved, 2 when the server, a token or the store refuses the setup, 3 for a
+refused admission, a withheld run or a run in which no row counts. How to run it:
+[running](./running.md#documents-class-run).
 
 ### Graph read cost
 

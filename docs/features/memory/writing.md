@@ -2150,6 +2150,16 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record holds until its `valid_to`. For state a workflow keeps only for a while, such
+  as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
+  `valid_to`) stores `valid_to` as the write time plus that many seconds.
+  `memory.record.query` with no time field and `memory.search` serve no record whose
+  `valid_to` has passed, a links read shows no finding of it, and the next write of its
+  key folds nothing of it and takes `if_record_version: "absent"` for it. Nothing deletes
+  the record: `memory.record.history` lists its versions, and a query with `as_of` inside
+  its interval returns it. A requirement, hypothesis, experiment or decision record takes
+  no `ttl_seconds` (422 `field_not_allowed`): every read and the next write of its key
+  serve it whatever its `valid_to`, as the kind's reads do.
 - A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
   `external` or `imported` the write declares. A read names the class of a copied record,
   whose text the fence passes to a model as data
@@ -2232,9 +2242,10 @@ loom call memory.record.query --namespace eng schema_name=finding filters.item=i
 The finding is the row whose `memory_key` is the address's last segment percent-decoded:
 `record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
 to a reader of its own namespace whose token is not bounded to one user, only while it is
-active, and only when the reader's label scope admits it: a record that carries a removal
-the reader does not hold ([lapsed removals](../../architecture/labels.md#lapsed-removals))
-reads as missing, and its links are dropped. When the records cannot be read, the links
+active and its `valid_to` has not passed, and only when the reader's label scope admits
+it: a record that carries a removal the reader does not hold
+([lapsed removals](../../architecture/labels.md#lapsed-removals)) reads as missing, and its
+links are dropped. When the records cannot be read, the links
 read answers without the findings' links and names `knowledge: finding_records_unread` in
 `degraded`.
 
@@ -2260,9 +2271,10 @@ another agent, a repeat confirmation takes that record's identity tuple and answ
 `written: true`. Only a person confirms: an agent's token is refused 403 `person_only`
 over HTTP, the op is not served over MCP, and a token bounded to one user is refused 403
 before the op runs. A finding outside the namespace, whose record the person's label scope
-hides, or whose schema or record is not active, answers 404 as a missing one, and so does a
-finding whose record is hidden from the person by the time the confirmation writes. The
-confirmation carries the record's removals, as the agent's link does.
+hides, or whose schema or record is not active or whose record's `valid_to` has passed,
+answers 404 as a missing one, and so does a finding whose record is hidden from the person
+by the time the confirmation writes. The confirmation carries the record's removals, as
+the agent's link does.
 
 Writing the record again with another address moves the link and retracts every
 confirmation of the old one. Both rows carry the identity tuple of the record they were

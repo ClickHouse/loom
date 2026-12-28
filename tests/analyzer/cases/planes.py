@@ -4442,9 +4442,11 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The evidence rows `memory.evidence` reads with the thread and turn each names, then,
-    under the whole namespace, the caller's session reach and the live turns of those
-    threads in it."""
+    """The evidence rows `memory.evidence` reads with the thread and turn each names, under
+    the namespace the memory is stored in, its derived shadow for a fact a capture stored
+    apart, and its target, then, under the whole namespace, the caller's session reach and
+    the live turns of those threads in it."""
+    from server.core.naming import shadow_of
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_turns
 
@@ -4454,7 +4456,7 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
         else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     )
     inp = MemoryEvidenceInput(org=ORG, namespace=NS, agent=AGENT, memory_key="k1")
-    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
+    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope, shadow_of(NS))
 
 
 async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:

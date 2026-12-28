@@ -50,6 +50,7 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   hasExclusionList,
+  heldPartitionLines,
   isRolling,
   rollingChoice,
   rollingDaysValid,
@@ -650,6 +651,24 @@ describe("a held retirement", () => {
     expect(absentHeldLine({ ...HELD, absent_held: 1, copies: 0 })).toBe(
       `1 document is no longer listed at the source. ${kept}`,
     );
+  });
+
+  // Fails when a held partition is not named with its own counts, when the pooled documents
+  // read as a partition with an empty name, or when a line stays once nothing is held.
+  it("each held partition has a line of its own counts", () => {
+    const parts = {
+      ...HELD,
+      held_partitions: [
+        { partition: "", absent: 10, copies: 30 },
+        { partition: "eu-west", absent: 50, copies: 50 },
+      ],
+    };
+    expect(heldPartitionLines(parts)).toEqual([
+      "Held: documents of small or no partitions (10 of 30 documents absent)",
+      "Held: partition eu-west (50 of 50 documents absent)",
+    ]);
+    expect(heldPartitionLines({ ...parts, absent_held: 0 })).toEqual([]);
+    expect(heldPartitionLines(HELD)).toEqual([]);
   });
 
   // Fails when a source that holds nothing, or one a server a release behind lists, says

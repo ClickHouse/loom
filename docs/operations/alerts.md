@@ -1820,6 +1820,45 @@ cleanup, is still behind and fires.
 The alert stops once every such erasure has completed, or its ledger row is older than 89
 days.
 
+## LoomDerivedTableDeletedShare
+
+More than `knowledge_derived_deleted_share_alert` (0.10 by default) of a link, alias, facet
+or entity table's rows are tombstones, and the table holds more than 100,000 of them, for
+two hours (gauges `loom.derived_table.deleted_share` and `loom.derived_table.deleted_rows`
+by `table`). A retracted link, a removed alias or facet and a retired entity record are
+tombstone rows: a merge keeps the newest version of each key, the tombstone included, so
+they stay, and every scan and `FINAL` read of the table reads them. The
+`knowledge_derived_share` worker reads each table once an hour under the workers' lease, and
+the process that runs it (the workers child by default, else the workers-lease holder) alone
+reports the gauges; its last pass's shares are in `loom workers status`.
+
+Causes: a source whose items are retracted and asserted again on every pass (a reference or
+facet rule whose output changes between passes, an upstream that renames its items); a
+profile change whose backfill retracted the earlier rules' links; a source or catalogue
+removed in bulk.
+
+First step: the namespaces that hold the tombstones (`state = 'retired'` in place of
+`removed != 0` for `entity_records`):
+
+```sql
+SELECT org, namespace, countIf(removed != 0) AS deleted, count() AS rows
+FROM loom.item_links GROUP BY org, namespace ORDER BY deleted DESC LIMIT 20
+```
+
+Then the derivation counts of that namespace's sources (`links_written` and
+`links_retracted` in `loom.item_derivations`): a source that retracts about as many as it
+writes on every pass churns, and its rule or upstream is the fix. Loom removes a link,
+alias or facet tombstone only in a privacy purge of its document or an erasure, and a
+retired entity record only in an erasure. The link, alias and facet rows of documents
+removed for privacy (a source removed with its documents, a source whose credential stayed
+revoked, retention, a delete in their store, an exclusion rule, an opt-out) go within the
+purge's 24 hours ([LoomDocumentPurgeBehind](#loomdocumentpurgebehind)), so the share a
+removed source leaves falls by itself. The share a bulk retraction leaves stays until its
+documents are purged or erased, and the share of `entity_records` after a catalogue's
+records are retired stays until an erasure runs. Raise
+`knowledge_derived_deleted_share_alert` with `loom settings set` when a share is expected
+to stay.
+
 ## LoomPostgresPoolSaturated
 
 A process uses 90% or more of its pooled Postgres connections for 10 minutes. Requests

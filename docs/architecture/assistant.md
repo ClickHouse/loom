@@ -1895,8 +1895,11 @@ requests and worker events, or `loom.analysis_agent_events` for the request ledg
 marked model, spend, work and outcome fields masked. Both views enforce the signed
 organization and namespace before returning rows. Their definer reads the physical
 event tables and the analyst holds column grants on the views. Both physical tables
-and their storage metadata are outside those grants. The projections, signed
-predicates and definer clauses are included in the entity version digest.
+and their storage metadata are outside those grants. The projections, signed predicates
+and definer clauses are included in the entity version digest. So is the term that
+leaves reserved namespaces out of both views (`naming.not_reserved_sql`: mirrors, code
+stores, derived shadows and the org layer's `_org`), so a change to the reserved names
+takes a new entity version.
 
 Four event columns answer, per call, what it returned, why it failed, which bot made it
 and whether it was marked. The views compute the first two from the row's argument map,

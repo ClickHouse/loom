@@ -4855,6 +4855,10 @@ whose grants stop at the memory plane and would refuse `loom._migrations`. It ca
 `log_comment = 'ch.schema_guard'` and no request `query_id`, so `system.query_log` lists it
 under no operation, worker or command.
 
+**Scan cache.** On the driver release Loom locks (`_SQL_SCAN_DRIVERS` in
+`server/core/ch.py`), the client caches the answers of three Python scans the driver runs
+over each statement's text, keyed by that text; `_cacheable` says which texts.
+
 ## Read-your-writes
 
 On a single self-hosted server a committed or batched insert is visible to the next read. On

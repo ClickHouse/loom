@@ -184,6 +184,9 @@ NOT_JOBS: Final = {
     "assistant_price_model": "a price, not a call",
     "assistant_provider": "as assistant_model",
     "embedding_model": "`embedder_key_missing`",
+    "content_embedding_model": "a prefix of the served embedder's vectors, or the model of an "
+    "endpoint whose key is optional",
+    "content_embedding_previous_model": "an endpoint's model, whose key is optional",
     "local_embedding_model_dir": "a directory",
     "local_embedding_batch_size": "a size",
     "local_rerankers": "runs on this server with no key",

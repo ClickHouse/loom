@@ -211,6 +211,26 @@ def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
         raise ShardRefused("the shard entries must cover every writer bucket")
 
 
+def bucket_change(entry: Entry, count: int) -> tuple[ShardRange, ...]:
+    """`entry`'s shard entries for `count` writer buckets over the same document keys, so
+    no document changes shard: each entry's first and last key must fall on a bucket edge
+    of both counts. ShardRefused for a namespace that is not `active` (a move's target
+    holds the old count), its own count, or a count its entries cannot take."""
+    if entry.state != "active":
+        raise ShardRefused(f"a {entry.state} namespace keeps its writer-bucket count")
+    old = entry.writer_buckets
+    if count == old:
+        raise ShardRefused(f"the namespace has {count} writer buckets already")
+    ranges: list[ShardRange] = []
+    for r in entry.shards:
+        first, end = r.first * count, (r.last + 1) * count
+        if first % old or end % old:
+            raise ShardRefused(f"{count} writer buckets would move documents between shards")
+        ranges.append(ShardRange(first // old, end // old - 1, r.shard))
+    check_ranges(ranges, count)
+    return tuple(ranges)
+
+
 def _ranges_json(ranges: Iterable[ShardRange]) -> list[dict[str, int]]:
     return [{"first": r.first, "last": r.last, "shard": r.shard} for r in ranges]
 
@@ -587,6 +607,31 @@ async def renumber(w: Writing, org: str, namespace: str) -> tuple[Entry, Entry]:
     await leases.insert_released(w.conn, new.lease_names())
     await w.bump(org)
     return old, new
+
+
+async def set_writer_buckets(w: Writing, entry: Entry, count: int) -> Entry:
+    """A change of `entry`'s writer-bucket count to `count`, made while its writers are
+    stopped (`content_writer.change_buckets`): the shard entries for the new count
+    (`bucket_change`), and a released lease row for each bucket that has none, in the same
+    transaction. ShardRefused when the row no longer has the `ns_id` and the count `entry`
+    read. The row as written."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    now = await _entry_of(w.conn, entry.org, row)
+    if (now.ns_id, now.writer_buckets) != (entry.ns_id, entry.writer_buckets):
+        raise ShardRefused("the namespace changed while its writers were being stopped")
+    ranges = bucket_change(now, count)
+    row = await w.conn.fetchrow(
+        "UPDATE loom.content_namespaces SET writer_buckets = $3, shard = $4, "
+        f"version = version + 1 WHERE org = $1 AND namespace = $2 RETURNING {_ENTRY_COLUMNS}",
+        entry.org,
+        entry.namespace,
+        count,
+        _ranges_json(ranges),
+    )
+    new = await _entry_of(w.conn, entry.org, row)
+    await leases.insert_released(w.conn, new.lease_names())
+    await w.bump(entry.org)
+    return new
 
 
 async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:

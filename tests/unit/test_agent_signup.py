@@ -387,12 +387,12 @@ def test_the_connect_block_hands_an_address_on_whole_or_as_the_placeholder() -> 
     claim = " and enter name 'agent-x' and code C where it asks"
     lines = ci.connect_lines(out, base_url="https://h", token_path="t", config_path="c")
     assert "    export LOOM_BASE_URL=https://h\n" in lines
-    assert lines.count(f" 'https://h/mcp?toolset={ci.CODING_TOOLSET}' ") == 2
+    assert lines.count(" 'https://h/mcp?toolset=coding&schema_profile=compact' ") == 2
     assert f"    open https://h/{claim}\n" in lines
 
     lines = ci.connect_lines(out, base_url=_CREDENTIAL, token_path="t", config_path="c")
     assert "    export LOOM_BASE_URL='<server-url>'\n" in lines
-    assert lines.count(f" '<server-url>/mcp?toolset={ci.CODING_TOOLSET}' ") == 2
+    assert lines.count(" '<server-url>/mcp?toolset=coding&schema_profile=compact' ") == 2
     assert f"    open https://loom.example/base/{claim}\n" in lines
     assert not any(mark in lines for mark in ("robot", "s3cret", "key=word", "frag"))
 
@@ -411,7 +411,7 @@ def test_the_connect_block_holds_the_address_as_one_word_of_a_shell() -> None:
 
     out = {"namespace": "agent-x", "org": "dev", "subject": "sa:x", "claim_code": "C"}
     address = "https://h.example/$(id)/`id`/\"it's"
-    mcp = f"{address}/mcp?toolset={ci.CODING_TOOLSET}"
+    mcp = f"{address}/mcp?toolset=coding&schema_profile=compact"
     block = ci.connect_lines(out, base_url=address, token_path="t", config_path="c")
 
     def after(mark: str) -> str:

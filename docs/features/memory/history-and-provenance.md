@@ -614,11 +614,12 @@ A row that an accepted [correction plan](../../architecture/corrections.md#the-p
 published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 `actor`, the class `derived`, the first cited document as `source_resource_id`, and the
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
-the text and a `memory.pin` that restates it keep the trace; a `memory.set` of the row, a
-revision that holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
-starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
-`correction:`, `memory.set_aside:` or `live.proven:` (a
-[proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
+the text and a `memory.pin` that restates it keep the trace; a `memory.set` of the row,
+a revision that holds another text, a copy of the row and a restored row drop it. The
+server alone writes a `source_trace` that starts with `memory.delete_version:`,
+`memory.withdraw_version:`, `copy_rule:`, `correction:`, `amend:`, `decision_cascade:`,
+`memory.set_aside:` or `live.proven:` (a [proven
+query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
 refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)

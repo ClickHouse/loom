@@ -1,8 +1,9 @@
 """The derived rows of a person erasure in memory, over `speaker_world`: documents built
 from the person's items with their stored revisions, memory and shadow rows with their
 versions (each value stored as `memory.set` stores it, its JSON, a tombstone carrying the
-value it deleted), the preview record's derived rows and runs, and every erase, scrub,
-wait and cache drop a step makes. `DerivedWorld.install` puts it in place of the stores
+value it deleted) and the turns a capture stored beside a shadow row, the preview record's
+derived rows and runs, and every erase, scrub, turn purge, wait and cache drop a step
+makes. `DerivedWorld.install` puts it in place of the stores
 `speaker_derived` reads and writes.
 """
 
@@ -83,6 +84,8 @@ class DerivedWorld:
     waits: list[dict[str, Any]] = field(default_factory=list)
     wait_rows: list[dict[str, Any]] = field(default_factory=list)
     dropped: list[set[str]] = field(default_factory=list)  # each cache drop's namespaces
+    # The turns a capture stored beside a shadow row, by the row's key: how many are left.
+    turns: dict[MemoryKey, int] = field(default_factory=dict)
 
     def page(
         self,
@@ -440,6 +443,14 @@ class DerivedWorld:
                 for (the_id, k, n, _key), raw in d.world.item_store.items()
             )
 
+        async def purge_turns(org: str, ends: Sequence[tuple[MemoryKey, int]]) -> int:
+            d.calls.append("purge_turns:" + ",".join(sorted(k[4] for k, _end in ends)))
+            return sum(d.turns.pop(k, 0) for k, _end in ends)
+
+        async def turns_left(org: str, ends: Sequence[tuple[MemoryKey, int]]) -> dict[str, int]:
+            n = sum(d.turns.get(k, 0) for k, _end in ends)
+            return {"loom.memory_evidence": n} if n else {}
+
         async def drop_caches(org: str, namespaces: Any) -> None:
             d.calls.append("drop_caches")
             d.dropped.append(set(namespaces))
@@ -467,6 +478,8 @@ class DerivedWorld:
         monkeypatch.setattr(speaker_items, "preview_holds_copies", preview_holds_copies)
         monkeypatch.setattr(derived_erasure, "tombstone", tombstone)
         monkeypatch.setattr(derived_erasure, "redact", redact)
+        monkeypatch.setattr(derived_erasure, "purge_turns", purge_turns)
+        monkeypatch.setattr(derived_erasure, "turns_left", turns_left)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)

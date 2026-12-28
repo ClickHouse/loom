@@ -171,15 +171,23 @@ def pg_reach_sql(
 
 
 def delete_verdict(
-    writers: Collection[str], mine: Collection[str], *, admin: bool
+    writers: Collection[str],
+    mine: Collection[str],
+    *,
+    admin: bool,
+    apart: Collection[str] = (),
 ) -> DeleteVerdict:
     """Whether a caller may delete a session whose rows were written by `writers`: an admin
     of its namespace may, and so may a caller every one of whose writers is in their writer
     list `mine`. A row with no writer ('', written before writers were recorded) is in no
     list, so only an admin deletes a session that holds one. "part" when the caller wrote
     some of the session but not all of it, "none" when they wrote none of it or it has no
-    rows."""
-    held, ours = set(writers), set(mine) - {""}
+    rows. `apart` are the writers of the session's evidence turns in its namespace's
+    derived shadow, which carry no label: one counts only for an admin and for a caller
+    who wrote it, so another reader's turn there neither refuses the caller nor shows them
+    the session, and a session of the caller's turns there alone is theirs to delete."""
+    ours = set(mine) - {""}
+    held = set(writers) | (set(apart) if admin else ours.intersection(apart))
     if not held:
         return "none"
     if admin or held <= ours:
