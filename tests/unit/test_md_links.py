@@ -356,3 +356,58 @@ def test_a_line_of_blockquote_markers_costs_linear_time() -> None:
         links(">" * n + "\n", [], source_uri="guide/intro.md", owner="loom")
 
     grows_linearly(run, 50_000, 200_000)
+
+
+def test_escaped_backticks_and_backslashes_inside_code_spans() -> None:
+    # An escaped backtick does not open a code span across a line break.
+    assert _raws("Escaped \\`\n[real](real.md) and `\n") == ["real.md"]
+    # An even backslash run leaves the backtick unescaped and opens a code span.
+    assert _raws("Literal \\\\`[in-code](hidden.md)\n`\n") == []
+    # Backslash escapes only the first backtick; the second opens a 1-backtick span.
+    assert _raws("Escaped \\``[in-code](hidden.md)\n` and [kept](kept.md)\n") == ["kept.md"]
+    # Inside an open code span, a backslash stays literal and does not escape the closer.
+    assert _raws("`foo \\` [real](real.md)\n") == ["real.md"]
+    assert _raws("``foo \\`` [real](real.md)\n") == ["real.md"]
+    # Escaped `<!--` does not open an HTML comment.
+    assert _raws("Text \\<!--\n[real](real.md)\n-->\n") == ["real.md"]
+
+
+def test_ordered_list_paragraph_interruption_vs_existing_list_siblings() -> None:
+    # An ordered list starting at 2 (or empty `1.`), or 4-space indented marker, cannot interrupt prose.
+    assert _raws("Hello `\n2. [sample](x.md)\nend`\n") == []
+    assert _raws("Hello `\n1.\n[sample](x.md) end`\n") == []
+    assert _raws("Hello `\n    - [sample](x.md)\nend`\n") == []
+    assert _raws("Hello `\n    1. [sample](x.md)\nend`\n") == []
+    # A non-empty `1.` interrupts a paragraph, and `2.` then starts a sibling item.
+    assert _raws("Hello `\n1. [real](real.md)\n2. end`\n") == ["real.md"]
+    # After a blank line, a list starting at 2 begins a list whose siblings split blocks.
+    assert _raws("Intro\n\n2. lone `\n3. [real](real.md)\n4. lone `\n") == ["real.md"]
+    # Inside an existing list, sibling `2.` starts a new block, while nested `2.` stays in prose.
+    assert _raws("- item lone `\n2. [real](real.md)\n3. lone `\n") == ["real.md"]
+    assert _raws("- item lone `\n    2. [sample](x.md)\nend`\n") == []
+    # Loose nested lists across blank lines, empty list items, and wide marker gaps.
+    loose_nested = (
+        "- level 1\n"
+        "  - level 2\n"
+        "\n"
+        "    - item 1 lone `\n"
+        "    - item 2 [real](real.md)\n"
+        "    - item 3 lone `\n"
+    )
+    assert _raws(loose_nested) == ["real.md"]
+    assert _raws(
+        "10. item ten\n\n    - sub 1 lone `\n    - sub 2 [real](real.md)\n    - sub 3 lone `\n"
+    ) == ["real.md"]
+    assert _raws(
+        "> - a\n>   - b\n>\n>     - c lone `\n>     - d [real](real.md)\n>     - e lone `\n"
+    ) == ["real.md"]
+    assert _raws("10. item 10\n\nNormal para lone `\n    - [sample](x.md)\n    end`\n") == []
+    assert _raws("*\n  2. lone `\n  3. [real](real.md)\n  4. lone `\n") == ["real.md"]
+    assert _raws("1.\n   2. lone `\n   3. [real](real.md)\n   4. lone `\n") == ["real.md"]
+    assert _raws("-    a\n      - b lone `\n      - c [real](real.md)\n      - d lone `\n") == [
+        "real.md"
+    ]
+    # CommonMark §5.1 lazy continuation keeps shallower quote text in the same paragraph,
+    # whereas a blank quoted line splits inner and outer quotes.
+    assert _raws(">> Inner `\n>\n> Outer [real](real.md)\n> Outer `\n") == ["real.md"]
+    assert _raws(">> Inner `\n> Outer [in-code](x.md)\n> Outer `\n") == []

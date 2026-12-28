@@ -48,7 +48,10 @@ _QUOTE_PREFIX = re.compile(r" {0,3}> ?")
 _ATX_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$|\r$)")
 _THEMATIC_BREAK = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*\r?$")
 _SETEXT_UNDERLINE = re.compile(r"^ {0,3}(?:=+|-+)[ \t]*\r?$")
-_LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|\r?$)")
+_LIST_ITEM = re.compile(
+    r"^(?P<indent>[ \t]*)(?P<marker>(?P<bullet>[-*+])|(?P<num>\d{1,9})[.)])"
+    r"(?:(?P<gap>[ \t]+)(?P<nonempty>\S)|[ \t]*\r?$)"
+)
 
 Target = tuple[str, str, str]  # (target_namespace, target_uri, alt_uri)
 
@@ -100,33 +103,101 @@ def _strip_quotes(line: str) -> tuple[int, str]:
     return depth, line[pos:]
 
 
+def _is_escaped(buf: str, idx: int) -> bool:
+    """Whether `buf[idx]` is preceded by an odd run of backslashes (CommonMark escape)."""
+    k = idx - 1
+    while k >= 0 and buf[k] == "\\":
+        k -= 1
+    return ((idx - 1) - k) % 2 == 1
+
+
+def _col_width(prefix: str, start: int = 0) -> int:
+    """Visual column width of spaces/tabs starting at column `start` (4-column tab stops)."""
+    col = start
+    for ch in prefix:
+        col = col + (4 - col % 4) if ch == "\t" else col + 1
+    return col - start
+
+
+def _next_list_body_col(
+    inner: str, *, in_para: bool, list_body_col: int | None
+) -> tuple[int, bool] | None:
+    """If `inner` starts a list item under CommonMark §5.2, return `(body_col, has_content)`."""
+    m = _LIST_ITEM.match(inner)
+    if m is None:
+        return None
+    indent = _col_width(m.group("indent"))
+    marker_end = indent + len(m.group("marker"))
+    has_content = m.group("nonempty") is not None
+    gap_w = _col_width(m.group("gap") or "", start=marker_end) if has_content else 1
+    body_col = marker_end + (gap_w if 1 <= gap_w <= 4 else 1)
+    if list_body_col is not None and indent < list_body_col:
+        return body_col, has_content
+    if indent - (list_body_col or 0) > 3:
+        return None
+    if not in_para:
+        return body_col, has_content
+    # Only a non-empty bullet or a non-empty ordered list starting at 1 interrupts prose.
+    if has_content and (m.group("bullet") is not None or int(m.group("num")) == 1):
+        return body_col, True
+    return None
+
+
 def _paragraph_ids(entries: Sequence[tuple[int, int, str]]) -> list[int]:
     """Group prose lines into CommonMark blocks across which inline code spans may pair.
     A gap in line numbers (fenced or HTML block), a deeper blockquote, a blank line, a
-    heading, a thematic break, or a new list item starts a new block; headings and
-    blank/rule lines are isolated from both neighbors."""
+    heading, a thematic break, or a list item that starts/continues a list begins a new
+    block; headings and blank/rule lines are isolated from both neighbors."""
     ids: list[int] = []
     para = 0
     prev_line_no: int | None = None
     prev_quote_depth = 0
+    in_para = False
+    list_body_col: int | None = None
+    list_quote_depth = 0
     for line_no, _, line in entries:
         if prev_line_no is not None and line_no != prev_line_no + 1:
             para += 1
             prev_quote_depth = 0
+            in_para = False
+            list_body_col = None
         quote_depth, inner = _strip_quotes(line)
-        is_blank = not inner.strip()
-        is_heading = _ATX_HEADING.match(inner) is not None
-        is_rule = (
-            _THEMATIC_BREAK.match(inner) is not None or _SETEXT_UNDERLINE.match(inner) is not None
-        )
-        is_list_start = _LIST_ITEM.match(inner) is not None
-        if quote_depth > prev_quote_depth or is_blank or is_heading or is_rule or is_list_start:
+        if quote_depth > prev_quote_depth:
             para += 1
-        ids.append(para)
-        if is_blank or is_heading or is_rule:
+            in_para = False
+            list_body_col = None
+        elif list_body_col is not None and quote_depth < list_quote_depth:
+            list_body_col = None
+        if not inner.strip():
+            para += 1
+            ids.append(para)
+            para += 1
+            prev_quote_depth = quote_depth
+            in_para = False
+        elif (
+            _ATX_HEADING.match(inner) is not None
+            or _THEMATIC_BREAK.match(inner) is not None
+            or _SETEXT_UNDERLINE.match(inner) is not None
+        ):
+            para += 1
+            ids.append(para)
             para += 1
             prev_quote_depth = 0
+            in_para = False
+            list_body_col = None
         else:
+            item = _next_list_body_col(inner, in_para=in_para, list_body_col=list_body_col)
+            if item is not None:
+                para += 1
+                list_body_col, in_para = item
+                list_quote_depth = quote_depth
+            else:
+                if list_body_col is not None and not in_para:
+                    lead = len(inner) - len(inner.lstrip(" \t"))
+                    if _col_width(inner[:lead]) < list_body_col:
+                        list_body_col = None
+                in_para = True
+            ids.append(para)
             prev_quote_depth = quote_depth
         prev_line_no = line_no
     return ids
@@ -178,9 +249,11 @@ def _code_closers(
     buf: str,
     line_ends: Sequence[int],
     para_ids: Sequence[int],
-) -> tuple[list[tuple[int, int]], list[int | None]]:
-    """Backtick runs in `buf` and, for each run, the index of its matching closer in the
-    same paragraph block (or None when unclosed)."""
+) -> tuple[list[tuple[int, int]], list[int], list[int | None]]:
+    """Backtick runs in `buf`, each run's effective opener start (skipping a leading
+    escaped backtick), and the index of its matching closer in the same block (or None).
+    Backslashes inside an open code span stay literal, so every run registers its full
+    raw length as a potential closer for earlier spans."""
     runs = [m.span() for m in _TICKS.finditer(buf)]
     run_para: list[int] = []
     line_idx = 0
@@ -189,13 +262,18 @@ def _code_closers(
             line_idx += 1
         run_para.append(para_ids[line_idx])
 
+    opener_starts: list[int] = [0] * len(runs)
     closer: list[int | None] = [None] * len(runs)
     next_of_size: dict[tuple[int, int], int] = {}
     for i in range(len(runs) - 1, -1, -1):
-        key = (run_para[i], runs[i][1] - runs[i][0])
-        closer[i] = next_of_size.get(key)
-        next_of_size[key] = i
-    return runs, closer
+        start, end = runs[i]
+        raw_len = end - start
+        escaped = _is_escaped(buf, start)
+        opener_starts[i] = start + 1 if escaped else start
+        opener_len = raw_len - 1 if escaped else raw_len
+        closer[i] = next_of_size.get((run_para[i], opener_len)) if opener_len > 0 else None
+        next_of_size[(run_para[i], raw_len)] = i
+    return runs, opener_starts, closer
 
 
 def _line_ends(entries: Sequence[tuple[int, int, str]]) -> list[int]:
@@ -207,6 +285,28 @@ def _line_ends(entries: Sequence[tuple[int, int, str]]) -> list[int]:
         ends.append(pos)
         pos += 1  # '\n'
     return ends
+
+
+def _comment_end(
+    buf: str,
+    c_pos: int,
+    next_close: int,
+    gap_closes: Sequence[int],
+    gap_idx: int,
+) -> tuple[int, int, int]:
+    """Return `(end, next_close, gap_idx)` for an inline comment opened at `c_pos`,
+    or `(-1, ...)` when no closing `-->` remains in prose or non-fenced HTML gaps."""
+    # Search from c_pos + 2 so CommonMark `<!-->` and `<!--->` close immediately.
+    if next_close != -1 and next_close < c_pos + 2:
+        next_close = buf.find("-->", c_pos + 2)
+    while gap_idx < len(gap_closes) and gap_closes[gap_idx] < c_pos + 4:
+        gap_idx += 1
+    inline_end = next_close + 3 if next_close >= 0 else -1
+    gap_end = gap_closes[gap_idx] if gap_idx < len(gap_closes) else -1
+    if inline_end < 0 and gap_end < 0:
+        return -1, next_close, gap_idx
+    end = inline_end if gap_end < 0 or (0 <= inline_end <= gap_end) else gap_end
+    return end, next_close, gap_idx
 
 
 def _mask_inline(text: str, entries: Sequence[tuple[int, int, str]]) -> list[str]:
@@ -223,7 +323,7 @@ def _mask_inline(text: str, entries: Sequence[tuple[int, int, str]]) -> list[str
     buf = "\n".join(line for _, _, line in entries)
     line_ends = _line_ends(entries)
     gap_closes = _html_gap_closes(text, entries, line_ends)
-    runs, closer = _code_closers(buf, line_ends, _paragraph_ids(entries))
+    runs, opener_starts, closer = _code_closers(buf, line_ends, _paragraph_ids(entries))
 
     parts: list[str] = []
     pos = 0
@@ -246,31 +346,28 @@ def _mask_inline(text: str, entries: Sequence[tuple[int, int, str]]) -> list[str
         if t_pos != -1 and (c_pos == -1 or t_pos < c_pos):
             j = closer[run_idx]
             if j is None:
-                # Unclosed backtick run is plain text; keep scanning after it.
+                # Unclosed or escaped backtick run is plain text; keep scanning after it.
                 parts.append(buf[pos : runs[run_idx][1]])
                 pos = runs[run_idx][1]
                 run_idx += 1
                 continue
-            start, end = runs[run_idx][0], runs[j][1]
+            start, end = opener_starts[run_idx], runs[j][1]
             parts.append(buf[pos:start])
             parts.append(_blank_span(buf[start:end]))
             pos = end
             run_idx = j + 1
             continue
 
-        # Search from c_pos + 2 so CommonMark `<!-->` and `<!--->` close immediately.
-        if next_comment_close != -1 and next_comment_close < c_pos + 2:
-            next_comment_close = buf.find("-->", c_pos + 2)
-        while gap_idx < len(gap_closes) and gap_closes[gap_idx] < c_pos + 4:
-            gap_idx += 1
-        inline_end = next_comment_close + 3 if next_comment_close >= 0 else -1
-        gap_end = gap_closes[gap_idx] if gap_idx < len(gap_closes) else -1
-        if inline_end < 0 and gap_end < 0:
-            # No closing `-->` remains anywhere in prose; treat `<!--` as plain text.
+        end = -1
+        if not _is_escaped(buf, c_pos):
+            end, next_comment_close, gap_idx = _comment_end(
+                buf, c_pos, next_comment_close, gap_closes, gap_idx
+            )
+        if end < 0:
+            # Escaped or unclosed `<!--` is plain text; advance past it.
             parts.append(buf[pos : c_pos + 4])
             pos = c_pos + 4
             continue
-        end = inline_end if gap_end < 0 or (0 <= inline_end <= gap_end) else gap_end
         parts.append(buf[pos:c_pos])
         parts.append(_blank_span(buf[c_pos:end]))
         pos = end
