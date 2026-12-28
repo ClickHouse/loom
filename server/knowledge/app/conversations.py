@@ -2156,6 +2156,9 @@ async def handle_conversation_get(
             # A sketch compares whole turns, then cuts the ones it samples.
             max_chars=None if input.mode == "sketch" else input.max_chars,
         )
+        if input.mode == "sketch":
+            # Evidence refs follow write order, which can differ from observation order.
+            result.turns.sort(key=lambda turn: turn.ts)
     elif input.thread_id is not None:
         with sequential_reads():
             result = await _conversation_get_reads(input, input.thread_id)

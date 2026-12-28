@@ -49,6 +49,7 @@ class World:
     fanout: list[str] = field(default_factory=lambda: ["home"])
     holders: set[tuple[str, str]] = field(default_factory=lambda: {("home", "conversation")})
     turns: dict[int, tuple[str, str]] = field(default_factory=dict)
+    observations: dict[int, dict[str, Any]] = field(default_factory=dict)
     everyone: bool = True
     own: bool = True
     creators: dict[str, str] = field(default_factory=dict)
@@ -98,6 +99,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
                     "writers": [writer],
                     "turn_text": text,
                     "total": total,
+                    **w.observations.get(n, {}),
                 }
                 for n, (text, writer) in sorted(w.turns.items())
                 if n in numbers and (writers is None or writer in writers)
@@ -333,6 +335,24 @@ async def test_refs_of_many_sessions_read_a_few_sessions_at_a_time(
     out = await app.read_turns_around("o", "home", refs, window=0, max_chars=2000)
     assert all(o.found for o in out) and len(world.windows) == 12
     assert peak == app._SESSION_READS_AT_ONCE
+
+
+async def test_evidence_sketch_orders_by_observation_and_keeps_write_refs(world: World) -> None:
+    world.holders = {("home", "evidence")}
+    world.turns = {1: ("reply", ME), 2: ("prompt", ME)}
+    world.observations = {
+        1: {"said": "assistant", "ts": T0 + timedelta(hours=1)},
+        2: {"said": "user", "ts": T0},
+    }
+    ref = "session:s#1"
+
+    result = await _get(ref, window=1, mode="sketch", max_chars=480)
+    assert [(t.ref, t.content) for t in result.turns] == [
+        ("session:s#2", "prompt"),
+        ("session:s#1", "reply"),
+    ]
+    replay = await _get(ref, window=1)
+    assert [t.ref for t in replay.turns] == ["session:s#1", "session:s#2"]
 
 
 async def test_sketch_shares_one_budget_and_keeps_drill_down_refs(world: World) -> None:
