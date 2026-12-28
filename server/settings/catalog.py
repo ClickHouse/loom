@@ -4229,7 +4229,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between two scheduled probes: of one approved operation of a ready live source
     # (the live_registration_check worker), and of one document source whose last turn
     # failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass
-    # every 60 s and probe what this spacing makes due.
+    # every 60 s and probe what this spacing makes due. A source's state notice
+    # (source.state_changed) of one transition is not sent again within it, save a worker
+    # source's move into a status that waits for a person.
     source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # Seconds one scheduled probe of a document source may take in all; past it the probe's
     # status is timeout. A request's probe (add, update, check, rotate) keeps

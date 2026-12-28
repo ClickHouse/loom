@@ -2533,7 +2533,8 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a
+    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
+    `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's

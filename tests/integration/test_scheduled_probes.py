@@ -182,11 +182,12 @@ async def test_disabled_source_cleared_by_probe(
     """Fails when a turn that meets the API turned off does not hold the source, a probe's
     record is not written where the pass's candidate read and the sync state read find it,
     lands on another org's source of the same namespace and name, or a passing probe
-    leaves the source unreleased, so the next sync pass gives it no turn."""
+    leaves the source unreleased, so the next sync pass gives it no turn; or when the
+    hold and the release do not each send one state notice, or another write sends one."""
     from server.clients import gdrive
     from server.core.ch import own_write_reads
     from server.core.datetimes import utc_now
-    from server.knowledge.app import scheduled_probes, source_sync
+    from server.knowledge.app import scheduled_probes, source_state_notices, source_sync
     from server.knowledge.domain.source_probe_state import PROBED_STATUSES
     from server.knowledge.store import sources
 
@@ -208,6 +209,13 @@ async def test_disabled_source_cleared_by_probe(
     clock = [at]
     monkeypatch.setattr(scheduled_probes, "utc_now", lambda: clock[0])
     keys = {(org, DOCS_NS, DOCS): source_id, (other, DOCS_NS, DOCS): other_id}
+    notices: list[tuple[str, str]] = []
+
+    async def announce(changes: Any, **_: Any) -> bool:
+        notices.extend((c["previous_state"], c["source_state"]) for _, c in changes)
+        return True
+
+    monkeypatch.setattr(source_state_notices.webhooks, "announce", announce)
 
     async def detail() -> dict[str, Any]:
         stored = await sources.read_states(org, DOCS_NS, {DOCS: source_id})
@@ -220,6 +228,7 @@ async def test_disabled_source_cleared_by_probe(
             off = await detail()
             assert off["status"] == "upstream_disabled", off
             assert off["disabled"]["reason"] == "accessnotconfigured"
+            assert notices == [("ok", "upstream_disabled")]
             # The probe meets it still off: recorded on this source's state alone.
             result = await scheduled_probes.run_once()
             read = await sources.read_probe_states(keys, PROBED_STATUSES)
@@ -255,9 +264,12 @@ async def test_disabled_source_cleared_by_probe(
             assert (result.probed, result.failed) == (1, 0), result.errors
             stamp = released["requested_at"]
             passed = {"status": "ok", "at": clock[0].isoformat(), "failures": 0, "reason": ""}
-            # The status cleared, `disabled` gone, and a plain sync request recorded.
+            # The status cleared, `disabled` gone, a plain sync request recorded, and the
+            # release's notice sent.
+            assert notices == [("ok", "upstream_disabled"), ("upstream_disabled", "ok")]
+            assert released["notified"]["state"] == "ok"
             assert stamp and released == {
-                **{k: v for k, v in off.items() if k != "disabled"},
+                **{k: v for k, v in off.items() if k not in ("disabled", "notified")},
                 "status": "",
                 "error": "",
                 "probe": passed,
@@ -266,6 +278,7 @@ async def test_disabled_source_cleared_by_probe(
                 "request_idle_at": "",
                 "retry_classes": [],
                 "retry_for": stamp,
+                "notified": released["notified"],
             }
             assert left == {}
             # The next sync pass gives the released source its turn, which ends ok.
@@ -274,5 +287,6 @@ async def test_disabled_source_cleared_by_probe(
             turned = await detail()
             assert len(drive.sent) > sent
             assert (turned["status"], turned["probe"]) == ("ok", passed), turned
+            assert len(notices) == 2
     finally:
         await drive.client.aclose()

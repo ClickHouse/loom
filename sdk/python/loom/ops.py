@@ -31358,6 +31358,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
 
 class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
+    source_id: NotRequired[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
@@ -53427,6 +53428,9 @@ class WebhookDelivery(TypedDict, total=False):
     memory_key: Required[str]
     memory_id: Required[str]
     version: Required[int]
+    source_id: NotRequired[str]
+    source_state: NotRequired[str]
+    previous_state: NotRequired[str]
     occurred_at: Required[str]  # date-time as ISO-8601 text
     status: Required[Literal["pending", "delivered", "dead"]]
     attempts: Required[int]
@@ -53436,14 +53440,14 @@ class WebhookDelivery(TypedDict, total=False):
 
 
 class WebhookListInput(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: Required[str]
     namespace: Required[str]
 
 
 class WebhookListBody(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -53467,6 +53471,7 @@ class WebhookInfo(TypedDict, total=False):
                 "memory.redacted",
                 "memory.erased",
                 "source.erasure_notice",
+                "source.state_changed",
             ]
         ]
     ]
@@ -53476,7 +53481,7 @@ class WebhookInfo(TypedDict, total=False):
 
 
 class WebhookRegisterInput(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: Required[str]
     namespace: Required[str]
@@ -53493,6 +53498,7 @@ class WebhookRegisterInput(TypedDict, total=False):
                     "memory.redacted",
                     "memory.erased",
                     "source.erasure_notice",
+                    "source.state_changed",
                 ]
             ],
             "TaggedEvents",
@@ -53508,7 +53514,7 @@ class TaggedEvents(TypedDict, total=False):
 
 
 class WebhookRegisterBody(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -53525,6 +53531,7 @@ class WebhookRegisterBody(TypedDict, total=False):
                     "memory.redacted",
                     "memory.erased",
                     "source.erasure_notice",
+                    "source.state_changed",
                 ]
             ],
             "TaggedEvents",
@@ -53537,7 +53544,7 @@ class WebhookRegisterOutput(TypedDict, total=False):
 
 
 class WebhookRemoveInput(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: Required[str]
     namespace: Required[str]
@@ -53545,7 +53552,7 @@ class WebhookRemoveInput(TypedDict, total=False):
 
 
 class WebhookRemoveBody(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
