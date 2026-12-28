@@ -321,10 +321,13 @@ class Settings(
         return out
 
     def rerank_defaults(self) -> dict[str, str]:
-        """The code and knowledge search default rerankers, stripped, by variable."""
+        """The default rerankers of the searches that take one, stripped, by variable."""
         return {
             "LOOM_CODE_SEARCH_RERANK_DEFAULT": self.code_search_rerank_default.strip(),
             "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT": self.knowledge_search_rerank_default.strip(),
+            "LOOM_CONVERSATION_SEARCH_RERANK_DEFAULT": (
+                self.conversation_search_rerank_default.strip()
+            ),
         }
 
     def rerank_default_refusal(self) -> str:
@@ -521,7 +524,7 @@ class Settings(
 
     @model_validator(mode="after")
     def _check_rerank_defaults(self) -> Settings:
-        """The code and knowledge rerankers fail open, so a default they could never run is
+        """The default rerankers fail open, so a default they could never run is
         refused at load: `builtin:cohere`, which calls Cohere's own API, while the gateway
         is required, and a `builtin:local` alias that is not pinned or that
         `local_rerankers` does not list. Whether fastembed is installed is the server's

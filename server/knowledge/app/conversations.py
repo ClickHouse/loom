@@ -2661,6 +2661,7 @@ async def handle_conversation_search(
             lexical_weight=input.lexical_weight,
             scope=scope,
             repo=input.repo,
+            rerank=True,
         )
     )
     sessions = {(h.namespace, h.session_id) for h in page.hits}
@@ -2675,7 +2676,9 @@ async def handle_conversation_search(
             )
             for h in page.hits
         ],
-        coverage=fanout_coverage("conversations", unread=skipped, hits=len(page.hits), view=view),
+        coverage=fanout_coverage(
+            "conversations", unread=skipped, hits=len(page.hits), view=view, rerank=page.rerank
+        ),
         lexical_truncated=page.lexical_truncated,
         empty_note=page.empty_note,
     )

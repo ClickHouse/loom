@@ -3937,6 +3937,18 @@ settings:
   # checks them all for a high shape before it cuts the excerpt. [live]
   # conversation_search_excerpt_chars: 200
 
+  # Reranker conversation.search orders its first fused turns with: a builtin or a name
+  # in LOOM_RERANK_ENDPOINTS_JSON, as knowledge_search_rerank_default takes, checked the
+  # same way at load and on a live change. It reads the text of recorded turns, none
+  # that reads as high. Empty or "none" = the fused order. [live]
+  # conversation_search_rerank_default: ""
+
+  # How many fused turns that rerank reads; the rest follow in fused order, and a search
+  # whose turns all fit its page is not reranked. builtin:local scores at most the first
+  # 30. What it reads of a turn and how long it may take are document search's:
+  # knowledge_search_rerank_excerpt_chars and knowledge_search_rerank_timeout_s. [live]
+  # conversation_search_rerank_top: 30
+
   # The most turns one words ranking of conversation.search scores. When the word
   # statistics count more matches, the newest months are scored and the answer sets
   # `lexical_truncated`. [live]

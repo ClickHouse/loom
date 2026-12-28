@@ -126,6 +126,8 @@
  "conversation_search_excerpt_chars",
  "conversation_search_max_candidates",
  "conversation_search_min_similarity",
+ "conversation_search_rerank_default",
+ "conversation_search_rerank_top",
  "copy_rule_runs_enabled",
  "copy_rule_runs_max_runs_per_pass",
  "copy_rule_runs_pass_seconds",

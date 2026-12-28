@@ -1211,6 +1211,7 @@ async def test_an_endpoint_whose_options_are_set_keeps_its_url_live(
     [
         ("knowledge_search_rerank_default", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"),
         ("code_search_rerank_default", "LOOM_CODE_SEARCH_RERANK_DEFAULT"),
+        ("conversation_search_rerank_default", "LOOM_CONVERSATION_SEARCH_RERANK_DEFAULT"),
     ],
 )
 async def test_the_endpoint_a_rerank_default_names_keeps_its_url_live(

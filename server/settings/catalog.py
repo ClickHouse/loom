@@ -3496,6 +3496,16 @@ class KnowledgeSettings(BaseModel):
     # listing reads this many characters and a fixed margin past them, and checks them
     # all for a high shape before it cuts the excerpt.
     conversation_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1, le=2048)
+    # Reranker conversation.search orders its first fused turns with: a builtin or a name in
+    # LOOM_RERANK_ENDPOINTS_JSON, as knowledge_search_rerank_default takes, checked the same
+    # way at load and on a live change. It reads the text of recorded turns, none that reads
+    # as high. Empty or "none" = the fused order.
+    conversation_search_rerank_default: Annotated[str, LIVE] = ""
+    # How many fused turns that rerank reads; the rest follow in fused order, and a search
+    # whose turns all fit its page is not reranked. builtin:local scores at most the first
+    # 30. What it reads of a turn and how long it may take are document search's:
+    # knowledge_search_rerank_excerpt_chars and knowledge_search_rerank_timeout_s.
+    conversation_search_rerank_top: Annotated[int, LIVE] = Field(default=30, ge=2, le=100)
     # The most turns one words ranking of conversation.search scores. When the word
     # statistics count more matches, the newest months are scored and the answer sets
     # `lexical_truncated`.
@@ -7900,7 +7910,12 @@ def rerank_url_fault(url: str) -> str:
 # unmatched; the token map and the code search default it also reads are read at startup
 # only.
 RERANK_JOINED_LIVE = frozenset(
-    {"rerank_endpoints_json", "rerank_endpoint_options_json", "knowledge_search_rerank_default"}
+    {
+        "rerank_endpoints_json",
+        "rerank_endpoint_options_json",
+        "knowledge_search_rerank_default",
+        "conversation_search_rerank_default",
+    }
 )
 
 
@@ -7916,6 +7931,10 @@ def rerank_unmatched(values: Any) -> list[str]:
     defaults = (
         ("LOOM_CODE_SEARCH_RERANK_DEFAULT", values.code_search_rerank_default.strip()),
         ("LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT", values.knowledge_search_rerank_default.strip()),
+        (
+            "LOOM_CONVERSATION_SEARCH_RERANK_DEFAULT",
+            values.conversation_search_rerank_default.strip(),
+        ),
     )
     return sorted(
         [

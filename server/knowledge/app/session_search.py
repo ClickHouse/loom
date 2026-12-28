@@ -32,11 +32,12 @@ from server.auth.context import current_auth
 from server.auth.own_namespace import creator_owns
 from server.core import bm25, label_scope, pg, scan_slots
 from server.core.ch import get_client
+from server.core.read_envelope import RerankLeg
 from server.embedding import get_embedder
 from server.embedding.bound import fit_search_query
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import bm25 as bm25_app
-from server.knowledge.app import state_publish, thread_heads
+from server.knowledge.app import session_rerank, state_publish, thread_heads
 from server.knowledge.app.conversation_search import ConversationVectorQuery, vector_search
 from server.knowledge.app.session_reach import session_reach, token_creators
 from server.knowledge.domain.conversations import EMBEDDED_EXCERPT_CHARS
@@ -117,6 +118,9 @@ class SessionQuery:
     sources: tuple[Source, ...] = ("conversation", "evidence")
     # Only the turns a user saved through conversation.save_message (conversations only).
     saved_only: bool = False
+    # Take the deployment's reranker for conversation searches (`session_rerank`): asked by
+    # conversation.search alone, not by a read that injects turns nobody asked for.
+    rerank: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,9 @@ class SessionPage:
     # The namespaces read that record conversations, each of whose sessions every reader
     # of the namespace may read; elsewhere a turn is its writers' alone.
     recording: frozenset[str] = frozenset()
+    # The reranker the page's head went to, or why it kept the fused order; None when no
+    # rerank was due.
+    rerank: RerankLeg | None = None
 
 
 @dataclass(frozen=True)
@@ -172,7 +179,12 @@ async def _search(q: SessionQuery) -> SessionPage:
             return SessionPage(
                 hits=[], empty_note=await _empty_note(q, reach, None), mine=reach.mine
             )
+        # A listing by date or without words has no relevance to order by.
+        wanted = q.rerank and q.order == "relevance" and bool(q.query.strip())
+        reranker = session_rerank.endpoint() if wanted else ""
         window = leg_window(q.top_k)
+        if reranker:
+            window = max(window, settings.conversation_search_rerank_top)
         turns = await session_lexical.load_label(_turn_filter(q, reach))
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
         words_wanted = q.mode != "semantic" or q.phrase is not None
@@ -199,7 +211,9 @@ async def _search(q: SessionQuery) -> SessionPage:
                 _words(q, turns, reach, window) if words_wanted else _no_words(),
                 _meaning(q, reach, reachable, window, None) if meaning_wanted else _no_turns(),
             )
-        hits = await _page(q, reach, ranked=_fused(words.hits, semantic, q))
+        hits, rerank = await _page(
+            q, reach, ranked=_fused(words.hits, semantic, q), reranker=reranker
+        )
         metrics.record_session_hits(Counter((h.source, h.match) for h in hits))
         note = "" if hits else await _empty_note(q, reach, words.stats)
         return SessionPage(
@@ -208,6 +222,7 @@ async def _search(q: SessionQuery) -> SessionPage:
             empty_note=note,
             mine=reach.mine,
             recording=frozenset(ns for ns, r in reach.by_ns.items() if r.recording),
+            rerank=rerank,
         )
 
 
@@ -523,15 +538,38 @@ def _rrf_merge(
     return sorted(hits.values(), key=lambda h: -scores[h.key])
 
 
-async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list[SessionHit]:
+async def _page(
+    q: SessionQuery, reach: Reach, ranked: list[SessionHit], *, reranker: str = ""
+) -> tuple[list[SessionHit], RerankLeg | None]:
     """The first `top_k` of `ranked` that still exist and do not read as high, at most
     `PER_SESSION` a session (any number inside a search of one thread), each with its turn
-    number, its excerpt, its thread's title and who said it."""
+    number, its excerpt, its thread's title and who said it. With a `reranker` the first
+    `conversation_search_rerank_top` turns take its order first, before the session cap, so
+    the turns kept of a session are the ones the reranker puts first; its leg of the
+    coverage comes with the page."""
     size = q.top_k + HELD_MARGIN
-    numbered = await _numbered(
-        q.org, ranked[:size] if q.thread_id else cap_per_session(ranked, size)
-    )
     needles = excerpt_needles(q.query, q.phrase)
+
+    def capped(hits: list[SessionHit]) -> list[SessionHit]:
+        return hits[:size] if q.thread_id else cap_per_session(hits, size)
+
+    leg: RerankLeg | None = None
+    # No more turns than the page holds: the reranker could leave none out.
+    if reranker and len(ranked) > q.top_k:
+        head = ranked[: settings.conversation_search_rerank_top]
+        sent = {h.key for h in head}
+        # The turns the page takes when the head's sessions fill their cap.
+        rest = [h for h in capped(ranked) if h.key not in sent]
+        read = await _numbered(q.org, head + rest)
+        leading = {_place(h) for h in head}
+        first = [h for h in read if _place(h) in leading]
+        after = [h for h in read if _place(h) not in leading]
+        first, leg = await session_rerank.reranked(
+            reranker, q.query, first, needles=needles, org=q.org, top_k=q.top_k
+        )
+        numbered = capped(first + after)
+    else:
+        numbered = await _numbered(q.org, capped(ranked))
     chars = settings.conversation_search_excerpt_chars
     # Both read whole turns, which can be long: off the event loop.
     kept = await asyncio.to_thread(_finish, numbered, needles, q.top_k, chars)
@@ -542,7 +580,7 @@ async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list
         thread_heads.session_titles(q.org, threads),
         token_creators(q.org, others),
     )
-    return [
+    page = [
         replace(
             h,
             title=titles.get((h.namespace, h.session_id), ""),
@@ -550,6 +588,13 @@ async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list
         )
         for h in kept
     ]
+    return page, leg
+
+
+def _place(h: SessionHit) -> tuple[Any, ...]:
+    """A turn by what numbering (`_numbered`) leaves as it was: it gives a meaning hit its
+    text's hash, and so another key. An evidence turn has no msg_id, and keeps its key."""
+    return h.key if h.source == "evidence" else h.turn_id
 
 
 async def _numbered(org: str, hits: list[SessionHit]) -> list[SessionHit]:

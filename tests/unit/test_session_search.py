@@ -6,16 +6,20 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 
+from server.core import cut_deadline
+from server.core.read_envelope import RerankLeg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_conversations import ConversationSearchSavedMessagesInput
 from server.knowledge.app import bm25 as kb
-from server.knowledge.app import conversations
+from server.knowledge.app import conversations, session_rerank
 from server.knowledge.app import session_search as ss
 from server.knowledge.app.conversation_search import ConversationHit
 from server.knowledge.app.session_reach import session_reach
 from server.knowledge.store import session_lexical as S
+from server.memory.app import rerank as rerank_mod
 from server.observability import degradations
 from server.settings import settings
 from tests.unit._fake_credentials import OPENAI_KEY
@@ -607,3 +611,188 @@ async def test_empty_note_names_the_writer_list(
     world.turns = [("ns", "t1", "m1", "user", 1, "deploy")]
     monkeypatch.setattr(ss, "session_reach", _mine_only("maker@x"))
     assert (await ss.search(_q("deploy"))).hits and len(owned) == 3
+
+
+# ---- the reranker --------------------------------------------------------------------
+
+
+@pytest.fixture
+def reranker(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A configured reranker that puts the candidates holding `best` first; `seen` keeps
+    its calls. `fails` answers with that skip instead."""
+    state: dict[str, Any] = {"best": "decided", "seen": [], "fails": None}
+
+    async def outcome(**kw: Any) -> rerank_mod.RerankOutcome:
+        state["seen"].append(kw)
+        if state["fails"]:
+            return rerank_mod.RerankOutcome(kw["candidates"], "skipped", state["fails"])
+        ordered = sorted(kw["candidates"], key=lambda c: state["best"] not in c.content_excerpt)
+        return rerank_mod.RerankOutcome(ordered, "applied")
+
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", outcome)
+    monkeypatch.setattr(settings, "conversation_search_rerank_default", "builtin:cohere")
+    return state
+
+
+def _log_turns(n: int, session: str = "") -> list[tuple[str, str, str, str, int, str]]:
+    """`n` turns that repeat the word, then the short turn that states the decision."""
+    logs = [
+        ("ns", session or f"t{i}", f"m{i}", "assistant", 20 - i, f"deploy deploy deploy log {i}")
+        for i in range(n)
+    ]
+    return [*logs, ("ns", session or "answer", "m-answer", "user", 1, "we decided: no deploy")]
+
+
+async def test_the_reranker_orders_the_fused_turns_before_the_page_is_cut(
+    world: World, reranker: dict[str, Any]
+) -> None:
+    world.turns = _log_turns(6)
+    page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    assert [h.session_id for h in page.hits] == ["answer", "t0"]
+    assert page.rerank == RerankLeg(endpoint="builtin:cohere", state="applied")
+    [call] = reranker["seen"]
+    assert (call["query"], call["org"], len(call["candidates"])) == ("deploy", "o", 7)
+
+
+async def test_the_reranker_picks_which_turns_of_a_session_the_page_takes(
+    world: World, reranker: dict[str, Any]
+) -> None:
+    """Fails when the session cap is taken before the rerank: the decision is its session's
+    seventh turn in fused order."""
+    world.turns = _log_turns(6, session="t")
+    page = await ss.search(_q("deploy", top_k=3, rerank=True))
+    assert [h.msg_id for h in page.hits] == ["m-answer", "m0"]
+
+
+async def test_turns_past_the_reranked_head_follow_it_in_fused_order(
+    world: World, reranker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "conversation_search_rerank_top", 3)
+    reranker["best"] = "log 2"
+    world.turns = _log_turns(6)
+    page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    assert [h.session_id for h in page.hits] == ["t2", "t0"]
+    assert len(reranker["seen"][0]["candidates"]) == 3
+    # one session fills the head: the page is completed from the turns after it
+    world.turns = [
+        *[("ns", "t", f"m{i}", "user", 20 - i, f"deploy deploy deploy log {i}") for i in range(3)],
+        ("ns", "u", "m9", "user", 2, "a deploy elsewhere"),
+    ]
+    page = await ss.search(_q("deploy", top_k=2 + 1, thread_id=None, rerank=True))
+    assert [(h.session_id, h.msg_id) for h in page.hits] == [("t", "m0"), ("t", "m1"), ("u", "m9")]
+
+
+@pytest.mark.parametrize("reason", ["timeout", "error", "unavailable"])
+async def test_a_reranker_that_fails_leaves_the_fused_order(
+    world: World, reranker: dict[str, Any], reason: str
+) -> None:
+    world.turns = _log_turns(6)
+    fused = await ss.search(_q("deploy", top_k=2))
+    reranker["fails"] = reason
+    page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    assert page.hits == fused.hits
+    assert page.rerank is not None and (page.rerank.state, page.rerank.reason) == (
+        "skipped",
+        reason,
+    )
+
+
+async def test_an_endpoint_that_times_out_is_named_in_degraded(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real rerank call over an endpoint that never answers in time."""
+
+    async def slow(*_a: Any, **_k: Any) -> Any:
+        raise httpx.ReadTimeout("no answer")
+
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"acme": "https://rerank.example/v1"}')
+    monkeypatch.setattr(settings, "conversation_search_rerank_default", "acme")
+    monkeypatch.setattr(httpx.AsyncClient, "send", slow)
+    world.turns = _log_turns(6)
+    with degradations.scoped() as seen:
+        page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    assert [h.session_id for h in page.hits] == ["t0", "t1"]
+    assert page.rerank is not None and page.rerank.state == "skipped"
+    assert any("input_order_kept" in str(d) for d in seen)
+
+
+async def test_a_page_that_holds_every_turn_makes_no_rerank_call(
+    world: World, reranker: dict[str, Any]
+) -> None:
+    world.turns = _log_turns(3)
+    page = await ss.search(_q("deploy", top_k=4, rerank=True))
+    assert len(page.hits) == 4 and page.rerank is None and reranker["seen"] == []
+    page = await ss.search(_q("deploy", top_k=3, rerank=True))
+    assert len(page.hits) == 3 and len(reranker["seen"]) == 1
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"rerank": True, "order": "recent"},
+        {"rerank": True, "query": "", "order": "recent"},
+        {"rerank": False},
+    ],
+)
+async def test_a_listing_and_a_search_that_asks_for_none_are_not_reranked(
+    world: World, reranker: dict[str, Any], asked: dict[str, Any]
+) -> None:
+    world.turns = _log_turns(6)
+    page = await ss.search(_q(**{"query": "deploy", "top_k": 2, **asked}))
+    assert reranker["seen"] == [] and page.rerank is None
+
+
+async def test_no_reranker_reads_a_turn_that_reads_as_high(
+    world: World, reranker: dict[str, Any]
+) -> None:
+    world.turns = [
+        ("ns", "secret", "m", "user", 25, f"deploy deploy deploy with {OPENAI_KEY}"),
+        *_log_turns(6),
+    ]
+    page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    [call] = reranker["seen"]
+    assert len(call["candidates"]) == 7
+    assert not any(OPENAI_KEY in c.content_excerpt for c in call["candidates"])
+    assert "secret" not in [h.session_id for h in page.hits]
+
+
+async def test_the_reranker_reads_a_long_turn_around_its_match(
+    world: World, reranker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_search_rerank_excerpt_chars", 100)
+    long_turn = "frame " * 500 + "decided to stop the deploy"
+    world.turns = [*_log_turns(5)[:-1], ("ns", "long", "m", "user", 1, long_turn)]
+    page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    assert page.hits[0].session_id == "long"
+
+
+async def test_a_section_about_to_be_cut_keeps_the_fused_order_and_calls_nothing(
+    world: World, reranker: dict[str, Any]
+) -> None:
+    world.turns = _log_turns(6)
+    with cut_deadline.cut_by(lambda: 0.01):
+        page = await ss.search(_q("deploy", top_k=2, rerank=True))
+    assert reranker["seen"] == [] and [h.session_id for h in page.hits] == ["t0", "t1"]
+    assert page.rerank is not None and page.rerank.reason == "timeout"
+
+
+def test_the_conversation_reranker_is_the_deployments_or_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import llm_free
+
+    name = "conversation_search_rerank_default"
+    assert settings.__class__.model_fields[name].default == ""
+    for value, used in (
+        ("", ""),
+        ("none", ""),
+        ("https://example.com/r", ""),
+        ("builtin:cohere", "builtin:cohere"),
+    ):
+        monkeypatch.setattr(settings, name, value)
+        assert session_rerank.endpoint() == used
+    token = llm_free._read.set(True)
+    try:
+        assert session_rerank.endpoint() == ""
+    finally:
+        llm_free._read.reset(token)

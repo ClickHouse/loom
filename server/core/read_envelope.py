@@ -834,12 +834,18 @@ def live_leg_name(namespace: str, source: str, tag: str = "") -> str:
 
 
 def fanout_coverage(
-    leg: str, *, unread: Sequence[str], hits: int, view: CoverageView = "summary"
+    leg: str,
+    *,
+    unread: Sequence[str],
+    hits: int,
+    view: CoverageView = "summary",
+    rerank: RerankLeg | None = None,
 ) -> Coverage:
     """The finished coverage (`view`) of a read with one leg over the caller's
     namespaces (`fanout_leg`, cut by the fan-out's limit). `hits` counts what the answer
-    holds."""
-    return present_coverage([fanout_leg(leg, unread, hits=hits)], empty=hits == 0, view=view)
+    holds; `rerank` is the reranker its head went through."""
+    searched = fanout_leg(leg, unread, hits=hits).model_copy(update={"rerank": rerank})
+    return present_coverage([searched], empty=hits == 0, view=view)
 
 
 def _summary_view(cov: Coverage, vector_method: str | None) -> None:
