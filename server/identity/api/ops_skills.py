@@ -138,6 +138,9 @@ skill_decide = Operation(
     dry_run_replays=False,
 )
 
+# `replays=False`: only a person's own call reviews, which the handler alone checks, so a
+# keyed call sent again is decided again: it writes nothing and answers the approval or
+# the publication the first call left.
 skill_review = Operation(
     name="skill.review",
     maturity="experimental",
@@ -148,6 +151,7 @@ skill_review = Operation(
     idempotent=True,
     # The handler waits for the audit row before recording either act.
     audit=False,
+    replays=False,
 )
 
 skill_usage = Operation(

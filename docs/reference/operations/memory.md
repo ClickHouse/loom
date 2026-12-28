@@ -579,7 +579,7 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 
 Accept or reject what an agent asked for.
 
-`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

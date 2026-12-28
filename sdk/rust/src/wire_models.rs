@@ -5009,6 +5009,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.source.worker_resources",
     "knowledge.synthesize",
     "knowledge.vector_search_report",
+    "memory.change_request_decide",
     "memory.instructions_sync",
     "memory.publish_decline",
     "memory.publish_request",
@@ -5020,6 +5021,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "org.update",
     "person.alias_confirm",
     "question.ask",
+    "skill.review",
     "usage.month",
 ];
 
