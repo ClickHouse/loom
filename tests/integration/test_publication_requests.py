@@ -49,6 +49,8 @@ T2 = "eng-two"
 # x's personal collection, which l holds no grant on.
 HOME = "col-me-x"
 NEXT = "The list price rises five percent next quarter."
+# The text of a second kept row: one that restates `TEXT` is merged into the first.
+OTHER = "The warehouse lease ends in the spring of next year."
 
 
 def _missing(r: httpx.Response, memory_id: str) -> tuple[int, str]:
@@ -100,7 +102,8 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
 ) -> None:
     d, w = requesting, requesting.w
     memory_id = await d.kept("kept-plan", w.item_p)
-    other = await d.kept("kept-other", w.item_p)
+    other = await d.kept("kept-other", w.item_p, value=OTHER)
+    assert other != memory_id
     assert not (await d.read("ld", memory_id))["found"]
     label = (await d.read("xw", memory_id))["label"]
     assert (label["can_disclose"], label["can_request_publication"]) == (False, True)

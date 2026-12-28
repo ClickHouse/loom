@@ -364,34 +364,37 @@ two of them such as an API key and an application key, takes `service_headers` i
 place of `service_records`: one to four header names, each mapping each organization to
 the record whose token goes in that header. Each record is held to a service record's
 rules and is a `bearer` one for the profile's `bearer_audience`, which such a profile
-names. Every record is read before anything is sent, so a missing or refused one answers
-`denied`, an expired one `reconnect`, and nothing goes upstream. The request carries the
-headers and no `Authorization`, to the profile's origin alone and on no redirect, and a
-`401` to it is not sent again. The worker refuses a service header named as a credential
-header (`Authorization`, `Proxy-Authorization`, `Cookie`), as a header a request sets
-itself (`Host`, `User-Agent`, `Accept`, `Accept-Encoding`, `Content-Type`,
-`Content-Length`, `Transfer-Encoding`, `Mcp-Protocol-Version`, `Mcp-Session-Id`) or as
-one an operation's call names, in any spelling, since the token would replace that
-header or be replaced by it; and it refuses service headers beside service records or a
-credential block, which would leave whose credential a call sends to the order of the
-code. The digest holds the header names and leaves their records out: a record for one
-more organization changes no digest Loom approved, and a renamed header does.
+names. Every record is read before anything is sent, in the order the profile writes the
+headers, and the first that fails gives the answer: a header that names no record for
+the organization, or a refused record, answers `denied`; a missing, deleted or expired
+record answers `reconnect`; and nothing goes upstream. The request carries the headers
+and no `Authorization`, to the profile's origin alone and on no redirect, and a `401` to
+it is not sent again. The worker refuses a service header named as a credential header
+(`Authorization`, `Proxy-Authorization`, `Cookie`), as a header a request sets itself
+(`Host`, `User-Agent`, `Accept`, `Accept-Encoding`, `Content-Type`, `Content-Length`,
+`Transfer-Encoding`, `Mcp-Protocol-Version`, `Mcp-Session-Id`) or as one an operation's
+call names, in any spelling, since the token would replace that header or be replaced by
+it; and it refuses service headers beside service records or a credential block, which
+would leave whose credential a call sends to the order of the code. The digest holds the
+header names and leaves their records out: a record for one more organization changes no
+digest Loom approved, and a renamed header does.
 
 A record holds a token as it was written, so an upstream whose service credential is a
-short-lived token minted from a long-lived secret, such as an OAuth client's or a
-GitHub App's installation token, which lasts an hour, would be read for one token's life
-and then answer `reconnect`. Such a profile names a `credential` block in place of
-`service_records`, `service_headers` and `bearer_audience`, never beside them: the block a service profile
-takes ([client credentials](../guides/document-worker-as-a-service.md#client-credentials)),
-which names files and identifiers only and which the digest covers. Its `service`
-operations read no record. The worker keeps one `TokenSource` per profile digest in its
-memory, shared by every call, and sends that source as the operation's token: the token
-is minted before a call's first request and again before it expires, and once more when
-the origin answers `401`, the request then sent once again with the new token. A refused
-client, an unreadable file and a GitHub App grant that holds a permission beyond `read`
-answer `reconnect`. The token is the operator's for every organization the profile
-names, as a service profile's credential is; organizations that read with credentials of
-their own each take a service record.
+short-lived token minted from a long-lived secret, such as an OAuth client's
+or a GitHub App's installation token, which lasts an hour, would be read
+for one token's life and then answer `reconnect`. Such a profile names a
+`credential` block in place of `service_records`, `service_headers` and
+`bearer_audience`, never beside them: the block a service profile takes ([client
+credentials](../guides/document-worker-as-a-service.md#client-credentials)), which names
+files and identifiers only and which the digest covers. Its `service` operations read
+no record. The worker keeps one `TokenSource` per profile digest in its memory, shared
+by every call, and sends that source as the operation's token: the token is minted
+before a call's first request and again before it expires, and once more when the origin
+answers `401`, the request then sent once again with the new token. A refused client,
+an unreadable file and a GitHub App grant that holds a permission beyond `read` answer
+`reconnect`. The token is the operator's for every organization the profile names, as a
+service profile's credential is; organizations that read with credentials of their own
+each take a service record.
 
 A request is checked in this order, and each refusal sends nothing upstream: the grant
 (`denied`), the SHA-256 of the body against the grant's (`400`), the profile and the

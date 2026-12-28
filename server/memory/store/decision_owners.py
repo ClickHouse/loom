@@ -28,8 +28,9 @@ ORGS_READ: Final = 100_000
 # namespace, or each namespace of an org-wide read: `count_by_owner`): a row counts once per
 # person (`uniqExact` over its sort key), however many of the person's keys it holds, and
 # the oldest by said time names the person's entry, ties broken by key then id, with its
-# whole writer, since rows of one key from other writers may name other owners. FINAL keeps
-# each row's newest version, so a tag a later write replaced matches nothing.
+# whole writer, since rows of one key from other writers may name other owners, and the
+# class that row stores, which its decision is read by. FINAL keeps each row's newest
+# version, so a tag a later write replaced matches nothing.
 _COUNT: Final = f"""
 SELECT /*place*/ AS place, o.person AS person,
        uniqExact(m.namespace, m.agent, m.user_id, m.session_id, m.memory_key) AS open,
@@ -38,9 +39,10 @@ SELECT /*place*/ AS place, o.person AS person,
        argMin(m.memory_id, (m.said, m.memory_key, m.memory_id)) AS oldest_id,
        argMin(m.agent, (m.said, m.memory_key, m.memory_id)) AS oldest_agent,
        argMin(m.user_id, (m.said, m.memory_key, m.memory_id)) AS oldest_user,
-       argMin(m.session_id, (m.said, m.memory_key, m.memory_id)) AS oldest_session
+       argMin(m.session_id, (m.said, m.memory_key, m.memory_id)) AS oldest_session,
+       argMin(m.source_class, (m.said, m.memory_key, m.memory_id)) AS oldest_class
 FROM (
-  SELECT namespace, agent, user_id, session_id, memory_key, memory_id,
+  SELECT namespace, agent, user_id, session_id, memory_key, memory_id, source_class,
          ifNull(valid_at, created_at) AS said,
          arrayJoin(arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags)) AS tag
   FROM loom.memory FINAL
@@ -73,6 +75,7 @@ class OwnerCount(NamedTuple):
     oldest_key: str  # that decision's key and id
     oldest_id: str
     oldest_writer: tuple[str, str, str]  # and its writer's (agent, user_id, session_id)
+    oldest_class: str  # the class that decision's row stores
 
 
 async def count_by_owner(
@@ -118,6 +121,7 @@ async def count_by_owner(
             str(r["oldest_key"]),
             str(r["oldest_id"]),
             (str(r["oldest_agent"]), str(r["oldest_user"]), str(r["oldest_session"])),
+            str(r["oldest_class"]),
         )
         for r in rows
     ]

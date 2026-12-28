@@ -288,24 +288,24 @@ async def _fitting(org: str, live: Mapping[str, int], *, model: str) -> tuple[li
     graph fits the memory budget and the org's share of it beside every graph a search
     may load, the org's graphs still to load (`_unloaded`) and those that fit before
     it, the largest first, and those whose graph does not; each in order. A graph
-    is priced at the loaded bytes of one part of every live chunk at the width the index
-    table declares (`budget.graph_model_bytes`), as a set's dry run prices it. Raises
-    when the budget cannot be read."""
+    is priced at the loaded bytes of one part of every live chunk at the width and the
+    quantization the index table declares (`budget.graph_model_bytes`), as a set's dry
+    run prices it. Raises when the budget cannot be read."""
     if not live:
         return [], []
     spec = DOCUMENT_INDEX
-    width = await index_state.declared_width(spec)
+    width, quantization = await index_state.declared_index(spec)
     # A table that declares no index builds no graph yet: every graph weighs nothing.
     # The unloaded graphs are read before the loaded ones, so a graph that loads between
     # the two reads counts twice rather than not at all.
-    unloaded = await _unloaded(org, model=model, width=width) if width else 0
+    unloaded = await _unloaded(org, model=model, declared=(width, quantization)) if width else 0
     # No graph of the namespaces in `live` is asked for, so none holds bytes of its own.
     weight = await budget.weigh(org, methods.ORG_WIDE, spec.index_table, specs=INDEX_SPECS)
     weight = _beside(weight, unloaded)
     fits: list[str] = []
     over: list[str] = []
     for ns in sorted(live, key=lambda ns: (-live[ns], ns)):
-        need = budget.graph_model_bytes([live[ns]], width) if width else 0
+        need = budget.graph_model_bytes([live[ns]], width, quantization) if width else 0
         if weight.passed(need) is not None:
             over.append(ns)
             continue
@@ -319,18 +319,18 @@ def _beside(weight: budget.Weight, need: int) -> budget.Weight:
     return dataclasses.replace(weight, deployment=weight.deployment + need, org=weight.org + need)
 
 
-async def _unloaded(org: str, *, model: str, width: int) -> int:
+async def _unloaded(org: str, *, model: str, declared: tuple[int, str]) -> int:
     """The loaded bytes of the org's graphs of every index (`INDEX_SPECS`) still to load
     (`_to_load`), each priced as a set of it is: a document graph at the live chunks of
-    `model` in its namespace and the index table's declared `width`, a memory scope's
-    graph, the memory chunk graph and a graph of another class at the rows its build
-    copies (`memory_vector_index_build.graph_rows`,
+    `model` in its namespace and the width and the quantization the index table declares
+    (`declared`), a memory scope's graph, the memory chunk graph and a graph of another
+    class at the rows its build copies (`memory_vector_index_build.graph_rows`,
     `memory_vector_index_build.chunk_graph_rows`, `class_index_build.graph_rows`). A graph
     discovery queued in an earlier hour is one until it is ready, and the build's
     admission weighs it beside the next."""
     documents = [ns for ns, _ in await _to_load(DOCUMENT_INDEX, org)]
     chunks = await repo.namespaces_past(org, documents, model=model, rows=1)
-    unloaded = budget.graph_model_bytes(chunks.values(), width)
+    unloaded = budget.graph_model_bytes(chunks.values(), *declared)
     memory = functools.partial(memory_vector_index_build.graph_rows, chunks=False)
     unloaded += await _priced(MEMORY_INDEX, org, memory)
     chunk_rows = _whole(memory_vector_index_build.chunk_graph_rows)
@@ -352,14 +352,17 @@ async def _priced(
 ) -> int:
     """The loaded bytes of the org's graphs of `spec` still to load (`_to_load`), each at
     the rows its build copies, `rows(org, namespace, scope)` of its build unit, and the
-    width the index table declares; 0 while it declares none, which builds no graph."""
+    width and the quantization the index table declares; 0 while it declares none, which
+    builds no graph."""
     units = await _to_load(spec, org)
     if not units:
         return 0
-    width = await index_state.declared_width(spec)
+    width, quantization = await index_state.declared_index(spec)
     if not width:
         return 0
-    return budget.graph_model_bytes([await rows(org, ns, scope) for ns, scope in units], width)
+    return budget.graph_model_bytes(
+        [await rows(org, ns, scope) for ns, scope in units], width, quantization
+    )
 
 
 async def _to_load(spec: vi.IndexSpec, org: str) -> list[tuple[str, str]]:

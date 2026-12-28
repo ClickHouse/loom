@@ -245,7 +245,7 @@ async def test_the_personal_route_takes_and_echoes_a_toolset(
     out = await me.me_personal_tokens_create(request, body)
     assert out["toolset"] == "coding+context" and saved[0]["kind"] == "personal_agent"
     command = out["clients"]["claude-code"]["command"]
-    assert '"https://loom.example/mcp?toolset=coding+context"' in command
+    assert '"https://loom.example/mcp?toolset=coding+context&schema_profile=compact"' in command
     with pytest.raises(HTTPException) as err:
         await me.me_personal_tokens_create(request, {"namespaces": ["a"], "toolset": "nope"})
     assert err.value.status_code == 422 and len(saved) == 1
@@ -474,6 +474,18 @@ async def test_a_listed_restricted_repository_brings_its_tracker_too(
     assert token.namespaces == ("a", "secret", "tracker-secret")
     assert dict(token.ns_roles)["tracker-secret"] == "viewer"
     assert restricted == [(out["sa_subject"], {"secret": "viewer", "tracker-secret": "viewer"})]
+
+
+@pytest.mark.asyncio
+async def test_a_project_connection_can_omit_its_bound_tracker(
+    monkeypatch: pytest.MonkeyPatch, restricted: list
+) -> None:
+    out = await _setup(
+        monkeypatch, _caller(), {"namespaces": ["a", "secret"], "include_bound_trackers": False}
+    )
+    token = verify_token(out["token"])
+    assert token.namespaces == ("a", "secret")
+    assert restricted == [(out["sa_subject"], {"secret": "viewer"})]
 
 
 @pytest.mark.asyncio

@@ -721,6 +721,23 @@ async def test_one_service_header_record_that_does_not_serve_sends_nothing(
     assert origin.requests == []
 
 
+async def test_a_service_header_without_the_organizations_record_is_denied() -> None:
+    """Fails when a profile with service headers sends the header whose record serves,
+    or any request, while another header names no record for the organization."""
+    origin = Origin(_items)
+    record = uuid4()
+    live = Live(
+        origin,
+        [http_op()],
+        service_record=False,
+        bearer_audience="https://pages.example.com/api",
+        service_headers={"X-Api-Key": {ORG: str(record)}, "X-App-Key": {}},
+    )
+    live.service_record("bearer", connection=record, token=_KEYS["X-Api-Key"])
+    assert await live.call("get_item", {"id": "one"}) == (403, {"status": "denied"})
+    assert origin.requests == []
+
+
 async def test_service_headers_follow_no_redirect_and_are_not_sent_again() -> None:
     """Fails when the service headers reach the place a redirect points to, or a request
     refused with a 401 is sent again with them."""

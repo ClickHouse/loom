@@ -76,7 +76,7 @@ from typing import Any
 from server.auth import fail_closed, namespace_labels, org_host, reach
 from server.auth.context import current_auth, org_quota_key, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import ch, cut_deadline, label_scope
+from server.core import ch, cut_deadline, label_scope, scan_slots
 from server.core.background import create_deferred_task, outside_request
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
@@ -852,11 +852,14 @@ async def mentor_profile(
     if hit is not None:
         return hit.profile
     # The caller's context, for its host (`_profile_key`), quota key, statement timeout and
-    # label scope; without its request blocks or cut, since the read outlives the caller.
+    # label scope; without its request blocks or cut, since the read outlives the caller,
+    # and without its scan slot account, since every caller of the key takes the answer.
+    context = cut_deadline.leave_cuts(outside_request())
+    context.run(scan_slots.ACCOUNT.set, None)
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
         lambda: _tell_and_keep(identity, window_seconds, auth),
-        context=cut_deadline.leave_cuts(outside_request()),
+        context=context,
     )
 
 

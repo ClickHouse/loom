@@ -173,8 +173,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
-  memories: ["memory", "stage", "tag", "entity_type"],
+  // Undecided, `status=kept` Kept for you), its tag filter (`tag`) and its Entity type
+  // (`entity_type`).
+  memories: ["memory", "stage", "status", "tag", "entity_type"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
   // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
   // that one, and a navigation keeps the keys its destination owns.
@@ -186,8 +187,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // (`?sources=open`) and the panel's tab (`?sources_tab=catalogue|live`; none is Sources),
   // whether its document check is open (`?checks=1`), how a connection
   // of the person's own worker account ended (`?worker_account=`, which the section says
-  // once and drops), the list's date range (`from`, `to`) and the filter row and facet
-  // filters of its passage search (the `passage_` keys).
+  // once and drops), the list's date range (`from`, `to`), the filter row and facet
+  // filters of its passage search (the `passage_` keys), and the tab the shown
+  // collection's settings are open on (`?settings_tab=`).
   knowledge: [
     "doc",
     "mark",
@@ -213,6 +215,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_source",
     "passage_date",
     "passage_facets",
+    "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -238,6 +241,12 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   "admin:legal_holds": ["tab", "hold", "hold_ns", "all"],
   // Usage carries its open tab (`?tab=clients`).
   "admin:usage": ["tab"],
+  // Namespaces in your org carries the page namespace's open settings and their tab
+  // (`?settings=open&settings_tab=vector_search`).
+  browse: ["settings", "settings_tab"],
+  // Deployment settings carries its search (`?q=`) and whether it lists every setting,
+  // changed or not (`?all=1`); a link to one setting names both.
+  "admin:settings": ["q", "all"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

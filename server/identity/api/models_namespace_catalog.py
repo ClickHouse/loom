@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
@@ -779,7 +779,7 @@ class _NamespaceValidateFinding(FindingContract):
     totals: dict[str, int] = Field(default_factory=dict)
 
 
-class NamespaceValidateOutput(AudienceEcho):
+class NamespaceValidateOutput(AudienceEcho, PerItemEcho):
     org: str
     namespace: str
     # errors == 0 (and warnings == 0 when strict).

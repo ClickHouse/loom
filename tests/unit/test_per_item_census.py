@@ -8,11 +8,10 @@ the plugin below its entry. A census that an op without a class leaves complete,
 left unclassified or one that emits rows through a row policy without the predicate, a
 webhook that announces a labelled row, a surface that names no function keeping its rule,
 and an earlier automatic read that can serve a labelled row and is not on the
-earlier-client list each fail. The code, namespace check and tracker reads on that list
-serve an earlier client no labelled row, its own included, and no count
-(`OWN_ROWS_UNREAD`). The scope the primer's profile binds is checked in
-`test_per_item_scope.py`, and the client commands' reads against their sources in
-`test_publication_commands.py`."""
+earlier-client list each fail. What the code, namespace check and tracker reads on that
+list serve an earlier client is checked in `test_earlier_client_reads.py`, the scope the
+primer's profile binds in `test_per_item_scope.py`, and the client commands' reads against
+their sources in `test_publication_commands.py`."""
 
 from __future__ import annotations
 
@@ -26,15 +25,13 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, per_item_scope, pg
+from server.core import pg
 from server.core.client_build import PER_ITEM_RELEASE
-from server.core.label_scope import LabelScope
-from server.core.per_item_scope import CensusClass, Items, RequestFacts, Rows
+from server.core.per_item_scope import CensusClass
 from server.core.schema.mode_views import MODE_VIEWS
 from server.memory.app import graph_holders
 from server.memory.app import webhooks as memory_webhooks
 from server.memory.domain.webhook_events import EVENT_TYPES
-from server.memory.store import code_plane_reads
 from server.memory.store import webhooks as webhook_store
 from server.operations import content, per_item_census
 from server.operations.per_item_census import (
@@ -49,7 +46,6 @@ from server.operations.per_item_census import (
 )
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.app import per_item as task_per_item
-from tests.unit.ch_fake import RecordingCH
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = (ROOT / "schemas" / "schema.sql").read_text()
@@ -260,56 +256,6 @@ def test_each_read_without_rows_is_an_earlier_read_and_says_why() -> None:
     assert not set(EARLIER_READS_WITHOUT_ROWS) & EARLIER_AUTOMATIC_READS
     for op, why in EARLIER_READS_WITHOUT_ROWS.items():
         assert content.CENSUS.get(op) is CensusClass.READ and why, op
-
-
-# The earlier automatic reads that read their labelled rows on no table that names its
-# writer and count nothing: a code answer's lessons, a namespace check's samples, a tracker
-# record or match. An earlier client's scope serves its own rows alone (`Rows.OWN`), which
-# such a read renders as none, so it serves no labelled row, the caller's own included,
-# and its answer has no `applied` to carry a count in.
-OWN_ROWS_UNREAD = frozenset({
-    "code.bisect_candidates", "code.callees", "code.callers", "code.edit_context",
-    "code.enclosing", "code.grep", "code.impact", "code.outline", "code.read", "code.search",
-    "code.symbol", "namespace.validate", "tracker.duplicate_check",
-})  # fmt: skip
-
-
-@pytest.mark.parametrize("op", sorted(OWN_ROWS_UNREAD))
-def test_an_earlier_clients_code_check_and_tracker_reads_answer_no_count(op: str) -> None:
-    assert op in EARLIER_AUTOMATIC_READS
-    facts = RequestFacts(op=op, transport="http")
-    scope = per_item_scope.resolve(CensusClass.READ, None, facts)
-    assert (scope.items, scope.rows, scope.counts) == (Items.ADMITTED, Rows.OWN, True)
-    assert "applied" not in OPERATIONS_BY_NAME[op].output_model.model_fields
-
-
-async def test_an_earlier_clients_code_read_serves_no_labelled_lesson(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A code answer's lessons are read on no named table, so under the scope an earlier
-    client's `code.read` binds they read no label set that carries items, not even on the
-    rows the caller wrote, and count nothing."""
-    plain, carried, shadow = 11, 12, "eng~derived"
-    held = LabelScope(
-        targets=("eng",),
-        shadows={shadow: (plain, carried)},
-        per_item={shadow: frozenset({carried})},
-        own_actor="sa:x",
-    )
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return held
-
-    monkeypatch.setattr(label_scope, "_loader", load)
-    ch = RecordingCH(strict=False)
-    facts = RequestFacts(op="code.read", transport="http", own_actor="sa:x")
-    linked = [("eng", "a", "-", "-", "k", uuid.uuid4())]
-    with per_item_scope.bound(per_item_scope.resolve(CensusClass.READ, None, facts)):
-        await code_plane_reads.served_excerpts("acme", ["eng"], linked, limit=3, ch=ch)
-        assert per_item_scope.applied_entry() is None
-    (read,) = ch.calls
-    assert read.params["ls_l0"] == [plain]
-    assert "ls_l0_k" not in read.params and "ls_o" not in read.params
 
 
 def test_the_reads_come_from_a_release_tag_and_every_plugin_build_below_its_entry() -> None:

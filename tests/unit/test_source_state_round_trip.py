@@ -31,8 +31,8 @@ _STORE_NAMES = frozenset({"store", "source_store"})
 # (module, enclosing function, place among its calls) -> why the call keeps the detail it
 # read: every key it does not change is written back.
 CARRIES: dict[tuple[str, str, int], str] = {
-    ("knowledge/app/source_worker_turns.py", "_commit", 0): "the worker commit, through "
-    "`schedule.ended` and `holds.observed`, which copy the detail",
+    ("knowledge/app/source_worker_turns.py", "_write_commit_state", 0): "the worker commit, "
+    "built in `_commit` through `schedule.ended` and `holds.observed`, which copy the detail",
     ("knowledge/app/source_worker_turns.py", "_record", 0): "a held put's record, through "
     "`holds.hold` and `holds.admit`, which copy the detail",
     ("knowledge/app/source_worker_turns.py", "_qualify_noted", 0): "a claim's access probe "

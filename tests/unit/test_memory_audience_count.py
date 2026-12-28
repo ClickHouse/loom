@@ -21,7 +21,8 @@ for no audience naming fewer namespaces than it read, a read that failed open co
 whole or named in `degraded` by a private class, a slow read the page waits for without
 end, a pool check that reserves one slot for a namespace that sends two statements, a
 re-read pass that reads them again, a failed or unsent count that fails the page or
-leaves the leg reading as counted, cut namespaces past the cap or a memory of one user
+leaves the leg reading as counted, a failed label count that drops the cut's count or the
+reverse, cut namespaces past the cap or a memory of one user
 dropped without a mark, a deleted memory of one user or one the search would not serve
 marking it, or a parked page or a scope that counted nothing reading as counted."""
 
@@ -217,10 +218,11 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_it_under_its_own_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The rows the audience withheld for their label in the shadow of a namespace it cut
-    are read beside that namespace's own read, once the pool has a slot for each statement
-    of the presence, cut and label reads together. Fails when the shadow of a cut
-    namespace goes uncounted, a memory is counted under both `audience` and `label`, or
-    the check before the reads leaves out the label reads or the others."""
+    are read beside that namespace's own read, in a count of their own that asks the pool
+    for a slot for each of its statements once the scopes are loaded, as the presence and
+    cut reads ask for theirs at launch. Fails when the shadow of a cut namespace goes
+    uncounted, a memory is counted under both `audience` and `label`, or a check asks for
+    the slots of the other count's reads."""
     scope, reads = _withheld_world(monkeypatch, "s")
     rooms: list[int] = []
 
@@ -243,8 +245,8 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_it_under_its_own_
         "label": {("s~derived", "w1")},
     }
     # At launch, the presence read and the cut read; once the scopes are loaded, the label
-    # read beside them.
-    assert rooms == [1 + 1, 1 + 1 + 1]
+    # read alone.
+    assert rooms == [1 + 1, 1]
     assert not tally.audience_uncounted
 
 
@@ -299,6 +301,53 @@ async def test_a_label_count_not_sent_leaves_its_shadow_uncounted(
         audience_count.launch(ctx, ["k"], AudienceCut())
         await audience_count.count(ctx)
     assert tally.audience_uncounted and tally.counts() == {}
+
+
+@pytest.mark.parametrize(
+    ("broken", "slow", "counted"),
+    [
+        ("label", False, {"audience": {("s", "s1"), ("s", "s2")}}),
+        ("label", True, {"audience": {("s", "s1"), ("s", "s2")}}),
+        ("cut", False, {"label": {("k~derived", "w1")}}),
+    ],
+)
+async def test_the_cut_and_the_label_counts_stand_apart(
+    monkeypatch: pytest.MonkeyPatch, broken: str, slow: bool, counted: dict[str, Any]
+) -> None:
+    """Fails when a read of the rows withheld for their label that fails or runs past the
+    wait drops the count of the namespaces the audience cut beside it, or a cut read that
+    fails drops the label count: each is a count of its own, and the one left uncounted
+    marks the tally."""
+    _withheld_world(monkeypatch)
+    stopped = asyncio.Event()
+
+    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+        labelled = q.label is not None and q.label.shadows_only
+        failing = labelled if broken == "label" else q.namespace == "s"
+        if failing:
+            if slow:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    stopped.set()
+                    raise
+            raise ConnectionError("store down")
+        return [_hit("w1", 0.8), _hit("w2", 0.1)] if labelled else list(HITS[q.namespace])
+
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.05)
+    degradations.begin()
+    ctx = _ctx(top_k=2)
+    with coverage_tally.collect() as tally:
+        tally.labels_taken.add("k~derived")
+        audience_count.launch(ctx, ["k"], AudienceCut(("s",)))
+        await vector_legs._run_vector_legs(ctx, None)
+        await audience_count.count(ctx)
+    assert stopped.is_set() is slow
+    # The pool's second hit scores 0.7: s1, s2 and w1 rank at or above it.
+    assert tally.withheld == counted and tally.audience_uncounted
+    reason = "TimeoutError" if slow else "ConnectionError"
+    assert degradations.current() == [f"memory.search: audience_uncounted ({reason})"]
 
 
 async def test_a_memory_of_one_user_marks_the_tally_and_keeps_the_count(
@@ -423,15 +472,15 @@ async def test_nothing_is_read_without_an_audience_a_tally_a_fan_out_or_a_first_
     monkeypatch: pytest.MonkeyPatch, legs: dict[str, list[str]], user_rows: list[list[str]]
 ) -> None:
     ctx = _ctx()
-    assert audience_count.launch(ctx, ["k"], AudienceCut(("s",))) is None
+    assert audience_count.launch(ctx, ["k"], AudienceCut(("s",))) == []
     with coverage_tally.collect() as tally:
-        assert audience_count.launch(ctx, ["k"], None) is None
+        assert audience_count.launch(ctx, ["k"], None) == []
         for later in ({"_pass_depth": 1}, {"_merged_into_parent": True}):
             again = _ctx()
             again.input = again.input.model_copy(update=later)
-            assert audience_count.launch(again, ["k"], AudienceCut(("s",), uncounted=True)) is None
+            assert audience_count.launch(again, ["k"], AudienceCut(("s",), uncounted=True)) == []
         monkeypatch.setattr(audience_count.reach, "narrowed", lambda: False)
-        assert audience_count.launch(ctx, ["k"], AudienceCut()) is None
+        assert audience_count.launch(ctx, ["k"], AudienceCut()) == []
         await audience_count.count(ctx)
     assert legs == {} and user_rows == [] and ctx.audience_count is None
     assert tally.counts() == {} and not tally.audience_uncounted
@@ -467,8 +516,7 @@ async def test_the_pool_check_reserves_a_slot_for_each_statement_sent_at_once(
 ) -> None:
     """A mode that fuses no lexical rank into the fact statement sends the lexical recall
     statement beside it when the side mask keeps `lexical`: two slots a namespace, and one
-    for the presence read of the rows of one user, asked at launch and again once the
-    label scopes are loaded, the same with no label read."""
+    for the presence read of the rows of one user."""
     asked: list[int] = []
     monkeypatch.setattr(audience_count, "pool_has_room", lambda n: asked.append(n) or True)
     ctx = _ctx(planes=planes)
@@ -476,7 +524,7 @@ async def test_the_pool_check_reserves_a_slot_for_each_statement_sent_at_once(
     with coverage_tally.collect():
         audience_count.launch(ctx, ["k"], AudienceCut(("s", "j")))
         await audience_count.count(ctx)
-    assert asked == [slots, slots]
+    assert asked == [slots]
 
 
 async def test_a_read_still_running_after_the_wait_is_stopped_and_marks_the_tally(
@@ -660,7 +708,8 @@ async def _answered(
         if q.reports_vector_leg:
             skipped = cut_skip if q.namespace in cut.names else None
             plan = vector_index_read.LegPlan(q.namespace, "codes_first", skipped)
-            memory_vector_leg.record(memory_vector_leg.MemoryLegPlan(plan, "codes_first"))
+            leg = memory_vector_leg.MemoryLegPlan(plan, "codes_first", scope=q.scope)
+            memory_vector_leg.record(leg)
         return list(FOUND[q.namespace])
 
     async def search(input: MemorySearchInput) -> MemorySearchOutput:

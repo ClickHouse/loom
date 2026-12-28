@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import governance_journal, mode_steps, pg
+from server.core import governance_journal, mode_steps, org_registry, pg
 from server.core.errors import ValidationError
 from server.identity.domain.invites import Invite
 
@@ -156,7 +156,8 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 
 _DUE = (
     f"expires_at < now() - make_interval(days => {KEPT_DAYS}) "
-    "AND expires_at >= coalesce($1::timestamptz, '-infinity')"
+    "AND expires_at >= coalesce($1::timestamptz, '-infinity') "
+    f"AND {org_registry.pg_unfenced_sql('namespace_invites.org')}"
 )
 
 EXPIRE_SQL = (

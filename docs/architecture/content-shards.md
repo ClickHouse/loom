@@ -565,6 +565,196 @@ corrections are taken for a duplicate. A path marks after the last attempt of th
 covers, so no recount that read before that attempt landed clears its mark. The pass holds
 no lease and runs no mutation.
 
+## Vectors of record
+
+A content namespace embeds with `content_embedding_model`, read only under the Postgres
+authority: `prefix:<dims>:<served>`, the served embedder's vectors cut to their first `dims`
+coordinates and renormalised, at most the model's width, where `<served>` is the label the
+served embedder stores its vectors under (`embedding_model` for a provider's model, the fake
+embedder's `fake-ngram-<embedding_dim>`). When the setting is empty it is
+`prefix:1024:<served>`, the width a 1,024-dimension prefix passed on five BEIR sets
+([results](../benchmarks/results.md#document-search-at-a-1024-dimension-prefix)), or the
+model's own width when that is narrower. A label the prefix embedder would refuse, one of
+another label or wider than `embedding_dim`, is refused by a placement and by a boot whose
+cell has content namespaces. A namespace embeds with the models its directory row names,
+never the configured one: a search with its serving model, a chunk with each model it is
+queued under (`server/embedding/content.py`). A search over memories and documents embeds
+its query once and cuts the document query from the same vector at the serving model's
+width. Memories keep the full width; no float copy of a content vector is kept. A
+deployment may embed content with a model of its own
+([the content embedder](#the-content-embedder)).
+
+A chunk version's vector under a model is one `vectors` row
+(`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
+
+- `vector` holds the int8 values and `scale` one float32, the largest magnitude over 127, so
+  each coordinate is within half a step. A score is the query's dot product with the values
+  times the scale, the reference recall is measured against.
+- Its sign code, which `vector_codes.code` holds, has a bit set where the int8 value is
+  above 0, bit `j` of word `w` for dimension `64w + j`: sixteen words at 1,024 dimensions.
+  It is computed from the int8 values, so a code recomputed from a stored row equals the one
+  its writer inserted.
+- A query scores codes at signed 4-bit levels: each coordinate over its largest magnitude,
+  times 7, rounded. A code's score is `Σ_j 2^j (popcount(code ∧ pos_j) − popcount(code ∧
+neg_j))` over the three magnitude bits, six bit counts a word: the levels' dot product
+  with the code's bits, which ranks rows as the 4-bit query's dot product with their signs.
+- `input_hmac` is the HMAC-SHA-256 of the chunk's embedding input under a subkey HKDF
+  derives from the version's document key with a label of its own
+  (`content_seal.input_digest`), so a digest matches only for the document's writer, which
+  holds the key, and the key's bytes serve one algorithm each. The row also carries its
+  chunk's `hidden` flag and `hidden_passage`; no column of it is sealed.
+
+`bench/beir_knowledge.py --sign-codes 1024` measures both on a BEIR corpus's real vectors
+([results](../benchmarks/results.md#vectors-of-record-and-sign-codes)).
+
+A writer's batch keeps the vectors of the chunks an edit left alone
+(`server/knowledge/app/content_vectors.py`). It reads the document's live version's rows
+under the model, by the key prefix `(content_version, org_id, ns_id, doc_key)` and the
+model, so the read selects granules only in the parts that hold that version and no other
+document's rows. It matches them in process against the digests of the new chunks' inputs
+under the live version's key. A match is written for the new version with its digest under
+the new version's key and the new chunk's hidden flag and passage; the rest are queued.
+
+## The content embedder
+
+`content_embedding_provider` `compatible` sends content embedding to the OpenAI-compatible
+endpoint at `content_embedding_base_url`, with `LOOM_CONTENT_EMBEDDING_API_KEY` when set,
+through the client of any compatible endpoint (`server/embedding/compatible.py`).
+`content_embedding_model` then names the endpoint's model, which answers at its native 1,024
+dimensions. Content embedding reads both only under the Postgres authority, with the content
+model: a placement, and a boot whose cell has content namespaces, refuse an empty model, a
+prefix label, a missing URL or one that is not an HTTP(S) API root without credentials,
+query or fragment, and a URL set while the provider is empty. The outbound host check reads
+the URL whenever it is set; the gateway check, the model endpoint posture and the residency
+places count it as a model endpoint only with the provider `compatible` under the Postgres
+authority, where content embeds there. `content_embedding_max_input_tokens` states the
+model's context, as `embedding_max_input_tokens` does for the embedding endpoint. Loom
+counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and a longer
+chunk is refused by that count. A text the model's own tokenizer splits into more than 1.25
+times as many tokens still passes, and an endpoint that truncates, as the chart's does,
+embeds its head. Empty, content embeds with the embedding provider's prefix, the default
+until the answer-quality and cost gates pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). The chart's regional embedder
+serves such a model ([content embedder](../operations/kubernetes.md#content-embedder)).
+
+- The service batches the calls of every process and org at once, keeps no state and logs no
+  input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is
+  served a vector another org's call cached, or learns that another embedded the same text.
+- A search over memories and documents sends its two embeds at once: the embedding
+  provider's for memories and the endpoint's for documents. Each client counts its wait as
+  provider time, and overlapping waits count once, apart from Loom's own time. With the
+  endpoint unavailable the search keeps its memories vector and has no documents vector, so
+  only the documents' vector leg is lost; a failed memories embed fails the query and
+  cancels the endpoint's call.
+- The endpoint down answers `PROVIDER_UNAVAILABLE` after the retries of
+  `embedding_retry_total_s`, or `RETRY_BUDGET_EXHAUSTED`, its kind, once the process's
+  retries pass their share (`upstream_retry_budget_ratio`); nothing is cached.
+- An answer must name the model sent, or the call answers `PROVIDER_UNAVAILABLE` and
+  nothing is cached: a server of other weights answers any model name it is sent, as one
+  rolled to a new revision does for a replica still on the old one, and its vectors would be
+  stored and cached as the old model's.
+
+## A change of model
+
+A change of `content_embedding_model` is a new embedding space beside the old one, one
+namespace at a time (`server/knowledge/app/model_switch.py`). A process embeds the prefixes
+of its one served model and, when content embeds with one, the endpoint's model
+([the content embedder](#the-content-embedder)). Switches run a few at a time, and each
+re-embeds its namespace's chunks, so the last namespace waits about as long as a re-embed
+of the whole cell.
+
+`content_embedding_previous_model` keeps the old model's queries meanwhile, after a change
+of the endpoint's model or revision or a move from the endpoint back to the prefix. It names
+the endpoint model the namespaces served, embedded by the endpoint at
+`content_embedding_previous_base_url` with the same key, and only a query of a namespace
+still serving it embeds there (`query_vectors`). The namespace's chunks queued under the old
+model wait until its flip deletes them, so the old endpoint takes no backfill. Every boot
+under the Postgres authority, with or without content namespaces, refuses the setting
+without its URL, with a URL that is not an HTTP(S) API root without credentials, query or
+fragment, as a prefix label, or naming the content model. Once no namespace serves the old
+model, the setting can go, and only then can the model change again, since only one previous
+model is kept:
+
+```sql
+SELECT count(*) FROM loom.content_namespaces WHERE models[1] = '<the previous model>';
+```
+
+A namespace serving any other model, such as the old prefix after a change of
+`embedding_model` (a full re-embed of memories as well), is one the process cannot embed
+with. The boot logs it and switches it as it does any other namespace, and the process
+treats its model as an endpoint that is down: until its switch flips, its searches get no
+documents vector and lose only their vector leg, and its chunks queued under the old model
+wait until the flip deletes them. Memories and the other namespaces are not affected.
+
+The directory row says where each namespace is
+([content directory](content-directory.md#the-tables)), and a step acts on the row alone,
+never on its process's setting, which reaches the replicas one restart at a time:
+
+- `models` names the serving model first, which searches embed with, and while the
+  namespace switches the model it switches to.
+- `retired` names the models whose space on the namespace's shards is being deleted: no
+  search reads them and no write is queued under them. A model the row both switches to
+  and retires is built once its old space is gone.
+
+A boot decides, under one Postgres advisory lock that every write of a switch takes:
+
+1. Each switching row, one naming two models or retiring one, is pointed at the configured
+   model: the model it switched to is retired, and it switches to the configured model, or
+   serves it alone when it serves that model already. A switching row keeps its switch.
+2. Active rows that are not switching and serve another model start switching to it, in
+   name order, while at most `content_model_switches` rows switch.
+
+So every switching row then serves or switches to the configured model, and a step that
+frees a switch starts the next one toward the model its row now serves.
+
+A placement and a boot read their own process's setting, so a change of it is done only once
+a boot follows the last replica still on the old one. While the change rolls out, a replica
+on the old setting places a new namespace under the old model; unless the end of a running
+switch starts that namespace's switch, it waits for the next boot, and meanwhile its
+searches keep their vector leg on each replica that embeds the old model. A replica on the
+old setting that boots before the rollout ends points every switching row back at the old
+model, retiring the space built so far, and the next boot on the new setting points them
+forward again. After a rollout, restarting one replica starts any switch the old replicas
+left behind.
+
+A step (`advance`) takes the next of these, and is safe to repeat or to run twice at once.
+It runs on each shard's writer service ([warehouse
+services](content-directory.md#warehouse-services)), since it writes what its reads decide:
+
+1. A row that retires models: once a read of the row confirms it still retires them, the
+   step deletes each one's `vectors` (a patch part, with `lightweight_delete_mode =
+'lightweight_update_force'`), queued chunks, centres and codes on each of the
+   namespace's shards, one lightweight delete a table on `(org_id, ns_id, model)`, and
+   takes that model's count in `metering` back to 0. It then clears `retired` by a
+   compare-and-set on the row it read, and a row left serving one model starts the next
+   switch in the same transaction. `vectors`' key leads with the content version, so its
+   delete reads every part of the namespace's partition.
+2. A row building a model: the writer queues each chunk it writes under both models, so a
+   chunk queued under the new model alone is one a step queued or one whose serving vector
+   landed first, and the new space lacks it. While a shard has one (a read of the
+   namespace's `embed_queue` keys in order, which stops at the first), the step reads no
+   more. Otherwise it reads the shard exactly: the live chunks with a serving vector and no
+   new one, and each live chunk without a new vector, queueing those not queued at their
+   version's own time, so they drain behind the namespace's new writes. The same statement
+   reads both models' counts of chunks without a vector in `metering`, under
+   `unembedded_chunks:<model>`, a signed delta the writer adds and its embedding takes back,
+   and the step writes the deltas that move them to what it found. The counts are
+   approximate, and no step decides on one: the statement does not read its tables at one
+   instant, and a drain's vectors and its delta are two inserts, so a drain that lands
+   during the read leaves a count off by the chunks it embeds, and two steps that read at
+   once write the same delta twice. The next exact read narrows the drift.
+3. Once no live chunk has a serving vector and no new one, so the new space holds every
+   chunk the serving one does, one compare-and-set names the new model alone and retires the
+   old one, and the step deletes it as in 1. Only the step whose compare-and-set wins writes
+   its read's delta of the new model's count, which no later step reads exactly; the old
+   model's count goes with its space. A chunk written meanwhile is queued under both, so it
+   holds the flip back only from its serving vector's landing to its new one's, and writes
+   between steps do not keep a switch open.
+
+The deletes run under the `knowledge.model_switch` path of the governance journal, a
+housekeeping path: no search embeds with the space they remove. A namespace that is not
+`active` waits.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:

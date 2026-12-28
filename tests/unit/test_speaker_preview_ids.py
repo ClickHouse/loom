@@ -20,7 +20,7 @@ from server.erasure.domain.person_hash import label_hashes, person_hash
 from server.erasure.domain.scopes import MAX_IDENTIFIERS
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents as docs
-from server.knowledge.app.person_directory import MemberNames
+from server.knowledge.app.person_directory import Account, Directory, MemberNames
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.domain.person_identity import email_keys
@@ -616,6 +616,33 @@ async def test_user_ids_found_by_identity_count_toward_what_one_erasure_takes(
     assert ([b.namespace for b in out.namespaces], out.unchecked_namespaces) == (["eng"], ["ops"])
     found = person_hash(ORG, "uid", f"linear:{ANA_UID}")
     assert _identified(world, out.preview_id) == {("eng", found): "uid"}
+
+
+async def test_user_ids_the_directories_found_count_toward_what_one_erasure_takes(
+    world: World,
+) -> None:
+    """Fails when the user ids the sources' directories found are not bounded with those
+    given: the request built from the answer would carry more upstream ids than an erasure
+    takes and be refused. A request built from the answer carries each such id, so the
+    record holds none of them as found by identity."""
+    world.discussion, world.admin_of = ["eng", "ops"], {"eng", "ops"}
+    given = [f"github:octo-{i}" for i in range(MAX_IDENTIFIERS - 1)]
+    world.accounts = Directory(
+        {
+            ("eng", "Tracker"): (Account("linear", ANA_UID, "ana"),),
+            ("ops", "Tracker"): (Account("linear", BEN_UID, "ben"),),
+        }
+    )
+    world.docs = [_tracker_issue()]
+    out = await _preview(
+        world,
+        caller=ORG_ADMIN,
+        namespaces=["eng", "ops"],
+        identifiers=_ids(emails=["ana@acme.com"], upstream_ids=given),
+    )
+    assert ([b.namespace for b in out.namespaces], out.unchecked_namespaces) == (["eng"], ["ops"])
+    assert _items(out) == [("linear", ANA_UID, "directory")]
+    assert _identified(world, out.preview_id) == {}
 
 
 async def test_a_member_id_the_request_leaves_out_is_neither_matched_nor_recorded(

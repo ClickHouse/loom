@@ -184,6 +184,7 @@ async def _turn(org: str) -> str:
         plane=build.DOCUMENTS,
         model=MODEL,
         width=await _width(),
+        quantization=(await index_state.declared_index(DOCUMENT_INDEX))[1],
         fleet=await engine.read_fleet(DOCUMENT_INDEX),
         limit=await budget.limit_bytes(),
         tables=await index_state.graph_slots(DOCUMENT_INDEX),

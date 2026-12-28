@@ -7,7 +7,7 @@ import functools
 import json
 import logging
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -16,13 +16,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
+from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.ifc import copied_class
-from server.core.naming import target_of
+from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
+from server.knowledge.app import coverage_tally
 from server.knowledge.domain.findings import loads_link
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
@@ -1666,6 +1668,7 @@ async def _records_by_ids(
     history: bool = False,
     schema_name: str = "",
     memory_keys: Sequence[str] = (),
+    shared: bool = False,
 ) -> list[MemoryRecordRow]:
     if not record_ids:
         return []
@@ -1689,12 +1692,13 @@ async def _records_by_ids(
     if history:
         source = "loom.memory_record_versions FINAL"
         order = "ORDER BY updated_at DESC, version DESC"
-        # Serves the tombstoned version a decision delete wrote; hides any other row with
-        # tombstoned_at set.
-        visible = "AND (status = 'tombstoned' OR tombstoned_at IS NULL)"
+        visible = f"AND {record_query.SERVED_VERSIONS}"
     else:
         source, order = "loom.memory_records FINAL", "ORDER BY updated_at DESC"
         visible = "AND tombstoned_at IS NULL"
+    if shared:
+        # A read for an audience serves the rows written for no one user alone.
+        visible += " AND user_id = '-'"
     # `AS rid`/`AS mid`, never `AS record_id`/`AS memory_id`: a same-name
     # alias SHADOWS the column, so `record_id IN {ids:Array(UUID)}` would
     # compare the String alias against UUIDs and match nothing, so every hydration would
@@ -1826,29 +1830,141 @@ async def handle_memory_record_query(
 ) -> MemoryRecordQueryOutput:
     instants = resolve_instants(known_as_of=input.known_as_of, as_of=input.as_of, now=utc_now())
     if instants is not None:
+        if reach.narrowed():
+            # The past-time block says nothing of what an audience withheld.
+            raise AuthInsufficientError(
+                "memory.record.query with known_as_of or as_of cannot keep its answer to an "
+                "audience; call it without the time field or without the audience",
+                reason="audience_unsupported",
+            )
         return await query_at(input, instants)
-    sql, params = _build_record_query(input, await label_scope.scope(input.org, [input.namespace]))
+    if reach.narrowed():
+        return await _query_for_audience(input)
+    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    served = await _served_page(input, rows)
+    return MemoryRecordQueryOutput(
+        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
+    )
+
+
+async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQueryOutput:
+    """memory.record.query for an audience that narrows the read: the records written for
+    no one user that the request's label scope, what both the caller and the audience
+    read, admits, with what that cost the page counted beside it (`_beside_audience_cost`)
+    among the rows the page would have held (`_near_page`)."""
+    with coverage_tally.collect() as tally:
+        label = await label_scope.scope(input.org, [input.namespace])
+        rows, cost = await _beside_audience_cost(
+            label,
+            _matching(input, label, shared=True),
+            functools.partial(record_query.audience_cost, input, label),
+            "memory.record.query",
+        )
+        page = rows[: input.limit]
+        served = await _served_page(input, rows)
+        lost = cost is not None and _count_audience_cost(
+            input.namespace, label, _near_page(page, cost, input.limit), "record_id"
+        )
+    return MemoryRecordQueryOutput(
+        rows=served,
+        truncated=len(rows) > input.limit,
+        coverage=present_read_coverage(len(served), tally=tally, lost=lost),
+    )
+
+
+async def _matching(
+    input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
+) -> list[dict[str, Any]]:
+    """The records the query matches under `label`, `input.limit` + 1 at most
+    (`_build_record_query`)."""
+    sql, params = _build_record_query(input, label, shared=shared)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():
-        rows = await get_client().query_all(sql, params=params)
+        return await get_client().query_all(sql, params=params)
+
+
+async def _served_page(
+    input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
+) -> list[MemoryRecordRow]:
+    """The records of the first `input.limit` of `rows` the request reads, whole."""
     page = rows[: input.limit]
-    served = await _records_by_ids(
+    return await _records_by_ids(
         input.org,
         input.namespace,
         [str(r["record_id"]) for r in page],
         schema_name=input.schema_name,
         memory_keys=[str(r["memory_key"]) for r in page],
     )
-    return MemoryRecordQueryOutput(
-        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
-    )
 
 
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
-    rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
-    return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+    if not reach.narrowed():
+        rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
+        return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+    # For an audience that narrows the read: the versions written for no one user that
+    # the request's label scope admits, with what that cost the history counted beside them.
+    with coverage_tally.collect() as tally:
+        label = await label_scope.scope(input.org, [input.namespace])
+        rows, cost = await _beside_audience_cost(
+            label,
+            _records_by_ids(
+                input.org, input.namespace, [input.record_id], history=True, shared=True
+            ),
+            functools.partial(
+                record_query.history_audience_cost, input.org, input.record_id, label
+            ),
+            "memory.record.history",
+        )
+        lost = cost is not None and _count_audience_cost(input.namespace, label, cost, "version")
+    return MemoryRecordHistoryOutput(
+        rows=rows, coverage=present_read_coverage(len(rows), tally=tally, lost=lost)
+    )
+
+
+async def _beside_audience_cost[T](
+    label: label_scope.LabelScope,
+    read: Awaitable[T],
+    cost: Callable[[], Awaitable[list[dict[str, Any]]]],
+    provider: str,
+) -> tuple[T, list[dict[str, Any]] | None]:
+    """`read`, and beside it `cost()`, the rows a read for an audience left out of it
+    (`coverage_tally.count_beside`): None when that count failed or was not sent, which
+    marks the open tally. A scope that leaves out rows by their removals
+    (`LabelScope.narrows`) also judges a record by its writer's memory row
+    (`record_query.hidden_records`), which no count reads, so none is sent under it and
+    the tally is marked."""
+    if label.narrows:
+        coverage_tally.note_audience_uncounted()
+        return await read, None
+    return await coverage_tally.count_beside(read, cost, provider=provider, slots=1)
+
+
+def _near_page(
+    page: Sequence[Mapping[str, Any]], cost: Sequence[Mapping[str, Any]], limit: int
+) -> Sequence[Mapping[str, Any]]:
+    """The rows of `cost`, ordered as the query's page, that the page would have held: of
+    its first `limit`, those updated no earlier than the last row of a full `page`, every
+    one when the page is shorter."""
+    if len(page) < limit:
+        return cost[:limit]
+    floor = page[-1]["updated_at"]
+    return [r for r in cost[:limit] if r["updated_at"] >= floor]
+
+
+def _count_audience_cost(
+    namespace: str, scope: label_scope.LabelScope, cost: Iterable[Mapping[str, Any]], key: str
+) -> bool:
+    """Count under `withheld.label` in the open tally, by their `key`, the rows of `cost`
+    written for no one user, which are of the label sets `scope` withheld for the request's
+    audience, and settle the shadows of those sets (`LabelScope.withhold`). Returns whether
+    any row of `cost` is written for one user, which no count covers."""
+    rows = list(cost)
+    shared = {(namespace, str(r[key])) for r in rows if r["user_id"] == SENTINEL}
+    coverage_tally.add_withheld("label", shared)
+    coverage_tally.labels_counted(scope.withhold)
+    return any(r["user_id"] != SENTINEL for r in rows)
 
 
 async def handle_memory_record_conflicts(

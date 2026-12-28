@@ -6,8 +6,9 @@ source is registered in. To a caller whose access there does not include the cla
 item holds under it, at any revision, in every content field of the answer
 (`server.operations.content`). A model nested in an answer that names another item (a
 link's node, a replacing document) is masked by that item's values, a link's edge by the
-values of the items it records, its two ends and every item that asserts the link, taken
-together, and a derived link's `projected` by the item it was read from, the link's end.
+values of the items it records, its two ends, every other item the link found at its other
+end's address and every item that asserts the link, taken together, and a derived link's
+`projected` by the item it was read from, the link's end.
 A mirrored copy is masked as its namespace's, a derived shadow as its target's. Masking
 runs before the answer is built, so nothing recorded from an answer holds a hidden value. A
 read whose masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a
@@ -306,8 +307,8 @@ class _Walk:
     _by_item: Mapping[Item, ItemMasking]
     counts: Counter[str]
     # An answer's own address -> where its item is stored, where the two differ (a
-    # mirrored copy): a model nested in the answer that names the address names the
-    # stored item.
+    # mirrored copy): a model nested in the answer that records no place and names the
+    # address names the stored item. A place a model records is looked up as recorded.
     stored: Mapping[Item, Item] = dataclasses.field(default_factory=dict)
     # The masking of an item `_by_item` does not hold: None, as it hides nothing, unless
     # the masking could not be read (`_unread`).
@@ -379,24 +380,28 @@ class _Walk:
     def values_of(self, v: dict[str, list[str]] | None, at: Item | None) -> Any:
         """`v`, the facet values of the item stored at `at` by field (a derived link's
         `projected`), masked by that item's masking, whichever item the answer names
-        them under: a hidden field's cell reads [MASKED], each other value is masked by
-        the item's values. None, withheld, when `at` is unknown or its masking could not
-        be read (`_unread`), as what they hide is not known."""
+        them under or shows at that address: a hidden field's cell reads [MASKED], each
+        other value is masked by the item's values. None, withheld, when `at` is unknown
+        or its masking could not be read (`_unread`), as what they hide is not known."""
         if v is None:
             return v
         if at is None:
             return None
-        key = self.stored.get(at, at)
-        if key not in self._by_item and self.default is not None:
+        if at not in self._by_item and self.default is not None:
             return None
-        return self.value(v, self.at(key), text=True)
+        return self.value(v, self.at(at), text=True)
 
     def item_of(self, m: BaseModel, outer: ItemMasking | None) -> ItemMasking | None:
         """The masking of the items an edge records (`GraphEdge._masked_under`), joined;
-        else that of the item `m` names (`_named`), else `outer`'s."""
+        else that of the item stored where `m` records (`_stored_at`), whatever copy an
+        answer shows at that address; else that of the item an answer serves at the
+        address `m` names (`_address`, through `stored`); else `outer`'s."""
         if isinstance(m, GraphEdge) and m._masked_under:
             return self.joined(m._masked_under)
-        named = _named(m)
+        placed: Item | None = getattr(m, "_stored_at", None)
+        if placed is not None:
+            return self.at(placed)
+        named = _address(m)
         return outer if named is None else self.at(self.stored.get(named, named))
 
     def at(self, key: Item) -> ItemMasking | None:
@@ -451,24 +456,36 @@ def _address(m: BaseModel) -> Item | None:
 
 
 def _refs(value: Any, out: set[Item], placed: set[Item], depth: int = 0) -> None:
-    """Into `out`, the item each model nested in `value` names (`_named`) and the item a
-    derived link's `projected` was read from; into `placed`, where the items an edge
-    records are stored (`GraphEdge._masked_under`)."""
+    """Into `placed`, each place a model nested in `value` records: where its item is
+    stored (`_stored_at`), where the items an edge records are (`GraphEdge._masked_under`)
+    and where the item a derived link's `projected` was read from is. Into `out`, the
+    address of each nested model that records no place (`_address`), which names the
+    item an answer serves there."""
     if isinstance(value, BaseModel):
         if isinstance(value, GraphEdge):
             placed.update(value._masked_under)
             if value._projected_from is not None:
-                out.add(value._projected_from)
+                placed.add(value._projected_from)
         for name in type(value).model_fields:
             v = getattr(value, name)
-            if isinstance(v, BaseModel) and (named := _named(v)) is not None:
-                out.add(named)
+            _ref(v, out, placed)
             _refs(v, out, placed)
     elif isinstance(value, list | tuple | dict) and not _too_deep(depth):
         for v in value.values() if isinstance(value, dict) else value:
-            if isinstance(v, BaseModel) and (named := _named(v)) is not None:
-                out.add(named)
+            _ref(v, out, placed)
             _refs(v, out, placed, depth + 1)
+
+
+def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
+    """The item of a nested model `v`: into `placed` the place it records, else into `out`
+    the address it names; nothing for a value that is no model or names no item."""
+    if not isinstance(v, BaseModel):
+        return
+    stored: Item | None = getattr(v, "_stored_at", None)
+    if stored is not None:
+        placed.add(stored)
+    elif (named := _address(v)) is not None:
+        out.add(named)
 
 
 async def _items(org: str, keys: Iterable[Item], counts: Counter[str]) -> dict[Item, ItemMasking]:
@@ -516,9 +533,10 @@ async def _page(
     placed: Iterable[Item] = (),
 ) -> _Walk | None:
     """The masking of a page of answers, each with where its item is stored, of the items
-    the models nested in them name, of `also`, and of the items stored at `placed` and at
-    the places the answers' edges record; None when nothing they serve is hidden from the
-    caller, which takes no read past the cached declarations of an org that has none."""
+    the models nested in them name by address, of `also`, and of the items stored at
+    `placed` and at the places those models record (`_refs`); None when nothing they
+    serve is hidden from the caller, which takes no read past the cached declarations of
+    an org that has none."""
     keys = {key for key, _ in answers}
     refs = keys | set(also)
     places = set(placed)
@@ -532,8 +550,8 @@ async def _page(
     for _, m in answers:
         _refs(m, refs, places)
     counts: Counter[str] = Counter()
-    # A place an edge records is where an item is stored: it names that item, and no
-    # copy an answer shows at the same address.
+    # A place a nested model records is where an item is stored: it names that item,
+    # and no copy an answer shows at the same address.
     items = await _items(org, {stored.get(k, k) for k in refs} | places, counts)
     return _Walk(items, counts, stored) if items else None
 
@@ -653,8 +671,9 @@ async def mask_document(org: str, out: KnowledgeGetOutput, stored: Item) -> None
 async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
     """Mask the graph of an answer of several documents, whose items are masked as each is
     read: each node by its own item, and each edge once, by the items it records
-    (`GraphEdge._masked_under`: its two ends and every item that asserts its link) joined
-    (`_Walk.joined`), but a derived link's `projected` by the item it was read from
+    (`GraphEdge._masked_under`: its two ends, every other item its link found at its
+    other end's address and every item that asserts its link) joined (`_Walk.joined`),
+    but a derived link's `projected` by the item stored where it was read from
     (`_Walk.values_of`). The values of the nodes' and the edges' items come from one
     read."""
     graph = out.graph
@@ -663,8 +682,12 @@ async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
     walk = await _page(
         org,
         [(at, n) for n in graph.nodes if (at := _named(n)) is not None],
-        also=[at for e in graph.edges if (at := e._projected_from) is not None],
-        placed=[at for e in graph.edges for at in e._masked_under],
+        placed=[
+            at
+            for e in graph.edges
+            for at in (*e._masked_under, e._projected_from)
+            if at is not None
+        ],
     )
     if walk is None:
         return
@@ -844,6 +867,23 @@ def _mask_each(walk: _Walk | None, answers: Sequence[tuple[Item, BaseModel]], su
     for key, m in answers:
         walk.apply(m, walk.at(key))
     _record(walk.counts, surface)
+
+
+async def masked_attributes(
+    org: str, links: Sequence[tuple[Sequence[Item], Mapping[str, str]]]
+) -> list[Mapping[str, str]]:
+    """Each link's attributes as an edge serves them: masked once under the maskings of
+    the items stored at its keys joined, as an edge is under the items it records
+    (`GraphEdge._masked_under`), in one values read, for a filter that matches only what
+    the reader is served. A link that hides nothing keeps its attributes. Nothing is
+    served, so nothing is counted; a masking that cannot be read raises
+    `FieldClassesUnavailable`."""
+    walk = await _page(org, [], placed=[key for keys, _ in links for key in keys])
+    if walk is None:
+        return [attributes for _, attributes in links]
+    return [
+        walk.value(dict(attributes), walk.joined(keys), text=True) for keys, attributes in links
+    ]
 
 
 async def mask_list_rows(org: str, rows: Sequence[_KnowledgeListEntry]) -> None:

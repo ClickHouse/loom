@@ -1120,10 +1120,18 @@ runner applies the statement it replaces the dimension and the quantization
 is the width the coded tables are created with, or `LOOM_EMBEDDING_DIM` on a plain
 layout. A plain deployment whose model was chosen in the dashboard at another width gets
 an index of the configured width; the publication of its next embedding rebuild declares
-it for the active width. The quantization is `b1`, one bit per dimension, from 3,072 dimensions where the
-width is a multiple of 8, which ClickHouse requires of `b1`, and `i8` for every other
-width. ClickHouse refuses an insert that builds the graph and carries a vector of
-another width, or an empty one, with code 117 and stores no row of it.
+it for the active width. The quantization is the class's
+`vector_hnsw_quantization_<class>` (`b1` or `i8`, read when the process starts). Unset,
+or `b1` on a width that is not a multiple of 8, which ClickHouse requires of `b1`, it is
+the width's: `b1`, one bit per dimension, from 3,072 dimensions, and `i8` for every
+other width. A table created while its class already has an index table takes the
+quantization that table declares (`system.data_skipping_indices`), so a graph table and
+the staging table it fills from declare the same index, as `REPLACE PARTITION` needs. A
+changed setting therefore reaches a class's existing tables only at the next embedding
+rebuild, which declares each of them at it, and the memory budget prices each graph at
+the quantization its table declares. ClickHouse refuses an insert that builds the graph
+and carries a vector of another width, or an empty one, with code 117 and stores no row
+of it.
 `scripts/ops/dump_schema.py` keeps the one declared index of each index table in
 `schemas/schema.sql` and removes every other `vector_similarity` index from the dump,
 so an index an operator added by hand never reaches the file.

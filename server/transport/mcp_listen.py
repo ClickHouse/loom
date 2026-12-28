@@ -148,7 +148,7 @@ async def listing_digest(
     and so do two connections of one private listing whose headers it reads alike."""
     toolset, profile = listing["toolset"], listing["schema_profile"]
     key = opened.run(listing_key, method, toolset, profile)
-    if (shared := _DIGESTS.get(key)) is not None:
+    if not listing.get("connect") and (shared := _DIGESTS.get(key)) is not None:
         return shared
     started = time.monotonic()
     listed: dict[str, Any] = await asyncio.create_task(
@@ -157,7 +157,7 @@ async def listing_digest(
     taken = sha256_value(listed[method.removesuffix("/list")])
     # A settings change during the read may have made the answer private, or moved the
     # toolset or profile it lists away from the key: then it is not shared under that key.
-    if key == opened.run(listing_key, method, toolset, profile):
+    if not listing.get("connect") and key == opened.run(listing_key, method, toolset, profile):
         _DIGESTS.put(key, taken, started=started)
     return taken
 

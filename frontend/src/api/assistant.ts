@@ -447,8 +447,9 @@ export interface WorklistItem {
 }
 
 /** One waiting thing that is not a memory row. It carries no value or text of the thing it
- *  names, and no count but an entity kind's open suggestions or a person's open decisions,
- *  in `open_count`. */
+ *  names but the names it quotes (under `decision_owner_inactive` the owner's, in `label`),
+ *  and no count but an entity kind's open suggestions or a person's open decisions, in
+ *  `open_count`. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,

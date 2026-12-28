@@ -13,12 +13,12 @@ content shards registers the hook below.
 
 ## The tables
 
-| Table                     | Key                | Holds                                                                                                                                      |
-| ------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count and a version raised by every write |
-| `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                               |
-| `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                             |
-| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse                  |
+| Table                     | Key                | Holds                                                                                                                                                                                                                                                          |
+| ------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count, the embedding models it serves, switches to and retires ([a change of model](content-shards.md#a-change-of-model)) and a version raised by every write |
+| `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                                                                                                                                                   |
+| `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                                                                                                                                                 |
+| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse                                                                                                                                      |
 
 A content shard is a database in a warehouse. A warehouse holds pooled shards or one org's
 dedicated shards, never both, and each of its shards has a database of its own.
@@ -70,7 +70,8 @@ unregistered name (`pg_registry.autoregister`) or as a document source's mirror
    the first registered. It never picks another org's dedicated shard, and a placement or a
    move that names one raises `ShardRefused`.
 3. It refuses ids the shard's `placement` already holds.
-4. It inserts the directory row, `active` at generation 1, and a released row in
+4. It inserts the directory row, `active` at generation 1 under the content model
+   (`settings.content_model()`), and a released row in
    `loom.leases` for each writer bucket, `content-writer:<org_id>:<ns_id>:<bucket>`: an
    empty holder, a random nonce, a token from `loom.lease_tokens` and an expiry already
    past. A writer's take reads it (`ROW_STATE`) and replaces it (`ROW_TAKEOVER`) with no

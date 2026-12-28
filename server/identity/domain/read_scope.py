@@ -694,10 +694,17 @@ def honours_read_scope(op_name: str) -> bool:
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
 
 
+_RECORDS_FOR_AUDIENCE = (
+    "records written for no one user, under the label scope of what both the caller and "
+    "the audience read; what that cut is counted (server.memory.app.records)"
+)
 # Ops a read for an audience may call though a token pinned to one user may not
-# (`honours_read_scope`: their rows carry no user to narrow by), with the reason.
+# (`honours_read_scope`: their rows carry no user to narrow by, or, as records, are keyed
+# without one), with the reason.
 AUDIENCE_SCOPED_OPS: dict[str, str] = {
     "live.query": "each call reads only what the audience reads (server.live.app.reach)",
+    "memory.record.history": _RECORDS_FOR_AUDIENCE,
+    "memory.record.query": _RECORDS_FOR_AUDIENCE,
 }
 
 

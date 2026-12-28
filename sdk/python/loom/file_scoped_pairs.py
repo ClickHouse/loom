@@ -191,6 +191,15 @@ class Rejection(NamedTuple):
     modifiers: _Words
 
 
+class Result(NamedTuple):
+    cached: _Words = frozenset()
+    registry: _Words = frozenset()
+    transform: _Words = frozenset()
+    condition: _Words = frozenset()
+    inputs: _Words = frozenset()
+    operation: str = ""
+
+
 class Method(NamedTuple):
     declaration: _Declaration
     operation: _Words
@@ -199,6 +208,8 @@ class Method(NamedTuple):
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
     conditions: tuple[_Words, ...]
+    inputs: frozenset[bytes] = frozenset()
+    returned: Result = Result()
 
     @property
     def identifiers(self) -> _Words:
@@ -515,9 +526,8 @@ def directories_agree(catalog: FileCatalog, query: str, *paths: str) -> bool:
     return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
 
 
-def unscoped_report(text: str) -> bool:
-    """A location attached to the class in the report still restricts the answer."""
-    return class_report(text) and not (
+def restricted_location(text: str) -> bool:
+    return bool(
         _SCOPE.search(text)
         or _SEPARATE.search(text)
         or re.search(
@@ -527,6 +537,11 @@ def unscoped_report(text: str) -> bool:
             re.I,
         )
     )
+
+
+def unscoped_report(text: str) -> bool:
+    """A location attached to the class in the report still restricts the answer."""
+    return class_report(text) and not restricted_location(text)
 
 
 def reported_classes(

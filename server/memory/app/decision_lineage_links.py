@@ -312,14 +312,15 @@ async def link_scope(org: str, namespace: str, memory_key: str, link: ScopeLink)
 
 
 async def unlinked(
-    org: str, namespace: str, edges: Mapping[str, LineageEdge]
+    org: str, namespace: str, edges: Mapping[str, LineageEdge], *, also: Collection[str] = ()
 ) -> dict[str, datetime]:
     """The keys of `edges` (key -> the decision's edge from one source) whose source
     lineage keeps (`lineage_links.keeps`, as `link_set` does) and runs no `decided_in`
-    link to the decision yet, as no set holding it was ever sent, each with when the
-    decision's current version was said (its ingest time when it stores none): its active
-    version, else the newest held. One keyed read of the decisions' held versions, then
-    one keyed read per source of the links its decisions in `namespace` own."""
+    link to the decision yet, as no set holding it was ever sent, or that `also` names (a
+    decision another link scope asked to compare again), each with when the decision's
+    current version was said (its ingest time when it stores none): its active version,
+    else the newest held. One keyed read of the decisions' held versions, then one keyed
+    read per source of the links its decisions in `namespace` own."""
     from server.knowledge.app.item_links_read import owned_ends
 
     linkable = {
@@ -356,6 +357,7 @@ async def unlinked(
                 for address in by_source
             )
         )
+    asked = frozenset(also)
     out: dict[str, datetime] = {}
     for (address, keys), ends in zip(by_source.items(), got, strict=True):
         linked = {
@@ -364,7 +366,7 @@ async def unlinked(
             if (ref := parse_decision_address(end.owner_uri)) is not None
             and ref.namespace == namespace
         }
-        out.update((k, said[k]) for k in keys - linked)
+        out.update((k, said[k]) for k in (keys - linked) | (keys & asked))
     return out
 
 

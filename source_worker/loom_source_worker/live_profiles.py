@@ -39,7 +39,7 @@ from ._startup import read_file
 from ._syntax import canonical, https_origin, link_origin, loads_once, visible_ascii
 from .client_credentials import ClientCredentials
 from .direct_backend import ApprovedProfile
-from .mapping import V2_DEFAULTS, HttpCall, LiveOp, ToolCall
+from .mapping import CREDENTIAL_HEADERS, V2_DEFAULTS, HeaderName, HttpCall, LiveOp, ToolCall
 from .upstream_http import is_path
 
 MAX_LIVE_PROFILES: Final = 64
@@ -48,17 +48,13 @@ _LIVE_PROFILE_BYTES: Final = 262_144
 
 _Org = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-_Header = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 # The record of each organization a credential is sent with, by connection id.
 _Records = Annotated[dict[_Org, UUID], Field(max_length=256)]
 # The names a service header never takes, lowercased: the credential headers, and the
 # headers a request of the worker sets itself, which a record's token would replace or be
 # replaced by.
-_RESERVED_HEADERS: Final = frozenset(
+_RESERVED_HEADERS: Final = CREDENTIAL_HEADERS | frozenset(
     {
-        "authorization",
-        "proxy-authorization",
-        "cookie",
         "host",
         "user-agent",
         "accept",
@@ -82,8 +78,8 @@ class _LiveProfileFile(BaseModel):
     bearer_audience: Annotated[str, StringConstraints(min_length=1, max_length=2048)] | None = None
     account_profile: _Digest | None = None
     service_records: _Records = Field(default_factory=dict)
-    service_headers: Annotated[dict[_Header, _Records], Field(min_length=1, max_length=4)] = Field(
-        default_factory=dict
+    service_headers: Annotated[dict[HeaderName, _Records], Field(min_length=1, max_length=4)] = (
+        Field(default_factory=dict)
     )
     credential: ClientCredentials | None = None
     live_ops: Annotated[tuple[dict[str, Any], ...], Field(min_length=1, max_length=32)]

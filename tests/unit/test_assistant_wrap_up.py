@@ -519,6 +519,8 @@ def test_a_follow_up_priced_at_haiku_makes_its_first_turn_under_the_default_ceil
     ceiling, so it is sent and answers without wrapping up. With the one-hour lifetime the
     same request is reserved at twice the input rate, past the ceiling: the answer ends on
     `cost_ceiling` before any model turn."""
+    # The SQL tool's schema puts this follow-up between the two price ceilings.
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     ticks = _wrap_ups(monkeypatch)
     played = _Sized([ANSWER])
     answer, events = run_answer(

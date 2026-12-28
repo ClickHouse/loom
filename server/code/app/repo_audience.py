@@ -180,7 +180,7 @@ async def validate_change(
         )
     if cfg.audience_grants is not None:
         raise PreconditionFailedError(
-            f"{quoted_name(cfg.namespace)}'s audience grants are set in the deployment "
+            f"the audience grants of {quoted_name(cfg.namespace)} are set in the deployment "
             f"configuration (entry {cfg.label}); change them there",
             reason="audience_grants_entry_owned",
             entry=cfg.label,

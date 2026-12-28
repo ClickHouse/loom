@@ -56,6 +56,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.sync_health import RateState
 from server.knowledge.domain import source_passes as passes
+from server.knowledge.domain.source_contract import content_bound_s
 from server.knowledge.domain.source_probe_state import REASONS
 from server.knowledge.domain.sources import (
     DISABLED_ACTION,
@@ -436,6 +437,42 @@ async def test_a_row_carries_its_probe_and_its_success_age(world: World) -> None
         None
     ] * 6
     assert world.calls == {"states": 1, "rates": 1}
+
+
+async def test_a_row_names_its_container_behind_longest_as_the_list_does(world: World) -> None:
+    """Fails when a source whose turns end ok while one channel is past its bound names no
+    channel on its row, when one within its bound names one, or when a source whose
+    containers its namespace's readers are not shown (a connected or a mirrored one) names
+    any."""
+    bound = content_bound_s(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_age_objective_factor,
+    )
+    recent = (NOW - timedelta(minutes=5)).isoformat()
+    late = (NOW - timedelta(seconds=bound + 60)).isoformat()
+    lagging = {
+        "C1": {"name": "general", "health": "ok", "synced_through": recent},
+        "C2": {"name": "design", "health": "failing", "synced_through": late},
+        # Archived long ago: a stopped channel never holds its source back.
+        "C3": {"name": "random", "health": "stopped", "synced_through": "2026-01-01T00:00:00Z"},
+    }
+    world.sources = [
+        _source("a", "chat", kind="slack"),
+        _source("a", "quiet", kind="slack"),
+        _source("a", "connected", kind="linear", credential_mode="connected"),
+        _source("b", "mirrored", kind="slack", access=MIRRORED_ACCESS),
+    ]
+    synced = _state("ok", NOW - timedelta(minutes=5))
+    world.states = {
+        ("a", "chat"): _with(synced, containers=lagging),
+        ("a", "quiet"): _with(synced, containers={"C1": lagging["C1"], "C3": lagging["C3"]}),
+        ("a", "connected"): _with(synced, containers=lagging),
+        ("b", "mirrored"): _with(synced, containers=lagging),
+    }
+    rows = {r.name: r for r in (await _list()).sources}
+    assert (rows["chat"].state, rows["chat"].lagging_container) == ("behind", "design")
+    assert (rows["quiet"].state, rows["quiet"].lagging_container) == ("current", "")
+    assert [rows[n].lagging_container for n in ("connected", "mirrored")] == ["", ""]
 
 
 def test_the_row_states_its_freshness_once_and_the_answer_pages_by_next() -> None:

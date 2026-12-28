@@ -19,7 +19,11 @@ a key, and `decision.review` names a decision by id alone.
 admits its asker and its audience, and the handler checks any other caller on
 the answer's home namespace and on every namespace it read.
 `assistant.feedback.close` names a label by its run and labeler: the handler
-admits an admin of the answer's home namespace. The transport's
+admits an admin of the answer's home namespace. `memory.publish_request` names
+a kept row by id: the handler finds the row's namespace as the caller reads it
+and serves the row's person alone. `memory.publish_decline` names a
+publication request by id: the handler declines only an open request that
+names the caller, a writer of its target. The transport's
 gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
 handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
@@ -77,6 +81,8 @@ _ROW_SCOPED = [
     "memory.get_by_id",
     "memory.instructions_plan",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "memory.redact",
     "memory.update_by_id",
     "memory.verify",
@@ -260,6 +266,11 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # audience from the stored answer row, and any other caller only where `row_in_scope`
     # admits the answer's home namespace and every namespace it read at viewer. A close
     # admits only where `row_in_scope` admits the answer's home namespace at admin.
+    # A publication request names a kept row by id; `_own_kept_row` reads it in the
+    # namespace `namespace_for_id` admits at viewer and answers only the row's person. A
+    # decline names a request by id and closes only one `named_requests` lists: an open
+    # request naming the caller, kept while `still_holds` passes, which asks
+    # `row_in_scope` for writer on the request's target (`disclosure.writes_target`).
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -273,6 +284,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "reach.admits",
         "bot_view.view_for",
         "row_reach",
+        "named_requests",
     )
     # audit.reads authorizes where it builds the scope its pages read,
     # memory.apply_everywhere where it resolves the head it revises,
@@ -283,14 +295,20 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
-    # and assistant.feedback.submit in the function that reads the run's answer row.
+    # assistant.feedback.submit in the function that reads the run's answer row, and
+    # memory.publish_request in the function that reads the row as the caller does.
     from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
     from server.insights.app import reads
     from server.knowledge.app import source_worker_turns
     from server.live.app import query as live_query
-    from server.memory.app import apply_everywhere, decision_review, instructions_plan
+    from server.memory.app import (
+        apply_everywhere,
+        decision_review,
+        instructions_plan,
+        publish_requests,
+    )
     from server.memory.app import handlers as memory_handlers
 
     gated_in = {
@@ -306,6 +324,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "delegation.revoke": delegation._revoker,
         "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
         "memory.instructions_plan": instructions_plan._instructions_plan,
+        "memory.publish_request": publish_requests._own_kept_row,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
@@ -722,7 +741,7 @@ def updates(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     seen: list[str] = []
 
-    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str) -> Any:
+    async def _write(input: Any, existing: MemoryRow, ch: Any, *, op: str, relabel: Any) -> Any:
         seen.append(existing.namespace)
         return MemoryUpdateByIdOutput(updated=True, memory_id=existing.memory_id)
 

@@ -61,7 +61,7 @@ class TurnBudget:
         spent = 0.0
         if budget_usd > 0:
             with sequential_reads():
-                read = await mining_spend.today(org, [(namespace, source_id)], day)
+                read = await mining_spend.for_day(org, [(namespace, source_id)], day)
             spent = read.get(source_id, 0.0)
         return cls(org, namespace, source_id, budget_usd, day, spent)
 
@@ -102,7 +102,7 @@ async def spent(
     spend for all of them."""
     wanted = list(budgets)
     day = utc_day(now)
-    read = await mining_spend.today(org, [(ns, sid) for ns, sid, usd in wanted if usd > 0], day)
+    read = await mining_spend.for_day(org, [(ns, sid) for ns, sid, usd in wanted if usd > 0], day)
     return frozenset(
         sid
         for ns, sid, usd in wanted

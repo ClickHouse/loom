@@ -873,6 +873,23 @@ async def test_a_re_parse_at_a_raised_parse_version_writes_the_record_alone(
     assert again.anchors == [] and again.marks.transitions == []
 
 
+async def test_reconcile_drops_a_stored_link_inside_multiline_code(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    doc = _doc("See `example\n[bad](gone.md)\nend` and [ok](ok.md).", namespace="docs")
+    plan = await _plan(doc)
+    assert plan.parse is not None
+    record = plan.parse
+    record["parse_version"] = 7
+    record["md_links"].insert(0, ("", 2, "gone.md", "", "gone.md", "gone.md"))
+    world.store(plan)
+    again = await _reconciled(doc, T0 + timedelta(minutes=1))
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
+    assert [link[2] for link in again.parse["md_links"]] == ["ok.md"]
+    assert not again.anchors and not again.marks.transitions
+
+
 async def test_the_record_holds_the_links_the_document_check_follows(world: _World) -> None:
     """Fails when a parse stores an external link, or a page's link without its section,
     line or both addresses it may hold at."""
@@ -1479,7 +1496,9 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
     assert again.marks.transitions == []
-    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION - 1
+    assert again.parse is not None and again.parse[
+        "parse_version"
+    ] == anchoring.grammar.parse_version_for(False)
 
 
 async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:
@@ -1907,10 +1926,15 @@ async def test_an_unread_frontmatter_keeps_its_pairs_while_the_gate_reads_closed
     faulty = _doc("---\ndecisions: [\n---\n# Guide\n", namespace="docs", version=2)
     kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
     assert kept.fm_decisions is None and kept.parse is not None
-    assert kept.parse["parse_version"] == PARSE_VERSION - 1
+    assert kept.parse["parse_version"] == anchoring.grammar.parse_version_for(False)
     assert kept.parse["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
     assert kept.parse["link_warnings"] == "[]"
-    assert anchoring.record_current(kept.parse, links_open=True)
+    assert anchoring.record_current(kept.parse, links_open=False)
+    world.records[first.source_uri] = kept.parse
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    refreshed = await _plan(faulty.model_copy(update={"version": 3}), prior=faulty)
+    assert refreshed.parse is not None and refreshed.parse["fm_links"] == kept.parse["fm_links"]
+    assert anchoring.record_current(refreshed.parse, links_open=True)
 
 
 def _gate(state: bool) -> Callable[[], Any]:
@@ -1920,22 +1944,27 @@ def _gate(state: bool) -> Callable[[], Any]:
     return links_open
 
 
-async def test_a_closed_gate_writes_version_6_without_pairs_and_an_open_one_7_with_them(
+async def test_only_an_open_gate_writes_decision_pairs_and_the_latest_version(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a parse writes `decisions` pairs, or the version that reads them, before
-    every replica reads them; or when, once they do, a version-6 record naming decisions
-    reads as current (it would never link), or one naming none is parsed again."""
+    every replica reads them, or if a version-6 record stays unlinked once they do."""
     doc = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
     closed = (await _plan(doc)).parse
-    assert closed is not None and closed["parse_version"] == PARSE_VERSION - 1
+    assert closed is not None and closed["parse_version"] == anchoring.grammar.parse_version_for(
+        False
+    )
     assert closed["fm_links"] == []
     plain = _doc("# Guide\n", namespace="docs", source_uri="kb/plain.md")
     plain_rec = (await _plan(plain)).parse
     assert plain_rec is not None
     monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     world.records[plain.source_uri] = plain_rec
-    assert (await _plan(plain.model_copy(update={"version": 2}), prior=plain)).parse is None
+    second = plain.model_copy(update={"version": 2})
+    refreshed = await _plan(second, prior=plain)
+    assert refreshed.parse is not None and refreshed.parse["parse_version"] == PARSE_VERSION
+    world.records[plain.source_uri] = refreshed.parse
+    assert (await _plan(second.model_copy(update={"version": 3}), prior=second)).parse is None
     world.records[doc.source_uri] = {
         **closed,
         "link_warnings": json.dumps(

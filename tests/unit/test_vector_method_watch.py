@@ -119,8 +119,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             return w.values[spec != DOCUMENT_INDEX]
         return w.class_values.get(spec.state_table, SlotValues())
 
-    async def width(*_: Any, **__: Any) -> int:
-        return 1024
+    async def declared(*_: Any, **__: Any) -> tuple[int, str]:
+        return 1024, "i8"
 
     async def refused() -> list[str]:
         return []
@@ -204,7 +204,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(watch.leases, "holding", holding)
     monkeypatch.setattr(watch.index_state, "slot_values", slot_values)
-    monkeypatch.setattr(watch.index_state, "declared_width", width)
+    monkeypatch.setattr(watch.index_state, "declared_index", declared)
     monkeypatch.setattr(watch.index_state, "org_build_states", build_states)
     monkeypatch.setattr(watch.index_state, "read_slots", read_slots)
     monkeypatch.setattr(watch.placement, "choose", choose)
@@ -659,13 +659,13 @@ def test_a_memory_scope_is_told_its_own_graph_priced_with_the_chunk_graph_a_set_
     row = written(world)["support", "threshold/memory/shared"]
     assert row.value == "report" and row.detail["recommended"] == ["hnsw"]
     assert row.detail["graph_refused"] is None and row.detail["cost"]["build_seconds"] > 0
-    both = budget.graph_model_bytes([984_400 + 400_000], 1024)
+    both = budget.graph_model_bytes([984_400 + 400_000], 1024, "i8")
     assert row.detail["cost"]["memory_bytes"] == both and world.memory_chunks == [True]
     world.slots, world.written, world.memory_chunks = [], [], []
     world.values[True] = SlotValues({("support", "method/memory/private"): "hnsw"})
     run(world)
     row = written(world)["support", "threshold/memory/shared"]
-    own = budget.graph_model_bytes([984_400], 1024)
+    own = budget.graph_model_bytes([984_400], 1024, "i8")
     assert row.detail["cost"]["memory_bytes"] == own and world.memory_chunks == [False]
     world.slots, world.written, world.fleet = [], [], False
     run(world)

@@ -1927,10 +1927,29 @@ scope and the one authority rule, through `node_links`; a filter sent and not co
 keeps no document.
 
 - `linked_to` seeds `node_links` with the item at its address in its namespace
-  (`seed_refs`) and `want` `knowledge_links_traverse_max_nodes`; a degree past it
-  refuses. Each live end it resolves is the copy kept, an entity end none. The item's
-  namespace widens this read's scope alone, so the links `not_linked` counts do not
-  depend on it.
+  (`seed_refs`), or, at a board's address (`github_boards.board_at`), with the board
+  (`board_seed`), and `want` `knowledge_links_traverse_max_nodes`; a degree past it
+  refuses. A board is no item: its seed is keyed by its address alone, owns no alias
+  and is stored at no address, so every row read from it has its owner checked. The
+  board is the seed at its address even where a document is stored there, as a links
+  read resolves an end at that address to the board node. With `attributes` it keeps
+  only the logical links whose attributes, those a links read serves on the edge
+  (`collapse`), hold each value named, a list any one of its values. Each name must be
+  one a relation of `relations` declares, plain or as a member of a family
+  (`relations.declared_attribute`); another is refused with `attribute_unknown` before any
+  read. The attributes are matched as the reader is served them: masked by field class
+  (`field_masking.masked_attributes`) under the items an edge of the link records
+  (`item_links_read.masked_under`: the seed's item, the link's end when it is an item
+  and each item asserting it), joined, as a links read or a search's expansion masks the
+  edge. An attribute under a name hidden from the reader, or holding
+  a value a hidden class covers, matches only as `masked`, so a filter confirms no value
+  the reader is not shown; a masking that cannot be read refuses the search with 503
+  `field_classes_unavailable`. The degree that refuses counts every link, matched or
+  not, since the match is made on the links read; at a board's address the refusal
+  names the setting alone, as its items' `member_of` links all run toward the board, so
+  neither relations nor a direction narrows them. Each live end it resolves is the copy
+  kept, an entity end none. The item's namespace widens this read's scope alone, so the
+  links `not_linked` counts do not depend on it.
 - `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
   time in key order (`witness_candidates`). The first reads the live documents of the
   namespaces searched, under the label scope, the withhold bound of unverified copies
@@ -3040,7 +3059,10 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
 
 A build that predates the search filters names `linked_to` and `not_linked` in
 `ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
-crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
+crosses the builds as [rolling upgrades](rolling-upgrades.md) states. A build that
+predates `linked_to.attributes` refuses a filter that sends them with 422, as an unknown
+key, and keeps no document for a `linked_to` at a board's address, where no item is
+stored; a cursor digests a filter that sends no attributes alike on both builds.
 
 A build that does not expand a later page of a `search.query` listing by date serves
 that page without `linked` and without a `links_expand` leg. The page's `next` that
