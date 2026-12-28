@@ -952,21 +952,23 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.read_pending_drops(DOCS, ORG, ch=ch)
     await S.read_fill_wait(DOCS, ORG, [NS, "n2"], ch=ch)
     await S.read_fill_wait(DOCS, ORG, None, ch=ch)
-    await V.copy_revision_rows(
-        ORG,
-        NS,
-        "doc://a",
-        revision=2,
-        upto_version=5,
-        to_namespace="n2",
-        to_version=7,
-        model="m",
-        dim=8,
-        stamp=(0, 0, 0),
-        created_at=_DT,
-        table=DOCS.index_table,
-        ch=ch,
-    )
+    # A move's, and one out of a derived shadow, whose chunks give each vector.
+    for source in (NS, shadow_of("n2")):
+        await V.copy_revision_rows(
+            ORG,
+            source,
+            "doc://a",
+            revision=2,
+            upto_version=5,
+            to_namespace="n2",
+            to_version=7,
+            model="m",
+            dim=8,
+            stamp=(0, 0, 0),
+            created_at=_DT,
+            table=DOCS.index_table,
+            ch=ch,
+        )
     # A restore's fill, and the status's count of live chunks, in a namespace whose rows
     # never expire and in one whose rows expire.
     for days in (0, 7):
@@ -998,28 +1000,32 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every copy row of `loom.chunk_ivf` written inside ClickHouse: those of a moved
-    revision's chunks, of a re-flagged revision's, and of a tag rewrite's."""
+    revision's chunks, of a re-flagged revision's, of a relabelled one's and of a tag
+    rewrite's, each out of a namespace whose copy holds every chunk and out of a derived
+    shadow, whose chunks give each vector."""
     from server.knowledge.store import vector_copy as C
     from server.knowledge.store.chunks import ChunkFlags, RevisionMove
 
     stamp = (30, 365, 7)
     flags = ChunkFlags(idx=(0, 1), reason=("", "hidden"), passage=("", "p"), hidden=(0, 1))
-    for f in (None, flags):
-        await C.copy_revision_rows(
-            ORG,
-            NS,
-            "doc://a",
-            revision=2,
-            upto_version=5,
-            to_namespace="n2" if f is None else NS,
-            to_version=7,
-            stamp=stamp,
-            created_at=_DT,
-            flags=f,
-            ch=ch,
-        )
     move = RevisionMove("doc://a", revision=2, upto_version=5, to_version=7, tags=["t"])
-    await C.copy_revisions_rows(ORG, NS, [move], stamp=stamp, created_at=_DT, ch=ch)
+    for source in (NS, shadow_of(NS)):
+        for f, labels in ((None, None), (flags, None), (None, (7, ["legal#0:public"]))):
+            await C.copy_revision_rows(
+                ORG,
+                source,
+                "doc://a",
+                revision=2,
+                upto_version=5,
+                to_namespace="n2" if f is None and labels is None else source,
+                to_version=7,
+                stamp=stamp,
+                created_at=_DT,
+                flags=f,
+                labels=labels,
+                ch=ch,
+            )
+        await C.copy_revisions_rows(ORG, source, [move], stamp=stamp, created_at=_DT, ch=ch)
 
 
 async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1806,6 +1812,23 @@ async def _document_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
         pg_documents.head_hashes = real  # type: ignore[assignment]
 
 
+async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Catalog reads on physical tables. The event views require a provisioned analyst."""
+    from server.insights.domain import analysis, report
+    from server.insights.store.report import statement
+
+    for text in (
+        "SELECT actor, count() AS n FROM memory WHERE confidence > 0.25 "
+        "GROUP BY actor ORDER BY n DESC LIMIT 10",
+        "SELECT tag, toStartOfMonth(dated_at) AS month, count() AS n "
+        "FROM documents ARRAY JOIN tags AS tag WHERE tag LIKE 'section:%' GROUP BY tag, month",
+        "SELECT DISTINCT memory_key FROM memory_record_conflicts WHERE resolved_at IS NULL",
+        "SELECT sum(used_count) FROM memory_usage_totals",
+    ):
+        sql, params = statement(report.parse(text), "loom", ORG, NS)
+        await ch.query_all(analysis.wrap_statement(sql, 100), params=params)
+
+
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
     `.removed` and `.deferred` rows name, the page of rows about one document, and the
@@ -1917,7 +1940,8 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.count_review(ORG, NS, scope=WHOLE_NAMESPACE, ch=ch)
     # The lineage a `derived` row's standing is read from, before it retires another.
     await memory_reads.derived_sources(ORG, NS, _UUID, "k1", limit=65, ch=ch)
-    await C.lookup_target(ORG, NS, _UUID, ch=ch)
+    scope = ReadFilters(scope="own_user", user_id="u1", session_id=None) if f else WHOLE_NAMESPACE
+    await C.revision_rows(ORG, NS, _UUID, peer_id=None, scope=scope, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.settle(
         ORG, namespace=NS, retire=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
@@ -2650,6 +2674,16 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     where = {"path": "svc", "exact": "", "prefix": "svc/"}
     await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
     await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
+async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The open decisions of each owner who left, in one namespace and across the org, each
+    with the class its oldest decision's row stores (`count_by_owner`)."""
+    from server.memory.store import decision_owners
+
+    owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
+    await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
+    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -4415,9 +4449,11 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The evidence rows `memory.evidence` reads with the thread and turn each names, then,
-    under the whole namespace, the caller's session reach and the live turns of those
-    threads in it."""
+    """The evidence rows `memory.evidence` reads with the thread and turn each names, under
+    the namespace the memory is stored in, its derived shadow for a fact a capture stored
+    apart, and its target, then, under the whole namespace, the caller's session reach and
+    the live turns of those threads in it."""
+    from server.core.naming import shadow_of
     from server.memory.api.models_lifecycle import MemoryEvidenceInput
     from server.memory.app import evidence_turns
 
@@ -4427,7 +4463,7 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
         else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     )
     inp = MemoryEvidenceInput(org=ORG, namespace=NS, agent=AGENT, memory_key="k1")
-    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
+    await evidence_turns.evidence_rows(ch, inp, [_UUID], scope, shadow_of(NS))
 
 
 async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5255,6 +5291,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "decision_owners.counts",
+            "server.memory.store.decision_owners",
+            _owner_counts,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "served_excerpts",
             "server.memory.store.code_plane_reads",
             _served_excerpts,
@@ -5905,7 +5949,20 @@ def cases() -> list[Case]:
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
-        Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case("insights_reports", "server.insights.store.report", _insights_reports, {}),
+        Case(
+            "ledger_repos",
+            "server.insights.store.audit",
+            _ledgers,
+            {"filters": (False, True)},
+            rows=rows_by_substring(
+                {
+                    "SELECT memory_id, conflict_with, status": [
+                        {"memory_id": _UUID, "conflict_with": [], "status": "conflicted"}
+                    ]
+                }
+            ),
+        ),
         Case("principal_calls", "server.insights.store.principal_calls", _principal_calls, {}),
         Case(
             "session_receipt",

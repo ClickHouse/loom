@@ -11,7 +11,11 @@ import re
 from pathlib import Path
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
-from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
+from server.core.label_scope import (
+    CAPTURE_TURNS_MIGRATION,
+    LABELLED_BLOCKS_MIGRATION,
+    WRITE_LABELS_MIGRATION,
+)
 from server.core.per_item_scope import LIMITS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION, ONTOLOGY_ORG_MIGRATION
@@ -26,6 +30,7 @@ from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LIN
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
+    COMPARE_ASKS_MIGRATION,
     DECISION_MINING_MIGRATION,
     MINE_UPLOADS_MIGRATION,
     MINING_SPEND_MIGRATION,
@@ -623,6 +628,14 @@ def test_the_journal_files() -> None:
         "501_decision_proposal_class.sql",
         "502_org_move_readers.sql",
         "503_person_listing_gate.sql",
+        "504_decision_mining_compare_keys.sql",
+        "505_webhook_source_events.sql",
+        "506_content_batch_logs.sql",
+        "507_capture_turns_apart_gate.sql",
+        "508_shadow_chunks_in_copy.sql",
+        "509_observed_presenters.sql",
+        "510_terms_attestation_gate.sql",
+        "511_content_term_stats.sql",
     ]
 
 
@@ -663,10 +676,12 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
     assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
     assert (MIGRATIONS / f"{MINE_UPLOADS_MIGRATION}_namespace_mine_uploads.sql").is_file()
+    assert (MIGRATIONS / f"{COMPARE_ASKS_MIGRATION}_decision_mining_compare_keys.sql").is_file()
     assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_REDERIVE_MIGRATION}_decision_rederivations.sql").is_file()
     assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
+    assert (MIGRATIONS / f"{CAPTURE_TURNS_MIGRATION}_capture_turns_apart_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

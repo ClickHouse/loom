@@ -14,7 +14,8 @@ live process delivers it as a notice (`OWNER_NOTICE_MIGRATION`).
 
 The recovery pass settles each enqueued webhook notice of a completed erasure by its
 delivery's end, and sends the notices a completed erasure left pending: one held for the
-rollout, or one a build without the notify step completed past.
+rollout, one a build without the notify step completed past, or one on the row of an
+erasure whose wait for a reconcile a later erasure of the same scope ended.
 """
 
 from __future__ import annotations

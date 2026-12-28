@@ -208,6 +208,19 @@ def test_the_rows_own_label_columns_refuse_an_alias(hides: bool) -> None:
         label_scope.fill("SELECT m.k/*label_columns:m*/ FROM t AS m", scope, {})
 
 
+@pytest.mark.parametrize("place", ["/*embedded_label*/", "/*newest_writer*/", "/*kept_label:m*/"])
+def test_a_place_fill_does_not_render_is_refused(place: str) -> None:
+    """Fails when `fill` passes over a place named like its own that another filler renders
+    first: left in, it stays a comment, and the statement fails to parse or reads past the
+    condition. A place of another form (`/*in_ring*/`) is left for its own filler."""
+    with pytest.raises(ValueError, match="own filler"):
+        label_scope.fill(f"SELECT k{place} FROM t WHERE /*label*/", LabelScope(targets=("t",)), {})
+    sql = "SELECT k FROM t WHERE /*label*/ AND /*in_ring*//*row_labels*/"
+    assert label_scope.fill(sql, LabelScope(targets=("t",)), {}).endswith(
+        "/*in_ring*//*row_labels*/"
+    )
+
+
 def _rendered(scope: LabelScope) -> str:
     params: dict[str, Any] = {}
     return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))

@@ -614,9 +614,10 @@ async def _check_authorized_claims(
     """The one decision on `auth`'s access to (org, namespace) at `required_role`: a
     bot's working namespace in its delegated or strict run, at the bot's own role
     (`working.working_admits`), or else the caller's own (`_check_caller`) and then the
-    request's audience (`_audience_step`); then, on both paths, the namespace's default
-    label (`namespace_labels.filter_reach`), always last. Every request form reaches it,
-    auth off too; `claims_reach` takes the caller's alone."""
+    request's audience (`_audience_step`), which leaves a bot's working namespace in its
+    own read to the label step; then, on both paths, the namespace's default label
+    (`namespace_labels.filter_reach`), always last. Every request form reaches it, auth
+    off too; `claims_reach` takes the caller's alone."""
     if not await working.working_admits(auth, required_role, org, namespace):
         await _check_caller(auth, required_role, org, namespace, **kw)
         await _audience_step(auth, required_role, org, namespace)
@@ -626,14 +627,26 @@ async def _check_authorized_claims(
 async def _audience_step(
     auth: AuthorizationClaims | None, required_role: Role, org: str | None, namespace: str | None
 ) -> None:
-    """Under the request's narrowed audience (`reach`), refuse a namespace the audience
-    does not read, and a personal collection, in the words of a namespace the caller
-    cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
-    check, so what it withholds is always something the caller reads."""
-    if not org or not namespace or not await audience_withholds(org, namespace):
+    """Under the request's narrowed audience (`reach`), refuse a namespace it cuts
+    (`audience_cuts`) in the words of a namespace the caller cannot read
+    (`AudienceWithheld`), noting it as withheld. Runs after the caller's own check, so
+    what it withholds is always something the caller reads."""
+    if not org or not namespace or not await audience_cuts(auth, required_role, org, namespace):
         return
     reach.note_withheld(namespace, reach.AudienceWithheld.reason)
     raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+async def audience_cuts(
+    auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
+) -> bool:
+    """Whether the gate's audience step refuses `namespace` to `auth` at `required_role`:
+    the request's narrowed audience does not read it (`audience_withholds`), and it is no
+    working namespace of the bot whose own read the request is, which the step leaves to
+    the label step (`working.audience_spares`)."""
+    return await audience_withholds(org, namespace) and not await working.audience_spares(
+        auth, required_role, org, namespace
+    )
 
 
 async def audience_withholds(org: str, namespace: str) -> bool:
@@ -2591,6 +2604,7 @@ __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
+    "audience_cuts",
     "audience_withholds",
     "check_authorized",
     "check_preamble",

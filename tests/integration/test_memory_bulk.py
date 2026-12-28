@@ -249,7 +249,8 @@ async def test_bulk_set_per_entry_ttl_on_embedding_mirror(
 @pytest.mark.asyncio
 async def test_bulk_get_answers_each_row_as_memory_get_does(control_plane_url: str) -> None:
     """memory.bulk_get answers each row as memory.get does, sensitivity, valid_to,
-    superseded_by and duplicate_of included."""
+    superseded_by and duplicate_of included. `applied` and `coverage` are of the call, so
+    only memory.get answers them beside the row."""
     from loom import Agent
 
     ns = f"mb-shape-{uuid.uuid4().hex[:6]}"
@@ -272,7 +273,7 @@ async def test_bulk_get_answers_each_row_as_memory_get_does(control_plane_url: s
         gets = {k: await a.call("memory.get", memory_key=k) for k in ("vault", "window")}
     assert bulk["results"]["vault"]["sensitivity"] == "high"
     assert bulk["results"]["window"]["valid_to"] is not None
-    skip = {"conflict_verdict", "code", "recall_by_agent", "unchanged"}
+    skip = {"conflict_verdict", "code", "recall_by_agent", "unchanged", "applied", "coverage"}
     for k, got in gets.items():
         served = {f: v for f, v in bulk["results"][k].items() if f not in skip}
         assert served == {f: v for f, v in got.items() if f not in skip}, k

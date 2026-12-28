@@ -61,10 +61,10 @@ async def test_a_write_of_only_hidden_chunks_inserts_no_index_row(ch: _CH) -> No
 
 def _chunk_reads() -> dict[str, str]:
     """Every statement that reads chunks for the index, by a name of its own: of each
-    graph table the copy of a revision and the fills of retired versions, of each graph
-    table and the staging table the build's count of missing rows and its fill, plain and
-    in a namespace whose rows expire, the recall check's exact neighbours and the
-    completeness count."""
+    graph table the copy of a revision, out of a derived shadow too, and the fills of
+    retired versions, of each graph table and the staging table the build's count of
+    missing rows and its fill, plain and in a namespace whose rows expire, the recall
+    check's exact neighbours and the completeness count."""
     out = {
         "EXACT_NEIGHBOURS_STAGING": vector_index_repo.EXACT_NEIGHBOURS_STAGING,
         "LIVE_CHUNKS": vector_index_repo.LIVE_CHUNKS,
@@ -72,6 +72,7 @@ def _chunk_reads() -> dict[str, str]:
     for table in DOCUMENT_INDEX.tables:
         copies = vector_index_repo.COPIES[table]
         out[f"{table} revision"] = copies.revision
+        out[f"{table} revision_from_shadow"] = copies.revision_from_shadow
         out[f"{table} fill_versions"] = copies.fill_versions
         out[f"{table} fill_versions_unexpired"] = copies.fill_versions_unexpired
     for table in (*DOCUMENT_INDEX.tables, DOCUMENT_INDEX.staging_table):

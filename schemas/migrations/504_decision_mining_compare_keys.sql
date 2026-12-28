@@ -1,0 +1,15 @@
+-- The decisions a document's next mining compares with the link scopes again
+-- (docs/architecture/decision-lineage.md#lineage-links).
+--
+-- loom.decision_mining.compare_keys: the keys of decisions of the source's namespace,
+-- mined from the document, that a mining of another link scope asked to compare again: it
+-- wrote a decision it could not be shown them beside, and a mining of their own namespace
+-- may be shown it. An open row that holds keys is mined again at its revision; a mined row
+-- keeps only the keys its last mining did not compare, for the document's next mining.
+-- Decision keys only, never a text.
+--
+-- This file's number is also the gate (COMPARE_ASKS_MIGRATION in
+-- server/knowledge/domain/mining.py): a mining asks only once every live process runs it,
+-- since an older process writes the row without the column, and settles a row mined at
+-- its revision without mining it.
+ALTER TABLE loom.decision_mining ADD COLUMN IF NOT EXISTS `compare_keys` Array(String) DEFAULT [];

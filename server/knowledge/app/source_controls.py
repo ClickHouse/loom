@@ -91,7 +91,6 @@ from server.knowledge.domain.source_controls import (
     decode_controls,
     defaults,
     digest_sorted,
-    disclosure_of,
     kind_not_ready,
     live_buckets,
     merge,
@@ -686,7 +685,16 @@ def _rules_view(
 def _unread_view(src: KnowledgeSource) -> GovernanceView:
     controls = defaults(src.kind, src.source_id)
     return GovernanceView(
-        True, True, 0, controls.retention_scope, None, 0, 0, [], rules_unreadable=True
+        True,
+        True,
+        0,
+        controls.retention_scope,
+        None,
+        0,
+        0,
+        [],
+        rules_unreadable=True,
+        disclosure="off",
     )
 
 
@@ -767,19 +775,6 @@ def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
         "keep_channels": list(rule.keep_channels),
         "keep_authors": list(rule.keep_authors),
     }
-
-
-async def disclosures(
-    org: str, namespace: str, sources: Sequence[KnowledgeSource]
-) -> dict[str, str]:
-    """The disclosure option each mirrored source stores (`disclosure_of`). A mirrored
-    source is the one `knowledge.source.update` sets the option on, and it takes no
-    governance view. One statement, whatever the count, and none with no mirrored source."""
-    mirrored = [s for s in sources if s.access == domain.MIRRORED_ACCESS]
-    if not mirrored:
-        return {}
-    rows = await store.read_controls(org, namespace, [s.name for s in mirrored])
-    return {s.name: disclosure_of(rows.get(s.name), s.source_id) for s in mirrored}
 
 
 async def is_admin(org: str, namespace: str) -> bool:

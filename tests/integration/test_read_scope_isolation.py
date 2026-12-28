@@ -68,6 +68,7 @@ from server.memory.api.models_change_requests import ChangeRequestDecideInput, S
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
+from server.memory.api.models_publish import MemoryPublishRequestInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
@@ -292,6 +293,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # written in no run and one namespace, so its model accepts the body and the answer is
     # the gate's.
     GovernanceDeclassifyInput: {"run": "", "drop_namespaces": ["canary"]},
+    # memory.publish_request names its target unless the call is a dry run, which stores
+    # nothing, so its model accepts the body and the answer is the gate's.
+    MemoryPublishRequestInput: {"dry_run": True},
 }
 
 
@@ -899,8 +903,6 @@ def _pinned_at_the_ops_role(op: Any, tokens: dict[str, str]) -> str:
 def test_ops_that_cannot_bound_their_answer_are_refused(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str]
 ) -> None:
-    from server.operations.base import Role
-
     served: dict[str, int] = {}
     by_another_check: dict[str, str] = {}
     unbuildable: list[str] = []
@@ -914,8 +916,9 @@ def test_ops_that_cannot_bound_their_answer_are_refused(
         # Only the gate's 403 proves the refusal: a 422 is a body the walk got wrong.
         if r.status_code != 403:
             served[op.name] = r.status_code
-        elif op.required_role >= Role.ORG_ADMIN and _READ_SCOPE_REFUSAL not in r.text:
-            # The token holds the op's role, so no role check stands in for the step.
+        elif _READ_SCOPE_REFUSAL not in r.text:
+            # The token holds the op's role, on the walk's namespace or on the org, so no
+            # role check stands in for the step.
             by_another_check[op.name] = r.text[:200]
     assert not served, f"not refused for a token bounded to one user: {served}"
     assert not by_another_check, f"refused, but not for the read scope: {by_another_check}"

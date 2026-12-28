@@ -1344,7 +1344,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 ## `knowledge.query`
 
-Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves.
+Use a typed plan to count indexed documents, group items by facet or calculate over ingested datasets.
 
 `POST /v1/knowledge.query` · MCP `loom_knowledge_query` · role `viewer` · read · contract 1 (stable)
 
@@ -1387,7 +1387,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `columns` | `list[QueryResultColumn]` | The result's columns, in order. |
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and a facets dataset groups a field whose class your access does not include as `masked`, with null for every aggregate of it but `count`. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
-| `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
+| `complete` | `bool` | False when an ingested dataset is incomplete or rejected rows, or when a document or facet count left readable indexed items out. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
 
@@ -1775,7 +1775,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; a name the caller cannot read is refused (`unknown_source`). |
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`), or the chunks that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's extractor declares; with `sources`, both must hold. |
-| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item at `address`, of `relations` (unset: any), `direction` read from the address's side (default both). |
+| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item or board at `address`, of `relations` (unset: any), `direction` read from the address's side (default both), whose `attributes` hold the values named (unset: any). |
 | `not_linked` | `NotLinked \| None` | `None` | Keep only documents with no visible link of `relations`, `direction` read from the document's side. |
 | `top_k` | `int` | `5` | At most this many hits are returned (1 to `search_top_k_max`, 100 by default). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only, and for a collection the collections inside it the caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the collection alone); "all_mine" → also the caller's own namespaces, up to the… |
@@ -1878,7 +1878,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio and video (transcribed by the deployment's speech-to-text service) (default docs… |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
-| `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace, or `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive only). |
+| `access` | `Literal['namespace', 'mirrored', 'observed'] \| None` | `None` | Who reads the copies, fixed at add: `namespace`, every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with a shared credential, gdrive only); or `observed`, each copy only the… |
 | `crawl_options` | `KnowledgeSourceCrawlOptions \| None` | `None` | Crawl only: delegation identity and explicit people or groups; default none. |
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`, which reads who each file is shared with; github: a GitHub App's {app_id… |
 | `mine_decisions` | `bool \| None` | `None` | Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. |
@@ -2109,6 +2109,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
+| `terms_attested_at` | `str` | When an org admin recorded the content owner's written permission for the source (kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown the items. |
+| `removal_purges` | `bool` | Whether removing the source deletes every copy it wrote for good, whatever delete_documents says: a rolling source's terms keep no copy once it is removed. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
@@ -2189,12 +2191,15 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace the sources live in. |
 | `unresolved` | `bool` | `False` | Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, with sample addresses, and links to schemes the source declares unresolvable… |
+| `presentable` | `bool` | `False` | Answer `presentable` instead of `sources`: the observed sources on every collection you read, each with your presenter state, which you may present your own connected account to (knowledge.source.presenter_set); `namespace` need only be… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name. |
+| `sources` | `list[KnowledgeSourceEntry]` | The namespace's active sources, by name; none with `presentable`. |
+| `presentable` | `list[KnowledgeSourcePresentable] \| None` | With `presentable`: the observed sources on the collections you read, by namespace and name, each with your presenter state; null otherwise. |
+| `presenter_notice` | `str \| None` | With `presentable`: the notice a person reads before presenting, whose version each entry's `notice_version` names; null otherwise. |
 | `applied` | `list[Applied]` | Request fields this answer did not apply, each with why. |
 | `copy_counts` | `KnowledgeSourceCopyCounts` | How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespace with none. |
 | `enabled` | `bool` | Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED); false: sources are stored and probed, but nothing pulls from them. |
@@ -2299,6 +2304,30 @@ Read pasted links as a source's items, with no request to any store and nothing 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `links` | `list[KnowledgeSourceParsedLink]` | Each link, in the order given. |
+
+## `knowledge.source.presenter_set`
+
+Present your own connected account to an observed source, or stop presenting.
+
+`POST /v1/knowledge.source.presenter_set` · not served over MCP · role `viewer` · write, no replay · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `source_id` | `UUID` | required | The observed source's id, as knowledge.source.list with presentable answers it. |
+| `present` | `bool` | required | true presents your connected account of the source's kind to it; false stops presenting. |
+| `notice_version` | `int \| None` | `None` | With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with preview_changed. |
+| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items no other presenter can open in this source, readable by you only; default false. |
+| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items no other presenter can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `source_id` | `str` | The observed source's id. |
+| `namespace` | `str` | The collection the source is registered in. |
+| `presenter_state` | `Literal['presenting', 'waiting', 'stopped', '']` | Your presenter state on the source now: `presenting` after a present, `stopped` after a stop. |
+| `notice_version` | `int` | The notice version your row records: the one you presented under. |
+| `consented_at` | `datetime` | When you presented (UTC). |
+| `changed` | `bool` | Whether this call wrote a row: false for a stop of a row already stopped. |
 
 ## `knowledge.source.push_configure`
 
@@ -2722,7 +2751,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired, each part of an email thread counted: those of the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
-| `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's documents, an email thread once, one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `absent_held` | `int` | The absent total the turn holds, over the share of the documents, an email thread once, one turn may retire (the source's, or with partitions the held partitions'): none of those observations was retired, and the turn sends no further one… |
+| `held_partitions` | `list[KnowledgeSourceWorkerHeldPartition]` | The partitions whose absences are held, by name; empty when none is, and for a source of no partition of 20 documents or more, which `absent_held` names whole. |
 | `qualification` | `Literal['', 'stored', 'stored_revision', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that qualified a revision of the spec, stored beside the assigned spec's report; `other_digest` when the report judged another spec than the turn's, which is… |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
@@ -2756,6 +2786,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `links` | `list[dict[str, Any]]` | *(computed)* | Links the document declares, at most 200: each `{relation, target, attributes}`, with string attributes. |
 | `facets` | `dict[str, Any]` | *(computed)* | The document's facet values by field, at most 32 fields of string lists. |
 | `moved_from` | `str` | `''` | The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does not keep the document out. |
+| `partition` | `str` | `''` | The partition the document belongs to, a container or region the upstream names; the absent share is judged per partition. '' for none. |
 | `payload_kind` | `Literal['text', 'original', 'transcript']` | `'text'` | What the put carries: `text` (the document's text in `payload`), `original` (a file named by `filename` and `media_type`, uploaded under the claim as `upload_id`; with no `upload_id` the put only says whether its bytes are needed) or… |
 | `upload_id` | `str` | `''` | With `original`: the `upload_id` a claim upload answered; '' asks whether the bytes are needed. |
 | `filename` | `str` | `''` | With `original`: the file's name, which names its format with `media_type`. |
@@ -3494,7 +3525,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
-| `datasets` | `list[QueryDataset]` | *(computed)* | Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets dataset refused); one plan is proposed for the task, checked against their schemas and run over every row. |
+| `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |

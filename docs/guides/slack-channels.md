@@ -677,8 +677,9 @@ confirmed, as for a public channel.
   - **Admitting nobody** when the source does not read the channel (stopped, past the
     follow limit, no longer an item, or left by the app), when its members read failed,
     or when it has more members than `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES`
-    (`members_over_limit`, and none of its history is read). The source's other channels
-    stay readable.
+    (`members_over_limit`, and none of its history is read). In either of the last two
+    the channel shows `failing` among the source's channels, with the code `unread` or
+    `members_over_limit` (below). The source's other channels stay readable.
   - **Holding the listing back** when the channel's check, Slack's channel listing or
     its members read failed, until half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` passed since its
     members were last read; then its copies admit nobody and the listing goes on without
@@ -763,6 +764,15 @@ source's `sync` block, each '' until it is first known:
 | `slack_changes_reflected_at`         | deletions and edits a channel's history shows, in every readable channel |
 | `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
 | `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
+
+A channel a turn cannot read holds only itself. The turn reads the other channels and
+ends `ok`, and the failing channel keeps its place, so the next turn reads it from where
+it stopped. The turn fails only when no channel could be read, or when the app was
+removed from a channel ([when a channel changes](#when-a-channel-changes)). Each
+channel's health and the time every change in it before is in Loom show in the
+source's details and in `sync.containers`; once a channel falls past the source's
+freshness bound, the source reads `behind` and its Sources row names that channel
+([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
 When Slack asks Loom to wait, or the source's
 [upstream budget](../architecture/upstream-budgets.md) refuses a request for longer than

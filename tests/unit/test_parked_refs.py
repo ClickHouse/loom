@@ -10,6 +10,7 @@ import json
 import logging
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,9 +25,14 @@ from server.core.evidence import card_ref
 from server.core.read_envelope import (
     REASON_WORDS,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     NextCall,
+    NoteReason,
     ReplyBudget,
+    SourceCoverage,
+    SourceNote,
+    WithheldReason,
     bind_budget,
     fanout_leg,
     present_coverage,
@@ -1254,6 +1260,128 @@ async def test_a_list_that_holds_no_leg_answers_its_page_searched(
     assert _legs(page.coverage) == [("memory", "searched", None, None, 1)]
     assert page.coverage is not None and page.coverage.complete is True
     assert _unread_lines(page, page="page/k@0") == []
+
+
+# A source a first answer names beside its legs, and a note of one it could not read.
+_BEHIND = SourceCoverage(name="wiki-export", kind="wiki", state="behind")
+_TO_CONNECT = SourceNote(name="crm-accounts", namespace=NS, link="https://loom.example/connect")
+
+
+def _searched_whole(
+    *,
+    sources: Sequence[SourceCoverage] = (),
+    notes: Sequence[tuple[NoteReason, SourceNote]] = (),
+    withheld: Mapping[WithheldReason, int] | None = None,
+) -> Coverage:
+    """The coverage of a first answer that searched its memory leg whole, with what else
+    it names: `sources`, source `notes` and `withheld` counts."""
+    return present_coverage(
+        [fanout_leg("memory", [], hits=2)],
+        sources=sources,
+        withheld=withheld,
+        notes=CoverageNotes(sources=list(notes)),
+        empty=False,
+        view="full",
+    )
+
+
+@pytest.mark.usefixtures("public_labels")
+@pytest.mark.parametrize(
+    ("first", "held", "counted"),
+    [
+        (_searched_whole(sources=[_BEHIND]), {"sources": 1}, (1, None, {})),
+        (
+            _searched_whole(notes=[("connect_to_read", _TO_CONNECT)]),
+            {"notes": 1},
+            (None, 1, {}),
+        ),
+        (
+            _searched_whole(withheld={"stale_copy": 2}),
+            {"withheld": {"stale_copy": 2}},
+            (None, None, {"stale_copy": 2}),
+        ),
+    ],
+    ids=["a source behind", "a source to connect", "a withheld count"],
+)
+async def test_a_page_restates_what_else_kept_its_first_answer_from_complete(
+    parked_blobs: list[dict[str, Any]],
+    heads: dict[str, int],
+    first: Coverage,
+    held: dict[str, Any],
+    counted: tuple[int | None, int | None, dict[str, int]],
+) -> None:
+    """A first answer that searched every leg whole is still not complete for a source
+    that is not current, a source it names as not read, or a count it withheld, and a
+    page reads nothing that answer left unread. Fails when the list of such an answer
+    holds no count of what kept it from complete, or holds a name; or when its page
+    answers complete, counts otherwise than the list holds, or names a source."""
+    assert first.complete is False
+    input, _, blob = await _cut_memory_answer(parked_blobs, first)
+    assert blob.get("incomplete") == held and "legs" not in blob
+    heads["rest"] = 7
+    page = await parked.search_query_page(input, ("page/k", 0, blob))
+    assert page is not None and page.coverage is not None
+    cov = page.coverage
+    assert _legs(cov) == [("memory", "searched", None, None, 1)]
+    assert (cov.sources_more, cov.source_notes_more, cov.withheld) == counted
+    assert cov.complete is False
+    assert (cov.sources, cov.connect_to_read, cov.source_withheld) == ([], [], [])
+    told = json.dumps([blob, page.model_dump(mode="json")])
+    assert _BEHIND.name not in told and _TO_CONNECT.name not in told
+
+
+async def test_a_page_reads_of_what_else_a_list_holds_its_counts_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list another build parked never fails a page. Fails when a part this build does
+    not know, a count that is no whole number above zero, or a withheld reason it does
+    not know stops the page or reaches its coverage, or when a page of a list that
+    holds the key answers complete."""
+    monkeypatch.setattr(parked, "_serve_section", _serve_items)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    held = {
+        "sources": "three",
+        "notes": 2,
+        "withheld": {"a_reason_of_another_build": 4, "stale_copy": -1, "screen": 1},
+        "a_part_of_another_build": {"n": 1},
+    }
+    blob = _list_of([_turn_ref("a")], incomplete=held)
+    answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+    assert answer is not None
+    cov = parked.page_coverage(answer, view="full")
+    assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (None, 2, {"screen": 1})
+    assert cov.complete is False
+    unknown = _list_of([_turn_ref("a")], incomplete={"a_part_of_another_build": 1})
+    answer = await parked.serve_page(op="search.query", found=("page/k", 0, unknown))
+    assert answer is not None
+    cov = parked.page_coverage(answer, view="full")
+    assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (None, None, {})
+    assert cov.complete is False
+
+
+async def test_a_page_of_a_list_whose_incomplete_key_holds_no_mapping_is_not_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list that holds the key answers its page not complete, whatever a build parked
+    under it. Fails when a value under the key that is no mapping, such as a count, a
+    flag or a list of another build, reads as no key, so its page answers complete,
+    stops the page or reaches its coverage; or when a list that holds nothing under
+    the key answers its page not complete."""
+    monkeypatch.setattr(parked, "_serve_section", _serve_items)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+
+    async def page_of(held: Any) -> Coverage:
+        blob = _list_of([_turn_ref("a")], incomplete=held)
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+        assert answer is not None
+        return parked.page_coverage(answer, view="full")
+
+    for held in (3, True, "sources", ["sources"]):
+        cov = await page_of(held)
+        assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (None, None, {})
+        assert cov.complete is False, held
+    for nothing in (None, 0, False, "", [], {}):
+        assert (await page_of(nothing)).complete is True, nothing
 
 
 @pytest.mark.usefixtures("public_labels")

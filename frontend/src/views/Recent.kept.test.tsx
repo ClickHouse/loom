@@ -146,7 +146,8 @@ describe("Memories Kept for you status", () => {
   it("adds no search hit from outside the server's kept read", async () => {
     vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts): Promise<MemoryListResponse> => {
       // The keyword half of a search reads every row that holds the words, kept or not.
-      if (opts?.contains) return { entries: [entry("a/shared"), entry("d/kept")], total: 2, today: 0, truncated: false };
+      if (opts?.contains)
+        return { entries: [entry("a/shared"), entry("d/kept")], total: 2, today: 0, truncated: false };
       if (opts?.keptOnly) return { entries: KEPT, total: KEPT.length, today: 0, truncated: false };
       return { entries: [...LIVE, ...KEPT], total: 4, today: 0, truncated: false };
     });

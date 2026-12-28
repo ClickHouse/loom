@@ -684,7 +684,8 @@ async def _set_logging(namespace: str) -> None:
 
 async def _delete_session(namespace: str) -> None:
     """conversation.delete's check on a session of `namespace` the caller wrote part of."""
-    writers = AsyncMock(return_value={(namespace, "s"): {"me", ""}})
+    found = conversations.session_lexical.SessionWriters({(namespace, "s"): {"me", ""}}, {})
+    writers = AsyncMock(return_value=found)
     with (
         patch.object(conversations.session_lexical, "session_writers", writers),
         patch.object(conversations, "my_writer_list", AsyncMock(return_value=("me",))),

@@ -251,7 +251,7 @@ def head_current(hit: _MemorySearchHit, head: dict[str, Any]) -> bool:
     if version == stored:
         return True
     # A promotion or edit can keep the same body and change its type.
-    # A private copy must also have the same effective source.
+    # An unshared copy must also have the same effective source.
     shared = is_shared_row(hit)
     kind, status, source, verified = hit._row_fact or (
         hit.memory_type,

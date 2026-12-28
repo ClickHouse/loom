@@ -88,6 +88,9 @@ async def test_write_posts_identity_schema_and_normalised_fields() -> None:
     body = ag.transport.calls[1][1]
     assert body["agent"] == "other" and body["namespace"] == "crm"
     assert "memory_id" not in body and "valid_at" not in body and body["memory_key"] == ""
+    assert "ttl_seconds" not in body
+    await c.write("customer", {"account_id": "x"}, ttl_seconds=3600)
+    assert ag.transport.calls[2][1]["ttl_seconds"] == 3600
 
 
 @pytest.mark.asyncio

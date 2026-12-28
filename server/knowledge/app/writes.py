@@ -1450,7 +1450,9 @@ class CommitResult:
 
 
 async def chunk_embedder() -> Embedder:
-    """Refuse an incompatible width before provenance and screening read the store."""
+    """The served embedder, once the coded `chunks` column takes its width
+    (`codes_state.refuse_width`, 503 otherwise); a write asks before the reads that
+    prepare its text: its screen and its links."""
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     return embedder
@@ -1495,13 +1497,14 @@ async def prepare_text(
     the prior's map when the write stores the prior's own turn-mapped text again, as the
     write path `embed_path` and reusing stored vectors unless `reuse_vectors` is false
     (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
-    no further. A refusal stores nothing. `screened`: what the screen made of `body`, whose
-    text it is (`screened_body`): its hidden spans join the marks, and a chunk that holds a
-    held value's placeholder is not embedded. `writer_kind`: the author kind of the writer
-    `stamp` names (`writer_author_kind`, which the caller reads once for the write), and
-    `keep_kind` keeps the head's (`_plan`). `scope`: the request's label scope of the
-    target, which decides over a document it does not admit as over none (`_seen`): only
-    the revision number and a legal hold on its source tags read that document.
+    no further. A refusal stores nothing. `embedder`: the one `chunk_embedder` checked.
+    `screened`: what the screen made of `body`, whose text it is (`screened_body`): its
+    hidden spans join the marks, and a chunk that holds a held value's placeholder is not
+    embedded. `writer_kind`: the author kind of the writer `stamp` names
+    (`writer_author_kind`, which the caller reads once for the write), and `keep_kind`
+    keeps the head's (`_plan`). `scope`: the request's label scope of the target, which
+    decides over a document it does not admit as over none (`_seen`): only the revision
+    number and a legal hold on its source tags read that document.
     `stored_original`: the original a source worker uploaded under its turn's claim and
     the put verified (sha, size, media type, name), already in the write's namespace,
     stored as the version's with no I/O; refused beside `original_bytes_b64`
@@ -2629,8 +2632,8 @@ async def handle_knowledge_upsert(
     stored_original: Original | None = None,
     unfurled: unfurl.Sections | None | unfurl.Carry = unfurl.CARRY,
 ) -> KnowledgeUpsertOutput:
-    """Insert new chunks for `source_uri` and supersede the previous chunks.
-    Searches return the previous chunks only with `include_superseded=true`.
+    """Insert new chunks for `source_uri` and supersede the previous chunks, which no
+    search returns (`knowledge.get` reads a superseded version with `include_superseded=true`).
 
     Dedup is warn-don't-block: a canonical sha256 over content+title and over each chunk
     surfaces `duplicate_of_uri` (a live doc under a different `source_uri` with the same doc

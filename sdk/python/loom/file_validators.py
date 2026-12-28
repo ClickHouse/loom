@@ -363,12 +363,30 @@ def validation_paths(
     return _locations(query, paths[::-1] if request.reverse else paths)
 
 
-def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str]:
+def _bindings(
+    scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    namespace_only: bool = False,
+) -> Counter[str]:
     """Count writes in this namespace without visiting unrelated methods."""
     names: Counter[str] = Counter()
     pending: list[ast.AST] = list(ast.iter_child_nodes(scope))
     while pending:
         n = pending.pop()
+        if namespace_only:
+            # Default expressions run in this scope. Comprehension
+            # targets and lambda parameters belong to a nested scope.
+            if isinstance(n, ast.Lambda):
+                pending.extend(n.args.defaults)
+                pending.extend(d for d in n.args.kw_defaults if d is not None)
+                continue
+            if isinstance(n, ast.comprehension):
+                pending.append(n.iter)
+                pending.extend(n.ifs)
+                continue
+            if isinstance(n, ast.AnnAssign) and n.value is None:
+                pending.append(n.annotation)
+                continue
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names[n.name] += 1
             # Annotations can also execute in the containing scope.
@@ -387,11 +405,20 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
                 pending.extend(n.args.defaults)
                 pending.extend(d for d in n.args.kw_defaults if d is not None)
             continue
-        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-            names[n.id] += 1
-        elif isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
-            names[n.attr] += 1
-        elif isinstance(n, ast.arg):
+        # The context of a name or attribute has no children. Only the
+        # receiver expression of an attribute can contain further writes.
+        if isinstance(n, ast.Name):
+            if not isinstance(n.ctx, ast.Load):
+                names[n.id] += 1
+            continue
+        if isinstance(n, ast.Attribute):
+            if not namespace_only and not isinstance(n.ctx, ast.Load):
+                names[n.attr] += 1
+            pending.append(n.value)
+            continue
+        if isinstance(n, ast.Constant) or not n._fields:
+            continue
+        if isinstance(n, ast.arg):
             names[n.arg] += 1
         elif isinstance(n, ast.alias):
             names[n.asname or n.name.split(".")[0]] += 1

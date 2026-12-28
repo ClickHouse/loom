@@ -200,7 +200,9 @@ async def test_ids_in_scope_of_no_id_sends_no_statement() -> None:
 async def test_lookup_target_returns_none_when_missing() -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)
-    out = await lookup_target("clickhouse", "ns", "11111111-2222-3333-4444-555555555555", ch=ch)
+    out = await lookup_target(
+        "clickhouse", "ns", "11111111-2222-3333-4444-555555555555", scope=WHOLE_NAMESPACE, ch=ch
+    )
     assert out is None
     sql, _ = ch.query_one_calls[0]
     assert "tombstoned_at IS NULL" in sql

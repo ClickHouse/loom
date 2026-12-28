@@ -18,7 +18,7 @@ from itertools import groupby
 from typing import Final, Literal
 
 from server.assistant.domain.limits import MAX_HISTORY
-from server.memory.domain.prompt_fence import NONCE_CHARS, fence_block
+from server.memory.domain.prompt_fence import NO_NONCE, fence_block
 
 # What ends a message cut to fit.
 CUT_MARK: Final = "\n[cut]"
@@ -87,9 +87,7 @@ def _omission(count: int) -> str:
 
 # A message's fence markers, its number at its longest, its nonce, and the blank line
 # after it, which after the last message is the one before the question's text.
-FENCE_BYTES: Final = _json_bytes(
-    fence_block("history", str(MAX_HISTORY), "", "0" * NONCE_CHARS) + "\n\n"
-)
+FENCE_BYTES: Final = _json_bytes(fence_block("history", str(MAX_HISTORY), "", NO_NONCE) + "\n\n")
 # The omission line at its longest, and the blank line after it.
 OMISSION_BYTES: Final = _json_bytes(_omission(MAX_HISTORY) + "\n\n")
 

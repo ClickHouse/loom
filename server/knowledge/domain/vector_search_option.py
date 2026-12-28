@@ -157,10 +157,11 @@ MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
 NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
 
 # The scope of a namespace's derived shadow: the rows written from reads of other
-# namespaces, each read only by a reader its label set admits. Its rows are scanned:
-# a graph would rank them before that per-reader predicate, and no coded copy, which
-# clusters are built over, holds them. A memory search ranks a shadow's memories in the
-# statement that ranks the namespace's, by its own scan, so memory's takes no set.
+# namespaces, each read only by a reader its label set admits. Its rows are scanned, a
+# document shadow's through the coded copy by the reader's label sets as key ranges: a
+# graph would rank them before that per-reader predicate, and no build clusters them. A
+# memory search ranks a shadow's memories in the statement that ranks the namespace's,
+# by its own scan, so memory's takes no set.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
@@ -169,8 +170,8 @@ LABEL_PREDICATE: Final = (
     "(docs/architecture/vector-index-methods.md)."
 )
 DERIVED_UNCLUSTERED: Final = (
-    "A derived shadow takes no IVF in this release: no coded copy holds its rows, so it "
-    "is read by an exact or compressed scan."
+    "A derived shadow takes no IVF in this release: no build clusters its rows, so it is "
+    "read by an exact or compressed scan."
 )
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "
@@ -445,9 +446,15 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
 }
 
 
+def whole(value: float) -> int:
+    """A figure as a whole number, halves rounded up as the dashboard's `Math.round`
+    rounds them: Python's `round` and format specs round halves to even."""
+    return math.floor(value + 0.5)
+
+
 def percent(share: float) -> int:
     """A share as a whole percent, halves rounded up as the dashboard rounds them."""
-    return math.floor(share * 100 + 0.5)
+    return whole(share * 100)
 
 
 def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
@@ -658,14 +665,15 @@ def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Met
 
 
 def budget_refusal(
-    limit: str, *, switched_off: bool, need: int, percent: float, share: float
+    limit: str, *, switched_off: bool, need: int, used: float, share: float
 ) -> tuple[str, str]:
     """The `reason` and the sentence of a graph or router past `limit`, the budget
     setting it would pass: the switched-off budget, the deployment's budget (with the
-    scope's own `need` only), or the org's share (`percent` of it after the change)."""
+    scope's own `need` only), or the org's `share` of it, `used` the fraction of that
+    share the org would use after the change."""
     if limit == VECTOR_ORG_SHARE_SETTING:
         return "org_share_exceeded", ORG_SHARE_EXCEEDED.format(
-            percent=f"{percent:.0f}", share=f"{share:g}"
+            percent=percent(used), share=f"{share:g}"
         )
     if switched_off:
         return "budget_exceeded", SWITCHED_OFF
@@ -673,25 +681,27 @@ def budget_refusal(
 
 
 def size(count: int) -> str:
-    """A byte count as a person reads it: `1.3 GiB`."""
+    """A byte count as a person reads it: `1.3 GiB`, halves rounded up as the dashboard's
+    `toFixed` rounds them, where a format spec rounds them to even. A count over a power of
+    1024 is exact, so a half stays a half."""
     value = float(count)
     for unit in ("B", "KiB", "MiB", "GiB"):
         if value < 1024:
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+            return f"{value:.0f} {unit}" if unit == "B" else f"{whole(value * 10) / 10:.1f} {unit}"
         value /= 1024
-    return f"{value:.1f} TiB"
+    return f"{whole(value * 10) / 10:.1f} TiB"
 
 
 def duration_text(seconds: float) -> str:
-    """A duration in one unit, rounded: `45 s`, `12 min`, `4 h`, `7 days`."""
-    whole = max(0, round(seconds))
-    if whole < 60:
-        return f"{whole} s"
-    if (minutes := round(whole / 60)) < 60:
+    """A duration in one unit, halves rounded up: `45 s`, `12 min`, `4 h`, `7 days`."""
+    total = max(0, whole(seconds))
+    if total < 60:
+        return f"{total} s"
+    if (minutes := whole(total / 60)) < 60:
         return f"{minutes} min"
-    if (hours := round(whole / 3600)) < 24:
+    if (hours := whole(total / 3600)) < 24:
         return f"{hours} h"
-    days = round(whole / 86400)
+    days = whole(total / 86400)
     return f"{days} day" if days == 1 else f"{days} days"
 
 

@@ -11,6 +11,12 @@ ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor when thos
 
 ## Short answer
 
+**Sharing findings?** Open **Settings → Tokens → Connect an agent**. Pick the
+client and team memory. Leave out the repository unless you need code lookup.
+Choose **Read and save** for a writer. A reader starts with **Read only**.
+[Verify the connection and the handoff](../features/integrations/mcp-clients.md#connect-an-agent)
+in a second client. This setup uses MCP tools without recording hooks.
+
 The Claude Code and Codex plugins default to `toolset=coding` with both memory and
 code hooks enabled. Leave these settings alone for normal coding. For a read-only
 agent, memory-only hooks or automatic case lookup, [choose a setup](../features/integrations/mcp-clients.md#which-settings-do-i-need).
@@ -54,7 +60,7 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
   one. Create one in the dashboard with the **My coding agent** credential type: the token
   acts as you on every machine, so the sessions it records are yours, as when you sign in.
-  **Connect an agent** and the first-run checklist pick it for you; at `<server>/settings`
+  For manual setup, open **Advanced setup** or go to `<server>/settings`
   → **Tokens** you pick a type for each token (**Standard** for a script, a CI job or a
   shared bot). Or ask an operator to run
   `loom mint-token --subject <your sign-in email> --org <org> --namespaces <namespace> --roles writer --user-token`.
@@ -292,6 +298,10 @@ revoked credentials and by-ID reads, before relying on a team deployment.
 `loom doctor --client` adds the local wiring checks when you have the CLI.
 
 ### Verify shared memory between Claude Code and Codex
+
+With [guided setup](../features/integrations/mcp-clients.md#connect-an-agent),
+use the two direct tool calls under **Verify a handoff**. A reader only needs
+viewer access. The example below uses the plugins and their operation router.
 
 Connect both plugins to the same authenticated Loom server. Give each client its own
 writer token for the same disposable namespace. The example uses org `acme` and namespace

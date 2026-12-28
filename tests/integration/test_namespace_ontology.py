@@ -36,6 +36,7 @@ _SEED = {
     "supersedes",
     "restates",
     "revises",
+    "continues",
 }
 
 

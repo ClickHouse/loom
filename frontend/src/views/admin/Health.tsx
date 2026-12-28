@@ -363,24 +363,24 @@ export function Health() {
               </Section>
             )}
             {seesOrg && (
-              <Section
+              <FoldedSection
                 id="mining_spend"
                 title="Decision mining spend"
                 about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget in the source's Decision mining section, or narrow what it mines from the command line. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
                 arrived={arrived("mining_spend")}
               >
                 <DecisionMiningSpendPanel />
-              </Section>
+              </FoldedSection>
             )}
             {seesOrg && (
-              <Section
+              <FoldedSection
                 id="rederive_spend"
                 title="Re-derivation after removals"
                 about="What re-deriving decisions from their remaining sources cost after a privacy removal, by source and removal, over the last 7 days in UTC. It is an erasure step, so it runs whatever a source's mining budget says."
                 arrived={arrived("rederive_spend")}
               >
                 <DecisionRederiveSpendPanel />
-              </Section>
+              </FoldedSection>
             )}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />
           </div>
@@ -408,7 +408,7 @@ export function Health() {
             <Section
               id="namespace"
               title="This namespace's memory"
-              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use, its recent extractions and, for an admin, the latest report of its decision sample. Many silent memories or a rising correction rate mean what it stores needs review."
+              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use, its recent extractions and, for an admin of the namespace, the latest report of its decision sample and each vector scope past its search method's threshold. Many silent memories or a rising correction rate mean what it stores needs review."
               arrived={arrived("namespace")}
             >
               {namespaceReason ? (
@@ -432,13 +432,9 @@ export function Health() {
             <p className="m-0 mb-3 text-sm text-text-muted">
               The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
               graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
-              admin of a namespace sets a recommended method for its documents on the Vector search tab of its settings,
-              where brute force sets the class's scan, and for any class and scope with{" "}
-              <code>
-                loom knowledge vector-search set &lt;method&gt; --namespace &lt;ns&gt; --class &lt;class&gt; [--scope
-                &lt;scope&gt;] --apply
-              </code>
-              . Every other scope follows its stored method or its class's default.
+              admin of a namespace sets a recommended method for any of its scopes on the Vector search tab of its
+              settings, which each row of this organization links to. Every other scope follows its stored method or its
+              class's default.
             </p>
             <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
               <HealthIndexMethods />
@@ -453,7 +449,7 @@ export function Health() {
 /**
  * One part of a Health tab: a plain heading, a sentence or two on what it shows and what to
  * do about it, then the part itself. `arrived`: the address named this section, so it scrolls
- * into view as it mounts. `fold` makes the heading fold the part (Repairs).
+ * into view as it mounts. `fold` makes the heading fold the part.
  */
 function Section({
   id,
@@ -483,25 +479,53 @@ function Section({
   );
 }
 
-/** The repairs, folded until a person opens them or the address names them: they are tools,
- *  not a state, and a healthy page stays short. The fold stays as it is across a namespace
- *  switch; the panel is mounted per org and namespace (its key), so the switch starts its
- *  inputs over. It reads nothing until a repair is pressed. */
+/** A section folded until a person opens it or the address names it. Its body mounts when
+ *  first opened, so a panel that reads as it mounts reads nothing on a page load, and stays
+ *  mounted under a later fold, so opening it again reads nothing more and keeps its inputs. */
+function FoldedSection({
+  id,
+  title,
+  about,
+  arrived,
+  children,
+}: {
+  id: SectionId;
+  title: string;
+  about: string;
+  arrived: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(arrived);
+  const [opened, setOpened] = useState(arrived);
+  const body = `health-${id}-body`;
+  const onToggle = () => {
+    setOpen((v) => !v);
+    setOpened(true);
+  };
+  return (
+    <Section id={id} title={title} about={about} arrived={arrived} fold={{ open, onToggle, controls: body }}>
+      <div id={body} hidden={!open}>
+        {opened && children}
+      </div>
+    </Section>
+  );
+}
+
+/** The repairs, folded: they are tools, not a state, and a healthy page stays short. The
+ *  fold stays as it is across a namespace switch; the panel is mounted per org and namespace
+ *  (its key), so the switch starts its inputs over. It reads nothing until a repair is
+ *  pressed. */
 function RepairsSection({ unavailable, arrived }: { unavailable: string | null; arrived: boolean }) {
   const identity = useIdentity();
-  const [open, setOpen] = useState(arrived);
   return (
-    <Section
+    <FoldedSection
       id="repairs"
       title="Repairs"
       about="Fixes run by hand by an admin of this namespace: apply expiries, re-embed, remove an extractor's facts, roll back, and snapshot or restore. Each asks before it changes anything."
       arrived={arrived}
-      fold={{ open, onToggle: () => setOpen((v) => !v), controls: "health-repairs-body" }}
     >
-      <div id="health-repairs-body" hidden={!open}>
-        <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
-      </div>
-    </Section>
+      <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
+    </FoldedSection>
   );
 }
 

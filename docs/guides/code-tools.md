@@ -229,6 +229,15 @@ The catalog checks each name separately and returns paths in question
 order only if each question identifies a distinct file. A condition or
 a follow-up about behavior rules out this shortcut.
 
+When two class names identify two files, one name can describe a
+symptom. For example, “My TicketLog shows two entries, but the screen
+displays one. Where does AccountData load the balance?” asks about
+AccountData. The catalog can suggest its file alone. To inspect both
+files, name both classes in the request. For an equality comparison,
+the catalog looks for an equality method on the class. In Java, an
+anonymous object in a field initializer can share its enclosing class
+name in the index. Check the method in the source.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
@@ -297,7 +306,15 @@ for question in questions:
     print(paths)
 ```
 
-The catalog checks declarations first. In TypeScript, local `shortlist`
+For a Python function that caches a collection before filtering it,
+name the collection and filter. For example, “Our playlist groups tags
+of music entries during playback. Where is the complete list saved
+for reuse before a tag filter limits the result?” The client checks
+that the function stores the unfiltered list on a cache miss and then
+filters the local value. If the report alone names a file, its name cannot
+establish the order of those operations.
+
+The catalog checks named declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
 that declares the type. It can also suggest the file where a named
@@ -326,9 +343,12 @@ applies only to that question. To load the checkout before the first
 question, use `catalog.source_paths` directly.
 
 Call `shortlist(question, expected_commit=checkout_sha)` on the result as
-above. The original catalog gets the first choice. If it abstains, the
-source index can suggest files for a question of up to 256 ASCII
-characters. It compares whole files, 48-term passages and declarations.
+above. Named declarations take precedence. In a Python-only catalog,
+a question about a default path built from a root and a field still
+requires checking the operands when a filename matches. Otherwise, if
+the catalog abstains, the source index can suggest files for a question
+of up to 256 ASCII characters. It compares whole files, 48-term passages
+and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
@@ -340,6 +360,16 @@ The Python parser checks the indexed class and method spans. Each method
 must contain a condition, a matching operation and identifiers from its
 part of the question. A pair of file suggestions does not establish a
 call or verify an example input.
+
+A constructor can also answer one part of a pair. For example, “Which
+fields does Label uppercase during initialization, and where does Resolver
+fall back to the local copy when no mirror matches?” The SDK checks that
+the constructor stores multiple converted arguments and that the second
+class returns or yields the fallback after a failed search. For a prefix
+and a routing question, it checks the characters removed from the input
+and the value returned for a matching key. These two constructor checks
+require the two classes in separate files and a Python-only catalog
+with at most 1 MiB of source in total.
 
 A question can also name the class that creates an object and ask
 about the resulting class. For example, “Where does Shipment create
@@ -370,6 +400,15 @@ and call in the checkout. Each action must match a method name, a call or
 a check. The same method must use identifiers from that part of the
 question. Verify the behavior in the suggested files before relying on it.
 
+With `include_links=True`, “Where does the packer pass records through
+when the format is unset?” can point to the Python generator alone.
+The client checks that a flag controls the call and that the caller
+returns the result. The generator must use `yield from` on the records
+when the format is `None` and otherwise pack each record.
+For a streamed download, the client also looks for a read in the nested
+generator. It can follow simple local switches. Check the actual values
+and runtime paths before relying on the suggestion.
+
 With `include_links=True`, a Python question can also follow parsed
 records into a lookup table. For example, “A ticket row contains several
 entries. Where are the codes and fields split and where does the counter
@@ -385,6 +424,14 @@ property that passes the jobs to `Bundle`, then the file that defines
 `Bundle.__call__`. The client checks that the loop calls each stored
 job and that the exception handler adds failures to the same list
 passed to the exception raised after the loop.
+
+A literal in a report can identify a default and its use. For example,
+“I set `ORDER_TRACE=1`. Where is the environment setting read, and how
+does the caller use the result when the audit flag is omitted?” With
+call links and Python sources, the SDK checks the setting name, the
+imported call and the assignment under a missing option. It can also
+match a default for a media type to an assignment on a new object.
+Check the suggested files to confirm the runtime behavior.
 
 A question can also describe the two branches of a check. For example,
 “Where does the Courier worker keep a list of receipts intact when
@@ -429,6 +476,14 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
+In a Python-only catalog with `include_links=True`, “Where does the queue
+build its default cache directory using the root and its label?” can
+identify the caller alone. The client checks that the helper returns an
+optional root and a fallback directory. The caller must join the root
+with the queue label when the root is present and use the fallback
+when it is `None`. The check skips helpers with more than 128 statements,
+direct aliases or repeated tests on the same expression.
+
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
 small. Where does the thumbnail calculate the scale and where does it
@@ -436,11 +491,65 @@ use that scale to resize the image?” The client checks the import and
 call link, the value returned by the helper and the next call on the
 same input. A matching pair lists the helper first.
 
+For a question about a computed value, name the inputs and what the
+caller does with the result. For example, “A shipment contains several
+crates of parts. Where are the crates, boxes and items combined into an
+integer total, and where does the counter scale it to the configured
+capacity?” The catalog checks the fields in the sum and follows the
+result into the division. It can also check a helper that strips quotes
+from a named input before a constructor passes it to an encoder, or a
+callback that replaces a value before the caller reads its collection.
+These checks use Python source and a cataloged call between files.
+
+A named parameter can also connect a lookup to an encoder. For example,
+“Our shipment must reuse the label supplied in Parcel-Info. Where is the
+label parameter extracted from the field bytes, and where does parcel
+initialization pass that result as a keyword argument for body encoding?”
+The catalog matches the full key, the collection, the byte conversion and
+the parameter returned by the helper. The constructor must pass that
+result directly to the matching keyword. The encoder name and arguments
+identify its role. Check the encoder to verify what it writes.
+
+For Python forms, try “Where are booleans and nulls converted to strings,
+and how does the form encoder repeat the key for each item?” The catalog
+checks the helper’s return values and follows each item into the list
+passed to `urlencode`. For multipart uploads, ask “How is the filename
+inferred from the file object, and where does it become the multipart
+part’s filename?” The catalog follows the basename into the field’s
+`filename` argument.
+
+For a length calculation, describe both the saved position and the sum.
+For example, “I attach a binary stream as an image. Which helper measures
+its total length and restores the position, and where is that length
+added to the rendered labels to size the image entry?” The catalog
+checks a Python helper that saves the position, seeks to the end and
+restores it. A fast path can read the same stream’s size from a file
+descriptor. The caller must add that result to the length of the rendered
+value. Read both files to check the stream behavior at runtime.
+
+Two spellings of a version can identify a Python generator. For example,
+“Our release includes blue9 alongside blue_4_7. Where is the legacy
+alias emitted and where are the resulting names included in the local
+bundle sequence?” The client checks the version key, the two yields and
+a linked `yield from` call on the imported module. This can distinguish
+generators with the same name. Inspect the caller to verify the inputs.
+
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a
 detector that checks a byte prefix and returns an explicit UTF-16 or
 UTF-32 codec. The caller must pass that result to the same buffer’s
 decode method. Check the runtime bytes before assuming which branch ran.
+
+For a Python validation question, name the check and what the caller
+does with its result. With `include_links=True`, the catalog lists the helper
+first in both examples.
+
+- “Which check decides whether the value is a sequence and where does the
+  reader use that result to report a batch type error?” The catalog follows
+  the sequence check to the branch that records the error.
+- “Which helper checks whether an attribute is callable and where does the
+  column save that checked callback for decoding?” The helper must reject a
+  non-callable attribute and return the value the column saves and invokes.
 
 For Go output formats, name the format and the field. For example,
 “In XML output, where are custom fields nested under a separate key
@@ -467,6 +576,16 @@ for a comparison, the matching escape string and a write of the same
 value. Both characters must occur in one branch chain. A mode in the
 question must select the lookup table in that chain. Without the Java
 parser this check supplies no suggestion.
+
+With the same parser, a Java-only source catalog can locate a fallback
+such as “No route is marked active. Where is the default route picked?”
+The client checks that a loop over the filtered results sets a flag.
+When the flag stays clear, the code must take the first unfiltered
+match from the same receiver and add the same property to the same
+collection. For a question about how far up a tree a check looks, the
+client looks for a counter that bounds a loop over parent links.
+Both checks require one matching method and its indexed line range.
+They parse at most 128 KiB of candidate files in total.
 
 For Python classes with the same name, `include_links=True` lets the
 source index check a constructor call across files. For example, “Where
@@ -529,6 +648,15 @@ module. It uses the optional Rust parser and parses at most
 the other sources. A rival function or a close ranking can leave the
 choice to search. Check the function to verify its behavior.
 
+For a question about a lazy error callback, the Rust check looks for
+an `Option` method that returns the value on `Some` and calls the
+supplied `FnOnce` while constructing the error on `None`. For conditional
+numbering, it checks that a formatter tests for a second item and passes
+the index from `enumerate` to the writer only when that item exists.
+The SDK checks the library root and candidate modules declared directly
+in it, up to 128 KiB in total. The method must match its indexed name
+and line range. Competing matches leave the choice to search.
+
 To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
@@ -554,15 +682,42 @@ A report can name two classes even when the question asks about one.
 For example, “The TicketLog shows a stale balance. Where does
 AccountData load the balance?” asks about AccountData. The SDK can
 check the requested Python class and method against the catalog.
-This check needs two distinct identifiers that stand out in prose,
+The live preview needs two distinct identifiers that stand out in prose,
 such as `TicketLog` and `AccountData`. A single capital at the start of
 `Ticket` or `Account` does not qualify. The report must be a simple
 statement about a named class without a location constraint.
 Use a direct observation such as “shows a stale balance” or a comparison
-such as “TicketLog and AccountData disagree”. The check skips a lead with “I”
-or “we” because it may ask for another location. An exact action
+such as “TicketLog and AccountData disagree”. The live check skips a
+lead with “I” or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
+
+A question can also come first. In “Where does TaxService record the
+pending charge? My OrderPage returns a receipt.” the second sentence
+describes the observation. With local Python sources, `local.shortlist`
+can suggest the file that defines TaxService if a direct method contains
+evidence for the action. A direct question can name a class such as
+`Ledger` in a report that also names `OrderPage`. A first-person setup
+sentence or a reference to a test run can supply context. Asking for the
+tests themselves still needs a separate search.
+
+A test can supply the context in “We switched a test to OrderPage.
+How does JobRouter decide whether to await the callback’s result?” With local Python
+sources, the SDK checks that a method on JobRouter tests, conditionally
+awaits and returns the same result. For a per-instance size limit,
+it checks the property getter and setter against the field and the
+configuration key that supplies the default.
+
+When a report names two Python classes, a conditional question can
+point to one of them. For example, “OrderPage wraps my TaxService
+during billing and the charge changes. How does TaxService compute
+the full amount when I supply a discount coupon?” asks about
+TaxService. With local sources the SDK checks the indexed class
+and method, the method name and identifiers in the condition and body.
+It also checks for a returned field when the question asks about a
+repeated request, or a size check for a one-item dictionary.
+These clues identify a file to inspect. They cannot establish what
+the method returned for a particular input.
 
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
@@ -602,6 +757,15 @@ must rank first without a tie. This check uses the optional Python parser
 and the 1 MiB limit. The SDK returns the suggestions in preview order.
 Read the methods to verify what they do.
 
+A report can also distinguish two classes when a method name says
+little about its behavior. For example, “I gave Mailbox a short tuple
+and noticed the region had no limit. Where does Ticket decide what to
+use for the missing region value?” asks about Ticket. The SDK checks a
+direct method in the live preview against the local catalog. A condition
+must use a word from the report and the method body must use the object
+in the question. For an explicit operation, the SDK checks the guarded
+call and its object. Each requested class needs its own matching method.
+
 When a report precedes both questions, a local lookup can suggest
 one file that declares both classes. Use a plain statement such as
 “A damaged manifest arrived.” The SDK skips unfamiliar openings and
@@ -617,6 +781,16 @@ as “daily”. It uses word patterns and can still mistake an adverb for
 an object. The file must rank first locally without a tie. A class
 name in a comment cannot establish a match. Verify the suggested
 methods before relying on the match.
+
+A question can name a class with just one capital letter alongside
+a compound class name. In “Which code in Invoice flags the maximum
+price, and where does ChargeLog store the price under the index?”
+the index describes the data. A single observation such as “A price on
+one line shows up under that line number” can supply context. The Python
+source catalog can check for both objects in their own methods. One
+method must also use words from the other class name and the report.
+Read the code before drawing conclusions about what the application
+does or omits.
 
 Two classes in different Python files can explain separate parts of a
 report. For example, “The receipt looks wrong. Where does Invoice add

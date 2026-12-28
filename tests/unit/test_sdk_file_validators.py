@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from loom.file_catalog import from_files
+from loom.file_validators import _bindings
 
 _SHA = "f" * 40
 _FORM = """from acme import rules as builtin
@@ -73,7 +74,9 @@ def _file(path, source):
         if not isinstance(node, ast.ClassDef):
             continue
         qualified = path[:-3].replace("/", ".") + "::" + node.name
-        for d in [node, *(stmt for stmt in node.body if isinstance(stmt, ast.FunctionDef))]:
+        members: list[ast.ClassDef | ast.FunctionDef] = [node]
+        members.extend(stmt for stmt in node.body if isinstance(stmt, ast.FunctionDef))
+        for d in members:
             rows.append(
                 dict(
                     name=d.name,
@@ -1158,3 +1161,15 @@ def test_module_dictionary_writes_can_replace_a_constructor(mapping):
     catalog, sources = _without_section(rule=_RULE + f"\n{mapping}()['GroupCode'] = str\n")
     local = catalog.with_sources(sources, expected_commit=_SHA)
     assert local and not local.shortlist(_QUERY, expected_commit=_SHA)
+
+
+def test_writes_in_attribute_receivers_still_bind_in_the_surrounding_scope() -> None:
+    module = ast.parse(
+        "(entry := lookup()).record.name = item.name\n"
+        "del (cache := entry.storage).key\n"
+        "def send(item: object = (hint := entry.type)):\n"
+        "    item.name = 1\n"
+    )
+    variables = {"entry": 1, "cache": 1, "send": 1, "hint": 1}
+    assert _bindings(module) == {**variables, "name": 1, "key": 1}
+    assert _bindings(module, namespace_only=True) == variables

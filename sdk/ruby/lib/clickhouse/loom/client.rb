@@ -37,10 +37,13 @@ module ClickHouse
     # One ranked memory of a search. On a decision, +origin+ says where it came from
     # (meeting, chat, email, issue, document or recorded), +confirmation+ whether a person
     # stands behind it at its current content (a decision from a meeting or a chat, email
-    # or issue thread whose "state" is unconfirmed is a lead to check) and +check_flags+
-    # the words to check against its recording; all nil on any other row.
+    # or issue thread whose "state" is unconfirmed is a lead to check), +check_flags+ the
+    # words to check against its recording, and +decision_maker+, +owner+ and +due+ who
+    # decided, who carries it out and by when, each with a +_basis+ that says how it is
+    # known; all nil on any other row.
     SearchHit = Struct.new(:memory_key, :memory_type, :content_excerpt, :similarity, :version,
-                           :origin, :confirmation, :check_flags, keyword_init: true)
+                           :origin, :confirmation, :check_flags, :decision_maker, :decision_maker_basis,
+                           :owner, :owner_basis, :due, :due_basis, keyword_init: true)
 
     # What memory.search answers: the ranked +results+, best first, and +degraded+, one
     # "provider: effect (kind)" note per fallback the answer was served from, empty when
@@ -263,7 +266,10 @@ module ClickHouse
         hits = Array(out["results"]).map do |h|
           SearchHit.new(memory_key: h["memory_key"], memory_type: h["memory_type"],
                         content_excerpt: h["content_excerpt"], similarity: h["similarity"], version: h["version"],
-                        origin: h["origin"], confirmation: h["confirmation"], check_flags: h["check_flags"])
+                        origin: h["origin"], confirmation: h["confirmation"], check_flags: h["check_flags"],
+                        decision_maker: h["decision_maker"], decision_maker_basis: h["decision_maker_basis"],
+                        owner: h["owner"], owner_basis: h["owner_basis"],
+                        due: h["due"], due_basis: h["due_basis"])
         end
         SearchResult.new(results: hits, degraded: Array(out["degraded"]))
       end

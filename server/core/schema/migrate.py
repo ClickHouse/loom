@@ -546,6 +546,18 @@ def _configured_vector_width() -> int:
     return int(settings.embedding_dim)
 
 
+def _declared_indexes(ch: Client) -> dict[str, str]:
+    """The `TYPE` expression of each index table that holds the vector index, by table."""
+    rows = ch.query(
+        vector_index_ddl.DECLARED_TABLES,
+        parameters={
+            "tables": list(vector_index_ddl.INDEX_TABLES),
+            "name": vector_index_ddl.INDEX_NAME,
+        },
+    ).result_rows
+    return {str(table): str(type_full) for table, type_full in rows}
+
+
 def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str]:
     """The width new vector tables are coded at (None: plain), and a line saying why."""
     from server.core.schema.vector_codec_ddl import CHAIN_SETTING, CODEC_SETTING, codable
@@ -720,7 +732,7 @@ def _apply_file(
             stmt, codec_settings = codec.statement(rewritten)
         if vector_index_ddl.declares_index(stmt):
             width = codec_dim or _configured_vector_width()
-            stmt = vector_index_ddl.rewrite_statement(stmt, width)
+            stmt = vector_index_ddl.rewrite_statement(stmt, width, _declared_indexes(ch))
             print(f"    ~ vector index declared for {width}-wide vectors")
         stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims, unpartitioned=unpartitioned)
         table = polled_table(stmt) if mutations is not None else None

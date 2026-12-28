@@ -86,7 +86,7 @@ def test_the_model_matches_the_cache_growth_a_load_measured(
     at `quantization` and 32 connections loaded on ClickHouse 26.11, after the cache
     was dropped (`bench/vector_loaded_bytes.py`). `b1` is the deployment default: the
     tables declare it from 3,072 dimensions."""
-    assert vector_index_ddl.quantization(dim) == quantization
+    assert vector_index_ddl.width_quantization(dim) == quantization
     assert abs(arena.model_bytes(rows, dim, quantization, 32) - grown) <= 32
 
 
@@ -100,11 +100,10 @@ def test_no_rows_take_nothing_and_an_unknown_index_raises() -> None:
 
 def test_a_partition_counts_one_graph_a_part() -> None:
     dim = 1024
-    quantization = vector_index_ddl.quantization(dim)
-    one = arena.model_bytes(20_000, dim, quantization, vector_index_ddl.MAX_CONNECTIONS)
-    assert budget.graph_model_bytes([20_000, 20_000], dim) == 2 * one
-    assert budget.graph_model_bytes([40_000], dim) != 2 * one  # no constant factor
-    assert budget.graph_model_bytes([], dim) == 0
+    one = arena.model_bytes(20_000, dim, "i8", vector_index_ddl.MAX_CONNECTIONS)
+    assert budget.graph_model_bytes([20_000, 20_000], dim, "i8") == 2 * one
+    assert budget.graph_model_bytes([40_000], dim, "i8") != 2 * one  # no constant factor
+    assert budget.graph_model_bytes([], dim, "i8") == 0
 
 
 KEY_A = ("loom.chunk_vectors", "a", "docs")
@@ -229,6 +228,30 @@ async def test_a_parts_loaded_bytes_are_the_model_at_the_width_its_table_declare
     assert gone.sent == [budget.PART_ROWS]
     bare = _Client(**{budget.PART_ROWS: {"rows": 30_000}, vector_index_ddl.DECLARED: None})
     assert await budget.loaded_bytes("chunk_vectors", "all_1_9_2", ch=bare) == 0  # type: ignore[arg-type]
+    b1 = {"type_full": vector_index_ddl.index_type(1024, "b1")}
+    ch = _Client(**{budget.PART_ROWS: {"rows": 30_000}, vector_index_ddl.DECLARED: b1})
+    loaded = await budget.loaded_bytes("chunk_vectors", "all_1_9_2", ch=ch)  # type: ignore[arg-type]
+    assert loaded == arena.model_bytes(30_000, 1024, "b1", vector_index_ddl.MAX_CONNECTIONS)
+
+
+async def test_a_graph_is_priced_at_what_its_table_declares_not_at_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A class's setting changes the quantization its tables declare at the next rebuild;
+    until then a graph is priced at the one its table declares, for a build and for a
+    part alike."""
+    from server.core.vectors.index import state as index_state
+
+    monkeypatch.setattr(settings, "vector_hnsw_quantization_documents", "b1")
+    declared = {"type_full": vector_index_ddl.index_type(1024, "i8")}
+    ch: Any = _Client(**{vector_index_ddl.DECLARED: declared, budget.PART_ROWS: {"rows": 50_000}})
+    width, quantization = await index_state.declared_index(DOCUMENT_INDEX, ch=ch)
+    assert (width, quantization) == (1024, "i8")
+    at_i8 = arena.model_bytes(50_000, 1024, "i8", vector_index_ddl.MAX_CONNECTIONS)
+    assert budget.graph_model_bytes([50_000], width, quantization) == at_i8
+    assert await budget.loaded_bytes("chunk_vectors", "all_1_1_0", ch=ch) == at_i8
+    none: Any = _Client(**{vector_index_ddl.DECLARED: None})
+    assert await index_state.declared_index(DOCUMENT_INDEX, ch=none) == (0, "")
 
 
 def _held_bytes(graphs: dict[str, dict[tuple[str, str], int]], read: list[Any]) -> Any:
@@ -265,20 +288,22 @@ async def test_a_refusal_weighs_the_sums_of_the_ready_graphs(
     }
     read: list[Any] = []
     monkeypatch.setattr(index_state, "graph_bytes_held", _held_bytes(graphs, read))
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
+    monkeypatch.setattr(
+        budget, "graph_model_bytes", lambda part_rows, dim, quantization: sum(part_rows)
+    )
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 1.0)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1000)
-    build = budget.BuildRequest("a", "docs", "documents", rows=650, dim=4)
+    build = budget.BuildRequest("a", "docs", "documents", rows=650, dim=4, quantization="i8")
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert read == [(spec.index_table, "a", "docs") for spec in INDEX_SPECS]
-    bigger = budget.BuildRequest("a", "docs", "documents", rows=651, dim=4)
+    bigger = budget.BuildRequest("a", "docs", "documents", rows=651, dim=4, quantization="i8")
     assert await budget.refusal(bigger, specs=INDEX_SPECS) == "vector_index_memory_budget_bytes"
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 0.5)
     assert await budget.refusal(build, specs=INDEX_SPECS) == "vector_index_memory_org_share_max"
-    other = budget.BuildRequest("b", "docs", "documents", rows=350, dim=4)
+    other = budget.BuildRequest("b", "docs", "documents", rows=350, dim=4, quantization="i8")
     assert await budget.refusal(other, specs=INDEX_SPECS) == ""
     read.clear()
-    empty = budget.BuildRequest("a", "docs", "documents", rows=0, dim=4)
+    empty = budget.BuildRequest("a", "docs", "documents", rows=0, dim=4, quantization="i8")
     assert await budget.refusal(empty, specs=INDEX_SPECS) == "" and read == []
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     assert await budget.refusal(empty, specs=INDEX_SPECS) == "vector_index_memory_budget_bytes"
@@ -337,24 +362,29 @@ async def test_an_admission_weighs_the_room_then_the_builds_in_flight(
     monkeypatch.setattr(index_state, "graph_bytes_held", _held_bytes({}, []))
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
+    monkeypatch.setattr(
+        budget, "graph_model_bytes", lambda part_rows, dim, quantization: sum(part_rows)
+    )
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 1.0)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 100)
     monkeypatch.setattr(settings, "vector_index_builds_in_flight", 2)
     monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 1)
 
     refused = await budget.admit(
-        budget.BuildRequest("a", "docs", "documents", rows=101, dim=4), specs=INDEX_SPECS
+        budget.BuildRequest("a", "docs", "documents", rows=101, dim=4, quantization="i8"),
+        specs=INDEX_SPECS,
     )
     assert refused == budget.Admission(False, False, "vector_index_memory_budget_bytes")
     assert not refused and read == []
     queued = await budget.admit(
-        budget.BuildRequest("a", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
+        budget.BuildRequest("a", "docs", "documents", rows=100, dim=4, quantization="i8"),
+        specs=INDEX_SPECS,
     )
     assert queued == budget.Admission(False, True, "vector_index_builds_in_flight_per_org")
     assert read == [spec.index_table for spec in INDEX_SPECS]
     admitted = await budget.admit(
-        budget.BuildRequest("b", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
+        budget.BuildRequest("b", "docs", "documents", rows=100, dim=4, quantization="i8"),
+        specs=INDEX_SPECS,
     )
     assert admitted == budget.Admission(True, False, None) and admitted
 
@@ -365,7 +395,8 @@ async def test_an_admission_weighs_the_room_then_the_builds_in_flight(
     read.clear()
     with pytest.raises(BackendUnavailableError, match="orgs that take work"):
         await budget.admit(
-            budget.BuildRequest("b", "docs", "documents", rows=100, dim=4), specs=INDEX_SPECS
+            budget.BuildRequest("b", "docs", "documents", rows=100, dim=4, quantization="i8"),
+            specs=INDEX_SPECS,
         )
     assert read == []
 
@@ -674,7 +705,7 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
 
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:
-    build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4)
+    build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4, quantization="i8")
     assert build.graph == ("loom.chunk_vectors", "acme", "docs", "")
-    code = budget.BuildRequest("acme", "webapp", "code", rows=10, dim=4)
+    code = budget.BuildRequest("acme", "webapp", "code", rows=10, dim=4, quantization="i8")
     assert code.graph == ("loom.code_hnsw", "acme", "webapp", "")

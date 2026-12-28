@@ -1795,3 +1795,34 @@ async def test_a_later_page_that_cannot_read_the_record_serves_no_people(
     served = parked.model_dump(mode="json")
     assert served["source_class"] == "asserted"
     assert not {"decision_maker", "owner"} & served.keys()
+
+
+@pytest.mark.asyncio
+async def test_the_guidance_awaits_the_upstream_read_after_its_heads_protection_and_code_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        read.append("heads")
+        return {_KEY: _head()}
+
+    async def protected(org: str, pairs: Any, *, timeout_s: float) -> None:
+        read.append("protected")
+
+    async def code_states(org: str, rows: Any, *, verified_at: Any = None) -> list[str]:
+        read.append("code")
+        return ["unknown"] * len(rows)
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "mark_protected", protected)
+    monkeypatch.setattr(guidance, "guidance_code_states", code_states)
+    hit = _hit()
+
+    async def flag() -> None:
+        # Runs only when the guidance awaits it: after its heads, protection and code reads.
+        assert sorted(read) == ["code", "heads", "protected"]
+        hit._upstream_flag = "changed"
+
+    assert await guidance.attach_search_guidance(_INPUT, [hit], upstream=flag()) == [hit]
+    assert hit.use_guidance is not None and hit.use_guidance.freshness.upstream == "changed"

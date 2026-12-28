@@ -45,7 +45,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 
 ## `insights.query`
 
-Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists when the server sets `LOOM_CH_ANALYSIS_ENABLED=true`.
+Run a scoped report SELECT over one insights.catalog table or docs_&lt;name>.
 
 `POST /v1/insights.query` · MCP `loom_insights_query` · role `viewer` · read · listed only with `LOOM_CH_ANALYSIS_ENABLED=true` on a full server · contract 1 (stable)
 
@@ -55,10 +55,16 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists 
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `sql` | `str` | required | One SELECT or WITH statement over the tables insights.catalog lists; it reads only this namespace's rows. |
+| `sql` | `str` | required | Report SELECT over one insights.catalog table or docs_&lt;name>. |
 | `limit` | `int` | `100` | Rows to return at most (default 100); the deployment's cap (LOOM_CH_ANALYSIS_MAX_RESULT_ROWS) wins when lower. |
 | `doc_sets` | `dict[str, DocSetSpec] \| None` | `None` | Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `insights_doc_sets_max` sets (8 by default). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_insights_query` | `audience`, `include_per_item`, `org`, `reply_chars` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -75,7 +81,7 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists 
 | `row_count` | `int` | How many rows `rows` holds, at most `limit`. |
 | `sql_digest` | `str` | The digest of `statement` (`sha256:<hex>/<length>`), which a citation of the statement is checked against; with no document set, the one the request ledger records for `sql`. |
 | `doc_sets` | `list[DocSetReport]` | The document sets the statement read, in name order; empty without `doc_sets`. |
-| `statement` | `str` | The statement that ran: the SQL headed by one comment line per document set naming what it selects; '' without `doc_sets`. |
+| `statement` | `str` | The requested report headed by one comment line per document set naming what it selects; '' without `doc_sets`. |
 
 ## `insights.sql_access`
 

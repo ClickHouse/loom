@@ -705,3 +705,43 @@ def test_the_restart_row_counts_toward_the_run_only_when_asked(
     kept, keep = _kept()
     assert dsl.judge(restarted, driven, {}, {}, 0, keep) == "withheld"
     assert kept["rows.restart"]["reason"] == "the run stopped before the restart"
+
+
+async def test_the_mix_runs_a_legs_stream_beside_it_and_reports_both(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[str] = []
+
+    async def measure(run: Any, plan: Any, mirrored: Any, keep: Any, extra: Any) -> str:
+        keep("rows.core", {"verdict": "pass"})
+        await extra()
+        keep("verdict", {"verdict": "pass", "reasons": []})
+        return "pass"
+
+    async def stream() -> int:
+        seen.append("stream")
+        return 7
+
+    monkeypatch.setattr(dsl, "_measure", measure)
+    report, got = await dsl.run_mix(_run(), None, "", stream)  # type: ignore[arg-type]
+    assert got == 7 and seen == ["stream"]
+    assert report == {
+        "rows": {"core": {"verdict": "pass"}},
+        "verdict": {"verdict": "pass", "reasons": []},
+    }
+
+
+def test_the_median_in_flight_counts_the_main_schedule_each_second() -> None:
+    """A call is in flight from its due time for as long as it took; the peak searches
+    and the backfill beside the mix are not the mix's."""
+    calls = [
+        dsl.Call("search.plain", "bot", "sustained", "ok", 2500.0, due=0.5),
+        dsl.Call("search.plain", "bot", "sustained", "ok", 1000.0, due=0.5),
+        dsl.Call("fetch.one", "bot", "sustained", "ok", 500.0, due=2.5),
+        *(dsl.Call("search.plain", "bot", "peak", "ok", 9000.0, due=0.1) for _ in range(5)),
+        dsl.Call("backfill", "bot", "backfill", "ok", 9000.0, due=0.1),
+    ]
+    # In flight at 0 s: none; at 1 s: two; at 2 s: one; at 3 s: none.
+    assert dsl.in_flight_median(calls, 4.0) == 0
+    assert dsl.in_flight_median(calls[:3], 3.0) == 1
+    assert dsl.in_flight_median([], 3.0) == 0

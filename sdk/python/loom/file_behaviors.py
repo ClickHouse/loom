@@ -8,11 +8,17 @@ from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_paired_inputs, file_scoped_pairs
+from loom import (
+    file_class_questions,
+    file_paired_inputs,
+    file_preview_owners,
+    file_reported_owner,
+    file_scoped_pairs,
+)
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_filters import filter_key, filter_owners
-from loom.file_intent import _COMMAND, sentences
+from loom.file_intent import _COMMAND, class_subject, sentences
 from loom.file_overloads import overload_key
 from loom.file_selection import (
     _EXCLUSION,
@@ -49,6 +55,8 @@ class Behavior(NamedTuple):
     ask: _Words
     snapshot: bool = False
     snapshot_only: bool = False
+    method: _Declaration | None = None
+    field: _Words = frozenset()
 
 
 class _Branch(NamedTuple):
@@ -57,6 +65,8 @@ class _Branch(NamedTuple):
     words: _Words
     conditions: tuple[_Words, ...]
     compounds: tuple[_Words, ...]
+    method: _Declaration | None
+    tested: tuple[tuple[_Words, _Words], ...]
 
 
 class _Snapshot(NamedTuple):
@@ -137,9 +147,26 @@ def behavior_request(
     )
     if len(candidates) < 2 or not _available(catalog):
         return None
+    # A named Python class restricts the match even if its method
+    # is missing from the preview or the report mentions joint inputs.
+    method = None
+    field: _Words = frozenset()
+    role = class_subject(sentences(query)[-1].action)
+    if role and any(
+        d.kind == "class" and d.path.endswith(".py") for d in catalog._owners.get(role.name, ())
+    ):
+        rows = {r["path"]: r for r in preview["results"] if r["path"] in files}
+        checked = file_preview_owners.preview_method(catalog, rows, role.name)
+        if not checked:
+            return None
+        method = checked[0]
+        target = file_preview_owners.reported_field(method, role.action, request[0], terms)
+        if target is None:
+            return None
+        field = target
     words = request[0] | request[1]
     if any(len(words.intersection(terms(name))) >= 2 for name in catalog._owners):
-        return Behavior(candidates, *request)
+        return Behavior(candidates, *request, method=method, field=field)
     # A nested reader and its collection need not have their own declarations.
     # In that case only a verified snapshot can resolve this lookup.
     if (
@@ -202,6 +229,37 @@ def _methods(root: Node) -> Iterator[Node]:
             pending.extend(node.named_children)
 
 
+class _MethodActions:
+    """Gather action evidence during the same walk that collects method identifiers."""
+
+    def __init__(self, name: str, words: Callable[[str], _Words]) -> None:
+        self.verbs = set(words(file_scoped_pairs.leading(name)))
+        self.splits: list[file_scoped_pairs.Split] = []
+        self.rejections: list[file_scoped_pairs.Rejection] = []
+        self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
+        self.reordered: list[file_scoped_pairs.MappingKey] = []
+        self.condition_operands: list[_Words] = []
+
+    def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
+        if (
+            condition
+            and node.type in {"attribute", "identifier"}
+            and (not node.parent or node.parent.type != "attribute")
+        ):
+            self.condition_operands.append(file_class_questions.operand(node, words))
+        if node.type == "raise_statement" and (check := file_scoped_pairs.rejection(node, words)):
+            self.rejections.append(check)
+        elif node.type == "assignment":
+            if pair := file_scoped_pairs.split(node, words):
+                self.splits.append(pair)
+            self.reordered.extend(file_class_questions.reinserted_keys(node, words))
+        elif node.type == "call" and (action := file_scoped_pairs.call(node)):
+            verb = words(action)
+            self.verbs.update(verb)
+            if verb and (objects := file_class_questions.call_objects(node, words)):
+                self.invocations[node] = (verb, objects)
+
+
 def _branch(
     path: str,
     fn: Node,
@@ -215,12 +273,10 @@ def _branch(
     if not body:
         return None
     operation = words(name)
-    verbs = set(words(file_scoped_pairs.leading(name))) if method else set()
-    splits: list[file_scoped_pairs.Split] = []
-    rejections: list[file_scoped_pairs.Rejection] = []
+    actions = _MethodActions(name, words) if method else None
     identifiers: set[bytes] = set()
-    inputs: set[bytes] = set()
     conditions: list[set[bytes]] = []
+    guards: list[Node] = []
     compounds: set[_Words] = {operation} if len(operation) >= 2 else set()
     compares = False
     pending: list[tuple[Node, set[bytes] | None]] = [(body, None)]
@@ -256,15 +312,8 @@ def _branch(
             child.type == "==" for child in node.children
         ):
             compares = True
-        if method:
-            if node.type == "raise_statement" and (
-                check := file_scoped_pairs.rejection(node, words)
-            ):
-                rejections.append(check)
-            elif node.type == "assignment" and (pair := file_scoped_pairs.split(node, words)):
-                splits.append(pair)
-            elif node.type == "call" and (action := file_scoped_pairs.call(node)):
-                verbs.update(words(action))
+        if actions:
+            actions.observe(node, words, condition=guard is not None)
         if node.type.endswith("identifier"):
             parts = words((node.text or b"").decode())
             identifiers.update(parts)
@@ -276,22 +325,49 @@ def _branch(
         condition = node.child_by_field_name("condition") if node.type == "if_statement" else None
         if condition:
             conditions.append(set())
-            if method and (key := file_paired_inputs.guarded(node, name)):
-                inputs.add(key)
+            if method:
+                guards.append(node)
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
     predicates = tuple(frozenset(c) for c in conditions)
-    if method and (conditions or identifiers):
+    if method and actions and (conditions or identifiers):
         scoped.append(
             file_scoped_pairs.Method(
                 method,
                 operation,
-                frozenset(verbs),
+                frozenset(actions.verbs),
                 frozenset(identifiers),
-                tuple(splits),
-                tuple(rejections),
+                tuple(actions.splits),
+                tuple(actions.rejections),
                 conditions=predicates,
-                inputs=frozenset(inputs),
+                inputs=frozenset(
+                    key for branch in guards if (key := file_paired_inputs.guarded(branch, name))
+                ),
+                returned=file_reported_owner.returned(body, words),
+                reinserted_keys=tuple(actions.reordered),
+                key_domains=tuple(
+                    pair
+                    for guard in guards
+                    if (pair := file_class_questions.key_domain(guard, words))
+                ),
+                condition_operands=tuple(actions.condition_operands),
+                invocations=tuple(actions.invocations.values()),
+                observations=tuple(
+                    call
+                    for i, branch in enumerate(guards)
+                    for call in file_preview_owners.observation_sites(
+                        branch, predicates[i], actions.invocations, words
+                    )
+                ),
+                choices=tuple(
+                    (predicates[i], *op)
+                    for i, branch in enumerate(guards)
+                    if (
+                        op := file_class_questions.guarded_action(
+                            branch, words, actions.invocations
+                        )
+                    )
+                ),
             )
         )
     checks = tuple(c for c in predicates if len(c) >= 2)
@@ -304,7 +380,15 @@ def _branch(
         operation = words("equality")
         identifiers.update(operation | words("compare"))
         compounds.add(words(owner) | operation)
-    return _Branch(path, operation, frozenset(identifiers), checks, tuple(compounds))
+    # Keep the observed input and the tested field on the same branch.
+    tested = tuple(
+        (predicates[i], fields)
+        for i, guard in enumerate(guards)
+        if len(predicates[i]) >= 2 and (fields := file_preview_owners.tested_fields(guard, words))
+    )
+    return _Branch(
+        path, operation, frozenset(identifiers), checks, tuple(compounds), method, tested
+    )
 
 
 def _enclosing_type(fn: Node) -> str:
@@ -444,7 +528,21 @@ def _supports(site: Branch, request: Behavior) -> bool:
 
 
 def behavior_paths(query: str, request: Behavior, sites: tuple[Branch, ...]) -> tuple[str, ...]:
-    choices = {site.path for site in sites if _supports(site, request)}
+    matched = [site for site in sites if _supports(site, request)]
+    if request.method and not any(
+        isinstance(site, _Branch)
+        and site.method is request.method
+        and (
+            not request.field
+            or any(
+                request.field <= fields and (request.report - request.ask) & test
+                for test, fields in site.tested
+            )
+        )
+        for site in matched
+    ):
+        return ()
+    choices = {site.path for site in matched}
     if len(choices) == 1 and choices <= request.paths:
         return _locations(query, tuple(choices))
     return ()

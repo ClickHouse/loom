@@ -3,11 +3,13 @@ operations, gates and handlers serve the answer's tools and every other call, an
 scripted model asks and writes.
 
 Over the linked corpus (`tests/fixtures/linked_corpus.py`), its `fixed_by` and `backport`
-links stated strong, the first two issues of `eng` carry the facet `status: blocker`, and
-`blocker_fixes` (`tests/fixtures/composite_decl.py`, with its part `ops_target`, a fetch
-of the runbook of `ops`) is set by an admin of `eng` and approved by a person. The release
-lead and the bot read `eng` and not `ops`. An answer plans no read before its model's, so
-each read it cites is one the model asked for.
+links stated strong, the first two issues of `eng` are on the release board, each by a
+`member_of` link whose `status` is `Blocked`, and `blocker_fixes`
+(`tests/fixtures/composite_decl.py`, with its part `ops_target`, a fetch of the runbook of
+`ops`, its search part selecting the blockers by that link's `status`) is set by an admin
+of `eng` and approved by a person. The release lead and the bot read `eng` and not
+`ops`. An answer plans no read before its model's, so each read it cites is one the model
+asked for.
 
 - An answer over `eng` calls the composite once and cites each blocker from the search
   part's hits, their fixes from the fetch part `fixes` and the fixes' backport lines from
@@ -17,9 +19,9 @@ each read it cites is one the model asked for.
 - The release lead's journey: before the approval the answer is offered no `loom_query`,
   and a fetch of a blocker with its links reads the blocker alone, so the changes it
   links to verify no citation; after it, the answer above. The bot, over MCP on the
-  `context` listing, lists the blockers on the release board with an empty query, fetches
-  them with their fixes and backports in one call, then gets both from one composite
-  call.
+  `context` listing, lists the blockers on the release board with an empty query, by the
+  `status` of their board links, fetches them with their fixes and backports in one call,
+  then gets both from one composite call.
 
 Skips without LOOM_CH_HOST."""
 
@@ -64,7 +66,7 @@ from server.settings import settings
 from server.transport.mcp_schemas import structured_output_schema
 from tests.fixtures import linked_corpus as corpus
 from tests.fixtures.composite_decl import composite_decl
-from tests.integration import _in_process, _mirrored_copy
+from tests.integration import _in_process
 from tests.integration._resources import as_caller, unique_org
 from tests.integration.test_link_target_checks import open_fleet as open_fleet  # the fixture
 from tests.unit._assistant_script import ScriptedModel, Turn
@@ -79,22 +81,28 @@ BLOCKERS = corpus.ISSUES[:2]
 FIXES = corpus.CHANGES[:2]
 LINES = corpus.CHANGES[2:]
 BOARD = boards.board_address(boards.BoardId("acme", 7))
+# The release board's items whose `status` is `Blocked`: no item is stored at a board's
+# address, so a search reads the board's own links.
+BLOCKED = {
+    "address": BOARD,
+    "relations": [boards.RELATION],
+    "attributes": {boards.STATUS_ATTRIBUTE: "Blocked"},
+}
 QUESTION = "What blocks the release, and where are its fixes backported?"
 # What the answer never names: the runbook of `ops`, its title and its text.
 UNREAD = (corpus.OPS_TARGET, "Runbook", "The on-call runbook.")
 # An empty topic lists the blockers newest first, as the board listing does.
 PARAMS = {"topic": ""}
-# The facets tracker_a declares: the change's target branch and the issue's status.
+# The facet tracker_a declares: the change's target branch.
 FACETS = SourceProfile.model_validate(
     {
         "facets": [
             {
-                "id": field,
-                "field": field,
+                "id": "target_branch",
+                "field": "target_branch",
                 "type": "keyword",
-                "rule": {"kind": "field", "path": field},
+                "rule": {"kind": "field", "path": "target_branch"},
             }
-            for field in ("target_branch", "status")
         ]
     }
 )
@@ -167,7 +175,7 @@ async def served(
 
 async def _seed(org: str, ch_client: Any) -> None:
     """The corpus with `fixed_by` and `backport` as `eng`'s relations, stated strong, the
-    facets tracker_a declares, and each blocker's `status` facet value."""
+    facet tracker_a declares, and each blocker on the release board (`_board_links`)."""
     version = time.time_ns() - 3600 * 10**9
     c = await corpus.seed(org, ch_client, version=version)
     corpus.add_fix_lines(ch_client, c)
@@ -182,15 +190,45 @@ async def _seed(org: str, ch_client: Any) -> None:
         is_service_account=True,
     )
     await as_caller(admin, lambda: profiles.apply(src, FACETS))
-    blockers = [corpus.facet(org, uri, "status", "blocker", version) for uri in BLOCKERS]
-    corpus.insert(ch_client, "loom.document_facets", blockers)
+    await _board_links(org)
+
+
+async def _board_links(org: str) -> None:
+    """The `member_of` link from each blocker to the release board, whose `status` is
+    `Blocked`, written as the board listing's sync writes them (`github_boards`), under
+    the board's asserter. No item is stored at the board's address."""
+    asserter = board_asserter(f"{corpus.TRACKER_A}/acme/7")
+    owned = [
+        item_links_write.Asserted(
+            ItemRef(org, ENG, uri, 1, corpus.TRACKER_A),
+            [
+                LinkAssertion(
+                    boards.RELATION,
+                    uri,
+                    BOARD,
+                    Basis.DECLARED,
+                    Authority.STRONG,
+                    asserter,
+                    {boards.STATUS_ATTRIBUTE: "Blocked"},
+                    authority_rule=boards.AUTHORITY_RULE,
+                )
+            ],
+        )
+        for uri in BLOCKERS
+    ]
+    counts = await item_links_write.assert_batch(
+        owned, writer=github_boards.BOARD_WRITER, asserters=asserter
+    )
+    assert counts.written == len(BLOCKERS), counts
 
 
 async def _declared(o: _Org) -> str:
-    """`blocker_fixes` with `ops_target` set by an admin of `eng`, checked first: its
-    digest, pending."""
+    """`blocker_fixes` with `ops_target`, its search part selecting the board's blocked
+    items, set by an admin of `eng`, checked first: its digest, pending."""
     admin = o.token("ada@example.com", "admin", person=False)
     decl = composite_decl(cross_namespace=True)
+    (blockers,) = [p for p in decl["parts"] if p["id"] == "blockers"]
+    blockers["request"] = {"linked_to": BLOCKED, "top_k": 20}
     checked = CompositeSetOutput.model_validate(
         await o.op(admin, "knowledge.composite.set", {**decl, "dry_run": True})
     )
@@ -367,38 +405,6 @@ async def test_an_answer_cites_each_part_of_one_composite_call_and_nothing_out_o
     await _answered_from_parts(served, monkeypatch, digest)
 
 
-async def _board_links(org: str, ch_client: Any) -> None:
-    """The release board, stored in `eng` with its lookup alias, as the board source
-    stores its item, and its `member_of` link from each blocker, written as the board
-    listing's sync writes them (`github_boards`), under the board's asserter."""
-    await _mirrored_copy.document(org, ENG, BOARD, "The release board.", title="Release")
-    alias = corpus.lookup(org, ENG, BOARD, time.time_ns() - 3600 * 10**9)
-    corpus.insert(ch_client, "loom.address_aliases", [alias])
-    asserter = board_asserter(f"{corpus.TRACKER_A}/acme/7")
-    owned = [
-        item_links_write.Asserted(
-            ItemRef(org, ENG, uri, 1, corpus.TRACKER_A),
-            [
-                LinkAssertion(
-                    boards.RELATION,
-                    uri,
-                    BOARD,
-                    Basis.DECLARED,
-                    Authority.STRONG,
-                    asserter,
-                    {boards.STATUS_ATTRIBUTE: "Blocked"},
-                    authority_rule=boards.AUTHORITY_RULE,
-                )
-            ],
-        )
-        for uri in BLOCKERS
-    ]
-    counts = await item_links_write.assert_batch(
-        owned, writer=github_boards.BOARD_WRITER, asserters=asserter
-    )
-    assert counts.written == len(BLOCKERS), counts
-
-
 def _cite_links(results: list[dict[str, Any]]) -> str:
     """The answer a model writes from one fetch with links: the blocker it read, and the
     changes its links reached."""
@@ -408,10 +414,9 @@ def _cite_links(results: list[dict[str, Any]]) -> str:
 
 
 async def test_a_release_lead_gets_open_blockers_with_fixes_and_backports_from_one_composite_call(
-    served: _Org, monkeypatch: pytest.MonkeyPatch, ch_client: Any
+    served: _Org, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     o = served
-    await _board_links(o.org, ch_client)
     digest = await _declared(o)
 
     # 1b. Before the approval the catalogue holds no card of the composite, so the answer
@@ -436,18 +441,10 @@ async def test_a_release_lead_gets_open_blockers_with_fixes_and_backports_from_o
     assert asked.state is not None
     ran = [r.op for r in asked.state.receipts if r.origin == "model_tool"]
 
-    # 2. The bot lists the board's blockers with an empty query, newest first.
+    # 2. The bot lists the board's blockers with an empty query, newest first, by the
+    # status of their board links.
     bot = o.token("release-bot", "viewer", person=False)
-    listed = await o.tool(
-        bot,
-        "loom_search",
-        {
-            "query": "",
-            "linked_to": {"address": BOARD, "relations": [boards.RELATION]},
-            "facets": {"status": "blocker"},
-        },
-        SearchOutput,
-    )
+    listed = await o.tool(bot, "loom_search", {"query": "", "linked_to": BLOCKED}, SearchOutput)
     # The corpus dates the first blocker newest, so a listing oldest first, or one whose
     # date ties fell to its address order, reads them the other way round.
     on_board = _hits(listed)

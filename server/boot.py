@@ -612,8 +612,9 @@ async def start_model_switches() -> None:
     """Under the Postgres authority, the content namespaces that serve another embedding
     model than `content_embedding_model` names switch to it, a few at a time, and those
     switching to another model switch to it instead (`model_switch.start_at_boot`). A
-    content model the settings refuse, or a namespace serving a model this process cannot
-    embed with, stops the boot. Under ClickHouse-only, nothing."""
+    previous model the settings refuse stops the boot, and so does a content model they
+    refuse in a cell with content namespaces; a namespace serving a model this process
+    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing."""
     from server.knowledge.app import model_switch
 
     await model_switch.start_at_boot()
@@ -1092,11 +1093,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # These three before the task copy, which reads from their heads the spellings of the
-    # users of unfinished erasures: the registry, every single sign-on link, unlinked ones
-    # too, and every person's email alias, removed ones too. An open erasure deletes its
-    # person's aliases from the head when it resumes (pg_person_aliases.delete). The links'
-    # and the aliases' ClickHouse rows stay.
+    # These three before the task copy, which reads the spellings of the users of
+    # unfinished erasures from the heads of the first two, in a read that requires the
+    # third's copy: the registry, every single sign-on link, unlinked ones too, and every
+    # person's email alias, removed ones too. An open erasure deletes its person's aliases
+    # from the head when it resumes (pg_person_aliases.delete). The links' and the aliases'
+    # ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
     "table_copied:sso_links": _copy_sso_links,
     "table_copied:person_aliases": _copy_person_aliases,
@@ -1783,6 +1785,19 @@ def start_probe_listener() -> Listener | None:
     if not settings.cell_probe_port:
         return None
     return cell_probe.start_listener()
+
+
+async def start_content_writers(ch: Any) -> Any:
+    """This process's writer listener (LOOM_CONTENT_WRITER_PORT), where the content writers
+    it holds take forwarded writes and handover requests; None when the port is unset.
+    Refuses the boot without the Postgres authority or the listener's secret, or when the
+    batch log's table could lose an acknowledged row
+    (docs/architecture/content-writers.md)."""
+    if not settings.content_writer_port:
+        return None
+    from server.knowledge.app import writer_listener
+
+    return await writer_listener.start(ch)
 
 
 async def open_sealed_values() -> list[asyncio.Task[None]]:

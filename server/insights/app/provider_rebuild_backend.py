@@ -29,7 +29,7 @@ from server.insights.store.provider_publish import publication_started, publish_
 from server.insights.store.provider_staging import SourceSchema, StagingNames, source_schema
 from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import capture_rebuild_views, rebind_rebuild_views
-from server.knowledge.app import vector_copy_state
+from server.knowledge.app import shadow_copy, vector_copy_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
@@ -193,6 +193,9 @@ class ClickHouseRebuildBackend:
         await index_state.clear_slots(
             DOCUMENT_INDEX, IVF_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
         )
+        # The coded copy holds no derived shadow's rows: each shadow is scanned until its
+        # fill copies its new vectors.
+        await shadow_copy.unmark(actor=_INDEX_RESET_ACTOR, ch=self.ch)
         # The memory copies were published empty: their `ivf` builds fill them again from
         # the new vectors, and no read routes by their clusters before.
         await index_state.clear_slots(

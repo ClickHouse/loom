@@ -11,6 +11,7 @@ Skips under the ClickHouse authority.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from collections import Counter
 from typing import Any
@@ -107,4 +108,4 @@ async def test_a_purged_version_leaves_postgres_and_the_head_states_the_one_befo
     recs = await v.records_of(org, NS, key)
     assert list(recs) == [v1] and v.active(recs) == v1, dict(counts)
     assert v2 not in await _postgres_records(org, key)
-    assert await _agreed(org, key) == v.statement(recs[v1])
+    assert json.loads(await _agreed(org, key)) == v.statement(recs[v1])

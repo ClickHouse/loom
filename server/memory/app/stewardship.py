@@ -76,7 +76,11 @@ from server.memory.app.verify import current_content_sha256, handle_memory_verif
 from server.memory.domain import stewardship as rules
 from server.memory.domain import trust
 from server.memory.store import stewardship as store
-from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
+from server.memory.store.reads import (
+    label_heads_by_identity_keys,
+    live_revisions,
+    revision_scope,
+)
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
 from server.operations.base import Role
@@ -150,7 +154,8 @@ async def _memory_heads(
     two reads is judged as the head read finds it."""
     if not targets:
         return {}, set()
-    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    # every name `live_revisions` reads a head under, a shadow of the caller's own rows too
+    names = label_scope.read_names(await revision_scope(org, namespace), table="loom.memory")
     async with pg_validation.published_reads(org, names):
         if held is not None:
             await _read_labels(org, namespace, targets, held)
@@ -232,7 +237,7 @@ async def _label_rows(
     org: str, namespace: str, targets: Sequence[HeadKey]
 ) -> dict[IdentityKey, dict[str, Any]]:
     """Each memory target's newest row under the namespace and under its derived shadow, a
-    deleted one included, with its version and label columns alone and no value
+    deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres): one statement
     for the targets."""
     names = naming.key_names(namespace)
@@ -304,9 +309,10 @@ async def _unserved(
     """Of `unread`, the targets `live_revisions` served no row for, those whose head is
     unsettled and those the caller's label scope hides; any other is absent. Both are
     told from the key's newest row under the namespace and under its derived shadow, a
-    deleted one included, with its version and label columns alone and no value
+    deleted one included, with its version, label columns and writer alone and no value
     (`label_heads_by_identity_keys`, the authority's heads under Postgres), each judged
-    by the label scope `live_revisions` reads under (`label_scope.admits`). A key is
+    by the label scope `live_revisions` reads under (`revision_scope`, on loom.memory, so
+    the caller's own row of a set read on its writer's rows alone is admitted). A key is
     hidden when it has a live row and the scope admits none, or, with no live row, when
     the scope does not admit its newest deleted one: a tombstone carries the label of
     the row it replaced, so a memory deleted or renamed stays hidden from a caller who
@@ -321,16 +327,16 @@ async def _unserved(
         held = await _label_rows(org, namespace, unread)
     if not held:
         return [], set()
-    scope = await label_scope.scope(org, [namespace])
+    scope = await revision_scope(org, namespace)
     trailing: list[HeadKey] = []
     hidden: set[HeadKey] = set()
     for target in unread:
         judged = _judged(held, org, namespace, target)
-        if judged and not any(label_scope.admits(r, scope) for r in judged):
+        admitted = [r for r in judged if label_scope.admits(r, scope, table="loom.memory")]
+        if judged and not admitted:
             hidden.add(target)
         elif pg.enabled() and any(
-            r["tombstoned_at"] is None and not r["expired"] and label_scope.admits(r, scope)
-            for r in judged
+            r["tombstoned_at"] is None and not r["expired"] for r in admitted
         ):
             trailing.append(target)
     return trailing, hidden

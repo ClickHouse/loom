@@ -767,14 +767,27 @@ async def read_state(
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
 
 
-async def declared_width(spec: IndexSpec, *, ch: _CHClient | None = None) -> int:
-    """The vector width the index of the spec's index table is declared for; 0 when the
-    table holds no such index."""
+async def declared_index(spec: IndexSpec, *, ch: _CHClient | None = None) -> tuple[int, str]:
+    """The vector width and the quantization the index of the spec's index table is
+    declared for; (0, '') when the table holds no such index."""
     row = await (ch or _default_client()).query_one(
         vector_index_ddl.DECLARED,
         {"table": spec.index_name, "name": vector_index_ddl.INDEX_NAME},
     )
-    return vector_index_ddl.declared_width(str(row["type_full"])) if row else 0
+    if row is None:
+        return 0, ""
+    type_full = str(row["type_full"])
+    return (
+        vector_index_ddl.declared_width(type_full),
+        vector_index_ddl.declared_quantization(type_full),
+    )
+
+
+async def declared_width(spec: IndexSpec, *, ch: _CHClient | None = None) -> int:
+    """The vector width the index of the spec's index table is declared for; 0 when the
+    table holds no such index."""
+    width, _ = await declared_index(spec, ch=ch)
+    return width
 
 
 async def write_reset(
@@ -1370,9 +1383,9 @@ async def write_report_slots(
 
 
 def _refuse_shadow(namespace: str) -> None:
-    """A derived shadow is searched by scan and never indexed, clustered or copied: with no
-    state, no index, cluster or copy holds one of its rows, so none mixes into its
-    target's."""
+    """A derived shadow is never indexed or clustered, and its copy rows are its own: with
+    no state, no index or cluster holds one of its rows, so none mixes into its target's.
+    Its target holds what is kept of it (`methods.state_address`)."""
     if naming.is_shadow(namespace):
         raise ValueError(f"no index state for a derived shadow: {quoted_name(namespace)}")
 

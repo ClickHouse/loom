@@ -322,7 +322,8 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:active records copied with every column, label columns included"
     ),
     ("server/memory/store/refusals.py", "insert_content_rows"): (
-        "store:the raw chunks of a memory write, with the memory row's label set"
+        "store:the raw chunks of a memory write, with the memory row's label set, and of a "
+        "capture's turns, with the label set of the facts it stores apart"
     ),
     ("server/memory/store/session_briefs.py", "insert"): "op:session.brief_save",
     ("server/memory/store/session_briefs.py", "insert_committed"): "op:session.brief_save",

@@ -19,9 +19,10 @@ import { ChoiceGroup, type ChoiceOption } from "../components/ui/ChoiceGroup";
 import { ListTime } from "../components/ui/ListTime";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { toast } from "../components/Toast";
+import { parseChTime } from "../lib/chTime";
 import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
-import { formatValue, listTimeTitle } from "../lib/format";
+import { formatValue, listTimeTitle, utcDate, utcTime } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
@@ -53,6 +54,50 @@ const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
     hint: "Records that this content needs evidence and removes its verification. A review holds no text: add the source to the memory if you have it, or tell a writer of this namespace.",
   },
 ];
+
+function reviewTime(at: Date): string {
+  return `${utcDate(at)} at ${utcTime(at, { seconds: true })} UTC`;
+}
+
+const PERIOD_CHANGED = "The review period changed or ended while you were reading. Check the dates and choose again.";
+
+function emptyPeriod({ validAt, validTo }: Shown): boolean {
+  return !!validTo && !!validAt && validAt >= validTo;
+}
+
+function periodNotice(shown: Shown): string {
+  const { validAt: start, validTo: end, ended } = shown;
+  if (!end) return start ? `Valid from ${reviewTime(start)}. No end date is set.` : "No end date is set.";
+  const until = reviewTime(end);
+  if (start && emptyPeriod(shown)) {
+    const search = ended ? "Current searches skip it." : "Current searches may still show it.";
+    if (start > end) {
+      return `The end is before the start. It starts on ${reviewTime(start)} and ends on ${until}. ${search} Choose Needs a correction to fix the dates.`;
+    }
+    return `This version has no remaining period. Its start and end are both ${until}. ${search} Check memory history for earlier dates.`;
+  }
+  if (ended) {
+    const period = start
+      ? `This memory applied from ${reviewTime(start)} until ${until}.`
+      : `This memory stopped applying on ${until}.`;
+    return `${period} Current searches skip it. If it still applies, choose Needs a correction and explain what should change.`;
+  }
+  const from = start ? ` from ${reviewTime(start)}` : "";
+  return `This memory applies${from} until ${until}. Confirming it keeps that end date.`;
+}
+
+function withConfirmation(label: string, hint: string): readonly ChoiceOption<ReviewResult>[] {
+  return CHOICES.map((choice) => (choice.value === "confirmed" ? { ...choice, label, hint } : choice));
+}
+
+const HISTORICAL_CHOICES = withConfirmation(
+  "Accurate for that period",
+  "Verifies this version and sets the next review date. The end date stays the same.",
+);
+const TEXT_ONLY_CHOICES = withConfirmation(
+  "Confirm stored text",
+  "Verifies the stored text and sets the next review date. The dates stay the same.",
+);
 
 // A document has no verification: its review records the result and nothing else.
 const DOCUMENT_CHOICES: readonly ChoiceOption<ReviewResult>[] = [
@@ -104,6 +149,9 @@ interface Shown {
   sha: string | null;
   write: ReviewedWrite;
   notes: string[];
+  validAt?: Date | null;
+  validTo?: Date | null;
+  ended?: boolean;
 }
 
 // A stopped schedule still has a history and a successful read.
@@ -128,12 +176,29 @@ function shownMemory(memory: MemoryDetail, namespace: string, agent: string): Sh
   )
     return null;
   const sha = memory.content_sha256 || null;
+  const validTo = parseChTime(memory.valid_to);
   return {
     text: formatValue(memory.value),
     sha,
     write: { kind: "memory", version: memory.version_text ?? undefined, sha256: sha ?? "" },
     notes: [attestation(memory)],
+    validAt: parseChTime(memory.valid_at),
+    validTo,
+    // A choice made at the boundary must still refer to the period the person saw.
+    ended: !!validTo && validTo.getTime() <= Date.now(),
   };
+}
+
+function readSharedMemory(
+  org: string,
+  namespace: string,
+  target: Extract<ItemTarget, { kind: "memory" }>,
+  signal?: AbortSignal,
+) {
+  // A review only covers a shared row by this writer.
+  return getMemory({ org, namespace, agent: target.agent, user_id: "-", session_id: "-" }, target.key, { signal }).then(
+    (memory) => shownMemory(memory, namespace, target.agent),
+  );
 }
 
 function shownDocument(doc: KnowledgeDocument, namespace: string, uri: string): Shown | null {
@@ -187,7 +252,7 @@ export function StewardshipReviewDialog({
   const [reviews, setReviews] = useState<StewardshipReview[]>([]);
   const [readError, setReadError] = useState<unknown>(null);
   const [choice, setChoice] = useState<ReviewResult | "">("");
-  const [changed, setChanged] = useState(false);
+  const [changed, setChanged] = useState("");
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // What a correction request says is wrong, and whether this server answered that it
@@ -198,7 +263,6 @@ export function StewardshipReviewDialog({
   const [again, setAgain] = useState(0);
   const scope = { org, namespace };
   const document = target.kind === "document";
-  const options = document ? DOCUMENT_CHOICES : CHOICES;
   const name = targetName(target);
 
   useAbortableEffect(
@@ -207,10 +271,7 @@ export function StewardshipReviewDialog({
       const read =
         target.kind === "document"
           ? getKnowledge(scope, target.uri, { signal }).then((doc) => shownDocument(doc, namespace, target.uri))
-          : // The shared row the target names: a review is of no one user's or session's row.
-            getMemory({ org, namespace, agent: target.agent, user_id: "-", session_id: "-" }, target.key, {
-              signal,
-            }).then((memory) => shownMemory(memory, namespace, target.agent));
+          : readSharedMemory(org, namespace, target, signal);
       Promise.all([read, getStewardship(scope, target, { signal })])
         .then(([c, s]) => {
           if (!live()) return;
@@ -223,8 +284,18 @@ export function StewardshipReviewDialog({
   );
 
   const shown = content ?? null;
+  const end = shown?.validTo;
+  const ended = !!shown?.ended;
+  const textOnly = !!shown && emptyPeriod(shown);
+  const options = document ? DOCUMENT_CHOICES : textOnly ? TEXT_ONLY_CHOICES : ended ? HISTORICAL_CHOICES : CHOICES;
   const reporting = choice === "correction_requested" && !noReports;
   const words = problem.trim();
+  const reread = (message: string) => {
+    setContent(undefined);
+    setChanged(message);
+    setChoice("");
+    setAgain((n) => n + 1);
+  };
   const record = async () => {
     // The hash sent is the one served with the text on screen, never one read later.
     const sha = shown?.sha;
@@ -234,6 +305,34 @@ export function StewardshipReviewDialog({
     // Whose refusal a failure is: the report's is never worded as the review's.
     let reported = false;
     try {
+      // A correction to an earlier period can move the start without changing the text.
+      // A writer can also add an end date to an open-ended memory.
+      if (target.kind === "memory") {
+        let current: Shown | null;
+        try {
+          current = await readSharedMemory(org, namespace, target);
+        } catch (e) {
+          if (mounted.current) setFailure(errorLine(e, { read: true }));
+          return;
+        }
+        if (!mounted.current) return;
+        if (!current) {
+          setContent(null);
+          return;
+        }
+        if (current.sha !== sha) {
+          reread(CHANGED);
+          return;
+        }
+        if (
+          current.validAt?.getTime() !== shown.validAt?.getTime() ||
+          current.validTo?.getTime() !== end?.getTime() ||
+          current.ended !== ended
+        ) {
+          reread(PERIOD_CHANGED);
+          return;
+        }
+      }
       // The report first: a review that asks for a correction always has its report, and
       // a refused report records no review.
       if (reporting) {
@@ -268,12 +367,7 @@ export function StewardshipReviewDialog({
     } catch (e) {
       if (!mounted.current) return;
       if (e instanceof ApiError && e.code === "PRECONDITION_FAILED") {
-        // The refused text goes at once: no choice can be made on it while the new text
-        // is read.
-        setContent(undefined);
-        setChanged(true);
-        setChoice("");
-        setAgain((n) => n + 1);
+        reread(CHANGED);
       } else if (reported) setFailure(isOpAbsent(e) ? ABSENT : errorLine(e));
       else if (isOpAbsent(e)) setNoReports(true);
       else setFailure(errorLine(e));
@@ -291,7 +385,7 @@ export function StewardshipReviewDialog({
       className="w-full max-w-[640px]"
       initialFocus="dialog"
     >
-      <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3">
         {target.kind === "memory" && (
           <p className="m-0 break-all text-sm text-text-muted">Written by {reviewWriter(target.agent)}</p>
         )}
@@ -315,7 +409,10 @@ export function StewardshipReviewDialog({
           </p>
         ) : (
           <>
-            {changed && <Alert role="alert" state="warning" text={CHANGED} />}
+            {changed && <Alert role="alert" state="warning" text={changed} />}
+            {(end || shown.validAt || changed === PERIOD_CHANGED) && (
+              <Alert role="status" state={ended || textOnly ? "warning" : "info"} text={periodNotice(shown)} />
+            )}
             {/* A named, focusable region: a keyboard reaches and scrolls the whole text. */}
             <section
               // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region takes focus so its text scrolls from the keyboard
@@ -334,16 +431,18 @@ export function StewardshipReviewDialog({
             {shown.sha ? (
               <>
                 <p className="m-0 text-xs text-text-muted">
-                  {document
-                    ? "Review history shows who checked this version and when. Only Still right sets the next review date."
-                    : "Verify marks a memory as checked. A review also records who checked this version and when. Only Still right sets the next review date."}
+                  {ended || textOnly
+                    ? "Review history shows who checked this version and when. An admin can stop future reviews."
+                    : document
+                      ? "Review history shows who checked this version and when. Only Still right sets the next review date."
+                      : "Verify marks a memory as checked. A review also records who checked this version and when. Only Still right sets the next review date."}
                 </p>
                 <ChoiceGroup<ReviewResult | "">
                   label="Your review"
                   value={choice}
                   onChange={(v) => {
                     setChoice(v);
-                    setChanged(false);
+                    setChanged("");
                   }}
                   options={noReports ? unreported(options, UNREPORTED_HINT[target.kind]) : options}
                   disabled={busy}

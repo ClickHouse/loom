@@ -300,6 +300,7 @@ def test_a_call_refused_for_session_protection_prints_the_hint_and_exits_one(
         progress=False,
         unread=False,
         unresolved=False,
+        presentable=False,
     )
     assert cli._cmd_list(listing) == 1
     assert err.getvalue().splitlines()[1:] == [HINT]

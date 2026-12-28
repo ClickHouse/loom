@@ -967,7 +967,8 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "knowledge.source.worker.commit knowledge.source.worker.renew "
         "knowledge.source.worker_assign knowledge.source.worker_assign_preview "
         "knowledge.source.worker_register knowledge.query_history.add live.source.add "
-        "live.source.rotate live.source.check live.source.approve",
+        "live.source.rotate live.source.check live.source.approve "
+        "knowledge.source.presenter_set",
     ),
     "out_state_counts": (_MAP, "knowledge.citations.check"),
     "out_status": (
@@ -986,7 +987,7 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "memory.search memory.search_trace knowledge.search search.query code.search code.ask",
     ),
     "route": (_LABEL, "ui.vitals"),
-    "source_id": (_AS_WRITTEN, "audit.reads"),
+    "source_id": (_AS_WRITTEN, "audit.reads knowledge.source.presenter_set"),
     "traffic_class": (_LABEL, "cost.summary"),
 }
 

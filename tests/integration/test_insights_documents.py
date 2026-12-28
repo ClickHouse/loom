@@ -139,20 +139,21 @@ def test_count_by_tag_and_month_reads_only_the_callers_namespaces(
         viewer,
         org,
         ns,
-        "SELECT source_link, dated_at = ingested_at, tags FROM loom.documents "
+        "SELECT source_link, dated_at, ingested_at, tags FROM loom.documents "
         "WHERE source_uri = 'docs://undated'",
     )
-    assert undated == [["", 1, ["team:search"]]]
+    [[source, dated, ingested, tags]] = undated
+    assert source == "" and dated == ingested and tags == ["team:search"]
 
 
 @pytest.mark.lite_differs(
     "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
     "which chDB does not have"
 )
-def test_a_statement_naming_metadata_is_refused_by_clickhouse(
+def test_a_report_naming_metadata_is_refused_before_execution(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    # Fails when the analyst user holds a grant on a text column of loom.documents.
+    # The catalog has no text column.
     nonce = uuid.uuid4().hex[:12]
     org, ns = unique_org("insights-docs-text"), f"docs-{nonce}"
     writer = mint_test_token(org=org, namespaces=[ns])
@@ -170,7 +171,7 @@ def test_a_statement_naming_metadata_is_refused_by_clickhouse(
         tags=["kind:guide"],
         source_link=link,
     )
-    # The row is there and a granted column reads it, so a refusal below is the grant's.
+    # Confirm that the document is visible to this viewer.
     granted = "SELECT source_link, tags FROM loom.documents"
     wait_until(
         lambda: _rows(control_plane_url, viewer, org, ns, granted) == [[link, ["kind:guide"]]],
@@ -185,6 +186,5 @@ def test_a_statement_naming_metadata_is_refused_by_clickhouse(
             {"org": org, "namespace": ns, "sql": f"SELECT {column} FROM loom.documents"},
         )
         assert r.status_code == 422, f"{column}: {r.status_code} {r.text[:300]}"
-        # ClickHouse's access check answered, not a parse of the statement.
-        assert "ACCESS_DENIED" in r.text or "Not enough privileges" in r.text, r.text[:300]
+        assert "report SELECT" in r.text, r.text[:300]
         assert nonce not in r.text, column

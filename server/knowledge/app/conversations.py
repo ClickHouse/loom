@@ -2020,9 +2020,10 @@ async def handle_conversation_delete(
     recorded turns, thread row and embeddings and the turns kept for extraction, every
     agent's. An admin of the namespace may delete any session; anyone else only one every
     row of which they wrote (`delete_verdict`), of the turns of its namespace's derived
-    shadow those the caller reads alone (`session_writers`): another reader's turn there
-    neither refuses nor shows, and is erased with the session. A caller who wrote none of
-    it is answered as for a missing session, never with a 403 that would confirm it exists.
+    shadow those the caller reads alone, and of the evidence turns there those the caller
+    wrote alone (`session_writers`): another reader's turn there neither refuses nor shows,
+    and is erased with the session. A caller who wrote none of it is answered as for a
+    missing session, never with a 403 that would confirm it exists.
 
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
@@ -2087,12 +2088,18 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
     one who wrote part of it, which they already read."""
-    writers, admin = await asyncio.gather(
+    found, admin = await asyncio.gather(
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
     )
     mine = () if admin else await my_writer_list(org, me)
-    verdict = delete_verdict(writers.get((namespace, session_id), set()), mine, admin=bool(admin))
+    session = (namespace, session_id)
+    verdict = delete_verdict(
+        found.writers.get(session, set()),
+        mine,
+        admin=bool(admin),
+        apart=found.apart.get(session, set()),
+    )
     if verdict == "allowed":
         return
     if admin is None:  # the admin check could not be read: the refusal is the server's
@@ -2117,7 +2124,7 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    writers, admin_flags = await asyncio.gather(
+    found, admin_flags = await asyncio.gather(
         session_lexical.session_writers(org, sorted(sessions)),
         asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
     )
@@ -2125,7 +2132,12 @@ async def deletable_sessions(
     return {
         session
         for session in sessions
-        if delete_verdict(writers.get(session, set()), mine, admin=session[0] in admin_of)
+        if delete_verdict(
+            found.writers.get(session, set()),
+            mine,
+            admin=session[0] in admin_of,
+            apart=found.apart.get(session, set()),
+        )
         == "allowed"
     }
 

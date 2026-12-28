@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg_lease
+from server.core import instances, label_scope, pg_lease
 from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
@@ -61,6 +62,7 @@ from server.memory.app.chunk_projection import write_memory_chunks
 from server.memory.app.projection_errors import (
     record_input_projection_failure,
 )
+from server.memory.app.projection_failures import CHUNKS_APART
 from server.memory.domain import review_policy
 from server.memory.store import review_gate
 from server.observability import degradations as _degradations
@@ -286,7 +288,7 @@ async def _set_record_from_messages(
     input: MemorySetFromMessagesInput,
     msgs: list[dict[str, Any]],
     observation_date: str | None,
-    evidence_task: asyncio.Task[list[str]],
+    evidence: _EvidenceWrite,
     record_schema: dict[str, str | list[str]],
     *,
     operator_policy: str,
@@ -368,11 +370,12 @@ async def _set_record_from_messages(
     # locked key, a label refused) gets no evidence, typed record or count: the message did
     # not produce the stored row. A restatement of the stored value keeps its evidence.
     written = [r for r in results if not is_refused(r)]
-    evidence_ids = await evidence_task
+    apart_links = _apart_links(written, apart, input.user_id)
+    evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     own_keys = [r.memory_key for r in written if r.memory_key not in apart]
     try:
         belief_source_links = await _link_written_memories_to_evidence(
-            input, own_keys, evidence_ids, apart_links=_apart_links(written, apart, input.user_id)
+            input, own_keys, evidence_ids, apart_links=apart_links
         )
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link failed (non-fatal): %s", e)
@@ -437,18 +440,19 @@ async def _set_record_from_messages(
 
 
 async def _record_unextracted(
-    evidence_task: asyncio.Task[list[str]],
+    evidence: _EvidenceWrite,
     *,
     operator_policy: str,
 ) -> MemorySetFromMessagesOutput:
     """Schema mode under LOOM_LLM_PROVIDER=none: only a model writes the record, so the
-    turns are kept as evidence and nothing else is written. Record mode never runs the
-    pipeline, whose forget step would retire memories a record request does not name."""
+    turns are kept as evidence (none stored apart, which no fact links) and nothing else is
+    written. Record mode never runs the pipeline, whose forget step would retire memories a
+    record request does not name."""
     from server.memory.app.pipeline import note_extraction_skipped
 
     note_extraction_skipped()
     return MemorySetFromMessagesOutput(
-        evidence_ids=await evidence_task,
+        evidence_ids=await evidence.ids(fact_stored_apart=False),
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
     )
@@ -489,10 +493,17 @@ async def _project_extraction(
     msgs: list[dict[str, Any]],
     state: Any,
     evidence_ids: list[str],
+    turns: _Turns,
+    *,
+    written: list[_BulkSetResult],
+    apart_links: list[tuple[str, str, str]],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary, user corrections — run together; returns the belief-source
-    links made. A memory the capture adopted is linked to the turns that decided it."""
+    links made. A memory the capture adopted is linked to the turns that decided it. The
+    chunks are stored where `turns` says. `written` is the write's result rows and
+    `apart_links` the links of those stored apart (`_apart_links`), which decided whether
+    the evidence was written."""
     # An adopted memory keeps its key: its fact's refs are filed under it.
     adopted_facts = [dict(f, key=k) for k, _, f in state.adopted_links]
     linked_facts = [*state.extracted_facts, *adopted_facts]
@@ -504,7 +515,6 @@ async def _project_extraction(
     evidence_refs_by_memory_key, evidence_scope_by_memory_key = _scoped_evidence_refs(
         msgs, linked_facts, evidence_ids
     )
-    written = [_BulkSetResult.model_validate(w) for w in state.written]
     written_keys = {r.memory_key for r in written}
     apart = state.apart
     scope_counts: dict[str, int] = {}
@@ -520,15 +530,18 @@ async def _project_extraction(
     # person's user: its evidence is linked there by the id its result names, and a failed
     # link is recorded there under those ids (`_link_apart`).
     own_keys = [r.memory_key for r in written if r.memory_key not in apart]
-    apart_links = _apart_links(written, apart, input.user_id)
-    # A raw-turn chunk names only a served memory as its parent: a chunk hit folds onto
-    # its parent's key, which must not reach a reader for a memory still waiting for
-    # review, nor for one stored apart. The chunk itself is written: raw turns are
-    # searchable whatever was kept. Under `proposed` every row written waits, and a result
-    # that wrote no row (an exact repeat folded into a waiting capture) may name a waiting
-    # one, so none is a parent.
+    # A raw-turn chunk names only a memory served to its readers as its parent: a chunk hit
+    # folds onto its parent's key, which must not reach a reader for a memory still waiting
+    # for review, nor, from a chunk of the namespace, for one stored apart. Turns stored
+    # apart take the label of the rows stored apart, so their chunks name those rows, whose
+    # erasure purges them, and are chunked only beside their evidence rows, which those
+    # rows link (`_EvidenceWrite`). The chunk itself is written: raw turns are searchable
+    # whatever was kept. Under `proposed` every row written waits, and a result that wrote
+    # no row (an exact repeat folded into a waiting capture) may name a waiting one, so none
+    # is a parent.
+    parents = [r.memory_key for r in written if r.memory_key in apart] if turns.apart else own_keys
     waiting = set(state.proposed)
-    served_memory_keys = [] if state.propose else [k for k in own_keys if k not in waiting]
+    served_memory_keys = [] if state.propose else [k for k in parents if k not in waiting]
 
     async def _project_evidence_links() -> int:
         try:
@@ -562,22 +575,30 @@ async def _project_extraction(
     # so backgrounding risks a query landing before they embed (read-your-
     # write gap). Fail-open.
     async def _project_chunks() -> None:
+        if turns.apart and not evidence_ids:
+            return
         try:
             with traced("extract.chunks_write", messages=len(msgs)):
                 await write_memory_chunks(
-                    input,
+                    turns.input,
                     msgs,
                     parent_memory_keys=served_memory_keys,
                     evidence_ids=evidence_ids,
+                    label=turns.label,
                 )
         except Exception as e:  # noqa: BLE001 — a projection; the write stands
             log.warning("memory_chunks write failed (non-fatal): %s", e)
+            payload: dict[str, Any] = {"message_count": len(msgs)}
+            if turns.apart:
+                # The shadow holds other captures' turns of the session under other labels:
+                # the retry chunks this call's turns alone, by their ids.
+                payload |= {**(turns.label or {}), "evidence_ids": evidence_ids}
             await record_input_projection_failure(
-                input,
-                projection="memory_chunks",
+                turns.input,
+                projection=CHUNKS_APART if turns.apart else "memory_chunks",
                 error=e,
-                memory_keys=own_keys,
-                payload={"message_count": len(msgs)},
+                memory_keys=parents,
+                payload=payload,
             )
 
     # The committed facts, rather than the raw transcript, determine the digest.
@@ -828,20 +849,19 @@ async def _set_from_messages(
                 "message": "memory_key is required when record_schema is set",
             },
         )
-    # The pipeline never reads the evidence ids; the write runs beside it and is awaited
-    # where the ids are first used.
-    evidence_task = create_deferred_task(_source_evidence_ids(input, msgs, observation_date))
+    turns = await _turns(input, attribution)
+    evidence = _EvidenceWrite.start(turns, msgs, observation_date)
 
     # Schema mode: ONE typed record matching the caller's schema, which only a model
     # writes, so under LOOM_LLM_PROVIDER=none the request keeps its evidence alone.
     if input.record_schema is not None:
         if settings.llm_disabled():
-            return await _record_unextracted(evidence_task, operator_policy=operator_policy)
+            return await _record_unextracted(evidence, operator_policy=operator_policy)
         return await _set_record_from_messages(
             input,
             msgs,
             observation_date,
-            evidence_task,
+            evidence,
             input.record_schema,
             operator_policy=operator_policy,
             attributed=attribution.apart,
@@ -897,16 +917,20 @@ async def _set_from_messages(
             "set_from_messages: hash-deduped %d facts (already in namespace)",
             state.skipped_dedup,
         )
-    evidence_ids = await evidence_task
+    written = [_BulkSetResult.model_validate(w) for w in state.written]
+    apart_links = _apart_links(written, state.apart, input.user_id)
+    evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     _ing_clock.mark("evidence_write")  # only what the pipeline did not cover
-    belief_source_links = await _project_extraction(input, msgs, state, evidence_ids)
+    belief_source_links = await _project_extraction(
+        input, msgs, state, evidence_ids, turns, written=written, apart_links=apart_links
+    )
     _ing_clock.mark("projections")
 
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
     return MemorySetFromMessagesOutput(
-        written=[_BulkSetResult.model_validate(w) for w in state.written],
+        written=written,
         refused=[_RefusedFact.model_validate(r) for r in state.refused],
         applied=state.applied,
         proposed=list(state.proposed),
@@ -939,6 +963,91 @@ async def _set_from_messages(
         under_operator_policy=bool(operator_policy),
         **_extract_cache_fields(state),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Turns:
+    """Where a call stores what it stores from its turns, their evidence rows and raw-turn
+    chunks: under `input`'s namespace and user, a chunk with the label columns `label`
+    (`label_scope.DEPENDENT_COLUMNS`; None for a chunk of the namespace itself); nowhere
+    when `held`."""
+
+    input: MemorySetFromMessagesInput
+    label: dict[str, Any] | None = None
+    held: bool = False
+
+    @property
+    def apart(self) -> bool:
+        """Whether the turns are kept from the target's readers: stored in its derived
+        shadow, or held, which stores no evidence row of them and so no chunk
+        (`_EvidenceWrite.ids`)."""
+        return self.label is not None or self.held
+
+
+@dataclass(frozen=True, slots=True)
+class _EvidenceWrite:
+    """The call's evidence write, as its `turns` say where (`start`), read where the ids are
+    first used, once the facts are written (`ids`). The write of turns stored in the target
+    runs beside the pipeline, which never reads the ids (`begun`); turns kept apart wait for
+    the facts."""
+
+    turns: _Turns
+    write: Callable[[], Awaitable[list[str]]]
+    begun: asyncio.Task[list[str]] | None
+
+    @classmethod
+    def start(
+        cls, turns: _Turns, msgs: list[dict[str, Any]], observation_date: str | None
+    ) -> _EvidenceWrite:
+        write = partial(_source_evidence_ids, turns.input, msgs, observation_date)
+        return cls(turns, write, None if turns.apart else create_deferred_task(write()))
+
+    async def ids(self, *, fact_stored_apart: bool) -> list[str]:
+        """The call's evidence ids. Turns stored apart are written only once a fact is stored
+        apart beside them, which links them; with none, the call notes
+        `memory_evidence: projection_skipped`. Held turns are written nowhere, as `_turns`
+        noted. A person erasure of a fact takes the turns it links
+        (`derived_erasure.purge_turns`), those another fact of the call links too: that fact
+        keeps its links, with no turn text."""
+        if self.begun is not None:
+            return await self.begun
+        if self.turns.held:
+            return []
+        if not fact_stored_apart:
+            _degradations.partial("memory_evidence", "projection_skipped", "no fact stored apart")
+            return []
+        return await self.write()
+
+
+async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribution) -> _Turns:
+    """Where the call stores its turns (`_Turns`). A call per-item reads attribute stores
+    them in the target's derived shadow (`labels.store_namespace`), as its label stores a
+    fact: under its user (`attribution.user_id`), a chunk with its label. A fact whose own
+    label settles otherwise can be stored under another user, so a person erasure binds a
+    chunk to its turn's evidence row (`apart_turns`). That label set is stored first
+    (`labels.record_write`), so no chunk is stored without it, whatever the facts' writes
+    store; its 503 is `retryable`, since nothing is stored yet. Until every live replica
+    erases such turns (`label_scope.CAPTURE_TURNS_MIGRATION`), the call holds them, stores
+    none and notes `memory_evidence: projection_skipped`: an older replica's session or
+    person erasure would leave them behind and pass its census. Any other call stores them
+    in the target under the request's identity."""
+    if not attribution.apart:
+        return _Turns(input)
+    if not await instances.fleet_at_cached(label_scope.CAPTURE_TURNS_MIGRATION):
+        _degradations.partial("memory_evidence", "projection_skipped", "a live replica is older")
+        return _Turns(input, held=True)
+    from server.memory.app.provenance import writer_actor
+
+    label = attribution.label
+    try:
+        await labels.record_write(input.org, input.namespace, label, actor=writer_actor())
+    except BackendUnavailableError as e:
+        e.extra.setdefault("retryable", True)
+        raise
+    where = {"namespace": labels.store_namespace(input.namespace, label)}
+    stored = input.model_copy(update={**where, "user_id": attribution.user_id})
+    columns = label_scope.carried(labels.label_columns(label), label_scope.DEPENDENT_COLUMNS)
+    return _Turns(stored, columns)
 
 
 async def _attribution(input: MemorySetFromMessagesInput, queued_by: str) -> labels.Attribution:

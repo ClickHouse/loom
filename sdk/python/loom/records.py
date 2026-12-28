@@ -77,6 +77,7 @@ class MemoryRecordClient:
         agent_id: str | None = None,
         valid_at: datetime | str | None = None,
         valid_to: datetime | str | None = None,
+        ttl_seconds: int | None = None,
         namespace: str | None = None,
         if_record_version: str | None = None,
         derived_from_run: str = "",
@@ -86,7 +87,9 @@ class MemoryRecordClient:
         """Write one record of `schema_name`. `memory_key` is the logical key
         a later write supersedes; omitted, the schema's identity fields derive
         one (`key_source="identity"`), or the record is anonymous. `memory_id`
-        cites the free-form memory the record was read from.
+        cites the free-form memory the record was read from. `ttl_seconds`
+        (60 to ten years, not with `valid_to`) ends the record that long after
+        the write: a query stops serving it then.
         `if_record_version`, the `version` a query served for the key's active
         record or `"absent"` for none, refuses the write with 409
         `PRECONDITION_FAILED` when the active record is another one.
@@ -113,6 +116,8 @@ class MemoryRecordClient:
             body["valid_at"] = _iso(valid_at)
         if valid_to is not None:
             body["valid_to"] = _iso(valid_to)
+        if ttl_seconds is not None:
+            body["ttl_seconds"] = ttl_seconds
         if if_record_version is not None:
             body["if_record_version"] = if_record_version
         if derived_from_run:

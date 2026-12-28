@@ -1204,7 +1204,7 @@ _LAG_SERIES: dict[str, str] = {
 
 def _probe_code_state() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The fleet code-tier lag counts and the entries whose content drift outpaces
-    repair (a `reconcile` count of stale paths above what one pass heals), over the
+    repair (a `reconcile` count of stale paths left above what one run ingests), over the
     configured entries this deployment indexes itself: one read of
     loom.code_index_state, no git and no code-row table. Every count exports its zeros,
     one point per tier the deployment runs."""
@@ -1229,6 +1229,6 @@ def _probe_code_state() -> dict[str, list[tuple[float, dict[str, str]]]]:
 
 
 def _stale_paths(state: dict[str, Any]) -> int:
-    """The stale paths the entry's last content reconciliation found; 0 when unread."""
+    """The stale paths the entry's last content reconciliation left; 0 when unread."""
     value = str((state.get("reconcile") or {}).get("value") or "")
     return int(value) if value.isdigit() else 0

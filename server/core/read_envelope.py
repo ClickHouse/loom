@@ -37,6 +37,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -526,7 +527,8 @@ class Coverage(BaseModel):
     sources: list[SourceCoverage] = Field(default_factory=list)
     # How many sources the summary view left out because they are current.
     sources_current: int | None = None
-    # How many more sources that are not current the summary view left out.
+    # How many more sources that are not current the summary view left out, or a page
+    # counts for the answer it continues.
     sources_more: int | None = None
     withheld: dict[WithheldReason, int] = Field(default_factory=dict)
     trimmed: dict[TrimmedReason, int] = Field(default_factory=dict)
@@ -541,7 +543,8 @@ class Coverage(BaseModel):
     rechecked: int | None = None
     # The refs of served hits whose access could not be rechecked live; no view cuts it.
     recheck_unavailable: list[str] = Field(default_factory=list)
-    # How many entries of `connect_to_read` and `source_withheld` the summary view left out.
+    # How many entries of `connect_to_read` and `source_withheld` the summary view left
+    # out, or a page counts for the answer it continues.
     source_notes_more: int | None = None
     # The block in words.
     summary: str
@@ -601,6 +604,17 @@ class AudienceEcho(BaseModel):
     # was sent, so an answer for the caller alone, or a model nested in another answer,
     # carries no such key.
     audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PerItemEcho(BaseModel):
+    """The reply field of a read that counts the per-item content it leaves out beside its
+    own answer (`per_item_scope.counted`): a code read's lessons, a check's samples, a
+    tracker's records."""
+
+    # The `include_per_item` entry when the request counts what it leaves out: `left_out`
+    # counts the documents of the rows carrying per-item entries that its label scopes
+    # leave out and the caller's per-item check admits, 0 when none. Left out otherwise.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class Envelope(BaseModel):

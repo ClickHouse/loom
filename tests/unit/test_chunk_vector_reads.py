@@ -3,22 +3,24 @@
 The vector leg's scans, the lexical leg's distances and tie groups, a write's stored-vector
 lookup, the near-duplicate check and the `hnsw` build's recall check read the vectors of
 every namespace but a derived shadow from `loom.chunk_ivf`, and a readable shadow's own
-vectors, which no copy holds, from its chunks beside the copy. Every statement this guard
-lists is such a read, an access mirror's read, a copy of a revision's vectors from the copy
-rows of the chunk rows it picks, into the copy or the index, the clear pass's count of the
-vectors the chunks still hold, or the upgrade's fill of the copy rows a namespace's chunks
-lack, which completes before migration 441 is applied. The guard finds every string of the
-server, an f-string's text with each placeholder as `{}`, that names `FROM loom.chunks` and
-the `embedding` column, and every module-level string whose value, as its module renders
-it, names both: a statement composed of fragments, each of which names one. In a module
-that calls a keyed read (`source_candidates.chunks_at`, and `rows_at` over it), which adds
-`FROM loom.chunks` to the columns its caller passes, it also finds every string that
-measures a distance from `embedding` and names no table: a column of such a read. It fails
-on one whose module and function (or module-level name) `ALLOWED` does not list with its
-reason. A docstring is prose and is not read. The guard is a fast proxy over the text: it
-cannot see any other statement a function composes at call time from fragments that each
-name only one of the two, and a function that holds both a copy read and a shadow's read is
-listed for the shadow's.
+vectors, which its copy may lack until a fill copies them, from its chunks beside the copy.
+Every statement this guard lists is such a read, an access mirror's read, a copy of a
+revision's vectors from the copy rows of the chunk rows it picks, into the copy or the
+index, or out of a derived shadow from those chunk rows, the clear pass's count of the
+vectors the chunks still hold, the upgrade's fill of the copy rows a namespace's chunks
+lack, which completes before migration 441 is applied, or the fill of those a derived
+shadow's chunks lack. The guard finds every string of the server, an f-string's text with
+each placeholder as `{}`, that names `FROM loom.chunks` and the `embedding` column, and
+every module-level string whose value, as its module renders it, names both: a statement
+composed of fragments, each of which names one. In a module that calls a keyed read
+(`source_candidates.chunks_at`, and `rows_at` over it), which adds `FROM loom.chunks` to
+the columns its caller passes, it also finds every string that measures a distance from
+`embedding` and names no table: a column of such a read. It fails on one whose module and
+function (or module-level name) `ALLOWED` does not list with its reason. A docstring is
+prose and is not read. The guard is a fast proxy over the text: it cannot see any other
+statement a function composes at call time from fragments that each name only one of the
+two, and a function that holds both a copy read and a shadow's read is listed for the
+shadow's.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ _KEYED_READ = re.compile(r"\b(?:chunks_at|rows_at)\(")
 _DISTANCE = re.compile(r"\bcosineDistance\(\s*embedding\b")
 _ANY_FROM = re.compile(r"\bFROM\b", re.IGNORECASE)
 
-_SHADOW = "reads the chunks' own vectors of a readable shadow, which has no copy"
+_SHADOW = "reads the chunks' own vectors of a readable shadow, whose copy may lack them"
 _COPY_MOVE = (
     "an INSERT ... SELECT that copies a revision's vectors into the copy from the copy rows "
     "of the chunk rows it picks"
@@ -49,18 +51,31 @@ _INDEX_FILL = (
     "an INSERT ... SELECT that copies vectors into the index from the copy rows of the chunk "
     "rows it picks: it copies no chunk an erasure stamped, a stamp the copy rows do not carry"
 )
+_SHADOW_MOVE = (
+    "an INSERT ... SELECT that copies a revision's vectors out of a derived shadow, into the "
+    "copy or the index, from the chunk rows it picks: the shadow's copy may lack them"
+)
 _CLEAR = (
     "the clear pass's count, a partition at a time, of the chunk rows that still carry a "
     "vector the chunk row need not keep: it reads no vector's values"
 )
 _KEYED_SHADOW = (
     "a column of a keyed read (`source_candidates.chunks_at`), which reads it FROM "
-    "loom.chunks: the distance of a key of a readable shadow, which has no copy"
+    "loom.chunks: the distance of a key of a readable shadow, whose copy may lack it"
 )
 _UPGRADE_FILL = (
     "an INSERT ... SELECT that copies, before migration 441, the vectors of the chunk rows "
     "with no copy row at their key into the copy: until it does, the chunks are the one "
     "place those vectors are kept"
+)
+_SHADOW_FILL = (
+    "an INSERT ... SELECT that copies the vectors of a derived shadow's chunk rows with no "
+    "copy row at their key into the copy: until it does, the chunks are the one place the "
+    "copy can take them from"
+)
+_FILL_FROM = (
+    "the chunk rows both fills copy, each with its whole vector: the upgrade's before "
+    "migration 441 and a derived shadow's"
 )
 
 # (module path, function or module-level name): why it reads the chunks' vectors.
@@ -76,20 +91,32 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_section_chunks"): _SHADOW,
-    # The vector leg's scan, the rewrite leg's among them, and the audience count's.
+    # The vector leg's scan, the rewrite leg's among them, and the scan both audience
+    # counts send: the cut's of its unfilled shadows and the label count's.
     ("server/knowledge/app/search.py", "nearest_rows"): _SHADOW,
-    ("server/knowledge/app/search.py", "_cut_scan"): _SHADOW,
+    ("server/knowledge/app/search.py", "_nearest_keys"): _SHADOW,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS"): _COPY_MOVE,
-    # The copies and fills of each graph table and the staging table, kept per table.
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FROM_SHADOW"): _SHADOW_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED_FROM_SHADOW"): _SHADOW_MOVE,
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED_FROM_SHADOW"): (
+        _SHADOW_MOVE
+    ),
+    ("server/knowledge/store/vector_copy.py", "COPY_REVISIONS_FROM_SHADOW"): _SHADOW_MOVE,
+    # The copies and fills of each graph table and the staging table, kept per table, and
+    # a revision's copies out of a derived shadow, which read the chunk rows' own vectors.
     ("server/knowledge/store/vector_index.py", "COPIES"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "_BUILD_READS"): _INDEX_FILL,
     ("server/knowledge/store/vector_index.py", "WALK_READS"): _INDEX_FILL,
     ("server/knowledge/store/chunk_vector_clear.py", "PENDING"): _CLEAR,
     # The fill `copy_backfill_complete` runs before the migration it guards.
     ("server/core/schema/prechecks.py", "FILL_COPY"): _UPGRADE_FILL,
+    # The fill of a derived shadow's copy (`shadow_copy`).
+    ("server/knowledge/store/vector_copy.py", "FILL_SHADOW"): _SHADOW_FILL,
+    # The chunk rows both fills select.
+    ("server/core/vectors/index/copy_fill.py", "FILL_FROM"): _FILL_FROM,
 }
 
 
@@ -204,8 +231,8 @@ def _server_readers() -> frozenset[tuple[str, str]]:
 def test_every_read_of_a_chunks_vector_is_listed_with_its_reason() -> None:
     """Fails on a statement that reads `embedding` from `loom.chunks` and is not listed:
     every read of a namespace's vectors takes them from its copy, but for the reads of a
-    derived shadow, which has none, an access mirror's per-item read, and the upgrade's
-    fill, which copies them into the copy before migration 441."""
+    derived shadow, whose copy may lack rows until its fill, an access mirror's per-item
+    read, and the upgrade's fill, which copies them into the copy before migration 441."""
     unlisted = sorted(_server_readers() - ALLOWED.keys())
     assert unlisted == [], "read the vector from the copy, or list the statement with why"
     assert all(ALLOWED.values())

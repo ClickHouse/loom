@@ -635,7 +635,8 @@ def test_the_line_about_a_hidden_value_follows_only_an_example_that_hides_one() 
         "addition: Field required [missing]\n"
         "unknown 'text' — did you mean 'addition'?\n"
         "required: addition\n"
-        "optional: per_item_outcome, labels, block_key, separator\n"
+        "optional: per_item_outcome, labels, block_key, separator, on_overflow, compact_summary, "
+        "ttl_seconds\n"
         'example: {"addition": "hello"}'
     )
 
@@ -1397,7 +1398,15 @@ def test_help_rows_carry_optional_args() -> None:
         if r["op"] == "working_memory.append"
     )
     assert row["required"] == ["addition"]
-    assert row["optional"] == ["per_item_outcome", "labels", "block_key", "separator"]
+    assert row["optional"] == [
+        "per_item_outcome",
+        "labels",
+        "block_key",
+        "separator",
+        "on_overflow",
+        "compact_summary",
+        "ttl_seconds",
+    ]
 
 
 def test_a_help_row_shows_a_nested_args_shape() -> None:

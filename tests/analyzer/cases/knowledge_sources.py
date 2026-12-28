@@ -25,17 +25,21 @@ from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LinkPosition, OwnedKey
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
     decision_mining,
     discussion_turns,
+    document_facets,
     documents,
+    facet_query,
     field_classes,
     group_members,
     item_links,
     mining_spend,
+    presenters,
     slack_removals,
     source_access,
     source_boards,
@@ -302,12 +306,38 @@ async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
     # A source's daily mining budget: the day's spend, the rows a spent budget queues, the
-    # rows a changed selection reopens and the counts of the queued ones.
-    await mining_spend.today(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
+    # rows a changed selection reopens and the counts of the queued ones; and the rows a
+    # mining of another link scope asks to compare a decision again.
+    await mining_spend.for_day(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
     await mining_spend.add(ORG, NS, _SOURCE, _DATED.date(), {mining_spend.MINING: (0.5, 1)}, ch=ch)
     await decision_mining.queue_ripe(ORG, _SOURCE, _DATED, "budget", 1, ch=ch)
     await decision_mining.reopen(ORG, _SOURCE, ["not_selected", "excluded"], 1, ch=ch)
     await decision_mining.queued_counts(ORG, [_SOURCE], ch=ch)
+    await decision_mining.ask_compare(ORG, NS, [(NS, _PUBLIC_URI, "decision:0a1b")], 1, ch=ch)
+
+
+async def _document_count(ch: RecordingCH, c: dict[str, Any]) -> None:
+    mirrors = c["mirrors"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS, _MIRROR) if mirrors else (NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=1,
+        uri_prefixes=["manual/"] if c["filtered"] else [],
+        docset=DocSetFilter(contains="deploy" if c["filtered"] else None),
+    )
+    where, params = await _common_where(query)
+    if mirrors:
+        where.append(document_facets.admission_sql())
+        params.update(
+            mirrors=[_MIRROR],
+            admitted=[(_MIRROR, _SOURCE, 1)],
+            home_from=[f"{_MIRROR}#{_SOURCE}"],
+            home_to=[NS],
+        )
+    sql = facet_query.document_count(where, mirrors=mirrors, has_prefix=bool(query.uri_prefixes))
+    await facet_query.run(sql, params, mirrors=mirrors, ch=ch)
 
 
 async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -321,11 +351,50 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
     )
 
 
+async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The titles of a source's copies by item id, which a source's exposure reads."""
+    await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
+
+
+async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A person's present to an observed source: the org's observed sources the list
+    reads, the person's own row, the count against the cap, the row written, and the
+    delete of the source's rows when it is removed."""
+    await sources.active_with_access(ORG, "observed", ch=ch)
+    await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
+    await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    row = presenters.presenter_row(
+        ORG,
+        NS,
+        _SOURCE,
+        "reader@example.com",
+        connection_id="conn-1",
+        consented_at=_DATED,
+        notice_version=1,
+        version=1,
+    )
+    await presenters.write([row], ch=ch)
+    await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
         Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
         Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "document_count",
+            facet_query.__name__,
+            _document_count,
+            {"filtered": (False, True), "mirrors": (False, True)},
+        ),
+        Case(
+            "observed_presenter_statements",
+            presenters.__name__,
+            _presenters,
+            {"storage_authority": ("clickhouse",)},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(
@@ -343,6 +412,7 @@ def cases() -> list[Case]:
             {},
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
+        Case("source_copy_titles", sources.__name__, _copy_titles, {}),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
         Case("field_class_reads", field_classes.__name__, _field_classes, {}),
         Case("source_card_column_reads", catalog.__name__, _card_columns, {}),

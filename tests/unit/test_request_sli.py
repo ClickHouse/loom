@@ -1468,9 +1468,17 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "never"))  # True and None mark
     never, cond = "never", "conditional"
     assert unmarked == {
+        # The observed sources the caller may present to, listed over the org's: a
+        # collection whose grant cannot be read is left out, and `degraded` notes
+        # `identity: presentable sources`, naming no collection.
+        ("server/knowledge/app/presenters.py", "list_presentable", never),
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # (whether the request's audience alone cut a namespace the audience gate refused: an
+        # unread caller grant answers `not_found` instead of `skipped: audience`, and the call
+        # reads nothing there either way)
+        ("server/live/app/reach.py", "_read_cut", never),
         # A cited statement's proven-query record, kept after the answer: an unread writer
         # check keeps none, and the answer is served whole either way.
         ("server/live/app/proven.py", "_record", never),
@@ -1542,6 +1550,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
+        # (the namespaces a repository entry's settings name: one whose grant cannot be read is
+        # left out, `identity: dependency_unverified`, and the status answers)
+        ("server/code/app/repo_settings.py", "shown_settings", never),
         # (a remote's indexed branches, naming only namespaces the caller reads)
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a repository's branches to retire; a role it cannot verify answers a 503)
