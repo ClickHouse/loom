@@ -1333,13 +1333,13 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.block`](operations/task.md#taskblock) | Mark a task blocked, releasing its lease, with the reason and what it is blocked on. | writer | write | no |  |
 | [`task.cancel`](operations/task.md#taskcancel) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |
 | [`task.claim`](operations/task.md#taskclaim) | Claim a todo task under a lease; the returned fence guards every later progress, block or finish. | writer | write | no |  |
-| [`task.complete`](operations/task.md#taskcomplete) | WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (links, ids, a short result). | writer | write | no |  |
+| [`task.complete`](operations/task.md#taskcomplete) | WHAT: Finish claimed work with the fence from task.pull and an outcome. | writer | write | no |  |
 | [`task.counts`](operations/task.md#taskcounts) | Count tasks by status for one inbox or every inbox of a namespace. | viewer | read | no |  |
 | [`task.create`](operations/task.md#taskcreate) | ``namespace`` is the poster's own namespace; ``inbox`` the target. | writer | idempotent | no |  |
-| [`task.defer`](operations/task.md#taskdefer) | WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the queue at that time. | writer | write | no |  |
-| [`task.fail`](operations/task.md#taskfail) | WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, and the inbox's max_attempts decides when it is blocked on a human instead. | writer | write | no |  |
+| [`task.defer`](operations/task.md#taskdefer) | WHAT: Defer a claim with a reason until resume_at or task.resume, up to max_defers. | writer | write | no |  |
+| [`task.fail`](operations/task.md#taskfail) | WHAT: Mark a claimed task failed with a reason. | writer | write | no |  |
 | [`task.get`](operations/task.md#taskget) | One task by `task_id`: its state, lease, poster, result and history. | viewer | read | no |  |
-| [`task.heartbeat`](operations/task.md#taskheartbeat) | WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionally leave a progress note. | writer | idempotent | no |  |
+| [`task.heartbeat`](operations/task.md#taskheartbeat) | WHAT: Renew a lease with the fence from task.pull. | writer | idempotent | no |  |
 | [`task.history`](operations/task.md#taskhistory) | Return a task's event history (posted, accepted, claimed, progress, finished, ...). | viewer | read | no |  |
 | [`task.list`](operations/task.md#tasklist) | Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller posted anywhere in the org. | viewer | read | no |  |
 | [`task.progress`](operations/task.md#taskprogress) | Record a progress note on a claimed task without extending its lease. | writer | write | no |  |
@@ -1401,9 +1401,9 @@ Fields for every `webhook` op: [operations/webhook.md](operations/webhook.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`webhook.deliveries`](operations/webhook.md#webhookdeliveries) | The namespace's webhook events of the last 3 days and their delivery state. | admin | idempotent | no |  |
-| [`webhook.list`](operations/webhook.md#webhooklist) | The namespace's memory webhooks. | admin | idempotent | no |  |
-| [`webhook.register`](operations/webhook.md#webhookregister) | Register a URL that is told when memory in the namespace changes. | admin | idempotent | no | yes |
-| [`webhook.remove`](operations/webhook.md#webhookremove) | Remove one memory webhook; none of its events is sent after the call, save a POST already in flight. | admin | idempotent | no | yes |
+| [`webhook.list`](operations/webhook.md#webhooklist) | The namespace's webhooks. | admin | idempotent | no |  |
+| [`webhook.register`](operations/webhook.md#webhookregister) | Register a URL that is told of the namespace's memory changes and source state changes. | admin | idempotent | no | yes |
+| [`webhook.remove`](operations/webhook.md#webhookremove) | Remove one webhook; none of its events is sent after the call, save a POST in flight. | admin | idempotent | no | yes |
 
 ### working_memory
 

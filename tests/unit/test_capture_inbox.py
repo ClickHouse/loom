@@ -1306,7 +1306,7 @@ def test_the_inbox_age_counts_on_while_an_entry_waits_on_the_workers_lease_holde
     stale. A process that lost the lease reports nothing: its age, counted on, would hold
     the alert while the new holder's sweep reads the inbox."""
     now = [1000.0]
-    lease = SimpleNamespace(held=True)
+    lease = SimpleNamespace(fresh=lambda: True)
     monkeypatch.setattr(metrics_gauges.time, "time", lambda: now[0])
     monkeypatch.setattr(leader, "current", lambda: lease)
     monkeypatch.setattr(metrics_gauges, "_capture_inbox", [])
@@ -1324,7 +1324,7 @@ def test_the_inbox_age_counts_on_while_an_entry_waits_on_the_workers_lease_holde
     now[0] += metrics_gauges._LAG_FRESH_S
     assert _read() == ([], [])
     metrics_gauges.set_capture_inbox(3, 0.5)
-    lease.held = False
+    lease.fresh = lambda: False
     assert _read() == ([], [])
 
 

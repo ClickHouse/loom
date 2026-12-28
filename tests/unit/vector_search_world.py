@@ -108,8 +108,12 @@ class World:
         # The rows of the documents namespace in the staging table.
         self.staged = 0
         # The rows `index_state.read_slots` reads: the generation, maintenance, table
-        # and copy rows of the documents namespace.
+        # and copy rows of the documents namespace, and the `build` and `generation`
+        # rows of its memory copy.
         self.generation: list[dict[str, Any]] = []
+        # The (namespace, slot) of each `ready` memory `build` row its `ivf` build wrote
+        # under the namespace's current reset (`state.SlotValues.clustered`).
+        self.clustered: set[tuple[str, str]] = set()
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
         # Each graph table's active parts and the org's of them, whether every live
@@ -247,7 +251,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         if spec != DOCUMENT_INDEX:
-            return index_state.SlotValues(w.values(spec))
+            return index_state.SlotValues(w.values(spec), clustered=w.clustered)
         asked = vi.index_state(w.row).asks_graph()
         vectors = {key: index_state.SlotVectors(MODEL, n) for key, n in w.totals.items()}
         return index_state.SlotValues(

@@ -160,7 +160,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # its memory chunk index, the memory coded copies, the records and labels of the
     # assistant answers asked in or reading the namespace, each vector class's graph and
     # staging tables, the mining state of the documents of its sources and of the documents
-    # stored in it, and the publication requests about the rows of its derived shadow
+    # stored in it, the publication requests about the rows of its derived shadow, the
+    # record of the shadow's label sets whose items left, and the re-derivation rows of its
+    # decisions
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
     assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
     assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
@@ -168,8 +170,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
     assert {"loom.code_hnsw", "loom.other_hnsw_staging"} <= set(out)
     assert {"loom.decision_mining", "loom.publication_requests"} <= set(out)
+    assert {"loom.label_items_gone", "loom.decision_rederivations"} <= set(out)
     assert "loom.vector_access_sets" in out
-    assert len(out) == 208 and sum(out.values()) == 0
+    assert len(out) == 209 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql

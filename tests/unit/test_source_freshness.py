@@ -258,6 +258,31 @@ def test_a_state_an_older_build_left_failing_counts_from_its_last_complete_turn(
     )
 
 
+def _channel(synced: datetime, health: str = "ok") -> dict[str, Any]:
+    at = synced.isoformat()
+    return {"name": "design", "health": health, "synced_through": at, "first_seen": at}
+
+
+def test_a_source_whose_turns_complete_counts_behind_while_one_of_its_containers_is() -> None:
+    """Fails when a source whose last turns completed is dated by them while one of its
+    channels is past its bound, or when a stopped channel, which no turn reads, holds it
+    back. The series names the kind alone, never the channel."""
+    late, archived = _src("late", "slack"), _src("archived", "slack")
+    recent = {"status": "ok", "last_synced_at": _ago(60), "last_complete_at": _ago(60)}
+    states = {
+        late.name: _state(
+            **recent, containers={"C1": _channel(_ago(BOUND + 60)), "C2": _channel(_ago(60))}
+        ),
+        archived.name: _state(
+            **recent,
+            containers={"C1": _channel(_ago(10 * BOUND), "stopped"), "C2": _channel(_ago(60))},
+        ),
+    }
+    snapshot = _publish([late, archived], states)
+    assert snapshot.oldest_by_kind == {"slack": _ago(BOUND + 60).timestamp()}
+    assert _behind() == {"slack": 1}
+
+
 def test_every_late_source_counts_in_one_series_per_kind() -> None:
     """Fails when the oldest is not the minimum, a counted source's deadline is dropped or
     out of order, or the count past a cap is cut."""

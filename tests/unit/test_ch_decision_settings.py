@@ -287,6 +287,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    conflicts,
     decision_sources,
     entity_records,
     hidden_keys,
@@ -2490,6 +2491,22 @@ _PLACING = decision_lineage_write.PlaceContext(
 )
 
 
+async def _emptied_decision_vectors(client: _SettingsRecorder) -> None:
+    """The head read of an emptied decision, then the listing of the vectors it retires."""
+    head = {**_HEAD.model_dump(), "memory_id": "m1", "memory_key": _DECISION[4], "value": '""'}
+    one = client.query_one
+
+    async def query_one(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> dict[str, Any]:
+        await one(sql, params, settings, **kw)
+        return head
+
+    client.query_one = query_one  # type: ignore[method-assign,assignment]
+    await decision_current._retire_emptied("acme", "team", _DECISION[4])
+    assert len(client.sent) > 1, "the head read alone: no vector was listed"
+
+
 async def _placement_target(client: _SettingsRecorder) -> None:
     """A placement's read of its target again under the decision's lease: the writer read
     answers the extractor, the head read the row the search found and the record read the
@@ -2900,6 +2917,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
+    "allowed memory pairs": _sequential(
+        lambda c: conflicts.allowlisted_peers("org-a", "a", "limit", ch=c),  # type: ignore[arg-type]
+    ),
+    "allowed memory pair under lock": _sequential(
+        lambda c: conflicts.allowed_pair(
+            "org-a",
+            "a",
+            "limit",
+            "threshold",
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
     "retired version purge candidates": _retired_purge_candidates,
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,
@@ -3465,6 +3494,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         500,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The partition groups a worker source's absent documents are judged in, and the group
+    # of each copy a commit reports absent.
+    "source documents by partition": lambda c: source_store.count_assigned_documents_by_partition(
+        "acme",
+        "docs",
+        "s1",
+        besides="",
+        limit=257,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "partitions of reported copies": lambda c: source_store.assigned_partitions(
+        "acme",
+        "docs",
+        "s1",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
@@ -3938,6 +3984,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision versions a retire tombstones": lambda c: decision_current.held_versions(
         "acme", "team", _DECISION[4]
     ),
+    "vectors of a decision left stating nothing": _emptied_decision_vectors,
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

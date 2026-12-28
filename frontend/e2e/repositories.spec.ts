@@ -10,7 +10,9 @@ import {
   installApi,
   knowledgeSourcesFixture,
   NAMESPACE,
+  namespaceInfo,
   posted,
+  repoSettings,
   sourceRateFixture,
   trackerSourcesFixture,
   TRACKER_PRIVATE_NS,
@@ -862,4 +864,140 @@ test.describe("Add repository, a token on screen", () => {
     ]);
     expect(errors).toEqual([]);
   });
+});
+
+async function installBranchMaintainer(page: Page) {
+  const namespace = "code-clickhouse";
+  const repos = codeReposFixture().map((r) =>
+    r.namespace === namespace ? { ...r, my_status: "member" as const, my_role: "admin" as const } : r,
+  );
+  await installApi(page, {
+    codeRepos: repos,
+    claims: [NAMESPACE, namespace],
+    mine: [{ namespace, role: "admin", status: "active", kind: "code", visibility: "private" }],
+  });
+  const row = repos.find((r) => r.namespace === namespace);
+  if (!row) throw new Error("Missing repository fixture");
+  return row;
+}
+
+test("a maintainer changes only the branch's dependencies in Settings", async ({ page }) => {
+  const { namespace } = await installBranchMaintainer(page);
+  const updates: unknown[] = [];
+  await page.route("**/v1/code.repo.update", async (route) => {
+    updates.push(route.request().postDataJSON());
+    await route.fulfill({ json: { effective_within_s: 30, refresh_pending: false, changed: ["depends_on"] } });
+  });
+  await page.goto("/repositories?repo=code-clickhouse&tab=settings");
+  await page.getByRole("button", { name: "Change Depends on" }).click();
+  const dialog = page.getByRole("dialog", { name: "Change Depends on" });
+  await dialog.getByRole("textbox").fill("code-library");
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(save).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /Replace the entire list/ }).click();
+  expect(await violations(page)).toEqual([]);
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(updates).toEqual([{ consumer: "loom-ui", org: "dev", namespace, depends_on: ["code-library"] }]);
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({ json: namespaceInfo(namespace, { kind: "code" }) }),
+  );
+  await page.getByRole("tab", { name: "Access" }).click();
+  const rule = page.getByRole("region", { name: "How people join" });
+  await expect(rule.getByText("How people join")).toBeVisible();
+  await expect(rule.getByText(/while replicas refresh/)).toHaveCount(0);
+});
+
+test("Access reads the branch setting again after a maintainer changes org-wide reading", async ({ page }) => {
+  await page.clock.install();
+  const row = await installBranchMaintainer(page);
+  const { namespace } = row;
+  let readable = false;
+  let refreshed = false;
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({
+      json: namespaceInfo(namespace, { kind: "code", join_policy: "closed", effective_join_policy: "closed" }),
+    }),
+  );
+  await page.route("**/v1/grants.list", (route) => route.fulfill({ json: { rows: [] } }));
+  // Reopening the branch from the list lands on Health first.
+  await page.route("**/v1/code.coverage", (route) =>
+    route.fulfill({
+      json: {
+        languages: [],
+        text_languages: [],
+        tiers: [],
+        pr_history_enabled: false,
+        pr_history_from: "",
+        pr_history_to: "",
+      },
+    }),
+  );
+  await page.route("**/v1/code.index_errors", (route) => route.fulfill({ json: { rows: [], total: 0 } }));
+  // The server can still have the old top-level flag cached when the entry has changed.
+  await page.route("**/v1/code.index_status", (route) => {
+    if (!refreshed) return route.fallback();
+    return route.fulfill({
+      json: { ...row, org_readable: false, settings: { ...repoSettings(row), org_readable: readable } },
+    });
+  });
+  await page.route("**/v1/code.repo.update", (route) => {
+    readable = route.request().postDataJSON().org_readable;
+    return route.fulfill({ json: { effective_within_s: 30, refresh_pending: true, changed: ["org_readable"] } });
+  });
+  await page.goto("/repositories?repo=code-clickhouse&tab=access");
+  const rule = page.getByRole("region", { name: "How people join" });
+  await expect(rule.getByText("Only readers a maintainer adds")).toBeVisible();
+  await page.getByRole("tab", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Change Readable by the whole org" }).click();
+  const dialog = page.getByRole("dialog", { name: "Change Readable by the whole org" });
+  await dialog.getByRole("checkbox").click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole("tab", { name: "Access" }).click();
+  await expect(rule.getByText(/while replicas refresh/)).toBeVisible();
+  await page.getByRole("button", { name: "Repositories", exact: true }).click();
+  await card(page).getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("tab", { name: "Access" }).click();
+  await expect(rule.getByText(/while replicas refresh/)).toBeVisible();
+  refreshed = true;
+  await page.route(
+    "**/v1/code.index_status",
+    (route) => route.fulfill({ status: 403, json: { detail: "Cannot read the registry" } }),
+    { times: 1 },
+  );
+  await page.clock.fastForward(31_000);
+  await expect(rule.getByText("Couldn't load org-wide read access")).toBeVisible();
+  await rule.getByRole("button", { name: "Retry" }).click();
+  await expect(rule.getByText(/Every member of the org can read this branch/)).toBeVisible();
+});
+
+test("a replacement entry with the same namespace drops the open settings draft", async ({ page }) => {
+  await page.clock.install();
+  const row = await installBranchMaintainer(page);
+  let branch = row.branch;
+  let port = 3000;
+  await page.route("**/v1/code.repos", (route) => {
+    const fields = route.request().postDataJSON().fields as string[];
+    const repo_key = fields.includes("repo_key") ? `git.example:${port}/${row.repo}` : undefined;
+    return route.fulfill({ json: { repos: [{ ...row, branch, repo_key }] } });
+  });
+  await page.route("**/v1/code.index_status", (route) =>
+    route.fulfill({ json: { ...row, branch, settings: repoSettings({ ...row, branch }) } }),
+  );
+  await page.goto("/repositories?repo=code-clickhouse&tab=settings");
+  await page.getByRole("button", { name: "Change Depends on" }).click();
+  const dialog = page.getByRole("dialog", { name: "Change Depends on" });
+  await dialog.getByRole("textbox").fill("code-library");
+  branch = "replacement";
+  await page.clock.fastForward(121_000);
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("table", { name: "This branch settings" }).getByText("replacement")).toBeVisible();
+  await page.getByRole("button", { name: "Change Depends on" }).click();
+  await expect(dialog.getByRole("textbox")).toHaveValue("");
+  // A different port replaces the remote without changing the displayed repository or branch.
+  await dialog.getByRole("textbox").fill("code-library");
+  port = 4000;
+  await page.clock.fastForward(121_000);
+  await expect(dialog).toBeHidden();
 });

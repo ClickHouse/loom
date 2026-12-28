@@ -193,6 +193,7 @@ from server.knowledge.app import (
     source_gate,
     source_passes,
     source_profile,
+    source_state_notices,
     source_tiers,
     source_unread,
     suite_checks,
@@ -4806,10 +4807,15 @@ async def _write_state(
     meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`); nor does a page
     store source whose workspace item an update removed during the turn keep its
     traversal's. A served source counts the documents the turn wrote by what started it
-    (`_count_hints`)."""
+    (`_count_hints`). A turn that moved the source into or out of a failing state sends
+    its notice once the state is written, whatever ends the call after it
+    (`source_state_notices`)."""
     read_detail = json_object(read.get("detail", ""))
     asked = read_detail.get("requested_at")
-    async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
+    async with (
+        source_state_notices.sent_on_exit() as due,
+        source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s),
+    ):
         with sequential_reads():
             fresh = await _registered(src)
             if fresh is None:
@@ -4862,14 +4868,15 @@ async def _write_state(
                 _settle_request(detail, turn, now, again=again)
         if recovery := _recovery_request(read_detail, detail, turn):
             detail.update(recovery)
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=stamp,
-            detail=detail,
-        )
+        with due.recorded(fresh, detail):
+            await store.write_state(
+                src.org,
+                src.namespace,
+                src.name,
+                source_id=src.source_id,
+                state_value=stamp,
+                detail=detail,
+            )
     return [_pass_record(src, read, turn, now, ended=ended)]
 
 

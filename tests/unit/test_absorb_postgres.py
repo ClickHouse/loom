@@ -1034,3 +1034,42 @@ def test_a_postgres_that_refuses_the_connection_is_refused_as_one_out_of_reach(
     monkeypatch.setattr(move_pg, "connect", opened)
     with pytest.raises(asyncpg.UndefinedTableError):
         instance_absorb._on_one("postgresql://pg/loom", None, "the source's Postgres", read)
+
+
+@pytest.mark.parametrize(("rows", "refused"), [((0, 0), False), ((2, 77), True)])
+async def test_a_rerun_reads_a_table_the_earlier_build_did_not_record_as_empty(
+    monkeypatch: pytest.MonkeyPatch, rows: tuple[int, int], refused: bool
+) -> None:
+    """Fails when a rerun of an absorb committed by a build that did not carry a table
+    refuses though the source holds no row of it, or passes though it holds rows the copy
+    left out."""
+    before = cp.Copied(["acme"], [], {"memory": (3, 9)})
+
+    async def tallies(*_a: Any) -> dict[str, tuple[int, int]]:
+        return {"memory": (3, 9), "publication_requests": rows}
+
+    monkeypatch.setattr(cp, "source_tallies", tallies)
+    names = ["memory", "publication_requests"]
+    if refused:
+        with pytest.raises(cp.Diverged, match="did not carry.*: publication_requests"):
+            await cp._copied_before(None, {}, names, ["acme"], before)
+        return
+    report = await cp._copied_before(None, {}, names, ["acme"], before)
+    assert report.copied_before and report.tables == {"memory": 3}
+
+
+async def test_a_rerun_names_a_changed_table_before_one_the_copy_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rerun whose source changed a recorded table and holds rows of one the
+    copy left out sends the operator to the earlier build, which refuses the change too."""
+
+    async def tallies(*_a: Any) -> dict[str, tuple[int, int]]:
+        return {"memory": (4, 11), "publication_requests": (2, 77)}
+
+    monkeypatch.setattr(cp, "source_tallies", tallies)
+    before = cp.Copied(["acme"], [], {"memory": (3, 9)})
+    names = ["memory", "publication_requests"]
+    with pytest.raises(cp.Diverged, match="changed since.*: memory. The orgs") as refused:
+        await cp._copied_before(None, {}, names, ["acme"], before)
+    assert "Finish the absorb" not in str(refused.value)

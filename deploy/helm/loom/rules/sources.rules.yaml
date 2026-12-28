@@ -16,6 +16,10 @@
 # The census holder counts the active worker sources whose newest catalogue contract row
 # says a qualification run no longer proves a word an earlier run under the same spec
 # proved. The catalogue leg rewrites that row on a change, and daily while it is set.
+#
+# The workers' lease holder reads, once an hour, the share of each link, alias, facet and
+# entity table's rows that are tombstones and their count, and exports them by table
+# beside knowledge_derived_deleted_share_alert, the share an admin set the alert above.
 groups:
   - name: loom-sources
     rules:
@@ -54,9 +58,10 @@ groups:
           summary: "{{ $value }} sources lost a proven capability word on a qualification run"
           description: "ops.incidents names each as a source_contract incident with the reason requalify_failed and the words it lost; the source's computed rung dropped with them. Qualify it again with knowledge.source.sync_now qualify=true once the upstream or the spec is fixed."
           runbook_url: __RUNBOOK_URL__#loomsourcerequalifyfailed
-      # A source past its freshness bound: its last successful turn is older than its sync
-      # interval times knowledge_source_age_objective_factor. No `for:`, so it fires at the
-      # first evaluation that sees one.
+      # A source past its freshness bound: its last successful turn, or the read of one of
+      # its containers, is older than its sync interval times
+      # knowledge_source_age_objective_factor. No `for:`, so it fires at the first
+      # evaluation that sees one.
       - alert: LoomSourceSyncBehind
         expr: max by (kind) (loom_knowledge_source_behind{job="__JOB__"}) > 0
         labels:
@@ -64,5 +69,23 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value }} {{ $labels.kind }} source(s) have not synced within their freshness bound"
-          description: "Their last successful turn is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error and admin action; knowledge.source.list shows the same within one namespace."
+          description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
           runbook_url: __RUNBOOK_URL__#loomsourcesyncbehind
+      # Tombstones pile up in a derived table: a merge keeps the newest version of each key,
+      # a tombstone included, so every scan and FINAL read of the table reads them. `[10m]`
+      # bridges a lease handover; the floor keeps a small table quiet.
+      - alert: LoomDerivedTableDeletedShare
+        expr: |
+          max by (table) (max_over_time(loom_derived_table_deleted_share{job="__JOB__"}[10m]))
+            > on () group_left
+          max(max_over_time(loom_derived_table_deleted_share_alert{job="__JOB__"}[10m]))
+          and
+          max by (table) (max_over_time(loom_derived_table_deleted_rows{job="__JOB__"}[10m])) > 100000
+        for: 2h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Tombstones make up {{ $value | humanizePercentage }} of {{ $labels.table }}"
+          description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
+          runbook_url: __RUNBOOK_URL__#loomderivedtabledeletedshare

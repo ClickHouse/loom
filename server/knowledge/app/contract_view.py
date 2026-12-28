@@ -44,19 +44,19 @@ from server.knowledge.domain.source_contract import (
     QualificationReport,
     Terms,
 )
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, always_withholds
+from server.knowledge.domain.sources import KnowledgeSource, always_withholds
 from server.observability import degradations
 from server.settings import settings
 
 
-def mode_flags(src: KnowledgeSource) -> dict[str, bool]:
+def mode_flags(src: KnowledgeSource) -> modes.ModeFlags:
     """What a rung of `src` relies on beyond its words: `service_auth` on a team
-    credential (any but a person's connection, outside a personal namespace) and
-    `document_permissions` over items not read by every reader of the namespace."""
+    credential (any but a person's connection, outside a personal namespace), and for a
+    copy rung the word its `access` names (`modes.required`)."""
     return {
         "team_namespace": src.credential_mode != "connected"
         and not sharing.is_personal(src.namespace),
-        "permissioned": src.access != NAMESPACE_ACCESS,
+        "access": src.access,
     }
 
 
@@ -213,7 +213,7 @@ class Standing:
     report: QualificationReport | None
     terms: Terms
     bounds: LagBounds
-    flags: Mapping[str, bool]
+    flags: modes.ModeFlags
     window: modes.Rung | None
     data_sets: tuple[tuple[DataSet, modes.Rung | None, modes.Mode], ...]
 
@@ -225,7 +225,7 @@ class Standing:
                 mode=mode,
                 caps=self.contract.capabilities,
                 team_namespace=self.flags["team_namespace"],
-                permissioned=self.flags["permissioned"],
+                access=self.flags["access"],
                 permissions_s=self.bounds.permissions_s,
                 window=self.window is not None,
             )

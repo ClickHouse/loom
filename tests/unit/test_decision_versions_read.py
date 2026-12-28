@@ -155,6 +155,26 @@ def test_an_active_record_with_no_said_time_stays_current_beside_a_dated_one() -
     assert [(v.version_id, v.current) for v in out] == [("r1", True), ("r0", False)]
 
 
+def test_a_version_names_the_class_its_record_stores() -> None:
+    """Fails when a version names another class than the record its texts are built from
+    stores, each record its own and '' for one that stores none, the current version's
+    among them."""
+    closed = _record("r0", "Use cron")
+    older = _record("r1", "Use the queue", status="active", at=T0 + timedelta(hours=1))
+    newer = _record("r2", "Use the stream", status="active", at=T0 + timedelta(hours=2))
+    held = [
+        closed,
+        older._replace(source_class="asserted"),
+        newer._replace(source_class="imported"),
+    ]
+    out = key_versions(EXTRACTOR_AGENT, held, [], [], {})
+    assert [(v.version_id, v.current, v.source_class) for v in out] == [
+        ("r0", False, ""),
+        ("r1", True, "asserted"),
+        ("r2", False, "imported"),
+    ]
+
+
 def test_memory_versions_are_those_written_with_a_record_or_stating_it() -> None:
     a, b = _sha("Use cron"), _sha("Use the queue")
     history = [

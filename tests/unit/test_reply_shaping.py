@@ -594,6 +594,7 @@ def test_a_projected_document_read_keeps_the_label_of_a_labelled_document(
         "can_disclose": False,
         "disclosure_target": None,
         "can_share": False,
+        "can_request_publication": False,
     }
     assert labelled["title"] == "Refunds" and "content" not in labelled
     assert "label" not in served(None)

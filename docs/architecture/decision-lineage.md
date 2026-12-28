@@ -394,17 +394,23 @@ settling its conflict leaves it active.
   said time in `waiting_since` (its `valid_at`, else its write time), that decision's
   key, writer agent and id in `target_key`, `agent` and `ref`, and in `label` the
   owner's name as that decision's own active record quotes it, the record of its writer,
-  since a record of the same key from another writer may name another owner. One
-  statement per namespace counts the decisions by person: each row's owner tags are
-  joined to the bound (tag, person) pairs, each list bound in as many parameters as one
-  form field takes, so a decision tagged with two of a person's keys counts once and a
-  directory of many people who left fails no read. The decisions are read under the
-  caller's label condition, so each caller's call reads the kind on its own, and the
-  rows of the namespace's derived shadow the condition lets in count in the namespace's
-  entry. The kind's `total` is the number of entries, a floor (`capped`) when the
-  directory holds more deactivated people than one read takes (10,000). A directory read
-  that fails makes the kind unavailable: no answer claims that an owner left, or that
-  none did.
+  since a record of the same key from another writer may name another owner. The entry
+  names in `source_class` the class that name is read by: the copied class the decision
+  is read by, from the class its record stores and the class of its writer's row, which
+  the count statement reads with the row, and `imported` for an owner a source named (a
+  `stated` or `field` basis, or none stored), whose name is the source's words on a
+  decision of any class. It names none for an owner a writer or a person signed in gave
+  of a decision written in Loom, or for a label that quotes no owner; the MCP fence
+  wraps the label of an entry that names one. One statement per namespace counts the
+  decisions by person: each row's owner tags are joined to the bound (tag, person)
+  pairs, each list bound in as many parameters as one form field takes, so a decision
+  tagged with two of a person's keys counts once and a directory of many people who left
+  fails no read. The decisions are read under the caller's label condition, so each
+  caller's call reads the kind on its own, and the rows of the namespace's derived
+  shadow the condition lets in count in the namespace's entry. The kind's `total` is the
+  number of entries, a floor (`capped`) when the directory holds more deactivated people
+  than one read takes (10,000). A directory read that fails makes the kind unavailable:
+  no answer claims that an owner left, or that none did.
 - **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
   pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
@@ -1757,6 +1763,8 @@ stays without its wording, which may be the removed source's, and a version stat
 has no due text: the try writes the four statement texts only. When it is current, the
 memory row takes an empty memory version (`decision_current.retire_versions`), so no
 statement is rendered over the empty texts and no earlier version is served in its place.
+The settle then retires the decision's vectors, so no search finds it by the text it
+stated; a retirement that fails is made again by the decision's next settle.
 The memory versions that held its text are redacted as those of a purged version are. A
 version purged in the pass for want of a notice or past the cap leaves a `purged` row
 with its reason, so the removal's counts hold it. When no version can stay and the
