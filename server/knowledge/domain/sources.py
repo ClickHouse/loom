@@ -42,6 +42,7 @@ from server.knowledge.domain import (
     source_probe_state,
 )
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING, NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
@@ -577,6 +578,11 @@ class KnowledgeSource:
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
     group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
+    # The bots a collection admin enrolled on the source, each bound to the group audiences
+    # it may read the source's per-item copies under (`audience_admission.Enrolment`); ()
+    # for none. Stored under AUDIENCE_ADMISSION in the row's options, a worker row's in its
+    # history bytes, only when set.
+    audience_admission: tuple[Enrolment, ...] = ()
     # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
     # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
     # TENANT_KEY in a native row's options only when known. A connected source keeps its
@@ -1582,10 +1588,11 @@ def same_registration(row: KnowledgeSource, held: KnowledgeSource) -> KnowledgeS
 
 
 def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
-    """The inactive row a retired source leaves. It holds no credential and no `reads_as`
-    mapping, whose principals name people, and a crawl's selected addresses, approval and
-    registrant go with it: retirement needs none. Its tier stays, and its tier override,
-    an admin's reason, goes."""
+    """The inactive row a retired source leaves. It holds no credential, no `reads_as`
+    mapping, whose principals name people, and no audience admission, whose bindings name
+    their accountable people, and a crawl's selected addresses, approval and registrant go
+    with it: retirement needs none. Its tier stays, and its tier override, an admin's
+    reason, goes."""
     row = replace(
         src,
         active=False,
@@ -1594,12 +1601,17 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
         pending_delete=pending_delete,
         reads_as={},
         reads_as_unread=False,
+        audience_admission=(),
         tier_override="",
     )
     history = src.worker_history
-    if history is not None and READS_AS in json_object(history.options_json):
-        options = with_option(history.options_json, READS_AS, {})
-        row = replace(row, worker_history=replace(history, options_json=options))
+    if history is not None:
+        options = history.options_json
+        for key, empty in ((READS_AS, {}), (AUDIENCE_ADMISSION, [])):
+            if key in json_object(options):
+                options = with_option(options, key, empty)
+        if options != history.options_json:
+            row = replace(row, worker_history=replace(history, options_json=options))
     if src.credential_mode == "crawl":
         row = replace(row, crawl_options={}, approval_enc="", registrant_subject="")
     return row

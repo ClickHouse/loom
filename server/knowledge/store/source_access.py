@@ -321,6 +321,66 @@ async def _group_members(
     )
 
 
+async def group_member_lists(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    *,
+    most: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The membership rows of the (mirror, source id, group) `groups`: each with how many
+    distinct members it holds (`n`, each compared with its spaces trimmed and lower-cased)
+    and, only when that is at most `most`, those members (`members`; [] past it), so a
+    group larger than a binding admits never leaves the store. For a binding's dry run."""
+    wanted = sorted(set(groups))
+    if not wanted:
+        return []
+    return await (ch or _default_client()).query_all(
+        "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
+        "if(n <= {most:UInt32}, listed, []) AS members FROM ("
+        "SELECT namespace, source_id, `group`, read_at, deleted, "
+        "arrayDistinct(arrayFilter(m -> m != '', "
+        "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
+        f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+        "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))}"
+        ") LIMIT {limit:UInt32}",
+        params={"org": org, "groups": wanted, "most": most, "limit": len(wanted)},
+    )
+
+
+async def distinct_lists(
+    org: str, mirror: str, source_id: str, *, most: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]] | None:
+    """The distinct access lists of the source's live copies in `mirror`, each once
+    (`access_json`, one copy's) with how many copies hold it (`n`), the most held first:
+    grouped by what decides whom a list admits (its keys, groups, owner and presenter set),
+    never by when it was read. None when there are more than `most`, or when the mirror
+    holds more rows than `knowledge_source_reads_as_count_max_rows_to_read`, which
+    ClickHouse refuses from the parts' index before it reads. One statement over the
+    mirror's key range, for a binding's dry run: the counts leave it, never a list."""
+    try:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT any(access_json) AS access_json, count() AS n "
+            "FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {mirror:String} AND superseded_at IS NULL "
+            f"AND {MIRROR_COPY_SQL} AND {COPY_SOURCE_SQL} = {{source:String}} "
+            "GROUP BY access_keys, JSONExtract(access_json, 'groups', 'Array(String)'), "
+            "JSONExtractString(access_json, 'owner'), "
+            "JSONExtractString(access_json, 'presenters') "
+            "ORDER BY n DESC LIMIT {limit:UInt32}",
+            params={"org": org, "mirror": mirror, "source": source_id, "limit": most + 1},
+            settings={
+                "max_rows_to_read": settings.knowledge_source_reads_as_count_max_rows_to_read,
+                "read_overflow_mode": "throw",
+            },
+        )
+    except DatabaseError as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        return None
+    return None if len(rows) > most else rows
+
+
 async def count_named(
     org: str,
     mirror: str,

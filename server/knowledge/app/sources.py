@@ -103,6 +103,7 @@ from server.identity.app import collection_readers, namespace_classification
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
+from server.knowledge.api.models_audience_admission import KnowledgeSourceAudienceEnrolmentStored
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
@@ -215,6 +216,7 @@ from server.knowledge.app.source_reads_as import (
     refusal,
     target_counts,
 )
+from server.knowledge.domain import audience_admission as admission_domain
 from server.knowledge.domain import (
     catalog_card,
     contract_choice,
@@ -3006,6 +3008,7 @@ async def handle_knowledge_source_inspect(
             reads_as_person=mapped.persons,
             reads_as_unchecked=mapped.unchecked,
             group_evidence=await _group_evidence_shown(src, viewer),
+            audience_admission=await _audience_admission_shown(src, viewer),
             identity_stream=src.identity_stream,
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
@@ -5093,18 +5096,21 @@ async def _update(
 ) -> KnowledgeSourceUpdateOutput:
     if (acknowledged := await _set_acknowledgement(src, input)) is not None:
         return acknowledged
-    # A dry run previews a `reads_as` mapping, a group evidence change, a profile
-    # (`_set_profile`) or the acknowledgement: no other change runs as one.
+    # A dry run previews a `reads_as` mapping, a group evidence change, an audience
+    # admission, a profile (`_set_profile`) or the acknowledgement: no other change runs as
+    # one.
     if (
         input.reads_as is None
         and input.group_evidence is None
+        and input.audience_admission is None
         and (input.dry_run or input.preview_sha256)
     ):
         raise BadConfigError(
-            "dry_run previews a reads_as mapping, a group_evidence change, a profile or, "
-            "sent alone, the acknowledgement of a source read collection-wide that takes "
-            "one, and preview_sha256 confirms a reads_as mapping or a group_evidence change: "
-            "send them with reads_as, group_evidence or profile",
+            "dry_run previews a reads_as mapping, a group_evidence change, an "
+            "audience_admission, a profile or, sent alone, the acknowledgement of a source "
+            "read collection-wide that takes one, and preview_sha256 confirms a reads_as "
+            "mapping, a group_evidence change or an audience_admission: send them with "
+            "reads_as, group_evidence, audience_admission or profile",
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
@@ -5268,10 +5274,12 @@ async def _set_alone(
 ) -> KnowledgeSourceUpdateOutput | None:
     """The answer of a change set in a call of its own, beside only its dry run and its
     confirm: the `reads_as` mapping, the discovery switch, the recheck age, the group
-    evidence, a source's mining options, an assigned source's mining switch or the
-    duplicate reason. None when the call sends none of them."""
+    evidence, a source's mining options, an assigned source's mining switch, the audience
+    admission or the duplicate reason. None when the call sends none of them."""
     if input.reads_as is not None:
         return await _set_reads_as(src, input, input.reads_as)
+    if input.audience_admission is not None:
+        return await _set_audience_admission(src, input)
     if input.duplicate_reason is not None:
         return await _set_duplicate_reason(src, input, input.duplicate_reason)
     if input.discover_org_wide is not None:
@@ -5748,6 +5756,91 @@ async def _set_group_evidence(
             else:
                 await store.insert_source(row)
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+_ADMISSION_CALL = frozenset({"audience_admission", "dry_run", "preview_sha256"})
+_ADMISSION_ADMIN = "audience_admission is set by a namespace administrator"
+_ADMISSION_WORKER = (
+    "a source worker's own registration enrols no bot: its copies are read by its owner"
+)
+
+
+async def _set_audience_admission(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput:
+    """Store the bots enrolled on the source and the group audiences each is bound to,
+    sent with no other change but `dry_run` and `preview_sha256`, for a namespace
+    administrator: it replaces every enrolment the source holds, under the sources lease,
+    and enrolments the source holds write nothing. Any enrolment needs a source whose
+    copies are read per item, shared by its collection or assigned to a worker subject
+    (`audience_admission.require_admits`); clearing them needs none. A source assigned to
+    a worker keeps them in its history options, any administrator of the namespace
+    changing them, since they are no part of the assignment its subject sends. The dry run
+    answers what each binding admits and the hash a confirm sends, and a change that adds
+    a binding needs it (`preview_required`, `preview_changed`). An enrolment is stored
+    only once every live process keeps it (`AUDIENCE_ADMISSION_MIGRATION`); clearing them
+    writes no new shape."""
+    from server.knowledge.app import audience_admission  # it imports this module's store
+
+    sent = input.audience_admission
+    if sent is None:
+        raise ValidationError("send audience_admission", field="audience_admission")
+    if domain.is_worker_source(src) and not domain.is_assigned(src):
+        raise ValidationError(_ADMISSION_WORKER, code="SOURCE_WORKER_OWNED")
+    domain.changed_alone(input, _ADMISSION_CALL, reason="audience_admission_alone")
+    await require_source_admin(input.org, input.namespace, refused=_ADMISSION_ADMIN)
+    if sent:
+        audience_admission.require_admits(src)
+    resolved = await audience_admission.resolve(src, sent)
+    wanted = resolved.enrolments
+    if wanted:
+        await source_gates.require_fleet(admission_domain.AUDIENCE_ADMISSION_MIGRATION)
+    if input.dry_run:
+        return KnowledgeSourceUpdateOutput(
+            name=src.name,
+            audience_admission=await audience_admission.dry_run(src, resolved),
+            **await card_update_registration(src),
+        )
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if wanted:
+            audience_admission.require_admits(fresh)
+        if fresh.audience_admission != wanted:
+            if admission_domain.widens(fresh.audience_admission, wanted):
+                widening.require_preview(
+                    input.preview_sha256,
+                    audience_admission.preview_hash(fresh, wanted),
+                    needs="a binding lets a bot read the source's per-item copies under a "
+                    "group audience: send audience_admission with dry_run first and confirm "
+                    "the preview_sha256 it answers",
+                )
+            if domain.is_assigned(fresh):
+                from server.knowledge.app.assigned_sources import set_audience_admission
+
+                await set_audience_admission(fresh, wanted)
+            else:
+                await store.insert_source(dataclasses.replace(fresh, audience_admission=wanted))
+    return KnowledgeSourceUpdateOutput(
+        name=fresh.name,
+        audience_admission=audience_admission.answer(wanted),
+        **await card_update_registration(fresh),
+    )
+
+
+async def _audience_admission_shown(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> list[KnowledgeSourceAudienceEnrolmentStored] | None:
+    """The source's enrolments, to the namespace's admin: who answers for each binding
+    is theirs to see; None to anyone else."""
+    from server.knowledge.app import audience_admission  # it imports this module's store
+
+    if src.access not in (domain.MIRRORED_ACCESS, domain.OBSERVED_ACCESS) and not (
+        src.audience_admission
+    ):
+        return None
+    if not await viewer.admin(src):
+        return None
+    return audience_admission.stored_shown(src.audience_admission)
 
 
 def _require_mirrored_evidence(src: KnowledgeSource) -> None:
@@ -8192,6 +8285,20 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
     return out
 
 
+def _admission_audit(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """An audience admission as stored, or as its dry run would store it: how many bots
+    and bindings, how many of those are host-enforced, and a digest of the enrolments;
+    never a bot, a group, a conversation or an accountable person by name."""
+    enrolments = answer.get("enrolments") or []
+    bindings = [b for e in enrolments for b in e.get("bindings") or []]
+    return {
+        "bots": len(enrolments),
+        "bindings": len(bindings),
+        "host_enforced": sum(bool(b.get("host_enforced")) for b in bindings),
+        "sha256": sha256_text(json.dumps(enrolments, sort_keys=True, separators=(",", ":"))),
+    }
+
+
 def _reads_as_audit(mapping: Mapping[str, Sequence[str]]) -> dict[str, Any]:
     """A stored `reads_as` mapping as its audit row records it: each label with how many
     principals it maps, and a hash of the whole that tells two mappings apart; never a
@@ -8366,6 +8473,14 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             "namespace": input.namespace,
             "name": response["name"],
             **_reads_as_audit(mapping),
+            "dry_run": input.dry_run,
+        }
+    if (admitted := response.get("audience_admission")) is not None:
+        return {
+            "org": input.org,
+            "namespace": input.namespace,
+            "name": response["name"],
+            "audience_admission": _admission_audit(admitted),
             "dry_run": input.dry_run,
         }
     # `paused`, `discover_org_wide` and a tier are flags, a tier override's reason a

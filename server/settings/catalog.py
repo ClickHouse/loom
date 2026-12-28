@@ -4528,6 +4528,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_observed_presenters_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=100_000
     )
+    # Fewest members a group audience bound to a bot enrolled on a source may resolve to
+    # (`audience_admission` on knowledge.source.update): under a smaller group the bot reads
+    # no per-item item of the source. A runtime override is journalled: lowering it widens.
+    knowledge_audience_admission_min_members: Annotated[int, LIVE] = Field(default=2, ge=2, le=500)
+    # Most members such a group may resolve to; under a larger one, or one whose members
+    # cannot all be read, the bot reads no per-item item of the source. Below the fewest,
+    # no group qualifies. A runtime override is journalled: raising it widens.
+    knowledge_audience_admission_max_members: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
     # group, and each edge between groups the bound cuts is counted once per turn. 1 reads

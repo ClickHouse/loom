@@ -26369,6 +26369,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
       check N's side, and the mixed-version gate does not check this rule.
 
+1050. **A source's audience admission** (`516_audience_admission_gate.sql`,
+      statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
+      item keeps, in its options, the bots a namespace admin enrolled on it and the group
+      audiences each is bound to (`audience_admission`), each binding naming a conversation
+      or `host_enforced` and an accountable person's login handle. N-1 reads none of it, and
+      its rewrite of a source holding its own credential builds the options from the fields
+      it knows and drops it, while a worker row keeps it in its history options and N-1's
+      re-sent assignment keeps those bytes. So N stores an enrolment only once every live
+      process reports the migration: before that, `knowledge.source.update` with a
+      non-empty `audience_admission`, its dry run included, answers 503 `OVERLOADED`
+      `rollout_incomplete` with a 30-second retry; `[]`, which clears them, does not wait.
+      N-1 names `audience_admission` in `ignored_args`. Neither build serves a per-item
+      item under an audience on an enrolment alone, so a mixed fleet admits nothing wider
+      than either build. A rollback leaves the key in place until an older build rewrites
+      the row; N reads it again on the next upgrade, and a value that does not read enrols
+      no bot. `tests/unit/test_schema_baseline.py` checks that the constant names the
+      migration and `tests/unit/test_audience_admission_update.py` that an enrolment waits
+      for the mark; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

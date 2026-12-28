@@ -29,7 +29,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import Any, Final
 
-from server.core import governance_journal
+from server.core import ch_params, governance_journal
 from server.core.ch import decision_reads, mutate_org, own_write_reads, query_tag
 from server.core.ch_stream import stream_rows
 from server.core.ch_writes import committed_insert_settings
@@ -504,6 +504,40 @@ async def sets_naming(
             },
         )
     return {(str(r["mirror"]), str(r["set_id"])) for r in found}
+
+
+async def sets_holding(
+    org: str,
+    mirror: str,
+    set_ids: Collection[str],
+    spellings: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, set[str]]:
+    """Each presenter set the mirror holds under one of `set_ids`, with which of
+    `spellings` (several people's own) it names: one statement per form field's worth of
+    spellings, which never reads a set's other members back. A set naming none of them
+    is left out."""
+    if not set_ids or not spellings:
+        return {}
+    out: dict[str, set[str]] = {}
+    with query_tag("knowledge.presenters.holding"), decision_reads():
+        for part in ch_params.chunks(sorted(set(spellings))):
+            found = await (ch or _default_client()).query_all(
+                "SELECT set_id, arrayIntersect(presenters, {spellings:Array(String)}) AS named "
+                f"FROM {SETS_TABLE} FINAL WHERE org = {{org:String}} "
+                "AND mirror = {mirror:String} AND set_id IN {ids:Array(String)} "
+                "AND hasAny(presenters, {spellings:Array(String)})",
+                params={
+                    "org": org,
+                    "mirror": mirror,
+                    "ids": sorted(set(set_ids)),
+                    "spellings": part,
+                },
+            )
+            for r in found:
+                out.setdefault(str(r["set_id"]), set()).update(str(n) for n in r["named"])
+    return out
 
 
 async def write_sets(

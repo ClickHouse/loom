@@ -69,7 +69,7 @@ from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain import access_list, email_thread, rate_budget
+from server.knowledge.domain import access_list, audience_admission, email_thread, rate_budget
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -77,6 +77,7 @@ from server.knowledge.domain.assigned_source import (
     copy_source_sql,
     decode_assigned_source,
 )
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION
 from server.knowledge.domain.live_chunks import (
     has_live_chunks_sql,
     live_chunk_keys_sql,
@@ -473,6 +474,10 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
     if mapping is None:
         _unread_option(row, READS_AS, "it maps nothing")
     identity_stream, identity_kind = identity_options(stored)
+    # Enrolments that do not read back enrol no bot.
+    enrolments = audience_admission.parse(stored.get(AUDIENCE_ADMISSION))
+    if enrolments is None:
+        _unread_option(row, AUDIENCE_ADMISSION, "it enrols no bot")
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -521,6 +526,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         # Only a source assigned to a worker is designated its org's identity source.
         org_identity=org_identity_option(stored) and mode == "worker",
         group_evidence=group_evidence_option(stored),
+        # Every mode keeps it in the same column, a worker row in its history bytes.
+        audience_admission=enrolments or (),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -1372,6 +1379,11 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({COLLECTION_WIDE_ACK: src.collection_wide_ack} if src.collection_wide_ack else {}),
             **({UPSTREAM_RIGHTS: src.upstream_rights} if src.upstream_rights else {}),
             **({ACK_DUE_AT: src.ack_due_at} if src.ack_due_at else {}),
+            **(
+                {AUDIENCE_ADMISSION: audience_admission.stored(src.audience_admission)}
+                if src.audience_admission
+                else {}
+            ),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
@@ -1807,9 +1819,11 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
     }
 
 
-# A row whose stored options hold a reads_as mapping: a native row's own options, or a
-# worker row's history options, the same column.
-_HOLDS_MAPPING = "JSONHas(options_json, 'reads_as')"
+# A row whose stored options hold a reads_as mapping or an audience admission, each naming
+# people: a native row's own options, or a worker row's history options, the same column.
+_HOLDS_MAPPING = (
+    "(JSONHas(options_json, 'reads_as') OR JSONHas(options_json, 'audience_admission'))"
+)
 
 
 async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
@@ -1824,9 +1838,9 @@ async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None
 
 async def retire_mapped(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
     """On ClickHouse, the namespace erasure's pass after its sources are retired: each
-    inactive row of `namespaces` whose options still hold a reads_as mapping, as a build
-    that does not know the key leaves the row of an assigned source it retires, written
-    retired (`domain.retired`). How many."""
+    inactive row of `namespaces` whose options still hold a reads_as mapping or an
+    audience admission, as a build that does not know the key leaves the row of an
+    assigned source it retires, written retired (`domain.retired`). How many."""
     return await _retire_where(org, namespaces, f"NOT active AND {_HOLDS_MAPPING}", ch=ch)
 
 

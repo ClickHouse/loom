@@ -4471,6 +4471,52 @@ listing uses their account. The audit log records each call with the source, whe
 presented or stopped, and a present's notice version and opt-ins. Removing the source
 deletes who presented to it.
 
+### Answering in team channels
+
+A namespace admin enrols bots on a source read per item (mirrored or observed, shared by
+the collection or assigned to a worker subject) and binds each to the group audiences it
+answers: `knowledge.source.update` with `audience_admission`, a list of
+`{bot, bindings: [{group, conversation, host_enforced, accountable}]}`, sent with no other
+change but `dry_run` and `preview_sha256`. It replaces every enrolment the source holds,
+and `[]` clears them. The source card's Access section sets the same under **Answer in
+team channels**, and `loom knowledge source update --audience-admission
+BOT=GROUP@CONVERSATION` from the CLI ([headless bots](../guides/headless-bots.md#answering-a-team-in-its-conversation)).
+
+- `group` is the audience a bot's requests name, `group:<id>`, whose id is a group entry
+  of the source's access lists; its members are the ones the source's group evidence
+  holds within the source's bound.
+- `conversation` is the id of the private conversation the bot answers the group in, as
+  a chat source of the same collection that reads private channels holds it; with
+  `host_enforced: true`, when the bot's host keeps its answers to the group, it is ''.
+- `accountable` is the active Loom person answering for the binding, by login handle or
+  verified address; left out, the caller. It is stored by login handle.
+
+| Refusal                                   | When                                                                                                                                     |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 422 `binding_incomplete`                  | a binding names neither a conversation nor `host_enforced`, or its accountable person is cleared or not an active Loom person of the org |
+| 422 `binding_conflict`                    | a binding names a conversation and `host_enforced`                                                                                       |
+| 422 `binding_not_group`                   | the audience is not a group                                                                                                              |
+| 422 `bot_unknown`                         | no active bot of the org has the name                                                                                                    |
+| 422 `conversation_not_private`            | a chat source reports the conversation public, joinable or a group conversation                                                          |
+| 422 `conversation_unverified`             | no chat source of the collection that reads private channels holds the conversation                                                      |
+| 409 `preview_required`, `preview_changed` | a change that adds a binding without its dry run's hash, or with one of other bindings or a changed source                               |
+| 503 `rollout_incomplete`                  | a live replica of an older release still serves ([upgrades](../operations/upgrades.md#bots-bound-to-team-audiences))                     |
+
+A binding the source already holds as sent is kept without these checks. The dry run
+answers, in `audience_admission.bindings`, each binding's `members`, whether they lie
+within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` (default 2) and
+`LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (default 50) (`members_within_bounds`),
+the conversation's state, the source's items counted (`items`), those whose stored list
+admits every member (`items_members`), the accountable person (`items_accountable`) and
+both (`items_admitted`, 0 outside the bounds), on an observed source `members_presenting`
+and `accountable_presenting`, and `warnings`. `audience_admission.bots` states each
+bot's write cost after an admitted read and what lowers it, and `preview_sha256` is what
+the confirm sends. Counts read the lists the source holds; `items` and its kin are null
+when a source holds more distinct lists than one dry run judges. `knowledge.source.inspect`
+shows the stored enrolments to the namespace's admins. This release stores and previews
+enrolments; a read under a group audience still serves no per-item item
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+
 ### Items a shared source already gives you
 
 A connected page store or tracker source does not store an item that an active shared

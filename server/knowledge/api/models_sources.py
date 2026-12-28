@@ -29,6 +29,11 @@ from server.core.principals import READS_AS_MAX_LABELS
 from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.identity.api.models_grants import GrantRenewalPreview
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
+from server.knowledge.api.models_audience_admission import (
+    KnowledgeSourceAudienceAdmission,
+    KnowledgeSourceAudienceEnrolment,
+    KnowledgeSourceAudienceEnrolmentStored,
+)
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
     AuthorityField,
@@ -71,6 +76,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.audience_admission import MAX_BOTS
 from server.knowledge.domain.facets import FIELD_PATTERN as FACET_FIELD_PATTERN
 from server.knowledge.domain.facets import VALUE_CHARS_MAX as FACET_VALUE_CHARS_MAX
 from server.knowledge.domain.kinds.base import (
@@ -4461,7 +4467,19 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     `preview_changed`. A change that only removes targets needs none. `recheck_after_s`
     sets, for a namespace admin and sent with no other change, the age of a per-item copy's
     access list past which a read asks the source live before serving the copy, and
-    withholds it when the source gives no answer."""
+    withholds it when the source gives no answer.
+    `audience_admission` enrols bots on a source read per item and binds each to the group
+    audiences it may read the source's copies under, for a namespace admin's own act over
+    HTTP (refused over MCP), sent with no other change but `dry_run` or `preview_sha256`;
+    it replaces every enrolment the source holds, and [] clears them. A binding names a
+    private conversation a chat source of the collection holds, or `host_enforced`, and
+    an active accountable person, the caller by default: one that names neither answers
+    422 VALIDATION_FAILED `binding_incomplete`, as does an accountable person who is not an
+    active Loom person, and a conversation its source reports public, joinable or a group
+    conversation answers `conversation_not_private`. `dry_run` answers, per binding, the
+    group's members, the copies every member and the accountable person read, and per bot
+    what its writes cost after an admitted read, with the `preview_sha256` a binding that
+    adds needs (409 PRECONDITION_FAILED `preview_required`, `preview_changed`)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -4698,7 +4716,9 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         False,
         description="With reads_as: answer reads_as_preview and the preview_sha256 that "
         "confirms the mapping; with group_evidence: answer what the change admits and its "
-        "preview_sha256; with profile: preview the change over up to 200 stored items; "
+        "preview_sha256; with audience_admission: answer what each binding admits, each "
+        "bot's write cost and the preview_sha256; with profile: preview the change over up "
+        "to 200 stored items; "
         "alone, on a source read by every reader of its collection that needs an "
         "acknowledgement: answer its exposure, reader count and the ack_hash that renews "
         "it as collection_wide_ack. Each writes nothing.",
@@ -4734,7 +4754,18 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "required when it adds a target; it holds while the source and the mapping sent are "
         "unchanged. With group_evidence, when it widens: the preview_sha256 of its dry run, "
         "which holds while the source's version and the org's designated identity source "
-        "are unchanged.",
+        "are unchanged. With audience_admission, when it adds a binding: the preview_sha256 "
+        "of its dry run, which holds while the source and the enrolments sent are unchanged.",
+    )
+    audience_admission: list[KnowledgeSourceAudienceEnrolment] | None = Field(
+        None,
+        max_length=MAX_BOTS,
+        description="Namespace admins only, by their own act over HTTP, on a source whose "
+        "copies are read per item; sent with no other change but dry_run and "
+        "preview_sha256: the bots enrolled on the source, each with the group audiences it "
+        "reads the source's copies under. It replaces the stored enrolments; [] clears them "
+        "and null leaves them as stored. A binding that adds needs the preview_sha256 of its "
+        "dry run.",
     )
     recheck_after_s: int | None = Field(
         None,
@@ -4964,6 +4995,13 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default=None,
         exclude_if=lambda value: value is None,
         description="With group_evidence and dry_run: what the change admits; left out otherwise.",
+    )
+    audience_admission: KnowledgeSourceAudienceAdmission | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="With audience_admission: the enrolments as stored after the call, or "
+        "with dry_run as it would store them, with what each binding admits; left out "
+        "otherwise.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(
         default=None,
@@ -5349,6 +5387,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         description="Where the source's group entries find their members, with the org's "
         "identity source and its freshness when they read its; null for a source whose "
         "copies carry no access list.",
+    )
+    audience_admission: list[KnowledgeSourceAudienceEnrolmentStored] | None = Field(
+        default=None,
+        description="To a namespace admin: the bots enrolled on the source and the group "
+        "audiences each reads its per-item copies under, [] for none; null to anyone else.",
     )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every
