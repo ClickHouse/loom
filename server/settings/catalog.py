@@ -49,6 +49,7 @@ from server.core.embedding_space import configured_provider
 from server.core.mcp_revisions import check_revisions
 from server.core.numbers import parse_budget_value
 from server.core.ttl_cache import parse_entries as parse_cache_entries
+from server.core.vectors.prefix import CONTENT_DIMS, parse_prefix_label
 from server.settings._env import (
     DEV_JWT_SECRET,
     CaseFolded,
@@ -3916,6 +3917,11 @@ class KnowledgeSettings(BaseModel):
     # agent reads never serve, refuse stores no such document.
     knowledge_secret_policy_default: Annotated[Literal["redact", "hold", "refuse"], LIVE] = "redact"
 
+    # ---- content shards (Postgres authority) ----
+    # Content namespaces of the cell that change embedding model at once (design §2.3): each
+    # holds both models' vectors and codes on its shards until its switch ends.
+    content_model_switches: int = Field(default=4, ge=1)
+
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
     # phone and card detectors and the org's terms, before their first byte leaves. Off:
@@ -6762,6 +6768,11 @@ class ModelSettings(BaseModel):
     # the server refuses to start. Change it together with `embedding_dim`; a new
     # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
+    # Content namespaces' embedding model under the Postgres authority (design §2.3): "" is
+    # `prefix:1024:<embedding_model>`, the model's vectors cut to 1,024 dims and
+    # renormalised; `prefix:<dims>:<embedding_model>` names another width, at most the
+    # model's. A change switches each content namespace to it from the next boot.
+    content_embedding_model: str = ""
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
     # missing file is fetched there. The image sets it by env.
@@ -8139,6 +8150,26 @@ class ProviderSettings(ModelSettings):
             self.embedding_dim = 1536
             self._inferred_fields |= {"embedding_dim"}
         return self
+
+    def content_model(self) -> str:
+        """`content_embedding_model` as content namespaces embed with it, read only under
+        the Postgres authority: "" is `prefix:1024:<embedding_model>`. ValueError for a
+        label that is not a prefix of `embedding_model`, or one wider than its
+        `embedding_dim`."""
+        label = self.content_embedding_model.strip()
+        label = label or f"prefix:{CONTENT_DIMS}:{self.embedding_model}"
+        parsed = parse_prefix_label(label)
+        if parsed is None or parsed[1] != self.embedding_model:
+            raise ValueError(
+                f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: content namespaces embed with "
+                f"prefix:<dims>:{self.embedding_model}, the embedding model's vectors cut"
+            )
+        if parsed[0] > self.embedding_dim:
+            raise ValueError(
+                f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {parsed[0]} dims is wider than "
+                f"{self.embedding_model}'s {self.embedding_dim}; name a narrower prefix"
+            )
+        return label
 
     def feature_map(self) -> dict[str, str]:
         """`inference_feature_map_json` parsed: Loom feature -> the gateway's."""

@@ -608,6 +608,16 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
     return capture_boot.mode_step(ch)
 
 
+async def start_model_switches() -> None:
+    """Under the Postgres authority, the content namespaces that serve another embedding
+    model than `content_embedding_model` names start switching to it, a few at a time
+    (`model_switch.start_at_boot`); a content model the settings refuse stops the boot.
+    Under ClickHouse-only, nothing."""
+    from server.knowledge.app import model_switch
+
+    await model_switch.start_at_boot()
+
+
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
     from server.memory.app import delete_checks_boot
 

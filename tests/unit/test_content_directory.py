@@ -82,6 +82,7 @@ class _Directory:
             "state": "active",
             "generation": generation,
             "writer_buckets": 1,
+            "models": ["prefix:1024:m"],
         }
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:

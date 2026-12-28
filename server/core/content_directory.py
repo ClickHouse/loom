@@ -110,6 +110,9 @@ class Entry:
     generation: int
     writer_buckets: int
     target: tuple[ShardRange, ...] = ()
+    # The embedding models its shards hold vectors of: the serving one first, then a space
+    # being built or deleted while it changes model (server/knowledge/app/model_switch.py).
+    models: tuple[str, ...] = ()
 
     def shard_of_bucket(self, bucket: int) -> int:
         for r in self.shards:
@@ -466,8 +469,8 @@ async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[in
 
 
 _INSERT_ROW = (
-    "INSERT INTO loom.content_namespaces (org, namespace, ns_id, shard, writer_buckets) "
-    "VALUES ($1, $2, $3, $4, 1) ON CONFLICT (org, namespace) DO NOTHING RETURNING ns_id"
+    "INSERT INTO loom.content_namespaces (org, namespace, ns_id, shard, writer_buckets, models) "
+    "VALUES ($1, $2, $3, $4, 1, $5) ON CONFLICT (org, namespace) DO NOTHING RETURNING ns_id"
 )
 
 
@@ -476,9 +479,10 @@ async def place(
 ) -> list[Entry]:
     """Make the directory row of each of `namespaces` of `org` that has none, in the
     transaction `conn` that creates them: a fresh `ns_id` (and `org_id` for an org with
-    none), on `shard` or the shard `_pick` chooses, one writer bucket, and each bucket's
-    lease row, released. The rows made; their `placement` rows go in once the transaction
-    commits (`content_placement.insert_placement`).
+    none), on `shard` or the shard `_pick` chooses, one writer bucket, the content model
+    (`settings.content_model()`), and each bucket's lease row, released. The rows made;
+    their `placement` rows go in once the transaction commits
+    (`content_placement.insert_placement`).
 
     It refuses ids the chosen shard's `placement` already holds, which a rewound sequence
     would issue again. That check reads the shard inside the creating transaction, so while
@@ -496,6 +500,7 @@ async def place(
     new = [n for n in names if n not in have]
     if not new:
         return []
+    models = (settings.content_model(),)
     org_id, drawn = await _org_id(conn, org)
     target = await _pick(conn, org, shard)
     ns_ids = await _draw(conn, _NS_IDS, len(new))
@@ -503,14 +508,15 @@ async def place(
     ranges = one_entry(target.shard, 1)
     made: list[Entry] = []
     for namespace, ns_id in zip(new, ns_ids, strict=True):
-        if await conn.fetchval(_INSERT_ROW, org, namespace, ns_id, _ranges_json(ranges)):
-            made.append(Entry(org, namespace, org_id, ns_id, ranges, "active", 1, 1))
+        row = (org, namespace, ns_id, _ranges_json(ranges), list(models))
+        if await conn.fetchval(_INSERT_ROW, *row):
+            made.append(Entry(org, namespace, org_id, ns_id, ranges, "active", 1, 1, (), models))
     if made:
         await leases.insert_released(conn, [n for e in made for n in e.lease_names()])
     return made
 
 
-_ENTRY_COLUMNS = "namespace, ns_id, shard, target, state, generation, writer_buckets"
+_ENTRY_COLUMNS = "namespace, ns_id, shard, target, state, generation, writer_buckets, models"
 
 
 async def _row_for_update(conn: Any, org: str, namespace: str) -> Mapping[str, Any]:
@@ -585,6 +591,54 @@ async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:
     await leases.delete_rows(w.conn, f"{WRITER_LEASE}:{org_id}:{ns_id}:")
 
 
+async def set_models(w: Writing, entry: Entry, models: Sequence[str]) -> Entry | None:
+    """Name `models` on `entry`'s row while the row still has the `ns_id` and the models
+    `entry` read: the row as written, or None when it moved on meanwhile."""
+    row = await w.conn.fetchrow(
+        "UPDATE loom.content_namespaces SET models = $5, version = version + 1 "
+        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND models = $4 "
+        f"RETURNING {_ENTRY_COLUMNS}",
+        entry.org,
+        entry.namespace,
+        entry.ns_id,
+        list(entry.models),
+        list(models),
+    )
+    if row is None:
+        return None
+    await w.bump(entry.org)
+    return await _entry_of(w.conn, entry.org, row)
+
+
+# Rows switching serialise on this lock, so two processes starting switches at once do not
+# both see room for one more.
+_SWITCH_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.content_model_switch', 0))"
+# The active rows serving another model, in name order, up to the room `$2` leaves beside
+# the rows already holding two models: each starts building `$1` beside its serving model.
+_START_SWITCHES = (
+    "WITH picked AS (SELECT org, namespace FROM loom.content_namespaces "
+    "WHERE state = 'active' AND cardinality(models) = 1 AND models[1] <> $1 "
+    "ORDER BY org, namespace LIMIT greatest($2 - "
+    "(SELECT count(*) FROM loom.content_namespaces WHERE cardinality(models) = 2), 0)) "
+    "UPDATE loom.content_namespaces AS n SET models = ARRAY[n.models[1], $1], "
+    "version = n.version + 1 FROM picked AS p WHERE n.org = p.org AND n.namespace = p.namespace "
+    "RETURNING n.org, " + ", ".join(f"n.{c}" for c in _ENTRY_COLUMNS.split(", "))
+)
+
+
+async def start_switches(w: Writing, model: str, limit: int) -> list[Entry]:
+    """Name `model` second on the active rows that serve another model, so their shards
+    build its space beside the serving one, while at most `limit` rows hold two models:
+    the rows that started."""
+    await w.conn.execute(_SWITCH_LOCK)
+    started = []
+    for row in await w.conn.fetch(_START_SWITCHES, model, limit):
+        started.append(await _entry_of(w.conn, str(row["org"]), row))
+    for org in dict.fromkeys(e.org for e in started):
+        await w.bump(org)
+    return started
+
+
 # -- reads --------------------------------------------------------------------------------
 
 # One snapshot: the org's cache generation and id beside each name of `$2`, with its row
@@ -595,7 +649,7 @@ _READ_ORG = (
     "SELECT (SELECT generation FROM loom.cache_generations WHERE org = $1 AND kind = $3) AS g, "
     "(SELECT org_id FROM loom.content_orgs WHERE org = $1) AS org_id, "
     "w.name AS namespace, n.ns_id, n.shard, n.target, n.state, n.generation, "
-    "n.writer_buckets, CASE WHEN n.ns_id IS NULL THEN "
+    "n.writer_buckets, n.models, CASE WHEN n.ns_id IS NULL THEN "
     "EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1 AND namespace = w.name) "
     "OR EXISTS (SELECT 1 FROM loom.knowledge_mirrors "
     "WHERE org = $1 AND mirror = w.name AND w.name = ANY($4::text[])) "
@@ -616,6 +670,7 @@ def _entry(org: str, org_id: int, row: Mapping[str, Any]) -> Entry:
         int(row["generation"]),
         int(row["writer_buckets"]),
         _ranges(row["target"]),
+        tuple(row["models"]),
     )
 
 
@@ -737,6 +792,11 @@ async def resolve(org: str, namespaces: Sequence[str]) -> Resolution:
         else:
             placed[name] = row
     return Resolution(placed, tuple(left_out))
+
+
+async def any_placed() -> bool:
+    """Whether the cell has any content namespace."""
+    return bool(await pg.fetchval("SELECT EXISTS (SELECT 1 FROM loom.content_namespaces)"))
 
 
 async def read_for_write(org: str, namespace: str) -> Entry:

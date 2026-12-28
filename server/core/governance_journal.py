@@ -595,6 +595,17 @@ _PATHS: dict[str, PathRule] = {
             "the published vectors and catalogue cards"
         ),
     ),
+    # A content namespace's change of embedding model (`model_switch.advance`).
+    "knowledge.model_switch": PathRule(
+        "housekeeping",
+        frozenset({"content.vectors", "content.vector_centres", "content.vector_codes"}),
+        "worker",
+        reason=(
+            "deletes a namespace's space under a model no search embeds with: the old one "
+            "once the directory names the new model first, or one a changed setting "
+            "abandoned before its flip"
+        ),
+    ),
     "reembed.delete_old": PathRule(
         "housekeeping",
         frozenset(

@@ -565,6 +565,80 @@ corrections are taken for a duplicate. A path marks after the last attempt of th
 covers, so no recount that read before that attempt landed clears its mark. The pass holds
 no lease and runs no mutation.
 
+## Vectors of record
+
+A content namespace embeds with `content_embedding_model`, read only under the Postgres
+authority: `prefix:<dims>:<embedding_model>`, the served model's vectors cut to their first
+`dims` coordinates and renormalised, at most the model's width, and `prefix:1024:<model>`
+when the setting is empty, the width a 1,024-dimension prefix passed on five BEIR sets
+([results](../benchmarks/results.md#document-search-at-a-1024-dimension-prefix)). A label
+of another model, or wider than `embedding_dim`, is refused by a placement and by a boot
+whose cell has content namespaces. A search over memories and documents embeds its query
+once and cuts the document query from the same vector (`server/embedding/content.py`).
+Memories keep the full width; no float copy of a content vector is kept.
+
+A chunk version's vector under a model is one `vectors` row
+(`server/knowledge/domain/content_vectors.py`, `server/knowledge/store/content_vectors.py`):
+
+- `vector` holds the int8 values and `scale` one float32, the largest magnitude over 127, so
+  each coordinate is within half a step. A score is the query's dot product with the values
+  times the scale, the reference recall is measured against.
+- Its sign code, which `vector_codes.code` holds, has a bit set where the int8 value is
+  above 0, bit `j` of word `w` for dimension `64w + j`: sixteen words at 1,024 dimensions.
+  It is computed from the int8 values, so a code recomputed from a stored row equals the one
+  its writer inserted.
+- A query scores codes at signed 4-bit levels: each coordinate over its largest magnitude,
+  times 7, rounded. A code's score is `Σ_j 2^j (popcount(code ∧ pos_j) − popcount(code ∧
+neg_j))` over the three magnitude bits, six bit counts a word: the levels' dot product
+  with the code's bits, which ranks rows as the 4-bit query's dot product with their signs.
+- `input_hmac` is the HMAC-SHA-256 of the chunk's embedding input under a subkey HKDF
+  derives from the version's document key with a label of its own
+  (`content_seal.input_digest`), so a digest matches only for the document's writer, which
+  holds the key, and the key's bytes serve one algorithm each. The row also carries its
+  chunk's `hidden` flag and `hidden_passage`; no column of it is sealed.
+
+`bench/beir_knowledge.py --sign-codes 1024` measures both on a BEIR corpus's real vectors
+([results](../benchmarks/results.md#vectors-of-record-and-sign-codes)).
+
+A writer's batch keeps the vectors of the chunks an edit left alone
+(`server/knowledge/app/content_vectors.py`). It reads the document's live version's rows
+under the model, by the key prefix `(content_version, org_id, ns_id, doc_key)` and the
+model, so the read selects granules only in the parts that hold that version and no other
+document's rows. It matches them in process against the digests of the new chunks' inputs
+under the live version's key. A match is written for the new version with its digest under
+the new version's key and the new chunk's hidden flag and passage; the rest are queued.
+
+## A change of model
+
+The directory row's `models` names the models a namespace's shards hold vectors of: the
+serving model first, which searches embed with, and while the namespace changes model a
+second one ([content directory](content-directory.md#the-tables)).
+`server/knowledge/app/model_switch.py` holds the steps:
+
+1. A boot whose content model is not a namespace's serving model names it second on the
+   active rows, in name order, while at most `content_model_switches` rows hold two models.
+2. While the second model is the configured one, its space is being built. The writer
+   queues each chunk it writes under both models, so neither space misses it, and counts
+   each chunk without a vector in `metering` under `unembedded_chunks:<model>`, a signed
+   delta its embedding takes back. A step (`advance`) reads that count. At zero it reads
+   the shards exactly: every live chunk without a vector under the model, the ones not yet
+   queued queued at their version's own time, so they drain behind the namespace's new
+   writes, and counted.
+3. Once no live chunk lacks a vector, the step names the new model first, deletes the old
+   model's `vectors` (a patch part, with `lightweight_delete_mode =
+'lightweight_update_force'`), queued chunks, centres and codes of the namespace on each
+   of its shards, one lightweight delete a table on `(org_id, ns_id, model)`, then names the
+   new model alone and starts the next switch. `vectors`' key leads with the content
+   version, so its delete reads every part of the namespace's partition, once a switch.
+4. A second model that is not the configured one is a space being deleted: the old one
+   after a flip whose deletes did not finish, or one a changed setting abandoned. The step
+   deletes it and names the serving model alone.
+
+Each directory write compares the models its step read, and the queue and the deletes are
+idempotent, so a step is safe to repeat or to run twice at once. The deletes run under the
+`knowledge.model_switch` path of the governance journal, a housekeeping path: no search
+embeds with the space they remove. A namespace that is not `active` waits.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:
