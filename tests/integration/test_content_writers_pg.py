@@ -4,10 +4,11 @@ head, segments, postings, epoch and batch log row, and a write over it supersede
 release writes the epoch's closing record and leaves the row released, which the next take
 starts on at once under synchronous durability, in a new epoch; a live row refuses another
 holder's take; a lease lost before the head's re-check answers outcome_unknown; a batch
-whose heads did not land is closed by its holder, or by the next take after its holder
-died, with `withdrawn` heads the document's head never reads; a write forwarded through the
-listener lands, and a handover on request stops the holder until the hand-back; an idle
-lease is released; and the lease sweep keeps writer rows."""
+whose heads did not land is closed by its holder, or by the next take after its holder died,
+with `withdrawn` heads the document's head never reads, and a take whose predecessor's log
+expired marks the recount; a write forwarded through the listener lands, and a handover on
+request stops the holder until the hand-back; an idle lease is released; and the lease sweep
+keeps writer rows."""
 
 from __future__ import annotations
 
@@ -249,11 +250,12 @@ async def _failed_update(
     [head] = await _heads(entry)
     _failing_head_insert(monkeypatch)
     update = _write(entry, "second", Read(head.content_version, head.head_version))
-    with pytest.raises(RuntimeError):
+    # A failed head insert may have landed: the write answers outcome_unknown.
+    with pytest.raises(cw.OutcomeUnknown):
         await cw.write(entry.org, entry.namespace, 0, [update])
     unclosed = _bucket(entry).unclosed
     assert unclosed is not None
-    created = next(h for h in unclosed[1] if h["state"] == "live")
+    created = next(h for h in unclosed.heads if h["state"] == "live")
     return head, int(created["content_version"])
 
 
@@ -330,6 +332,19 @@ async def test_a_take_after_its_holders_died_closes_the_batch_they_left(
     closed = cb.rows_of(logs[2].payload)["heads"]
     assert [(h["content_version"], h["state"]) for h in closed] == [(failed, "withdrawn")]
     assert await _marked(entry)
+
+
+async def test_a_take_after_its_holders_log_expired_marks_the_recount(shards: Shards) -> None:
+    entry = await _namespace(shards, "cw-expired")
+    # A holder wrote under epoch 1, and its batch log rows left with the table's TTL.
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    names = {"org": entry.org, "namespace": entry.namespace}
+    ids = {"org_id": entry.org_id, "ns_id": entry.ns_id, "writer_bucket": 0}
+    await shard_writes.insert(shard, "writer_epochs", [{**ids, **names, "epoch": 1}])
+    assert not await _marked(entry)
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    assert _bucket(entry).epoch == 2 and await _marked(entry)
+    assert [log.kind for log in await _logs(entry)] == ["batch"]
 
 
 async def _listener() -> tuple[writer_listener.Listener, str]:

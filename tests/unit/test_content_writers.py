@@ -620,19 +620,23 @@ async def test_a_failed_log_writes_nothing_and_burns_its_number(
     assert b.unclosed is None
 
 
-@pytest.mark.parametrize("failing", ["segments", "heads"])
+# A row insert that fails raises its error, the heads unsent; a head insert that fails may
+# have landed, so it answers outcome_unknown.
+@pytest.mark.parametrize(
+    ("failing", "answer"), [("segments", RuntimeError), ("heads", cw.OutcomeUnknown)]
+)
 async def test_the_holder_closes_its_own_batch_that_did_not_land_before_the_next(
-    fakes: _Fakes, failing: str
+    fakes: _Fakes, failing: str, answer: type[Exception]
 ) -> None:
     fakes.heads = [_head(100, cb.head_version(1, 1))]
     fakes.fail = failing
     b = _bucket()
     over = Read(100, cb.head_version(1, 1))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(answer):
         await cw.run(b, [_write(over=over)])
     assert b.unclosed is not None and not b.prev_landed
-    failed_at, failed_heads = b.unclosed
-    new = next(h for h in failed_heads if h["state"] == "live")
+    failed_at = b.unclosed.at
+    new = next(h for h in b.unclosed.heads if h["state"] == "live")
     # The superseded version keeps its head; the new one has none.
     fakes.held = {(KEY, 100): cb.head_version(1, 1)}
     fakes.calls.clear()
@@ -666,7 +670,7 @@ async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record
     monkeypatch.setattr(leases, "release_writer_row", release_row)
     fakes.fail = "heads"
     b = _bucket()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(cw.OutcomeUnknown):
         await cw.run(b, [_write()])
     fakes.calls.clear()
     await cw.release(b)
@@ -680,16 +684,36 @@ async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record
     assert released == [b.name] and b.key not in cw._writers.buckets
 
 
+async def test_a_failed_head_insert_answers_outcome_unknown_and_a_failed_close_writer_starting(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    fakes.fail = "heads"
+    b = _bucket()
+    first = cw.write("acme", "team", 0, [_write()], sync=False)
+    second = cw.write("acme", "team", 0, [_write("doc://b")], sync=False)
+    answers = await asyncio.gather(first, second, return_exceptions=True)
+    assert [type(a) for a in answers] == [cw.OutcomeUnknown, cw.OutcomeUnknown]
+    # The close of that batch fails the same way before the next batch sends anything:
+    # that batch answers writer_starting, as none of its entries was sent.
+    fakes.fail = "heads"
+    fakes.calls.clear()
+    with pytest.raises(cw.WriterStarting):
+        await cw.run(b, [_write("doc://c")])
+    [close] = _logs(fakes)
+    assert [h["state"] for h in cb.rows_of(close.payload)["heads"]] == ["withdrawn"] * 2
+    assert "segments" not in _tables(fakes) and "heads_of" not in [n for n, _ in fakes.calls]
+
+
 async def test_a_batch_whose_heads_landed_unanswered_is_closed_without_a_withdrawal(
     fakes: _Fakes,
 ) -> None:
     fakes.fail = "heads"
     b = _bucket()
-    with pytest.raises(RuntimeError):
+    with pytest.raises(cw.OutcomeUnknown):
         await cw.run(b, [_write()])
     assert b.unclosed is not None
-    at, heads = b.unclosed
-    fakes.held = {cb.version_of(h): at for h in heads}
+    fakes.held = {cb.version_of(h): b.unclosed.at for h in b.unclosed.heads}
     fakes.calls.clear()
     await cw.run(b, [_write("doc://b")])
     assert [log.head_version for log in _logs(fakes)] == [cb.head_version(2, 2)]
@@ -713,8 +737,7 @@ async def test_a_failed_recount_mark_answers_the_write_and_the_next_batch_marks_
     assert await cw.run(b, [_write(over=Read(100, cb.head_version(1, 1)))]) == [None]
     assert "recheck" in [n for n, _ in fakes.calls] and b.prev_landed
     assert b.unclosed is not None
-    at, heads = b.unclosed
-    fakes.held = {cb.version_of(h): at for h in heads}
+    fakes.held = {cb.version_of(h): b.unclosed.at for h in b.unclosed.heads}
     fakes.calls.clear()
     assert await cw.run(b, [_write("doc://b")]) == [None]
     names = [n for n, _ in fakes.calls]
@@ -760,6 +783,48 @@ async def test_a_take_writes_nothing_after_a_closing_row(fakes: _Fakes) -> None:
     fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "closing", True, "{}", datetime.now(UTC))
     await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
     assert _tables(fakes) == []
+
+
+async def test_a_take_whose_predecessors_log_expired_marks_the_recount(fakes: _Fakes) -> None:
+    # No row below the take's epoch: the last batch's row left with the table's TTL, so
+    # whether it landed, and its term counts with it, is unknown.
+    b = _bucket()
+    fakes.newest = None
+    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    assert _tables(fakes) == ["pass_marks"]
+
+
+async def test_a_takes_withdrawn_heads_carry_the_placement_guard(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guards: list[str] = []
+    real_insert = shard_writes.insert
+
+    async def guarded(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            guards.append(ch._insert_guard_var.get())
+            raise RuntimeError("refused")
+        await real_insert(c, table, rows, token)
+
+    async def still_placed(_org: str, _ns: str) -> Any:
+        return DIRECTORY
+
+    monkeypatch.setattr(shard_writes, "insert", guarded)
+    monkeypatch.setattr(
+        cw, "is_throw_if_refusal", lambda e, m: m == content_placement.GUARD_MESSAGE
+    )
+    monkeypatch.setattr(cw.content_directory, "read_for_write", still_placed)
+    b = _bucket()
+    b.epoch = 5
+    at = cb.head_version(3, 7)
+    payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
+    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    with pytest.raises(BackendUnavailableError) as e:
+        await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    assert e.value.extra["reason"] == "namespace_moved"
+    assert guards == [content_placement.head_guard(DIRECTORY)]
+    # Refused: no recount mark or closing record, and the next take closes it again.
+    assert _tables(fakes) == [] and b.key not in cw._writers.buckets
 
 
 async def test_a_holder_past_the_last_batch_closes_its_epoch_and_starts_the_next(
@@ -1229,7 +1294,7 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
     assert released == [lease.name] and operation.operations == {}
 
 
-async def test_a_bulk_write_reaches_every_bucket_before_it_writes_any(
+async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     two = TWO
@@ -1248,6 +1313,49 @@ async def test_a_bulk_write_reaches_every_bucket_before_it_writes_any(
     fakes.fail = "heads"
     with pytest.raises(cw.OutcomeUnknown):
         await cw.submit(two, entries)
+    # A forwarded bucket answers only when its holder runs it: its writer_starting, once
+    # the other bucket wrote, leaves the outcome unknown.
+    cw._forget(starting)
+
+    async def held_elsewhere(_org: str, _ns: str, bucket: int) -> cw.Bucket:
+        raise cw.NotHolder(cw.lease_name(7, NS_ID, bucket), HOLDER_ADDRESS)
+
+    monkeypatch.setattr(cw, "take", held_elsewhere)
+    starting_answer = {"detail": {"reason": "writer_starting", "retry_after_s": 30}}
+    _through(monkeypatch, handler=lambda _r: httpx.Response(503, json=starting_answer))
+    fakes.calls.clear()
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw.submit(two, entries)
+    assert "heads" in _tables(fakes)
+
+
+@pytest.mark.parametrize("released", [True, False])
+async def test_a_forward_to_a_process_that_let_the_lease_go_reads_the_row_once_more(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, released: bool
+) -> None:
+    reads: list[int] = []
+    sent: list[httpx.Request] = []
+
+    async def take(_org: str, _ns: str, bucket: int) -> cw.Bucket:
+        reads.append(bucket)
+        if released and sent:
+            return _bucket()  # the row read again is released: this process takes it
+        raise cw.NotHolder(cw.lease_name(7, NS_ID, bucket), HOLDER_ADDRESS)
+
+    def not_holder(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(409, json={"detail": {"code": writer_client.NOT_HOLDER}})
+
+    monkeypatch.setattr(cw, "take", take)
+    _through(monkeypatch, handler=not_holder)
+    if released:
+        assert await cw.submit(DIRECTORY, [_write()]) == [None]
+        assert (len(reads), len(sent)) == (2, 1) and "heads" in _tables(fakes)
+    else:
+        # Answered so again, the write answers writer_starting, having written nothing.
+        with pytest.raises(cw.WriterStarting):
+            await cw.submit(DIRECTORY, [_write()])
+        assert (len(reads), len(sent)) == (2, 2) and _tables(fakes) == []
 
 
 async def test_no_listener_starts_without_a_port_and_one_binds_the_first_free_port(
@@ -1274,6 +1382,7 @@ def test_a_holders_answer_is_raised_as_its_error() -> None:
         writer_client.error(409, {"code": "ERASURE_RUNNING", "message": "m"}),
         ErasureRunningError,
     )
-    assert isinstance(writer_client.error(409, {"code": "NOT_HOLDER"}), cw.WriterStarting)
+    not_held = writer_client.error(409, {"code": "NOT_HOLDER"})
+    assert isinstance(not_held, writer_client.NotHeld) and isinstance(not_held, cw.WriterStarting)
     moved = writer_client.error(503, {"reason": "namespace_moved", "retry_after_s": 1})
     assert type(moved) is BackendUnavailableError and moved.extra["reason"] == "namespace_moved"

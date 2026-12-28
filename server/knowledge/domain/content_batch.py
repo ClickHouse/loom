@@ -521,16 +521,16 @@ def version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:
 
 
 def withdrawn(
-    heads: Iterable[Mapping[str, Any]], held: Container[tuple[bytes, int]], version: int
+    heads: Iterable[Mapping[str, Any]], has_head: Container[tuple[bytes, int]], version: int
 ) -> list[dict[str, Any]]:
     """The `withdrawn` heads, at head version `version`, that close a batch that did not
     land, whose head rows were `heads`: one for each version they name that has no head
-    (`held`), which only that batch could have made. A version with a head keeps its
+    (`has_head`), which only that batch could have made. A version with a head keeps its
     acknowledged one."""
     return [
         head_row({**h, "head_version": version, "state": WITHDRAWN})
         for h in heads
-        if version_of(h) not in held
+        if version_of(h) not in has_head
     ]
 
 

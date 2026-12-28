@@ -58,6 +58,15 @@ class WriterStarting(BackendUnavailableError):
         )
 
 
+class NotHeld(WriterStarting):
+    """409 `NOT_HOLDER`: the process a forward went to holds no lease on the bucket, as
+    when it let the lease go after the sender read the row. The sender reads the row once
+    more (`content_writer`); raised again, it answers `writer_starting`."""
+
+    def __init__(self) -> None:
+        super().__init__(1)
+
+
 class OutcomeUnknown(BackendUnavailableError):
     """503 `outcome_unknown`: the write may or may not have landed (the writer lost its
     lease during the batch, or its holder failed or did not answer). Read the documents
@@ -88,7 +97,9 @@ def error(status: int, detail: Any) -> LoomServerError:
     detail = detail if isinstance(detail, dict) else {}
     code, message = str(detail.get("code", "")), str(detail.get("message", ""))
     reason = detail.get("reason")
-    if reason == "writer_starting" or code == NOT_HOLDER:
+    if code == NOT_HOLDER:
+        return NotHeld()
+    if reason == "writer_starting":
         return WriterStarting(float(detail.get("retry_after_s") or 1))
     if reason == "outcome_unknown" or status == 500:
         return OutcomeUnknown()
@@ -125,8 +136,8 @@ async def forward(
 ) -> list[Refusal | None]:
     """`entries` written by the holder at `address`: each one's refusal, or None for
     written. A holder that cannot be reached answers WriterStarting, since nothing was sent
-    and its lease expires for the next write to take; one that took the request and did
-    not answer, or failed, OutcomeUnknown."""
+    and its lease expires for the next write to take; one that no longer holds the bucket,
+    NotHeld; one that took the request and did not answer, or failed, OutcomeUnknown."""
     body = {
         "org": org,
         "namespace": namespace,
