@@ -1,7 +1,8 @@
 """The live operation route against a scripted origin and protocol server: a grant
 binds one operation and its body, only the operation's own reviewed tool is called,
 every request stays on the profile's origin, a profile's credential block mints the
-token its service operations send, and what one call answers is bounded."""
+token its service operations send, its service headers carry their records' tokens in
+place of one, and what one call answers is bounded."""
 
 from __future__ import annotations
 
@@ -15,13 +16,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from live_fakes import PERSON_TOKEN, SERVICE_TOKEN, Live, http_op
+from live_fakes import ORG, PERSON_TOKEN, SERVICE_TOKEN, Live, http_op
 from loom_source_worker import live_ops
 from loom_source_worker._syntax import basic_authorization
 from loom_source_worker.client_credentials import TokenSource
@@ -641,6 +643,97 @@ async def test_an_expired_bearer_asks_for_a_reconnect() -> None:
     live.service_record(auth="bearer", expires_at=1)
     assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
     assert origin.requests == []
+
+
+# The headers a profile's service operations send in place of a bearer token, each with
+# the token of its own record.
+_KEYS = {"X-Api-Key": "tok-api-key-5d21", "X-App-Key": "tok-app-key-8b4e"}
+
+
+def _headed(origin: Origin, op: dict[str, Any]) -> tuple[Live, dict[str, UUID]]:
+    """A companion whose profile sends each of `_KEYS` with the token of its own
+    `bearer` record for the organization, and the record of each header by name."""
+    records = {name: uuid4() for name in _KEYS}
+    live = Live(
+        origin,
+        [op],
+        service_record=False,
+        bearer_audience="https://pages.example.com/api",
+        service_headers={name: {ORG: str(record)} for name, record in records.items()},
+    )
+    for name, record in records.items():
+        live.service_record("bearer", connection=record, token=_KEYS[name])
+    return live, records
+
+
+def _keys(request: httpx.Request) -> dict[str, str]:
+    """The service headers `request` carried, by the name the profile writes."""
+    return {name: request.headers.get(name, "") for name in _KEYS}
+
+
+async def test_service_headers_send_each_records_token_and_no_bearer_over_http() -> None:
+    """Fails when a service operation of a profile with service headers sends a bearer
+    token, leaves a header out, sends one record's token in another's header, or
+    answers a token."""
+    origin = Origin(_items)
+    live, _ = _headed(origin, http_op())
+    status, answer = await live.call("get_item", {"id": "one"})
+    assert (status, answer["status"]) == (200, "ok")
+    (request,) = origin.requests
+    assert _keys(request) == _KEYS and "authorization" not in request.headers
+    assert (request.url.host, request.headers["host"]) == (str(PIN), "pages.example.com")
+    assert not any(token in json.dumps(answer) for token in _KEYS.values())
+
+
+async def test_service_headers_go_with_every_message_of_a_tool_call() -> None:
+    """Fails when a message of the protocol session, the ones that open it included, is
+    sent without the service headers or with a bearer token."""
+    server, calls = _server()
+    live, _ = _headed(server, _status_op())
+    status, answer = await live.call("get_status", {"service": "api"})
+    assert (status, answer["rows"]) == (200, [["operational"]])
+    assert calls.made == [("get_status", {"service": "api"})]
+    assert len(server.requests) == 4
+    for request in server.requests:
+        assert _keys(request) == _KEYS and "authorization" not in request.headers
+
+
+@pytest.mark.parametrize(
+    ("auth", "changed", "reply"),
+    [
+        ("bearer", {"expires_at": 1}, (409, {"status": "reconnect"})),
+        ("bearer", {"state": "revoked"}, (403, {"status": "denied"})),
+        ("bearer", {"org": "globex"}, (403, {"status": "denied"})),
+        ("bearer", {"audience": "https://pages.example.com/other"}, (403, {"status": "denied"})),
+        ("anonymous", {}, (403, {"status": "denied"})),
+    ],
+    ids=["expired", "revoked", "other-org", "other-audience", "anonymous"],
+)
+async def test_one_service_header_record_that_does_not_serve_sends_nothing(
+    auth: str, changed: dict[str, Any], reply: tuple[int, dict[str, str]]
+) -> None:
+    """Fails when a profile with service headers sends the headers whose records serve,
+    or any request, while one record is expired or written for anything else."""
+    origin = Origin(_items)
+    live, records = _headed(origin, http_op())
+    live.service_record(auth, connection=records["X-App-Key"], **changed)
+    assert await live.call("get_item", {"id": "one"}) == reply
+    assert origin.requests == []
+
+
+async def test_service_headers_follow_no_redirect_and_are_not_sent_again() -> None:
+    """Fails when the service headers reach the place a redirect points to, or a request
+    refused with a 401 is sent again with them."""
+    origin = Origin(
+        lambda request: httpx.Response(302, headers={"location": "https://elsewhere.example.com/"})
+    )
+    live, _ = _headed(origin, http_op())
+    _, answer = await live.call("get_item", {"id": "one"})
+    assert (answer["status"], answer["reason"]) == ("unavailable", "upstream_error")
+    origin.answer = lambda request: json_answer({}, 401)
+    assert await live.call("get_item", {"id": "one"}) == (409, {"status": "reconnect"})
+    assert [request.url.host for request in origin.requests] == [str(PIN), str(PIN)]
+    assert all(_keys(request) == _KEYS for request in origin.requests)
 
 
 async def test_a_credential_blocks_http_operation_sends_its_minted_token_and_reads_no_record(

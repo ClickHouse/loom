@@ -14,7 +14,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                          |
 | Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                         |
 | Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                                  |
-| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                     |
+| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write of a new value.                                      |
 | Keep a note for yourself, not for the team            | `memory.set` with `private`     | In your own namespace: [private notes](../namespaces-and-sharing.md#private-notes). |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                       |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                    |
@@ -1959,9 +1959,11 @@ all pins share. The same report lists the candidates:
   sessions as counts ([the `pin` section](../../architecture/curator.md#pin)). Its
   finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
-  fact and send its `value` and the fields it should keep back with those arguments. The
-  new version records you as its writer. Both `memory.update` and `memory.update_by_id`
-  refuse `pinned` without writing. Use `memory.unpin` to remove a pin as an admin.
+  fact and send its `value` and the fields it should keep back with those arguments. A
+  pin of the unchanged value keeps the fact's source trace, class and resource id
+  without them. The new version records you as its writer. Both `memory.update` and
+  `memory.update_by_id` refuse `pinned` without writing. Use `memory.unpin` to remove a
+  pin as an admin.
 - `unpin` lists the pinned facts with no `used` label in 30 days, and, while the pins
   are over their budget, the least used of the others first. Its finding names
   `memory.unpin` with every argument it needs; the operation needs the admin role. In a
