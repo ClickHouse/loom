@@ -69,11 +69,11 @@ past.
 - **Release.** A holder that ran no batch under a lease for
   `content_writer_idle_release_seconds` releases it, and a process releases every lease at
   shutdown, all at once, within 10 seconds: no batch starts, the running one ends, every
-  unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the
-  closing record is written, and the row goes back to the released form
-  (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing. A
-  lease not released by then expires. A release that fails stops the renewals all the
-  same: the row expires, and its next take waits the full wait.
+  unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the closing
+  record is written while the lease is held (else the next take writes it), and the row goes
+  back to the released form (`WRITER_RELEASE`), so the next take under synchronous
+  durability waits for nothing. A lease not released by then expires. A release that fails
+  stops the renewals all the same: the row expires, and its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
@@ -109,6 +109,10 @@ row below its epoch, the bucket's rows left with the table's TTL ([the batch
 log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
 did not land then keep no head, and no read serves them. In both cases the namespace is
 first marked for the recount of its term counts, before any `withdrawn` head is written.
+When the newest row below its epoch is older than the bucket's newest epoch, or there is
+none, that epoch holds no row: the take ends it with a closing row at its batch 0. It writes
+that row last: after a batch row's closing record, or, with no batch to close, before it
+inserts its own epoch, so a take that fails reads the same epochs again.
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
@@ -272,15 +276,14 @@ sent under the lease, which would make each row a synchronous insert with a part
 
 A holder whose loop stalls between that check and the send for more than half the TTL plus
 the next holder's wait (the TTL plus the send bound) can still land a row after the next
-holder read the log. A closing row ends its epoch: a holder writes one only at its epoch's
-newest batch number, and a take only at the newest row below its own epoch, when that row is
-a batch row. So a batch row above the lowest closing row of its epoch was written by a
-holder past its lease. That batch never committed: its shard inserts started after its row
+holder read the log. A closing row ends its epoch. A holder writes one only at its epoch's
+newest batch number. A take writes one at the newest row below its own epoch when that row
+is a batch row, and one at batch 0 of the bucket's newest epoch when that epoch holds no row
+([epochs](#epochs)). So a batch row above the lowest closing row of its epoch was written by
+a holder past its lease. That batch never committed: its shard inserts started after its row
 landed, past the lease, and the start guard refused them. A replay skips it. A later take
 whose newest row below its epoch is such a row writes `withdrawn` heads only for versions
-that have no head, which no read serves, so nothing changes. The rule does not mark such a
-row in an epoch that held no row when the next holder took, since that epoch has no closing
-row.
+that have no head, which no read serves, so nothing changes.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
 mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
