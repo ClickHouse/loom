@@ -1679,7 +1679,7 @@ async def test_a_take_whose_read_while_holding_the_row_refuses_or_fails_lets_it_
     refused = isinstance(second_read, Directory)
     with pytest.raises(writer_client.NamespaceMoved if refused else type(second_read)) as e:
         await cw.take("acme", "team", 1)
-    if isinstance(e.value, writer_client.NamespaceMoved):
+    if refused:
         assert e.value.extra["reason"] == "namespace_moved"
     else:
         assert e.value is second_read
