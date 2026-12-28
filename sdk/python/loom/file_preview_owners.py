@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.file_intent import ClassRole, class_roles
-from loom.file_scoped_pairs import indexed_class, indexed_method
+from loom.file_scoped_pairs import OTHER_CLASS_TARGET, indexed_class, indexed_method
 from loom.file_selection import (
     _EXCLUSION,
     _OTHER_INTENT,
@@ -27,13 +27,6 @@ if TYPE_CHECKING:
 
 _Terms = Callable[[str], Iterator[bytes]]
 _Leads = Callable[[str, str], bool]
-_OTHER = re.compile(
-    r"n['’]t\b|\b(?:not|no|never|cannot|neither|nor|or|then|except|excluding|instead|without|"
-    r"whether|unless|rather|but|also|alongside|plus|including|another|"
-    r"avoid|avoids|references?|callers?|callees?|helpers?|"
-    r"methods|functions|files|paths|classes|definitions?|declarations?)\b",
-    re.I,
-)
 
 
 class _Member(NamedTuple):
@@ -80,7 +73,7 @@ def _match(
     catalog: FileCatalog, rows: Mapping[str, Mapping[str, Any]], role: ClassRole, terms: _Terms
 ) -> _Member | None:
     name, action = role
-    if _OTHER.search(action) or _ordered_anchors(action):
+    if OTHER_CLASS_TARGET.search(action) or _ordered_anchors(action):
         return None
     if any(word in catalog._owners for word in re.findall(r"\b[A-Z]\w*\b", action)):
         return None

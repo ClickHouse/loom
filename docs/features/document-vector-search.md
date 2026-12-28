@@ -67,9 +67,10 @@ Organization budget use: memory 42%, parts 18%
 ```
 
 The last line is an admin's alone (`org_budget`): the org's loaded graphs over its share
-of the memory budget (`memory_share`), and once the namespace's index is placed, the
-org's active parts in its index table over its share of the part budget (`parts_share`).
-The index table's own parts are printed to a platform admin alone.
+of the memory budget (`memory_share`), and once the namespace's index is placed, or while
+a move off its graph keeps that graph serving, the org's active parts in that index table
+(`chunk_vectors` for an index with no graph slot row) over its share of the part budget
+(`parts_share`). The index table's own parts are printed to a platform admin alone.
 
 The documents whole-namespace scope answers:
 
@@ -90,7 +91,7 @@ The documents whole-namespace scope answers:
 | `replicas`                           | For a graph searches can read: each ClickHouse replica, whether it has loaded the graph, when, and after a restart how long it took ([warm-up](#warm-up-and-fallback)). Empty otherwise.                                                                             |
 | `fallback`                           | What a search reads while the graph cannot serve: `copy` or `exact` ([fallback](#what-a-search-reads-while-the-graph-cannot-serve)).                                                                                                                                 |
 | `table`                              | The index table the namespace's index is placed in, such as `chunk_vectors_2` ([index tables](#index-tables-and-the-part-budget)); null before its first build places it, and on a scope not configured `hnsw` unless a move off the graph keeps that graph serving. |
-| `part_budget`                        | To a platform admin: that table's active parts, or those of the table a first build would take, against `vector_index_part_budget`, and the share of `vector_index_parts_per_org_max` the org's parts take. Null otherwise.                                          |
+| `part_budget`                        | To a platform admin: that table's active parts, or those of the table a first build would take, against that table's part budget, and the share of `vector_index_parts_per_org_max` the org's parts take. Null otherwise.                                            |
 | `clusters`, `generation`, `ivf`, ... | For a namespace read through clusters ([below](#namespaces-read-through-clusters)).                                                                                                                                                                                  |
 | `refused`                            | For an admin: the sentence each method would be refused with now.                                                                                                                                                                                                    |
 | `warnings`                           | Facts worth reading first, one sentence each.                                                                                                                                                                                                                        |
@@ -180,15 +181,18 @@ A set is refused, and writes nothing, with one sentence:
 | 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread                                                                                                   | `hnsw`          | ClickHouse is upgraded                                                                        |
 | 409 `not_eligible`: the namespace is an access mirror or a code store                                                                                                                                                              | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
 | 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                                                                                                                       | `hnsw`, `ivf`   | it does                                                                                       |
-| 409 `not_eligible`: the namespace's index is not placed yet, or failed with no `graph/documents` slot, and every index table it could take is at its part budget, the org holds its share of it in each, or their parts are unread | `hnsw`          | a table has room, or a platform admin raises the setting the sentence names                   |
+| 409 `not_eligible`: the namespace's index is not placed yet, or failed with no `graph/documents` slot, and every index table it could take is at its part budget, the org holds its share of it in each, or their parts are unread | `hnsw`          | a table has room, or a platform admin raises the setting or limit the sentence names          |
 | 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it                                                                                             | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
 | 422 `budget_exceeded`: every index is switched off for the deployment                                                                                                                                                              | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
 | 503 `rollout_incomplete`: a server below this release is live                                                                                                                                                                      | any, on a write | the rolling upgrade is over and no such server is live                                        |
 
 A fact that cannot be read refuses the methods of its row. The part budget refuses as a
 state of the deployment, as the other 409 rows do, not as a cost of the change, so an
-admin's status names it in `refused` before any set; the sentence names the setting and
-its value, and the tables' parts stay a platform admin's figures (`part_budget`). A scan
+admin's status names it in `refused` before any set; the sentence names the budget and
+what bounds it, `vector_index_part_budget` or, where every table's budget is under the
+setting, half the `max_parts_in_total` ClickHouse holds each table to, and the tables'
+parts stay a platform admin's figures (`part_budget`). A held build's sentence names the
+bound the same way. A scan
 is never refused by the deployment's state or the namespace's, and neither is `default`
 unless it queues the graph of the documents default, `hnsw`, which is refused as a set
 of `hnsw` is. A set of any method over the graph of the documents default, and a
@@ -530,7 +534,9 @@ alone.
 
 With every table offered at its budget, a first build is held before it starts, under
 `vector_index_part_budget`, and a set to `hnsw` is refused with 409 `not_eligible` and a
-sentence that names the setting and the budget. While
+sentence that names the budget and its bound: the setting, or, when every table's budget
+is under the setting, half the tables' `max_parts_in_total`, which raising the setting
+does not change. While
 `LOOM_VECTOR_INDEX_PARTS_PER_ORG_MAX` is below 1, an org whose partitions hold that
 share of the budget in every table with room is held and refused the same way, under its
 own name. A held namespace's searches read its fallback
@@ -538,11 +544,11 @@ own name. A held namespace's searches read its fallback
 and no write is ever refused for the part budget: inserts go on while every table is at
 it, and copy no index row until the build begins, so a held build adds no part to any
 table. An index that is placed keeps its table and keeps serving past the budget. Each
-table's active parts are exported as `loom.vector_index.parts` beside
-`loom.vector_index.part_budget`, and
+table's active parts and part budget are exported as `loom.vector_index.parts` and
+`loom.vector_index.part_budget`, both by `table`, and
 [`LoomVectorIndexBudget`](../operations/alerts.md#loomvectorindexbudget) fires when one
-holds 80% of the budget or more for 15 minutes; a table that crosses 80% is also logged
-once by the build.
+holds 80% of its own budget or more for 15 minutes; a table that crosses 80% is also
+logged once by the build.
 
 ## Vector classes and their default method
 
@@ -789,7 +795,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                                      |
 | `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                                      |
 
-With the budget at `0`, no server writes an index row or reads an index, a set of
+With the budget at `0`, no server writes an index row or reads an index, a namespace
+set to `ivf` included: the scan serves it, and its status names `disabled`. A set of
 `hnsw` or `ivf` is refused (`budget_exceeded`, the sentence says indexes are switched
 off), and the index builds drop every index's storage about 90 seconds after they
 read the setting. The chosen methods stay: with the budget unset or above `0` again

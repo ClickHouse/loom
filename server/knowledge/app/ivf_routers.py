@@ -20,10 +20,12 @@ file their rows into its clusters, and a search its graph cannot serve reads the
 With no serving generation, while `ivf` does not serve (`methods.method_from`: the class
 default, a `method` row of another method, unless a move from `ivf` to it is still
 checked, or a move to `ivf` whose check has not passed) and the graph is not asked for,
-with every index turned off for the deployment (the memory budget at 0) or when the row
-or the centroids cannot be read, there are no centroids: a read scans the whole coded
-copy as one cluster and a writer stores its rows in the fresh tier (`cid` 0), which
-every read probes. Nothing here fails a read or a write.
+or when the row or the centroids cannot be read, there are no centroids: a read scans
+the whole coded copy as one cluster and a writer stores its rows in the fresh tier
+(`cid` 0), which every read probes. With every index turned off for the deployment (the
+memory budget at 0) there are none either: a writer stores its rows in the fresh tier,
+and no search reads the clusters (`vector_index_read.plan`). Nothing here fails a read
+or a write.
 """
 
 from __future__ import annotations

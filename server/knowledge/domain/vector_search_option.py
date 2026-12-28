@@ -13,8 +13,8 @@ its status lists `chunks` beside them, which follows them and no set writes
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
 a method id or raw seconds. A refusal names the caller's own scope and figures only,
-and of a budget only the setting it would pass: the budget's remainder is other orgs'
-data.
+and of a budget only the setting or table limit it would pass: the budget's remainder
+is other orgs' data.
 
 Fail closed: a fact that could not be read (a ClickHouse replica's version, the vector
 index memory budget, the index tables' part counts) refuses `hnsw`.
@@ -147,6 +147,13 @@ PART_BUDGET_REFUSAL: Final = (
     "Every index table of this class is at its part budget ({budget} active parts, "
     f"{VECTOR_PART_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
     "scope off a graph."
+)
+# The same, with each table's part budget half its max_parts_in_total, under the setting
+# (`half_limit_binds`): raising the setting gives no table room.
+PART_LIMIT_REFUSAL: Final = (
+    "Every index table of this class is at its part budget ({budget} active parts, half "
+    "the max_parts_in_total ClickHouse holds each table to). Ask a platform admin to "
+    "raise that limit, or move another scope off a graph."
 )
 ORG_PARTS_REFUSAL: Final = (
     "Your organization holds its share of this class's index parts "
@@ -332,6 +339,13 @@ HELD_FOR_PARTS: Final = (
     "The build is held: every index table it could be placed in is at {limit}; {serving} "
     "serves until a table has room or the limit is raised."
 )
+# The same for a build held at the part budget while each table's is half its
+# max_parts_in_total, under the setting (`half_limit_binds`).
+HELD_FOR_PART_LIMIT: Final = (
+    "The build is held: every index table it could be placed in is at its part budget, "
+    "half the max_parts_in_total ClickHouse holds it to; {serving} serves until a table "
+    "has room or that limit is raised."
+)
 _PART_SETTINGS: Final = frozenset({VECTOR_PART_BUDGET_SETTING, VECTOR_ORG_PARTS_SETTING})
 
 
@@ -360,7 +374,9 @@ def ivf_read(generation: int) -> str:
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
     METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
-    sentence (`read` given) also says what its searches read."""
+    sentence (`read` given) also says what its searches read, and a build held for the
+    part budget (`half_limit` true) names the tables' limit when the setting is not what
+    holds it."""
     limit = str(facts.get("limit") or "")
     if reason in IVF_FAILED and facts.get("read"):
         template = IVF_FAILED[reason]
@@ -370,6 +386,8 @@ def detail(reason: str, **facts: Any) -> str:
         template = HELD_UNNAMED
     elif reason == vi.HELD and limit in _SLOT_SETTINGS:
         template = HELD_FOR_SLOT
+    elif reason == vi.HELD and limit == VECTOR_PART_BUDGET_SETTING and facts.get("half_limit"):
+        template = HELD_FOR_PART_LIMIT
     elif reason == vi.HELD and limit in _PART_SETTINGS:
         template = HELD_FOR_PARTS
     else:
@@ -506,9 +524,19 @@ class Facts(NamedTuple):
     # read.
     part_refusal: str | None = ""
     # The part budget of the index tables (the largest, where they differ:
-    # `budget.part_budget`) and vector_index_parts_per_org_max, for the sentence.
+    # `budget.part_budget`) and vector_index_parts_per_org_max, for the sentence, and
+    # whether half each table's max_parts_in_total bounds that budget, not
+    # vector_index_part_budget (`half_limit_binds`).
     part_budget: int = 0
     org_parts_max: float = 1.0
+    half_limit: bool = False
+
+
+def half_limit_binds(budgets: Iterable[int], setting: int) -> bool:
+    """Whether half its max_parts_in_total, not vector_index_part_budget (`setting`),
+    bounds the part budget of every index table read (`budgets`): raising the setting
+    then gives none of them room. False for no table."""
+    return max(budgets, default=setting) < setting
 
 
 def refusal(facts: Facts, method: Method) -> str:
@@ -535,7 +563,8 @@ def refusal(facts: Facts, method: Method) -> str:
         if facts.part_refusal == VECTOR_ORG_PARTS_SETTING:
             return ORG_PARTS_REFUSAL.format(share=facts.org_parts_max)
         if facts.part_refusal:
-            return PART_BUDGET_REFUSAL.format(budget=f"{facts.part_budget:,}")
+            template = PART_LIMIT_REFUSAL if facts.half_limit else PART_BUDGET_REFUSAL
+            return template.format(budget=f"{facts.part_budget:,}")
     return ""
 
 
