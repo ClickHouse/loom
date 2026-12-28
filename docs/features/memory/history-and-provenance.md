@@ -544,7 +544,9 @@ server writes, and the class kept is the stored one, so a row that stores none s
 stores none and reads `imported`. A field the request names is the caller's, decided as
 on any write. A request that names a trace and no class stores the class that trace
 gives any write, not the stored one, so no row holds a trace beside the class of
-another. A pin of another value and a `memory.set` store what their request says.
+another. With a resource id it keeps, the pin keeps the row's grade and evidence, such
+as a `cited` row's references; a pin that names a resource id sets them as any write
+does. A pin of another value and a `memory.set` store what their request says.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
@@ -616,8 +618,10 @@ A row that an accepted [correction plan](../../architecture/corrections.md#the-p
 published carries the trace `correction:<correction_id>:<item>`, the reviewer as
 `actor`, the class `derived`, the first cited document as `source_resource_id`, and the
 grade `cited` with the references to the cited revisions. A `memory.update` that keeps
-the text and a `memory.pin` that restates it keep the trace; a `memory.set` of the row, a
-revision that holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
+the text and a `memory.pin` that restates it keep the trace and the class. The pin keeps
+the document, the grade and the references too; an update that sends the text drops those
+three. A `memory.set` of the row, a revision that holds another text, a copy of the row
+and a restored row drop the trace. The server alone writes a `source_trace` that
 starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
 `correction:`, `memory.set_aside:` or `live.proven:` (a
 [proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is

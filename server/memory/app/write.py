@@ -1121,11 +1121,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     }
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
-    if input._grounding:
-        # What the row rests on: the document an accepted curator's draft cites, or the
-        # checked references of a proposal's citations.
-        memory_row["grounding"] = input._grounding
-        memory_row["evidence"] = input._evidence
+    memory_row |= _stored_support(w)
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -1272,13 +1268,35 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
-    if w.existing is None or not (w.restated and getattr(input, "_pin_op", False)):
+    if not _restating_pin(w):
         return trace, decided, input.source_resource_id
     return (
         trace or carried_trace(w.existing.source_trace),
         decided if trace or (requested or "").strip() else w.existing.source_class,
         input.source_resource_id or w.existing.source_resource_id,
     )
+
+
+def _stored_support(w: _SetWrite) -> dict[str, str]:
+    """The `grounding` and `evidence` columns the write sets. What the row rests on, when
+    the server set it for the write (`MemorySetInput._grounding`): the document an
+    accepted curator's draft cites, or the checked references of a proposal's citations.
+    Else, for a memory.pin that restates the live value and names no resource id, those
+    of the version the request is served: they are about the resource id the pin keeps
+    (`_stored_source`). Any other write sets neither, and a revision resets both
+    (`REVISION_RESETS`)."""
+    input = w.input
+    if input._grounding:
+        return {"grounding": input._grounding, "evidence": input._evidence}
+    if not _restating_pin(w) or input.source_resource_id:
+        return {}
+    return {"grounding": w.existing.grounding, "evidence": w.existing.evidence}
+
+
+def _restating_pin(w: _SetWrite) -> bool:
+    """Whether the write is a memory.pin (`MemorySetInput._pin_op`) that restates the
+    version the request is served."""
+    return w.existing is not None and w.restated and getattr(w.input, "_pin_op", False)
 
 
 async def _pin_maker(input: MemorySetInput) -> str:

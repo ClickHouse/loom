@@ -1,6 +1,7 @@
 """A memory.pin that restates the live value keeps the row's source trace, class and
-resource id where its request names none. A pin of another value and a memory.set store
-what their request says."""
+resource id where its request names none, and with the resource id the grade and the
+citations that go with it. A pin of another value and a memory.set store what their
+request says."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import ValidationError
+from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import write as write_mod
 from server.memory.app.handlers import handle_memory_pin
@@ -20,6 +22,7 @@ from server.memory.domain.delete_marks import (
     proven_trace,
     set_aside_trace,
 )
+from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import PROVEN_QUERY
 from tests.unit.memory_store import MemoryStore, Recorded, wire_memory_store
 
@@ -29,6 +32,21 @@ PLAN = correction_trace("c1", "price")
 PROVEN = proven_trace("0123456789ab")
 # A rule's copy: the class and the resource its run stored.
 COPY = {"source_class": "imported", "source_resource_id": "doc-1"}
+# The references of a row graded `cited`: one revision of the document it names.
+CITATIONS = citation_pointer.wrap(
+    [
+        {
+            "kind": "document",
+            "namespace": "n",
+            "key": "doc-1",
+            "version": 3,
+            "sha256": "a" * 64,
+            "doc_sha256": "b" * 64,
+            "recheck": [f"0:24:{'c' * 64}"],
+            "missed": 0,
+        }
+    ]
+)
 # The columns a pin that restates an unpinned row writes anew; every other column of the
 # new version holds what the live row held.
 PIN_MOVES = {
@@ -78,6 +96,15 @@ async def _stored(store: MemoryStore, trace: str, **fields: Any) -> dict[str, An
     accepted plan and the live plane store theirs."""
     write = _input(**fields)
     write._trace = trace
+    await write_mod.handle_memory_set(write)
+    return _head(store)
+
+
+async def _published(store: MemoryStore) -> dict[str, Any]:
+    """The live row an accepted correction plan publishes: its trace, the class `derived`,
+    the first cited document, and the grade `cited` with the references."""
+    write = _input(source_class="derived", source_resource_id="doc-1")
+    write._trace, write._grounding, write._evidence = PLAN, CITED, CITATIONS
     await write_mod.handle_memory_set(write)
     return _head(store)
 
@@ -163,6 +190,28 @@ async def test_a_pin_that_names_a_trace_stores_the_class_a_set_with_it_stores(
     assert pinned == (named, decided, "doc-1")
     await write_mod.handle_memory_set(_input(source_trace=named))
     assert _source(_head(store)) == (named, decided, "")
+
+
+async def test_a_pin_keeps_the_grade_and_the_citations_with_the_resource_id(
+    store: MemoryStore,
+) -> None:
+    before = await _published(store)
+    assert (before["grounding"], before["evidence"]) == (CITED, CITATIONS)
+    await handle_memory_pin(_input())
+    after = _head(store)
+    assert _source(after) == (PLAN, "derived", "doc-1")
+    assert (after["grounding"], after["evidence"]) == (CITED, CITATIONS)
+    assert _moved(before, after) == PIN_MOVES
+
+
+async def test_a_pin_that_names_a_resource_id_stores_no_grade_of_the_one_it_replaces(
+    store: MemoryStore,
+) -> None:
+    await _published(store)
+    await handle_memory_pin(_input(source_resource_id="doc-2"))
+    after = _head(store)
+    assert _source(after) == (PLAN, "derived", "doc-2")
+    assert (after["grounding"], after["evidence"]) == ("", "")
 
 
 async def test_a_pin_may_not_name_a_class_the_server_decides(store: MemoryStore) -> None:

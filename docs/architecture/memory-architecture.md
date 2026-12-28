@@ -158,7 +158,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    and the resource id its request does not name, and the class when it names neither a
    class nor a trace, as the version it is served holds them (`_stored_source`): the
    trace as a new version of the row carries it (`delete_marks.carried_trace`), and the
-   class as stored. A trace the request names decides the class as on any write.
+   class as stored. A trace the request names decides the class as on any write. With a
+   resource id it keeps, the pin keeps the version's `grounding` and `evidence`
+   (`_stored_support`), which any other revision resets.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
