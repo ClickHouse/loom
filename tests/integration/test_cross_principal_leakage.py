@@ -22164,6 +22164,54 @@ async def test_a_parked_page_withholds_a_namespace_its_caller_lost_and_serves_th
     assert "tideline" not in json.dumps(page)
 
 
+async def test_a_parked_page_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A page names only namespaces its caller reads when the page is served. The first
+    answer's memory leg names a namespace it left unread, and the caller's grant there is
+    revoked before the page is read. Fails when that page names the namespace, in a leg
+    or in its summary; or when it lists the leg with another state or reason, reads
+    complete, or serves other hits of the first namespace than before."""
+    from tests.integration import test_parked_pages as pages
+    from tests.integration import test_search_page_coverage as staged
+
+    org, tag = unique_org("leak-parked-names"), uuid.uuid4().hex[:6]
+    first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
+    admin = mint_test_token(
+        org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
+    )
+    await staged._seed(control_plane_url, mint_test_token, org, first, later)
+    grant = {"org": org, "namespace": later, "subject": reader}
+    asked = staged._question(org, first)
+    token = staged._scoped_token(org, first, later, subject=reader)
+    async with (
+        pages._client(control_plane_url, admin) as owner,
+        pages._client(control_plane_url, token) as http,
+    ):
+        # The token's claim on a namespace lasts as long as its subject's grant there.
+        await pages._post(owner, "grants.create", {**grant, "role": "viewer"})
+        full = await staged._stopped(http, asked)
+        unread = ("partial", "tier_stop", [later])
+        assert staged._unread(full) == unread
+        cut = await staged._cut_after_one(http, asked, full)
+        before = await pages._rest(http, "search.query", cut)
+        assert staged._unread(before) == unread
+
+        async def refused() -> bool:
+            alone = {**asked, "namespace": later, "namespace_scope": "this"}
+            return (await http.post("/v1/search.query", json=alone)).status_code == 403
+
+        await pages._post(owner, "grants.revoke", grant)
+        await eventually(refused, max_wait=30, description="the revoke is read")
+        page = await pages._rest(http, "search.query", cut)
+    assert "abstain_code" not in page
+    assert staged._unread(page) == ("partial", "tier_stop", None), page["coverage"]
+    assert page["coverage"]["complete"] is False
+    assert later not in json.dumps(page)
+    kept = [key for key in staged._keys(before) if key.startswith(f"note-{first}-")]
+    assert kept and staged._keys(page) == kept
+
+
 async def test_an_entity_address_resolves_only_through_the_namespaces_the_caller_reads(
     control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1555,6 +1555,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.redact": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.reindex": (

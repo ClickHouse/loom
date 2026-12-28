@@ -39,7 +39,7 @@ from dataclasses import replace
 from typing import Any, Final, cast
 
 import server.memory.store as memory_repo
-from server.auth import machines, namespace_labels, sharing
+from server.auth import fail_closed, machines, namespace_labels, sharing
 from server.auth.context import current_auth
 from server.auth.namespace_labels import OpenRequest
 from server.core import audit_label, ch, grant_cache, label_scope, naming, request_work
@@ -170,7 +170,7 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
     `request`: writer on its target, the declassify role on each item's collection, a
     place on every item's list with sources that allow disclosure (`disclosure.
     may_disclose`), and a place on every entry of the row's label but the kept one. False
-    when a fact cannot be read."""
+    when a fact cannot be read, which marks the reply the server's."""
     try:
         if not await disclosure.writes_target(org, request.target):
             return False
@@ -184,6 +184,8 @@ async def still_holds(org: str, request: OpenRequest) -> bool:
         return await namespace_labels.entries_admitted(org, others)
     except Exception as e:  # noqa: BLE001 — a holder whose place cannot be read is not one
         log.info("publication request check unread: %s", type(e).__name__)
+        # A row hidden because the check could not be made is the server's answer.
+        fail_closed.note_answered_unverified()
         return False
 
 

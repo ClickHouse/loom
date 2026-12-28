@@ -24978,7 +24978,81 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate does
       not check this rule.
 
-1004. **A failed call's `error` text reads a word's apostrophe as part of the word and
+1004. **A page of a cut search restates each coverage leg its first answer did not
+      search whole** (no migration; no field added). A `search.query`,
+      `knowledge.search` or `conversation.search` answer that N cuts to its reply budget
+      parks, beside the hits it left out, each coverage leg that keeps it from
+      `complete`, whichever section those hits are of: the leg's `state`, `reason`,
+      `namespaces` and `namespaces_more`, under the key `legs` of the parked list, for a
+      list ordered by relevance and one ordered by date alike. The list a `search.query`
+      ordered by date stores to name its next documents when no cut parks one holds the
+      key too: the legs of the answer or page that stores it, but for a first answer's
+      `links_expand` leg, which is added after the list is stored. Every page N serves
+      of a list that holds the key lists each parked leg with the page's own hit count,
+      0 for a leg the page serves no hit of, and with those of its `namespaces` the
+      caller reads when the page is served; a section whose read fails on the page is
+      listed as that read ended instead. On a page of a list ordered by date, the
+      documents leg of the page's own search past the list's hits and its own
+      `links_expand` leg stand in place of the parked ones when they are not `searched`,
+      and take the parked `state`, `reason` and names when they are, where N-1 lists
+      them `searched`; the `facet_counts` leg of the page's own count stands in place of
+      the parked one, as N-1 answers it. A page that lists a parked leg answers
+      `complete: false`: every page of the list does, except a page ordered by date
+      whose own count is whole when `facet_counts` is the one leg parked. MCP
+      `loom_search` prints the names on the lines the first answer prints them on,
+      except that a memory leg holding both the names a limit left unread and those the
+      vector search ended before has them all on a page's `Not read` line; a page's
+      count line prints no zero for a section read partly of which the page serves no
+      hit and its reply budget cut none. N-1 ignores the key: it serves a page of a list
+      N parked with each section it reads of the list `searched`, none of the parked
+      legs and, with nothing withheld, the page `complete`, as it serves a page of its
+      own list, and N serves a page of a list N-1 parked, which holds no such key, the
+      same way. So during a rollout the pages of one list can read either way by the
+      replica that serves each, with the same hits, and a page ordered by date that
+      follows one N-1 served restates no leg; the first answer, which both builds answer
+      alike, names what the search left unread. A list lives for `search_page_ttl_s`, so
+      N serves the pages of a list N-1 parked for that long after the last replica of
+      N-1 stops. Under an audience the summary of a page N serves names no leg read
+      partly for the audience and gives no count of what it withheld for the audience,
+      as a search's does not; N-1 names the documents leg and that count in the summary
+      of a page ordered by date that searched on. N reads of a parked leg those four
+      fields alone and ignores any other, and reads a `state` it does not know as
+      `partial`, so a state a later build parks does not fail a page. Nothing else is
+      stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
+      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1005. **Each vector graph table's part budget is exported by table, and a Replicated
+      table's part limit is its engine's** (no migration; no wire field added or removed;
+      no stored row changes shape). N exports `loom.vector_index.part_budget` once per
+      graph table, labelled `table`, at that table's own part budget; N-1 exports one
+      series with no label, at `vector_index_part_budget`. The chart's
+      `LoomVectorIndexBudget` matches the parts gauge with the budget gauge on `table`,
+      so while the workers-lease holder, which runs the census probe, is an N-1 process,
+      the rule's part branch matches no budget series and does not fire; its held-build
+      and memory branches are unchanged, and the build still logs a table it counts at
+      80% of its part budget. For a table of a Replicated engine
+      (`LOOM_CH_REPLICATED_MERGETREE`) with no `max_parts_in_total` of its own, N reads
+      the server's default from `system.replicated_merge_tree_settings`, where N-1 reads
+      `system.merge_tree_settings`: on a deployment whose `<replicated_merge_tree>`
+      section lowers the limit, N-1 can place a first build in a table N counts as at its
+      budget, and N keeps that index there as it keeps any placed one. N reads that
+      table on every layout, with the `SELECT` grant `loom ch-setup` gives on it; on a
+      server that requires grants on system tables, a Loom user given an earlier build's
+      setup SQL lacks it, so N warns at boot and in `loom doctor`, reads no table's part
+      limit, places no first documents build, refuses a set of `hnsw` that would place
+      one, allocates no `ivf` band and reports neither part gauge, until an admin grants it
+      ([upgrades](../operations/upgrades.md#the-part-limit-grant)); N-1 never reads it.
+      Where every offered table's part budget is under the setting, N's held-build
+      sentence and its refusal of `hnsw` name half the tables' `max_parts_in_total`;
+      N-1's name the setting. Neither build writes anything the other reads, and a
+      rollback needs no step. `tests/unit/test_vector_budget.py`,
+      `tests/unit/test_vector_index_gauges.py`, `tests/unit/test_vector_search_option.py`
+      and `tests/unit/test_ch_preflight.py` check N's side, and
+      `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
+      gate does not check this rule.
+
+1006. **A failed call's `error` text reads a word's apostrophe as part of the word and
       ends a line whose quote marks do not pair at its first mark** (no migration, no
       statement; the stored forms are `error` and `partial_error` in the `args` map of a
       failed call's row and of a worker pass's row of `loom.agent_events`, the error of
