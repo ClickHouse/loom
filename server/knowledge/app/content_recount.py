@@ -374,7 +374,7 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         reads.cut = ns
         return False
     # The plan reads the namespace's whole `term_df` and corpus postings: it gets what a
-    # step's reads get.
+    # step's reads get, never less than the read class's.
     with _at_least_read_class(_room() / 2):
         found = await store.plan(ns.client, m.org_id, m.ns_id, span)
     read = False
