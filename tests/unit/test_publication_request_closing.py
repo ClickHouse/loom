@@ -225,17 +225,20 @@ async def test_only_the_holders_own_call_declines(
 
 # Fails when a decline of a request its store cannot read is answered as for a missing one,
 # which the requests naming the caller, read as none while their store does not answer,
-# would make of it; or when a request that names someone else, is closed or is not stored
-# is closed.
+# would make of it; when a request that names someone else, is closed or is not stored is
+# closed; or when a decline of one of those skips the read of the requests naming the caller.
 async def test_a_decline_reads_its_request_before_the_requests_naming_the_caller(
     monkeypatch: pytest.MonkeyPatch, requests: dict[str, Any]
 ) -> None:
     now: dict[str, Any] = {"named": (), "stored": ConnectionError("store unreachable")}
+    reads: list[str] = []
 
     async def named_requests(org: str) -> tuple[OpenRequest, ...]:
+        reads.append("named")
         return now["named"]
 
     async def by_id(org: str, request_id: str) -> store.Request | None:
+        reads.append("stored")
         if isinstance(now["stored"], Exception):
             raise now["stored"]
         return now["stored"]
@@ -246,12 +249,14 @@ async def test_a_decline_reads_its_request_before_the_requests_naming_the_caller
     sent = MemoryPublishDeclineInput(org="acme", request_id="r1")
     with pytest.raises(ConnectionError):
         await publish_requests.handle_publish_decline(sent)
+    assert reads == ["stored"]
     now["stored"] = _request("r1", "t")
     assert not (await publish_requests.handle_publish_decline(sent)).declined
     now["named"] = (_open("r1", "t"),)
     for stored in (_request("r1", "t", store.DECLINED), None):
         now["stored"] = stored
         assert not (await publish_requests.handle_publish_decline(sent)).declined
+    assert reads == ["stored"] + ["stored", "named"] * 3
     assert requests["closed"] == []
 
 
