@@ -383,13 +383,16 @@ export function rowIdentity(
 }
 
 /** The `source_trace` prefixes the server writes itself and refuses from a caller
- *  (`server.memory.domain.delete_marks.caller_trace`). */
+ *  (`server.memory.domain.delete_marks.caller_trace`), but for the set-aside prefix and
+ *  the move marker, which no served row carries. */
 const RESERVED_TRACES = [
   "memory.delete_version:",
   "memory.withdraw_version:",
   "copy_rule:",
   "correction:",
+  "amend:",
   "decision_cascade:",
+  "live.proven:",
 ];
 
 /** The fields of a row read with `getMemory` that a write of a new version of it sends
