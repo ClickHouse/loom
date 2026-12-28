@@ -875,13 +875,16 @@ long, so the digests it leaves out do not crowd out readable ones ranked below t
 
 The other labelled tables follow the same placement:
 
-- `conversations` is append-only, so a turn's condition applies to each row. A turn the
-  condition hides reads as deleted in a session's numbering, so a window and a hit's ref
-  number the same turns. The saved-state projection (`conversation_states`) and the
-  presence checks that only decide which source serves a session read the names alone.
-  `conversation_embeddings` takes the condition after `FINAL`. Compaction summarizes only
-  the turns the condition admits: the summary row carries no label, so a hidden turn stays
-  live and verbatim.
+- `conversations` is append-only, so a turn's condition applies to each row. A turn of
+  the thread's namespace that the condition hides reads as deleted in a session's
+  numbering, so a window and a hit's ref number the same turns; a turn of the derived
+  shadow it hides is not numbered at all ([a conversation turn drawn from per-item
+  reads](#a-conversation-turn-drawn-from-per-item-reads)). The saved-state projection
+  (`conversation_states`) and the presence checks that only decide which source serves a
+  session read the names alone. `conversation_embeddings` takes the condition after
+  `FINAL`. Compaction summarizes only the turns of the thread's namespace that the
+  condition admits: the summary row carries no label, so a hidden turn and a turn the
+  shadow holds stay live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
   rows by the names alone. A query at a past record bound applies it to the version at
   the bound, so a hidden one is absent, and a record history to each version after
@@ -1424,24 +1427,25 @@ account of its label:
   imported from another server module (`tests/unit/_insert_sites.py`, which the chunk
   insert census shares). A client insert whose table is passed in a variable is listed in
   `_insert_sites.UNRESOLVED` with the tables it may write, and an unlisted one fails.
-- **Ops.** An op that writes and may take content is marked `stores_content` (it computes
-  a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
-  (it takes `labels`), or is listed with why: it stores no row of such a table, it
-  rewrites or tombstones rows it read with their label columns, or it stores content
-  without a computed label yet (one of these marked `per_item_only` still takes the
-  outcome its item reads settle, [outcomes](#outcomes)). An op may take content when its
-  input has a field a tag or name rule calls content (`content_fields`), a string field no
-  rule classifies (`unclassified`: input models need not classify their fields, so a text
-  field under any other name counts), or when a hook sends it session text
-  (`session_content`). An op that takes no content and stores rows built from rows it read
-  (a copy, a merge, a promotion) is listed in `DERIVES` with whether its rows carry their
-  sources' labels or are stored unlabelled; no check finds such an op, so the list is kept
-  by review. An op sets at most one mark, and every marked op has an integration case
-  (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
-  each item through `labels.source_entry_declaration`. The copies (`memory.copy_to`,
-  `memory.cross_promote`, `memory.copy_rule.run`) take no content and write a row read
-  from another namespace: they are listed in `DERIVES` as carrying the labels of the row
-  they copy (`labels.label_for_copy`), a source's
+- **Ops.** An op that writes and may take content is marked `stores_content` (it
+  computes a label per write or per entry, takes `labels` and answers `label_checked`)
+  or `ingest` (it takes `labels`), or is listed with why: it stores no row of such a
+  table, it rewrites or tombstones rows it read with their label columns, it stores a
+  conversation turn (`stores_turns`) with the per-item outcome alone, or it stores
+  content without a computed label yet (one of these marked `per_item_only` still takes
+  the outcome its item reads settle, [outcomes](#outcomes)). An op may take content when
+  its input has a field a tag or name rule calls content (`content_fields`), a string
+  field no rule classifies (`unclassified`: input models need not classify their fields,
+  so a text field under any other name counts), or when a hook sends it session text
+  (`session_content`). An op that takes no content and stores rows built from rows it
+  read (a copy, a merge, a promotion) is listed in `DERIVES` with whether its rows carry
+  their sources' labels or are stored unlabelled; no check finds such an op, so the list
+  is kept by review. An op sets at most one mark, and every marked op has an integration
+  case (`tests/integration/label_store_cases.py`). An ingest op that names a source
+  declares each item through `labels.source_entry_declaration`. The copies
+  (`memory.copy_to`, `memory.cross_promote`, `memory.copy_rule.run`) take no content and
+  write a row read from another namespace: they are listed in `DERIVES` as carrying the
+  labels of the row they copy (`labels.label_for_copy`), a source's
   [default label](#reading-a-labelled-namespace) included.
 - **Workers.** Each row of the worker registry has one row in
   `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
@@ -2980,6 +2984,128 @@ offer or an event names is named by key and hash alone. An event holds the same 
 and the turn's excerpt and is served to its author and the namespace's admins, as wide
 as the capture it came from.
 
+## A conversation turn drawn from per-item reads
+
+A conversation turn takes no entry for the namespaces its writer read: a thread is read by
+every reader of its namespace, and a turn is what its writer said there. The ops that store
+a turn (`stores_turns`: `conversation.append`, `conversation.import` and
+`conversation.save_message`) take the per-item outcome of the item reads that attribute it
+alone (`labels.turn_label`), settled as a task line is, and take `per_item_outcome` and
+answer `withheld`, `withheld_from_readers` and `applied` as an op that stores content does.
+A turn no item attributes is stored in the thread's namespace. A kept turn carries its
+person's kept entry and is filed under their login handle (`labels.person_user`), so a user
+erasure under that handle reaches it, and a request that names another user is refused 422
+`person_entry_user`, as is a save that spells the handle any other way, since the
+saved-message reads and the unsave find a saved turn by the user as sent; a withheld one
+carries its writer identity's entry; either, and a labelled one, carries the items as an
+item set and is stored in the thread's derived shadow with its label set, which its vector
+row carries too. The label set and its items are stored right before the turn's row is
+written (`labels.record_write`), once nothing refuses the turn. A request that served an
+item itself and whose reads attribute its turn to nothing is refused 503
+`derivation_pending`: the item's read is not recorded yet, and the turn would be stored for
+every reader of the thread.
+
+A turn is addressed by its msg_id under either name of its thread's namespace
+(`conversations.message_home`): a re-sent append or import, a save and an unsave find it
+wherever it is stored, and the thread's lock covers both names. A copy in the shadow counts
+only where the request's label condition admits it, and a read of the turn by its msg_id
+keeps to the label sets of the copies it admits (`TurnHome.label_sets`): a copy another
+reader holds reads as absent, so the request stores its own turn under the msg_id and its
+answer tells it nothing of the other. An admitted copy there that the request wrote, or
+that is stored or saved for its user, comes before a copy of the namespace, so a turn
+another writer stores in the namespace under the msg_id later does not take its place. A
+key held by more copies than one read judges, none of them admitted, reads as held: the
+request addresses none of them, writes no further copy and answers `deleted`. The msg_id is looked up before
+the turn's label, so a re-sent turn writes nothing, records no label set and meets none of
+a label's refusals. A save takes the label of every turn it stores: a turn found before the
+thread's lock and gone under it is labelled then, and a turn found and then read as gone
+answers `deleted`, so no turn is stored without the label its writer's reads give it. Each
+copy keeps its own insert identity, saved owner and saved flags, and a save, an unsave or
+an undo reads and changes only the copies the request admits; an undo reconciles the vector
+rows of its own copies alone and passes none of them to another reader's copy. Two copies
+under one msg_id in the shadow share that key's vector row, as two agents' turns under one
+msg_id do in a namespace: while the first copy's row is live, the copy stored second writes
+no vector (`StoredEmbedding.key_held`), sends its text to no embedder and answers as any
+new turn does (an append `pending`, an import or a save `indexed`), so the answer shows
+nothing of the first copy, and its reader finds it by the thread's reads and the lexical
+search, never by the vector search. A row the first copy's undo or erasure retired, or a
+failed embed's placeholder, holds the key for nobody: a re-sent import or a save embeds the
+second copy, and so does the repair walk while that copy is ahead of the walk's cursor and
+inside its window (`conversation_embed_repair_window_seconds`). The walk only moves forward
+and passes over the copy while the first one's row is live, so an undo or erasure that
+lands after the walk passed it leaves the copy to a re-sent import or a save. The row it
+writes is stamped at or past every version under the key
+(`StoredEmbedding.key_version_ts`), so it replaces the retired one. Under the Postgres
+authority a turn's head is keyed without its label set, so the copies of a key in the
+shadow share one. An undo leaves out a key that a live copy outside its batch holds, since
+the head's tombstone would remove that copy too: the caller's copy stays live until its
+session is deleted. A copy there reads the head's saver and saved state only when that
+saver owns it (`turn_saves`): the state a request reads of its copy, a thread's reads, an
+undo's reconcile and the saved owner a stored vector takes, and the saved, saved-by and
+user predicates of the session search, the saved-message reads and a thread's turn check,
+show no save of another reader's; a save of a copy stored for no user (`-`) shows only in
+the saver's own reads of that copy's saved state. A save of a copy under a key whose head
+another reader saved is refused `owner_mismatch`, which tells its reader that a saved turn
+is stored under the key, and a copy stored under a key whose head an earlier undo
+tombstoned reads as removed from its write on. A session's reach covers its
+namespace's shadow (`session_reach.reach_sql`), and the reads of a thread and the
+conversation search take the label condition on each row, so a shared conversation serves a
+kept turn to its person alone and a labelled one to the readers every item admits. A
+session's numbering numbers the turns of both names together under the thread's namespace,
+and a shadow turn the condition hides is not numbered, so the thread counts nothing of it
+for any other reader: a turn's ref is the reader's, and two readers of
+a thread with a kept turn number the turns after it apart. A search hit and a ref read name
+the thread's namespace, never the shadow. No derivation reads a shadow turn
+(`labels.derivable`), so no title, summary or extraction holds its text, and compaction
+leaves it live and verbatim. The embedding repair walk reads a shadow turn with its
+namespace's recording state and as the copy it walked, by its label set, so a vector its
+append did not store is repaired from that copy's own text. In the shadow it counts only
+live vector rows under a turn's key, in a namespace a retired row too, which a turn a
+compaction removed keeps, and it passes over a turn whose rows carry a removal stamp.
+
+A session delete, its census and its Postgres heads cover both names
+(`predicates.SESSION_THREAD`); a namespace erasure reaches the shadow with its target, and
+a user erasure reaches the turn by its user. Who may delete a session counts, of the
+shadow's turns, the writers of those the caller reads (`session_lexical.session_writers`):
+a turn another reader holds there neither refuses a caller who wrote every other turn nor
+clears the session's `deletable`, so the answer tells the caller nothing of it, and it is
+erased with the session. `conversation.undo_import` reads, counts and tombstones a batch
+under both names, a page of whole turns a call, which holds at most
+`UNDO_PAGE_KEYS_PER_CALL` threads under a name and label set, each reconciling its vector
+rows apart. The removed turns a transcript's extraction leaves out are read under both
+names too (`removed_msg_ids`), so a kept turn an undo removed is not extracted again.
+
+That erasure is an exception to the rule that Loom deletes only what its writer asked to
+delete ([invariants](memory-architecture.md#invariants)): the writer of a shadow turn the
+caller does not read did not ask for the session's delete. Each way to keep the rule breaks a
+stronger one or cannot be built on what a session's state holds:
+
+- A refusal, or a `deletable` cleared because of the turn, tells the caller that the
+  session holds a turn they cannot read, which its label exists to hide.
+- Leaving the turn behind needs a session erasure scoped by label set. The Postgres heads
+  and the `conversation_states` projection carry no label set, so a delete under the
+  Postgres authority cannot tell the copies apart, and the erasure census would count the
+  turns left behind as residue of a session it erased.
+
+The exception is narrow: it reaches only the derived shadow's turns of the one session
+deleted, by a caller who wrote every turn of it they read, the turns an admin's delete of
+the session erases already.
+
+Under the Postgres authority the head's key makes a second exception: a copy stored in the
+shadow under a key whose head an undo tombstoned reads as removed, though its writer asked
+for no removal. A tombstone is terminal and names no label set, so no copy written after it
+can be live, and refusing the write would tell its writer as much as the removal does.
+Keying the head per copy lifts it; that needs a Postgres migration and a new key for the
+projection and every liveness join that reads it.
+
+A turn's row keeps its namespace's retention by the name it is stored under: a shadow turn
+takes its org's default, as every shadow row does, whatever its namespace sets. An import
+of a new turn is held to its namespace's window and, drawn into the shadow, to the
+shadow's as well: one already past either answers `deleted`, before its label set is
+recorded. A re-sent import is judged by the window of the name that holds it. A
+declassification lifts namespace entries, which no turn carries, so it reaches no turn
+(`declassify.NOT_REWRITTEN`).
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -4184,6 +4310,14 @@ people's writes, whose run read an access mirror is refused the same way, as suc
 write is. `loom doctor --rollback-to` refuses a rollback below it while a task, task
 event, run, run intent, run board row or run check carries a line with items
 (`rollback_task_lines`).
+
+A build before `label_scope.TURN_PER_ITEM_MIGRATION` (migration 499) would fold a turn its
+thread's derived shadow holds into a compaction summary every reader of the thread reads,
+number it apart from its thread and leave it behind when its session is deleted: a turn
+whose per-item reads attribute it is refused 503 `OVERLOADED`, reason
+`rollout_incomplete`, until every live process runs it, and nothing is stored.
+`loom doctor --rollback-to` refuses a rollback below it while a turn carries a label set
+(`rollback_conversation_turns`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

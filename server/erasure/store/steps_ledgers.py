@@ -70,6 +70,7 @@ from server.erasure.store.predicates import (
     REPORT_WRITER,
     RUN_READ_NS_IN,
     RUN_READ_READER,
+    SESSION_THREAD,
     SPEAKER_CREDIT_SQL,
     SPEAKER_EXPOSURE_SQL,
     SPEAKER_FEEDBACK_SQL,
@@ -225,13 +226,10 @@ async def _delete_user_keys_with_older_owner(org: str, user_id: str, ch: _CHClie
 async def delete_conversations_by_session(
     org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
 ) -> int:
-    """One session's turns, thread, embeddings and saved versions."""
+    """One session's turns, thread, embeddings and saved versions, its namespace's derived
+    shadow's too (`SESSION_THREAD`)."""
     return await _delete_many(
-        _conversation_tables(),
-        org,
-        session_pred("thread_id"),
-        {"ns": namespace, "sid": session_id},
-        ch,
+        _conversation_tables(), org, SESSION_THREAD, {"ns": namespace, "sid": session_id}, ch
     )
 
 

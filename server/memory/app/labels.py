@@ -37,11 +37,12 @@ no person alone (`withheld`, with its writer identity's kept entry) or refuses i
 `kept_label_max_items`; its label carries the items as an interned item set, and its
 answer says which (`row_fields`, `per_item_applied`). A revision keeps the items of the
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
-live build reads and erases such rows (`per_item_ready`). An op marked `per_item_only`
-(`memory.set_from_messages`) takes that outcome alone, with no label from its writer's
-reads; `attribution_of` tells whether any per-item read stores its request's rows apart,
-and under which user, and refuses, before anything is written, where each of its rows'
-writes would refuse.
+live build reads and erases such rows (`per_item_ready`). A task or run line (`line_label`)
+and a conversation turn (`turn_label`) take that outcome alone, with no namespace entry.
+An op marked `per_item_only` (`memory.set_from_messages`) takes that outcome alone too,
+with no label from its writer's reads; `attribution_of` tells whether any per-item read
+stores its request's rows apart, and under which user, and refuses, before anything is
+written, where each of its rows' writes would refuse.
 
 A derivation leg, a worker or step that writes rows built from stored rows for no request,
 labels them through `derive_label`, from what each source row passes on
@@ -1319,10 +1320,11 @@ async def _joined(
 
 async def _item_reads(ctx: WriteContext, p: Principal) -> rules.ItemEvidence:
     """The per-item reads that attribute a write that takes no label from its writer's reads
-    (a task or run board line, a decision, an extracted memory): those of its run, of its
-    MCP session's run and writer identity key, and of a bot's token run (`item_evidence`).
-    503 `derivation_pending` when a record cannot be read; 503 `rollout_incomplete` for a
-    mirror read its run labels while not every live replica records item entries."""
+    (a task or run board line, a conversation turn, a decision, an extracted memory): those
+    of its run, of its MCP session's run and writer identity key, and of a bot's token run
+    (`item_evidence`). 503 `derivation_pending` when a record cannot be read; 503
+    `rollout_incomplete` for a mirror read its run labels while not every live replica
+    records item entries."""
     try:
         (read, own_run), token = await asyncio.gather(
             _once(
@@ -1399,23 +1401,70 @@ async def attribution_of(ctx: WriteContext) -> Attribution:
 
 async def _own_line(ctx: WriteContext, migration: int, *, for_person: bool) -> Line:
     """`line_label`'s outcome of the write itself, with no stored line."""
+    label = await _own_items(ctx, migration, for_person=for_person)
+    if label is None:
+        return NO_LINE
+    return Line(label.item_set_id, _line_holder(ctx, cast(Resolved, label.resolved)), label)
+
+
+async def _own_items(ctx: WriteContext, gate: int, *, for_person: bool = False) -> LabelSet | None:
+    """The label of a write settled by its own per-item reads alone (`resolve_outcome` over
+    `_item_reads`), with no namespace entry: None when no item attributes it or with auth
+    off. An attributed write waits for every live build to run the migration `gate`, past
+    which it reads such a row (503 `rollout_incomplete`); a write a person must read
+    (`for_person`) refuses a withheld outcome, which only its writer identity reads (422
+    `per_item_label_over_limit`, cause `label_limit`). Raises as `_item_reads` does, 422
+    `label_too_wide` (cause `reads`) for more reads than one read holds, and 422
+    `per_item_label_over_limit` past `kept_label_max_items`."""
     p = ctx.principal
     if p is None:
-        return NO_LINE
+        return None
     found = await _item_reads(ctx, p)
     if found.truncated:
         raise _too_many_reads()
     resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
     if resolved.outcome == "none":
-        return NO_LINE
+        return None
     if resolved.outcome != "refused":
-        await machines.require_fleet_cached(migration)
+        await machines.require_fleet_cached(gate)
     if for_person and resolved.outcome == "withheld":
         if not ctx.dry_run:
             metrics.count_write_derived_from_mirror("refused", p.kind)
         raise PerItemLabelOverLimitError(cause="label_limit")
-    label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
-    return Line(label.item_set_id, _line_holder(ctx, resolved), label)
+    return await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
+
+
+# --- Conversation turns -----------------------------------------------------------------------
+
+TURN_MARKED_TEXT: Final = (
+    "This request served a restricted item whose read is not recorded yet, so the readers "
+    "of this turn are unknown; nothing was stored. Retry."
+)
+
+
+async def turn_label(ctx: WriteContext) -> LabelSet | None:
+    """The label a conversation turn is stored with: its per-item outcome alone
+    (`_own_items`), since a turn takes no entry for the namespaces its writer read; None
+    for a turn no item attributes, which is stored in its thread's namespace. A kept turn
+    carries its person's kept entry and a withheld one its writer identity's; either, and
+    a labelled one, carries the items as an item set and is stored in its target's derived
+    shadow (`store_namespace`) once every live build holds turns there
+    (`label_scope.TURN_PER_ITEM_MIGRATION`). A request that served an item itself
+    (`request_work.mirror_marked`) and whose reads attribute nothing is refused 503
+    `derivation_pending`: the item's read is not recorded yet, and the turn would be
+    stored for every reader of the thread. A kept turn's answer offers no
+    `publish_in_dashboard`: no dashboard page lists a turn, and no declassification lifts
+    one (`declassify.NOT_REWRITTEN`). Raises as `_own_items` does."""
+    label = await _own_items(ctx, label_scope.TURN_PER_ITEM_MIGRATION)
+    if label is None:
+        if ctx.principal is not None and request_work.mirror_marked():
+            raise DerivationPendingError(TURN_MARKED_TEXT)
+        return None
+    resolved = label.resolved
+    if resolved is None or "publish_in_dashboard" not in resolved.routes:
+        return label
+    routes = tuple(r for r in resolved.routes if r != "publish_in_dashboard")
+    return dataclasses.replace(label, resolved=dataclasses.replace(resolved, routes=routes))
 
 
 def _left(ctx: WriteContext, stored: Line) -> Line:

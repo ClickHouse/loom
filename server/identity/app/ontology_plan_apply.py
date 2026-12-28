@@ -1286,7 +1286,10 @@ def _check_seed_move(
 
 async def _counts(input: OntologyFileInput, rows: Sequence[Planned]) -> dict[str, int] | None:
     """{stored form: stored facts} of the spellings the plan's rows start reading as their
-    relation, one read; None when it fails, noted on the answer."""
+    relation, one read; None when it fails, noted on the answer, and for the org layer,
+    which holds no facts: they are each namespace's."""
+    if input.namespace == ORG_LAYER:
+        return None
     forms = sorted(
         {
             f

@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.unit.conversation_fakes import home_of
+
 
 @pytest.mark.parametrize("selector", ["author", "runner"])
 @pytest.mark.asyncio
@@ -74,6 +76,7 @@ async def test_conversation_rows_take_run_identity_from_the_body(
     monkeypatch.setattr(store, "append", written)
     monkeypatch.setattr(store, "namespace_logging_enabled", AsyncMock(return_value=True))
     monkeypatch.setattr(store, "message_exists", AsyncMock(return_value=False))
+    monkeypatch.setattr(store, "message_home", home_of(store.message_exists))
     body = dict(
         org="org", namespace="ns", agent="runner", user_id="runner-user", thread_id="thread"
     )
