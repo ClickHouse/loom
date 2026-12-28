@@ -146,21 +146,21 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, what agents asked to change on memories, the stored code
-    # registrations, the approvals of skill revisions, the sources' exclusion rules, the
-    # speaker suppression entries, the rows person erasures left outside their reach, the
-    # live sources' approved operations, the pages of cut live results, the catalogue's
-    # counts and clocks of each source, the record of each source pass, the links, aliases,
-    # facet values, derivation records and audit samples derived from its items, the
-    # catalogue's index lines, the vocabulary refs anchored in a code namespace, the staged
-    # shipments of an index another Loom instance built, the records of its entity kinds,
-    # the label sets and removal entries of the namespace and its derived shadow, the items
-    # of per-item labels in its mirrors, the consents that let a bot read the namespace as a
-    # person, the centroids of its clustered copies, the runs' reads of the namespace, the
-    # staging rows of its vector index builds, the document graph tables its index can be
-    # placed in, the copies and staging rows of its memory chunk index, the memory coded
-    # copies, the records and labels of the assistant answers asked in or reading the
-    # namespace, each vector class's graph and staging tables, and the mining state of the
-    # documents of its sources and of the documents stored in it
+    # registrations, the approvals of skill revisions, the speaker suppression entries, the
+    # rows person erasures left outside their reach, the live sources' approved operations,
+    # the pages of cut live results, the catalogue's counts and clocks of each source, the
+    # record of each source pass, the links, aliases, facet values, derivation records and
+    # audit samples derived from its items, the catalogue's index lines, the vocabulary refs
+    # anchored in a code namespace, the staged shipments of an index another Loom instance
+    # built, the records of its entity kinds, the label sets and removal entries of the
+    # namespace and its derived shadow, the items of per-item labels in its mirrors, the
+    # consents that let a bot read the namespace as a person, the centroids of its clustered
+    # copies, the runs' reads of the namespace, the staging rows of its vector index builds,
+    # the document graph tables its index can be placed in, the copies and staging rows of
+    # its memory chunk index, the memory coded copies, the records and labels of the
+    # assistant answers asked in or reading the namespace, each vector class's graph and
+    # staging tables, and the mining state of the documents of its sources and of the
+    # documents stored in it
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
     assert {"loom.memory_chunk_vectors", "loom.memory_chunk_vectors_staging"} <= set(out)
     assert {"loom.memory_ivf", "loom.memory_chunk_ivf"} <= set(out)
