@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   addGithubSource,
   addNotionWorkspace,
@@ -15,7 +15,6 @@ import {
   installSourceSetup,
   letDocumentBackIn,
   liftExclusionRule,
-  type SourceSetup,
   syncNowFromDetails,
 } from "./sourceSetupSteps";
 
@@ -31,7 +30,7 @@ test("a namespace admin sets up sources from Library → Sources without leaving
     confirmWaitingChannels,
     addRestrictedPrivateChannels,
     addTrackerRoutingRequests,
-    (p: Page, s: SourceSetup) => addNotionWorkspace(p, s, "collection_wide"),
+    addNotionWorkspace,
     assignToWorker,
     editItemsFromDetails,
     checkLinksFromCoverage,

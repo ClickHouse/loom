@@ -205,7 +205,7 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
           item.type === "repository" ? { id: `${item.owner}/${item.name}`, ...item } : item,
         );
         // An add that sends Observed's access stores the source with it.
-        if (body.access !== undefined && body.access === OBSERVED_WIKI.access) {
+        if (body.access === OBSERVED_WIKI.access) {
           listed(ns).push({ ...OBSERVED_WIKI, name, items });
           const stored = journeyAnswer("notion-observed-added.json");
           return route.fulfill({ json: { ...stored, name, kind, namespace: ns, items } });
@@ -502,7 +502,11 @@ async function accessibleName(control: Locator): Promise<string> {
  *  check's, and a pick keeps the check. Collection-wide shows the roots and readers the
  *  check counted and adds once acknowledged, sending the check's hash; Observed shows no
  *  acknowledgement and sends its access. The new row's Who reads names the pick. */
-export async function addNotionWorkspace(page: Page, setup: SourceSetup, whoReads: WhoReads): Promise<void> {
+export async function addNotionWorkspace(
+  page: Page,
+  setup: SourceSetup,
+  whoReads: WhoReads = "collection_wide",
+): Promise<void> {
   const from = sentTo(setup, "knowledge.source.add").length;
   const checked = journeyAnswer(setup.wikiCheck);
   const offers = records(checked.paths);
@@ -515,7 +519,7 @@ export async function addNotionWorkspace(page: Page, setup: SourceSetup, whoRead
   await dialog.getByRole("switch", { name: "Workspace: everything shared with the integration" }).click();
   await dialog.getByLabel(/^Integration token/).fill("ntn_example_token");
   await dialog.getByLabel("Excluded data sources (one per line)").fill("0123456789abcdef0123456789abcdef");
-  const paths = dialog.getByRole("radiogroup", { name: "Who reads" });
+  const paths = dialog.getByRole("radiogroup", { name: "Who reads", exact: true });
   await expect(paths).toHaveCount(0);
   await dialog.getByRole("button", { name: "Check", exact: true }).click();
   // Each offer's radio carries its access as its value.
@@ -596,6 +600,7 @@ export async function assignToWorker(page: Page, setup: SourceSetup): Promise<vo
     worker_subject: "sa:docs-sync",
     profile_digest: ASSIGNED_DIGEST,
     items: [{ id: "space-1" }],
+    upstream_rights: "none",
   });
 }
 
