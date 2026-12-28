@@ -762,3 +762,31 @@ def test_check_the_builtins_before_treating_byte_decoding_as_a_conversion(
     if " = " in binding:
         files[target] = binding + "\n" + source.replace(anchor, loop)
         _check(files, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "key in dict.keys(options)",
+        "key, value in dict.items(options)",
+        "[key, value] in options.items()",
+        "[key, value] in dict.items(options)",
+    ],
+)
+def test_literal_key_checks_in_equivalent_option_loops(target: str) -> None:
+    writer = _FORWARD.replace(
+        "self.parts =",
+        f"for {target}:\n            if key == 'fragment': raise TypeError(key)\n        self.parts =",
+    )
+    _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)
+    other = writer.replace("key == 'fragment'", "key == 'query'")
+    _check({_WRITER: other, _LOADER: _FROM_OPTIONS}, _QUERY, _EXPECT, links=_LINKS)
+
+
+@pytest.mark.parametrize("collection", ["sorted(options)", "options.copy()"])
+def test_unknown_iteration_cannot_prove_the_option_reaches_the_parser(collection: str) -> None:
+    writer = _FORWARD.replace(
+        "self.parts =",
+        f"for key in {collection}:\n            if key == 'fragment': raise TypeError(key)\n        self.parts =",
+    )
+    _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)

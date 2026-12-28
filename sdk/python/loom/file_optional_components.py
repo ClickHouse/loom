@@ -281,21 +281,33 @@ def _nested_key_guard(step: ast.If | ast.Assert, key: str) -> bool:
     )
 
 
-def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
-    """A loop can reject any option that reaches it, including one set by the caller."""
-    match loop.target, loop.iter:
-        case ast.Name(key), ast.Name(receiver) if receiver == mapping:
+def _option_loop(loop: ast.For, mapping: str) -> tuple[str, str]:
+    """Identify the key and optional value in direct dictionary iteration."""
+    if _name(loop.iter) == mapping:
+        return _name(loop.target), ""
+    match loop.iter:
+        case ast.Call(ast.Attribute(ast.Name(receiver), method), [], []) if receiver == mapping:
             pass
-        case ast.Name(key), ast.Call(ast.Attribute(ast.Name(receiver), "keys"), [], []) if (
+        case ast.Call(ast.Attribute(ast.Name("dict"), method), [ast.Name(receiver)], []) if (
             receiver == mapping
         ):
             pass
-        case ast.Tuple([ast.Name(key), _]), ast.Call(
-            ast.Attribute(ast.Name(receiver), "items"), [], []
-        ) if receiver == mapping:
-            pass
         case _:
-            return False
+            return "", ""
+    if method == "keys":
+        return _name(loop.target), ""
+    target = loop.target
+    if method == "items" and isinstance(target, (ast.Tuple, ast.List)) and len(target.elts) == 2:
+        return _name(target.elts[0]), _name(target.elts[1])
+    return "", ""
+
+
+def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
+    """A loop can reject any option that reaches it, including one set by the caller."""
+    key, _ = _option_loop(loop, mapping)
+    if not key:
+        # The iteration refers to the mapping but its guards cannot be resolved.
+        return any(isinstance(n, (ast.Raise, ast.Assert)) for n in ast.walk(loop))
     supplied = {name for name, line in keys.items() if line <= loop.lineno}
     for step in loop.body:
         if not isinstance(step, (ast.If, ast.Assert)):
@@ -447,14 +459,10 @@ def _changes(
                     not args or not isinstance(args[0], ast.Constant) or args[0].value == field
                 ):
                     return True
-            case ast.For(
-                ast.Tuple([ast.Name(key), ast.Name(value)]),
-                ast.Call(ast.Attribute(ast.Name(receiver), "items"), [], []),
-                body,
-                _,
-            ) if receiver == mapping:
+            case ast.For() if all(pair := _option_loop(node, mapping)):
+                key, value = pair
                 # A byte value may be decoded back into its own slot.
-                for step in body:
+                for step in node.body:
                     match step:
                         case ast.If(
                             ast.Call(
@@ -471,7 +479,7 @@ def _changes(
                                 )
                             ],
                             [],
-                        ) if test == source == value and receiver == dest and key == dest_key:
+                        ) if test == source == value and mapping == dest and key == dest_key:
                             continue
                         case _:
                             pending.append(step)
