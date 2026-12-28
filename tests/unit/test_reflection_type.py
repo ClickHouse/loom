@@ -109,7 +109,7 @@ def complete_env(monkeypatch):
 
     writes: list[Any] = []
 
-    async def fake_set(set_input):
+    async def fake_set(set_input, *, labelled=False):
         writes.append(set_input)
         return None
 
@@ -172,7 +172,7 @@ def test_reflection_write_failure_does_not_fail_the_close(monkeypatch) -> None:
     from server.memory.app import write as write_mod
     from server.tasks.app import run as h
 
-    async def boom(set_input):
+    async def boom(set_input, *, labelled=False):
         raise RuntimeError("blacklist rejected")
 
     monkeypatch.setattr(write_mod, "handle_memory_set", boom)

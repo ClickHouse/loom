@@ -153,7 +153,7 @@ async def test_every_run_sets_the_merge_figure_to_the_members_pool(
 
 
 async def test_every_statement_on_a_shard_runs_as_a_decision(ch_client: Any, shard: str) -> None:
-    ch_client.command("SYSTEM FLUSH LOGS")
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
     # Every statement Loom sends carries a log comment; the driver's own reads as it
     # connects, before it takes the client's settings, carry none.
     rows = ch_client.query(
