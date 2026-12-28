@@ -706,7 +706,9 @@ How does JobRouter decide whether to await the callback’s result?” With loca
 sources, the SDK checks that a method on JobRouter tests, conditionally
 awaits and returns the same result. For a per-instance size limit,
 it checks the property getter and setter against the field and the
-configuration key that supplies the default.
+configuration key that supplies the default. A question can name the
+class without a test report. For example, “What tells JobRouter whether
+to await the value the callback returns?” uses the same checks.
 
 When a report names two Python classes, a conditional question can
 point to one of them. For example, “OrderPage wraps my TaxService

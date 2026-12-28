@@ -540,13 +540,14 @@ class FileCatalog:
         ):
             return ()
         anchors = _ordered_anchors(query)
-        if self._unresolved_definitions(parts, anchors):
+        # A titlecase class can be the subject of a checked decision even
+        # when the identifier scanner found no compound name.
+        if self._unresolved_definitions(parts, anchors) or class_question(self, query):
             return ()
         if anchors:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                or class_question(self, query)
                 or string_request(self, query, named=True) is not None
             ):
                 return ()
