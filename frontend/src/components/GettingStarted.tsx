@@ -158,6 +158,7 @@ export function GettingStarted({
   const navigate = useStore((s) => s.navigate);
   const [addOpen, setAddOpen] = useState(false);
   const [minting, setMinting] = useState(false);
+  const [issuing, setIssuing] = useState(false);
   useEffect(() => {
     if (minting || !focusCreate.current) return;
     focusCreate.current = false;
@@ -244,7 +245,7 @@ export function GettingStarted({
               Continue
             </Button>
           )}
-          <Button type="empty" htmlType="button" aria-label="Hide getting started" onClick={hide}>
+          <Button type="empty" htmlType="button" aria-label="Hide getting started" disabled={issuing} onClick={hide}>
             Hide
           </Button>
         </span>
@@ -271,7 +272,7 @@ export function GettingStarted({
             read.
           </p>
         </div>
-        <Button type="empty" htmlType="button" onClick={hide} className="shrink-0">
+        <Button type="empty" htmlType="button" disabled={issuing} onClick={hide} className="shrink-0">
           Hide
         </Button>
       </div>
@@ -326,6 +327,7 @@ export function GettingStarted({
               {minting ? (
                 <Suspense fallback={<Loading layout="inline" label="Loading the token form" />}>
                   <QuickConnect
+                    onMinting={setIssuing}
                     onMinted={() => {
                       setMintedAt(Date.now());
                       reloadTokens();

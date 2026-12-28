@@ -1597,11 +1597,13 @@ describe("the token form", () => {
     vi.mocked(createToken).mockResolvedValueOnce(
       created({ namespaces: ["ns-c"], ns_roles: { "ns-c": "viewer" }, reads_everything: false, personal: true }),
     );
-    render(<QuickConnect onMinted={() => {}} onClose={() => {}} />);
+    const issuing = vi.fn();
+    render(<QuickConnect onMinting={issuing} onMinted={() => {}} onClose={() => {}} />);
     await userEvent.click(await screen.findByRole("button", { name: "Advanced setup" }, WAIT));
     await screen.findByRole("region", { name: "New token" }, WAIT);
     expect(screen.getByRole("radio", { name: "My coding agent (acts as you)" })).toBeChecked();
     expect(await create()).toMatchObject({ personal: true });
+    expect(issuing.mock.calls).toEqual([[true], [false]]);
     // Its setup opens on Claude Code whatever it reads, with no Standard-token line.
     expect(await screen.findByLabelText(/^Connect/, undefined, WAIT)).toHaveTextContent("Claude Code");
     expect(screen.queryByTestId("standard-token-writes-as-itself")).toBeNull();

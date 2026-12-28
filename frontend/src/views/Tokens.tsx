@@ -586,6 +586,7 @@ export function QuickConnect({
         titleAs="h4"
         defaultType={defaultCredentialType(whoami)}
         onCancel={onClose}
+        onMinting={onMinting}
         onCreated={(r) => {
           setCreated(r);
           onMinted(r);
@@ -653,6 +654,7 @@ function TokenForm({
   formRef,
   defaultType,
   onCancel,
+  onMinting,
   onCreated,
   titleAs: Title = "h2",
 }: {
@@ -663,6 +665,7 @@ function TokenForm({
   titleAs?: "h2" | "h4";
   /** Absent while no live token exists: the form is the page's first step. */
   onCancel?: () => void;
+  onMinting?: (v: boolean) => void;
   onCreated: (r: TokenCreated) => void;
 }) {
   const identity = useIdentity();
@@ -949,6 +952,7 @@ function TokenForm({
     // A list token's target goes as `saves_to`; with none, the field is left out.
     const savesTo = reach === "listed" && listSaves ? { saves_to: listSaves } : {};
     setBusy(true);
+    onMinting?.(true);
     try {
       onCreated(
         await createToken({
@@ -964,6 +968,7 @@ function TokenForm({
     } catch (e) {
       toastError("Failed", e);
     } finally {
+      onMinting?.(false);
       setBusy(false);
     }
   };
@@ -989,7 +994,7 @@ function TokenForm({
           New token
         </Title>
         {onCancel && (
-          <Button type="empty" htmlType="button" onClick={onCancel}>
+          <Button type="empty" htmlType="button" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
         )}

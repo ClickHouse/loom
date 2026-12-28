@@ -76,8 +76,9 @@ access. Enable sign-in before using team permissions.
 
 Upgrade all server replicas before connecting new clients. Guided URLs start
 with `recall` and add only the tools selected in the form. Preserve the full
-query string at the proxy. If the server or proxy drops a selection, the
-tool check fails. Repeat the check after changing a deployment.
+query string at the proxy. A changed tool list fails the check. A proxy
+that drops a parameter but leaves the same tools can go undetected.
+Repeat the check after changing a deployment.
 
 ### Manual settings
 

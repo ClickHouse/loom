@@ -45,10 +45,27 @@ vi.mock("../api/models", async (importOriginal) => {
 vi.mock("../views/Tokens", () => ({
   // The token form itself is the Tokens page's, tested there; here only that it opens in place
   // and what the step does when it is closed.
-  QuickConnect: ({ onMinted, onClose }: { onMinted: (r: unknown) => void; onClose: () => void }) => (
+  QuickConnect: ({
+    onMinted,
+    onMinting,
+    onClose,
+  }: {
+    onMinted: (r: unknown) => void;
+    onMinting: (v: boolean) => void;
+    onClose: () => void;
+  }) => (
     <div>
       Token form
-      <button type="button" onClick={() => onMinted({})}>
+      <button type="button" onClick={() => onMinting(true)}>
+        Begin issuing
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onMinting(false);
+          onMinted({});
+        }}
+      >
         Make the token
       </button>
       <button type="button" onClick={onClose}>
@@ -194,7 +211,10 @@ describe("GettingStarted on Memories", () => {
       const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
       await userEvent.click(within(panel).getByRole("button", { name: "Choose agent access" }));
       tokens.list = [token()];
+      await userEvent.click(await within(panel).findByRole("button", { name: "Begin issuing" }, WAIT));
+      expect(within(panel).getByRole("button", { name: "Hide" })).toBeDisabled();
       await userEvent.click(await within(panel).findByRole("button", { name: "Make the token" }, WAIT));
+      expect(within(panel).getByRole("button", { name: "Hide" })).toBeEnabled();
       expect(
         await within(panel).findByText(
           "Waiting for the first call from your agent. This updates on its own.",
