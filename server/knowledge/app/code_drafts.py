@@ -76,13 +76,15 @@ async def write_code_draft(
     tags: list[str],
     metadata: dict[str, Any],
     change_note: str,
+    source_class: str,
     expected_draft_sha256: str | None,
 ) -> CodeDraftResult:
     """Hold the text as a draft the caller requested and the code drafter wrote
-    (`drafts.CODE_DRAFT_AGENT`, class `derived`, author kind `agent`), the first version
-    too: only a person publishes it. The shared limits count it on the caller
-    (DraftLimitError 409), and an agent's write on a protected address is refused (423),
-    as for any write."""
+    (`drafts.CODE_DRAFT_AGENT`, author kind `agent`), the first version too: only a person
+    publishes it. `source_class` is the class it is stored with: `derived`, or the copied
+    class (`imported`, `external`) of text it quotes, which the published document keeps.
+    The shared limits count it on the caller (DraftLimitError 409), and an agent's write
+    on a protected address is refused (423), as for any write."""
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -93,7 +95,7 @@ async def write_code_draft(
             tags=tags,
             metadata=metadata,
             change_note=change_note,
-            source_class="derived",
+            source_class=source_class,
             # A model wrote the text, whoever asked for it.
             author_kind="agent",
             expected_draft_sha256=expected_draft_sha256,

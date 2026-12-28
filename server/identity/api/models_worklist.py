@@ -157,8 +157,9 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 
 class WorklistEntry(BaseModel):
     """One waiting thing that is not a memory row. It carries no value or text of the
-    thing it names, and no count but an entity kind's open suggestions or a decision
-    kind's open decisions."""
+    thing it names but the names it quotes (under `names_replaced` those of its mark, in
+    `replaced`; under `decision_owner_inactive` the owner's, in `label`), and no count
+    but an entity kind's open suggestions or a decision kind's open decisions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -221,7 +222,13 @@ class WorklistEntry(BaseModel):
     # every other kind.
     replaced: NamesReplaced | None = None
     # Under `names_replaced`, the memory's source class: over MCP the mark of a memory
-    # copied from outside Loom is fenced as its text is; absent under every other kind.
+    # copied from outside Loom is fenced as its text is. Under `decision_owner_inactive`,
+    # the class the owner's name in `label` is read by: `imported` or `external` when
+    # `label` quotes the owner of a decision copied from outside Loom, and `imported` when
+    # a source named that owner (a `stated` or `field` basis, or none stored); over MCP
+    # that label is fenced. Absent under every other kind, and under
+    # `decision_owner_inactive` when a writer or a person signed in named the owner of a
+    # decision written in Loom or `label` quotes no owner.
     source_class: str | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).

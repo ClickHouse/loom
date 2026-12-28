@@ -142,6 +142,7 @@ async def _draft(namespace: str, text: str, **fields: Any) -> Any:
         tags=["code-doc"],
         metadata=meta_json(meta),
         change_note="drafted from code",
+        source_class="derived",
         expected_draft_sha256=fields.get("expected"),
     )
 

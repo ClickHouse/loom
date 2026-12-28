@@ -1792,15 +1792,21 @@ its owner tags, never by a name. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
-`label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
-kind's entry carries `open_count`. `loom worklist` names
-`loom review list --kind owner_inactive`, which lists every open decision whose owner
-left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
-open decisions they own need a new owner.") with **Show decisions whose owner left**,
-which filters the tab to them. The kind's `total` counts the entries, one per person, and
-`capped` says that the directory held more deactivated people than one read takes
-(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
-key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+`label` the owner's name as its record quotes it. The entry names in `source_class` the
+class that name is read by: the copied class (`imported` or `external`) of a decision
+copied from outside Loom, and `imported` when a source named the owner, quoted from it
+or read from its own field. Over MCP the label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a
+writer or a person signed in named, on a decision written in Loom, carries no
+`source_class`. Besides `entity_suggestion`, no other kind's entry carries `open_count`.
+`loom worklist` names `loom review list --kind owner_inactive`, which lists every open
+decision whose owner left. The dashboard's Decisions tab lists each entry above its rows
+("Dana Lee left. 3 open decisions they own need a new owner.") with **Show decisions
+whose owner left**, which filters the tab to them. The kind's `total` counts the
+entries, one per person, and `capped` says that the directory held more deactivated
+people than one read takes (10,000). Only a linked owner counts: an owner stored as a
+name alone carries no person key ([linked
+people](tasks-and-decisions.md#who-decided-who-owns-it)).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader
 below it is not shown who left, and it counts only the decisions the caller's labels let

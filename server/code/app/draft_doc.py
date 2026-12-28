@@ -66,6 +66,7 @@ from server.llm import endpoint_posture
 from server.llm.client import LLMClient, get_llm_client_for_model, provider_key_missing
 from server.memory.app import code_plane_reads
 from server.memory.domain import decision_digest, sensitivity
+from server.memory.domain.provenance import strictest_of
 from server.observability import cost_accumulator, degradations
 from server.observability.budget import namespace_over_cap
 from server.observability.budget_shape import note_budget_shape
@@ -420,7 +421,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         call.degrade(f"{section}_unread")
     if facts.files_truncated:
         call.degrade("files_truncated")
-    decisions, more, undecided = await _decisions(call, sf.scope)
+    decisions, more, undecided, source_class = await _decisions(call, sf.scope)
     plan, purpose_from = _plan(call, facts, purpose)
 
     def digest_at(plan: str) -> str:
@@ -510,7 +511,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         replaces_edits=_edited(st),
         files_truncated=facts.files_truncated,
     )
-    res = await _write(call, uri, title, content, meta, note, st)
+    res = await _write(call, uri, title, content, meta, note, st, source_class=source_class)
     return _written_row(
         call,
         sf.scope,
@@ -595,14 +596,20 @@ async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
     return {f for f, c in judged if not (c.verdict == "resolved" and c.reason == "")}
 
 
-async def _decisions(call: _Call, scope: Scope) -> tuple[tuple[DecisionLine, ...], int, int]:
-    """(the listed decisions, how many more, how many undecided) of the trunk for the
-    scope, each line's words and version from its key's active record."""
+async def _decisions(call: _Call, scope: Scope) -> tuple[tuple[DecisionLine, ...], int, int, str]:
+    """(the listed decisions, how many more, how many undecided, the class of a draft that
+    lists them) of the trunk for the scope, each line's words and version from its key's
+    active record. The class is the strictest (`provenance.strictest_of`) of `derived`,
+    the drafter's own text, and the copied class each listed decision is read by: a draft
+    that quotes a decision copied from outside Loom is stored as copied text, so a read
+    of it fences its text. A decision past the listed ones is counted, never quoted, and
+    adds no class."""
     found = await code_plane_reads.decisions_in_scope(
         call.org, call.trunk, scope=scope, limit=DECISIONS_READ_MAX
     )
     if found.truncated:
         call.degrade("decisions_truncated")
+    quoted = found.listed[: dd.DECISIONS_MAX]
     lines = [
         DecisionLine(
             key=d.key,
@@ -618,9 +625,10 @@ async def _decisions(call: _Call, scope: Scope) -> tuple[tuple[DecisionLine, ...
                 f"{decision_digest.outcome_digest(d.record)}"
             ),
         )
-        for d in found.listed
+        for d in quoted
     ]
-    return tuple(lines[: dd.DECISIONS_MAX]), max(0, len(lines) - dd.DECISIONS_MAX), found.undecided
+    source_class = strictest_of("derived", *(d.source_class for d in quoted if d.source_class))
+    return tuple(lines), len(found.listed) - len(quoted), found.undecided, source_class
 
 
 def _line(text: str, limit: int) -> str:
@@ -699,9 +707,11 @@ async def _write(
     meta: CodeDocMeta,
     note: str,
     st: CodeDraftState,
+    *,
+    source_class: str,
 ) -> CodeDraftResult:
-    """Write the draft over the requester's own open one; when another call of theirs
-    wrote one meanwhile, read the state again and retry once."""
+    """Write the draft, stored with `source_class`, over the requester's own open one;
+    when another call of theirs wrote one meanwhile, read the state again and retry once."""
     for _attempt in range(2):
         res = await code_drafts.write_code_draft(
             call.org,
@@ -712,6 +722,7 @@ async def _write(
             tags=[dd.DOC_TAG, f"repo:{call.rr.repository.repo_id}"],
             metadata=meta_json(meta),
             change_note=note,
+            source_class=source_class,
             expected_draft_sha256=st.own_open.content_sha256 if st.own_open else None,
         )
         if res.outcome != "conflict":
@@ -1011,7 +1022,9 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     )
     if _edited(st):
         note += dd.REPLACES_EDITS
-    res = await _write(call, uri, title, content, meta, note, st)
+    # An index page quotes no decision: its lines are its modules' purpose lines, each read
+    # from the metadata of the module's code draft or live document (`purpose_lines`).
+    res = await _write(call, uri, title, content, meta, note, st, source_class="derived")
     return _written_row(
         call, scope, uri, res, facts=0, checked=0, dropped=0, purpose_from="none", cost=0.0
     )

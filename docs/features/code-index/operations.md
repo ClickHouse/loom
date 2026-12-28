@@ -1221,7 +1221,10 @@ readers may open, credentials masked. Each is listed with its scenario and outco
 named in the frontmatter's `decisions`. Undecided decisions are counted in one sentence
 that links to the trunk's Memories page, and never named. A decision
 [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
-until it is restored.
+until it is restored. A draft that lists a decision copied from outside Loom is stored
+with that decision's copied class (`imported` or `external`) and any other draft as
+`derived`, so a read of a draft that quotes copied text fences it
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's

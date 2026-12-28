@@ -59,7 +59,9 @@ def _answer(outcome: str, draft_id: str = DRAFT_ID) -> KnowledgeUpsertOutput:
     )
 
 
-async def _write(monkeypatch: pytest.MonkeyPatch, answer: KnowledgeUpsertOutput) -> Any:
+async def _write(
+    monkeypatch: pytest.MonkeyPatch, answer: KnowledgeUpsertOutput, source_class: str = "derived"
+) -> Any:
     sent: dict[str, Any] = {}
 
     async def upsert(body: Any, **kw: Any) -> KnowledgeUpsertOutput:
@@ -77,21 +79,26 @@ async def _write(monkeypatch: pytest.MonkeyPatch, answer: KnowledgeUpsertOutput)
         tags=["source-kind:code_doc"],
         metadata=meta_json(_meta("a" * 64)),
         change_note="Drafted from the code index",
+        source_class=source_class,
         expected_draft_sha256=None,
     )
     return result, sent
 
 
-async def test_write_code_draft_sends_the_route_and_the_drafter(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("source_class", ["derived", "external", "imported"])
+async def test_write_code_draft_sends_the_route_the_drafter_and_the_class(
+    monkeypatch: pytest.MonkeyPatch, source_class: str
 ) -> None:
-    result, sent = await _write(monkeypatch, _answer("draft"))
+    """Fails when the draft is not held on the code drafter's route as an agent's text, or
+    is stored with another class than the one its caller names for the text it quotes."""
+    result, sent = await _write(monkeypatch, _answer("draft"), source_class)
     assert sent["review_route"] == "internal:code_draft"
     assert sent["drafted_by"] == drafts.CODE_DRAFT_AGENT
     assert sent["duplicate_hints"] is False
     body = sent["body"]
-    assert (body.source_class, body.source_uri, body.tags) == (
-        "derived",
+    assert (body.source_class, body.author_kind, body.source_uri, body.tags) == (
+        source_class,
+        "agent",
         URI,
         ["source-kind:code_doc"],
     )
@@ -109,6 +116,44 @@ async def test_an_unchanged_write_names_no_review(monkeypatch: pytest.MonkeyPatc
 async def test_write_code_draft_refuses_a_publish(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(AssertionError):
         await _write(monkeypatch, _answer("published", draft_id=""))
+
+
+@pytest.mark.parametrize("source_class", ["derived", "external", "imported"])
+async def test_a_code_draft_and_the_document_published_from_it_keep_its_class(
+    monkeypatch: pytest.MonkeyPatch, source_class: str
+) -> None:
+    """Fails when the draft row the write of a code draft stores, read back, holds another
+    class than the write named, or when the publish of that row plans its document with
+    another: the person who publishes it did not write its text."""
+    from server.knowledge.app import writes
+
+    _, sent = await _write(monkeypatch, _answer("draft"), source_class)
+    body = sent["body"]
+    stamp = writes.authorship_of(
+        agent=sent["drafted_by"],
+        session_id="",
+        source_class=body.source_class,
+        actor="human:it@example.com",
+    )
+    row = drafts_app._draft_row(
+        "o",
+        "ns",
+        URI,
+        None,
+        stamp,
+        writes.proposal_of(body, kind="agent"),
+        "c" * 64,
+        (),
+        Live(False, 0),
+        drafts_app._DryRun(),
+        AT,
+    )
+    held = store.decoded(store.encoded(row))
+    assert (held.agent, held.source_class) == (drafts.CODE_DRAFT_AGENT, source_class)
+    published = writes._plan(
+        None, await drafts_app._body(held), drafts_app._author_stamp(held), kind="agent"
+    )
+    assert published.author["source_class"] == source_class
 
 
 def _draft(n: int, actor: str, *, state: str = "open", digest: str = "", **over: Any) -> DraftRow:
