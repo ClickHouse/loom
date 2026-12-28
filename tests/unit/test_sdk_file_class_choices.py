@@ -207,15 +207,27 @@ def test_only_the_whole_decision_can_narrow_the_requested_files(change: tuple[st
     )
 
 
-def test_a_named_class_alone_cannot_replace_the_tested_result() -> None:
-    query = "What tells JobRouter whether it needs to await the value the callback returns?"
-    files = {
-        _PAIR[0]: _PAGE,
-        "shop/job_router.py": _ROUTER.replace("reply = await reply", "reply = await job"),
-    }
+@pytest.mark.parametrize(
+    "context", ["", "After switching my test to Page, I can use my callback. "]
+)
+@pytest.mark.parametrize(
+    "owner,path", [("JobRouter", "shop/job_router.py"), ("Router", "shop/router.py")]
+)
+def test_a_named_class_alone_cannot_replace_the_tested_result(
+    context: str, owner: str, path: str
+) -> None:
+    query = (
+        context + f"What tells {owner} whether it needs to await the value the callback returns?"
+    )
+    src = _ROUTER.replace("JobRouter", owner).replace("reply = await reply", "reply = await job")
+    files = {_PAIR[0]: _PAGE.replace("OrderPage", "Page"), path: src}
     catalog = _catalog(_listing(files))
     eager = catalog.with_sources(files, expected_commit=_COMMIT)
     deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
     assert eager and deferred
     for mode in catalog, eager, deferred:
         assert not mode.shortlist(query, expected_commit=_COMMIT)
+
+    positive = {**files, path: _ROUTER.replace("JobRouter", owner)}
+    local = _catalog(_listing(positive)).with_sources(positive, expected_commit=_COMMIT)
+    assert local and local.shortlist(query, expected_commit=_COMMIT) == (path,)

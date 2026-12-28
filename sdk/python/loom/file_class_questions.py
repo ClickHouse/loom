@@ -440,7 +440,9 @@ def request(catalog: FileCatalog, query: str) -> Question | None:
         return None
     choice = file_class_choices.action(role.name, role.action)
     # Only the decision grammar can consume a modal such as "needs to".
-    if _SCOPE.search(role.action if choice else query) or (lead and _SCOPE.search(lead.text)):
+    if _SCOPE.search(role.action if choice else question.text) or (
+        lead and _SCOPE.search(lead.text)
+    ):
         return None
     if not lead:
         owner = indexed_class(catalog, role.name) if choice else None
