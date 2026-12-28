@@ -29,6 +29,7 @@ from server.memory.domain.delete_marks import (
     move_trace,
     proven_trace,
     set_aside_trace,
+    trace_body,
 )
 from server.memory.domain.grounding import CITED, VERBATIM
 from server.memory.domain.memory_types import PROVEN_QUERY
@@ -403,6 +404,24 @@ async def test_the_kept_trace_is_the_one_a_new_version_of_the_row_carries(
     assert before["source_trace"] == stored
     await handle_memory_pin(_input())
     assert _source(_head(store)) == (kept, "imported", "doc-1")
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [set_aside_trace(NOTES), move_trace(NOTES, "8f14e45f-ceea-467f-a9d3-1f5f2c1b7a10", "old/key")],
+    ids=["set-aside", "moved"],
+)
+async def test_the_trace_a_read_serves_sent_back_is_the_one_the_pin_keeps(
+    store: MemoryStore, stored: str
+) -> None:
+    """memory.get serves a trace without memory.set_aside's prefix and the move marker
+    (`trace_body`), as a new version of the row carries it: sent back, it names no other
+    trace, so the class is the stored one."""
+    before = await _stored(store, stored, **COPY)
+    served = trace_body(before["source_trace"])
+    assert served == NOTES != before["source_trace"]
+    await handle_memory_pin(_input(source_trace=served))
+    assert _source(_head(store)) == (NOTES, "imported", "doc-1")
 
 
 async def test_a_pin_of_a_row_that_stores_no_class_stores_none(store: MemoryStore) -> None:

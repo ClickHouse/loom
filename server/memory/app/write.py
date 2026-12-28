@@ -1263,9 +1263,9 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     unless the request names a class or another trace, which decide it as on any write,
     so no version stores a trace beside the class of another one. The trace is kept, and
     compared, as a new version of the row carries it (`carried_trace`), one only the
-    server writes included; a read serves that same trace wherever a request may carry
-    it (`caller_trace`). The class is kept as it is stored, so a row that stores none
-    keeps none and reads as copied text (`fenced_class`)."""
+    server writes included: a trace that a read serves and a request may carry
+    (`caller_trace`) is that one. The class is kept as it is stored, so a row that stores
+    none keeps none and reads as copied text (`fenced_class`)."""
     input = w.input
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
