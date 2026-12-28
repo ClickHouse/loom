@@ -3651,9 +3651,11 @@ requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_RE
 which opening or closing a request drops in its process and moves the watermark of for every
 other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
-reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
-other op addressed by id, an as-of read among them, answers the row as missing.
+(`namespace_for_id(..., via_request=True)`, which leaves out a soft-deleted namespace as
+every op by id does, though `namespace.delete` leaves the requests on its shadow open), then
+serve it only when a grant of the caller reaches its namespace or it is the requested
+version (`id_namespace.requested_only`); every other op addressed by id, an as-of read among
+them, answers the row as missing.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target
@@ -3692,15 +3694,18 @@ row's live head is not the version it names, and close it, as `withdrawn` when t
 another version and `gone` when it has none, once a read with sequential consistency
 confirms it, so its holders stop counting it: one close for every such request of a list,
 a write these read ops make. A request that read finds on its version, which a lagging
-replica showed moved on, is listed with the head it read. The worklist leaves out a declined
-request whose row has no live head in its shadow, which no new request can settle. Under the
-Postgres authority a close updates only a request still open; in ClickHouse it stores a new
-version of each request it reads open just before. The person's drawer shows the request's
-state from one dry run of the row's own target, with beside it one naming no target, whose
-request it shows too when that names another target; a row kept in a personal collection,
-which has no target of its own, reads the second alone. The worklist lists
-`publication_requested` to its holders and `publication_declined` to its person; its cap is
-the cap of the read of every request naming the caller.
+replica showed moved on, is listed with the head it read. When that read fails, the list
+leaves out every request the plain read showed moved on and says so in `degraded`
+(`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
+later list. The worklist leaves out a declined request whose row has no live head in its
+shadow, which no new request can settle. Under the Postgres authority a close updates only a
+request still open; in ClickHouse it stores a new version of each request it reads open just
+before. The person's drawer shows the request's state from one dry run of the row's own
+target, with beside it one naming no target, whose request it shows too when that names
+another target; a row kept in a personal collection, which has no target of its own, reads
+the second alone. The worklist lists `publication_requested` to its holders and
+`publication_declined` to its person; its cap is the cap of the read of every request naming
+the caller.
 
 ## Erasure
 

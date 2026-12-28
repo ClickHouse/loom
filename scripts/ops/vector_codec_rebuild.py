@@ -210,10 +210,12 @@ CHUNKS_STAY_PLAIN = "chunks keeps a plain vector column; use --plain"
 PLAIN_FLEET = "every replica must run this release before chunks gives up its vectors"
 _PARTITION = re.compile(r"[\w-]+")
 # The partitions of table `{t}` that hold an active part, from the parts' metadata: a
-# read of the rows' `_partition_id` would open every part of the table.
+# read of the rows' `_partition_id` would open every part of the table. A patch part's
+# partition id is `patch-<hash>-<partition id>`, which names no partition a copy reads.
 PARTITIONS_SQL = (
     "SELECT DISTINCT partition_id FROM system.parts "
     "WHERE database = currentDatabase() AND table = {t:String} AND active"
+    " AND NOT startsWith(name, 'patch-')"
 )
 
 

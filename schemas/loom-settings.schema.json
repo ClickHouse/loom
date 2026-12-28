@@ -187,7 +187,7 @@
           "maximum": 32000,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out."
+          "description": "Characters of the guides of a corpus answer's namespaces in its system block, headings and fences included: guides over it share it, each cut at a line break with a note; 0, or a bound too small to hold the heading and a fence, leaves the guides out."
         },
         "assistant_history_share": {
           "default": 0.3,

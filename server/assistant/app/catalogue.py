@@ -2,16 +2,16 @@
 repository document sets and approved composite reads its namespaces hold, as
 `knowledge.catalog` serves them to the answer's token. The cards decide whether the answer
 runs in corpus mode (`corpus_of`), and a corpus answer's system block lists those of a
-corpus type (`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`) and the facet
-fields its sources declare (`facet_fields`), which also decide whether it may count by
-facet. Its registration cards list the live operations the answer offers
+corpus type (`corpus.CORPUS_CARDS`) beside the guide of each of its namespaces (`guide`)
+and the facet fields its sources declare (`facet_fields`), which also decide whether it
+may count by facet. Its registration cards list the live operations the answer offers
 (`context.live_offer`), and its composite cards the approved composite reads it offers
 (`composite_parts.offered`). The reads are the answer's own and leave no receipt; a
 catalogue read that fails leaves the answer outside corpus mode, and a facet read that
 fails leaves it without facet counts, never in a wider one.
 
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
-catalogue, the guide and the facet fields once and send the same prompt prefix, and an
+catalogue, the guides and the facet fields once and send the same prompt prefix, and an
 edit of any of them shows in answers within that time. A catalogue is kept per reader
 and per the answer's `include_per_item` (`read`), since the cards are what the answer's
 token may see as it asked, and the kept ones weigh `_KEPT_BYTES` at most; a failed read,

@@ -45,8 +45,8 @@ async def namespace_for_id(
     import server.memory.store as memory_repo
 
     stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
-    holders = sorted({naming.target_of(n) for n in stored})
-    reached = await one_reached_holder(org, holders, role)
+    holders = await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
+    reached = await _one_reached(org, holders, role)
     if reached is not None or not via_request or role is not Role.VIEWER:
         return reached
     return await _requested_holder(org, memory_id, holders)
@@ -54,8 +54,10 @@ async def namespace_for_id(
 
 async def _requested_holder(org: str, memory_id: str, holders: Sequence[str]) -> str | None:
     """The one of `holders`, the targets holding `memory_id` (a shadow's head counted as its
-    target's), whose shadow holds it under an open request naming the caller that lets it
-    read it (`requested_rows`, by shadow); None for none or several."""
+    target's) with the soft-deleted ones left out (`without_soft_deleted`: `namespace.delete`
+    leaves the requests on a deleted namespace's shadow open), whose shadow holds it under
+    an open request naming the caller that lets it read it (`requested_rows`, by shadow);
+    None for none or several."""
     from server.auth import namespace_labels
     from server.core import request_work
 
@@ -78,15 +80,22 @@ async def requested_only(org: str, namespace: str, row: MemoryRow) -> bool:
     """Whether `row`, read in `namespace` as `namespace_for_id` answered it with
     `via_request`, is one the caller may not be served: no grant of the caller reaches
     `namespace` and the row is not a version an open request naming the caller lets it
-    read. Such a read answers as for a missing row."""
+    read. Such a read answers as for a missing row, and as the server's failure when the
+    caller's grant on `namespace` could not be read."""
     from server.auth import namespace_labels
     from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
 
-    if await row_reach(org, namespace, Role.VIEWER) is True:
+    reach = await row_reach(org, namespace, Role.VIEWER)
+    if reach is True:
         return False
     rows = await namespace_labels.requested_rows(org)
     version = label_scope.row_version(row)
-    return not any(r.version == version for r in rows.get(str(row.namespace), ()))
+    if any(r.version == version for r in rows.get(str(row.namespace), ())):
+        return False
+    if reach is None:
+        note_answered_unverified()
+    return True
 
 
 async def one_reached_holder(

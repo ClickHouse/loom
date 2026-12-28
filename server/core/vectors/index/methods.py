@@ -485,7 +485,8 @@ def _method_row(
     values: state.SlotValues, ns: str, cls: VectorClass, scope: str
 ) -> tuple[str, Source]:
     """The `method` row a scope follows and who wrote it: a scope with no row of its own
-    takes the namespace-wide row, and `vi.DEFAULT` is no override."""
+    takes the namespace-wide row, and a stored `vi.DEFAULT` is the class default, with no
+    fallback to that row."""
     method_slot = (ns, slot("method", cls, scope))
     raw = values.get(method_slot, "")
     if scope and not raw:
@@ -569,7 +570,9 @@ def method_from(
         # serves (`serves_once_ready`), and a move away from it moves from that scan.
         serving = scan
         phase, reason = _QUEUED
-    elif method == "ivf" and source == "default" and not _copy_asked(values, ns):
+    elif (
+        method == "ivf" and source == "default" and cls == "memory" and not _copy_asked(values, ns)
+    ):
         # No memory scope's row asks for the namespace's copy build: the writes stop
         # copying into the copy and its sweep deletes it, whatever its `build` row still
         # says. While one does, that build fills the copy with this scope's rows too.
@@ -769,9 +772,10 @@ def serves_once_ready(method: str, value: str, cls: VectorClass) -> str:
     """What `method` serves once ready under a `method` row that holds `value`, as
     `method_from` reads it: the class's scan for an `ivf` that is the class default (no
     row, or the word `default`), whose searches route by no cluster; else `method`. A
-    memory scope's such `ivf` reads the namespace's copy while the other scope's row
-    asks for it (`_copy_asked`), but no move of a memory scope is checked
-    (`moves_checked`), so what it serves decides no move."""
+    memory scope that follows such an `ivf` reads the namespace's copy while the other
+    scope's row asks for that copy's build (`_copy_asked`), and its scan otherwise, but
+    no move of a memory scope is checked (`moves_checked`), so what it serves decides no
+    move."""
     return class_scan(cls) if method == vi.IVF and value in ("", vi.DEFAULT) else method
 
 
@@ -1029,12 +1033,15 @@ class Switch:
         """Whether the queued build is a move to a scan or to clusters whose check the
         index build runs before searches take it, the method serving now serving until
         then (`domain.move_of`): what serves once it is ready (`serves`) is not what
-        serves now. Clearing an override that serves the scan while the class default
-        is `ivf` moves nothing: that default serves the same scan."""
+        serves now, and what serves now is not the method set itself, which
+        `domain.move_of` reads as no move. Clearing an override that serves the scan
+        while the class default is `ivf` moves nothing: that default serves the same
+        scan; nor does clearing a failed `ivf` override that its clusters serve."""
         return (
             self.builds
             and self.method in vi.MOVE_TARGETS
             and self.current.serving != self.serves
+            and self.current.serving != self.method
             and moves_checked(self.cls, self.scope)
         )
 

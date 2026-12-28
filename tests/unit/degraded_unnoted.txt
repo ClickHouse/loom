@@ -203,6 +203,10 @@ server/knowledge/app/connected_accounts.py::_revoke::timeout::1                 
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
 server/knowledge/app/connected_restore.py::_restore_owner::1                           logged_only_nonanswer  # the restore CLI's cleanup: local deletion goes on without the remote revoke
 server/knowledge/app/connected_restore.py::offline_refusal::1                          logged_only_nonanswer  # the restore CLI's gate: unverified worker standing refuses the cleanup
+server/knowledge/app/content_recount.py::_finish::1                                    logged_only_nonanswer  # the content recount worker's check and write of one step: noted on the pass, the namespace stops for this pass and the next resumes its sweep from the cursor
+server/knowledge/app/content_recount.py::recount::1                                    logged_only_nonanswer  # the content recount worker's read of one shard's marks: noted on the pass, and the shard's namespaces wait for the next pass
+server/knowledge/app/content_recount.py::recount::2                                    logged_only_nonanswer  # one namespace's sweep in the content recount pass: noted on the pass, the steps it read are still checked, and the next pass resumes its sweep from the cursor
+server/knowledge/app/content_recount.py::recount::3                                    logged_only_nonanswer  # one swept namespace's mark clear in the content recount pass: noted on the pass, and the mark stays for a later pass to recount it again
 server/knowledge/app/conversations.py::_embed_turns::1                                 write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/conversations.py::_probe::1                                       answer  # the probe's failure is the one the walk raises in place of the embed's
 server/knowledge/app/conversations.py::_store_batch::1                                 write  # a turn's vector stored after the answer; the repair walk embeds a turn left without it
@@ -747,6 +751,7 @@ server/memory/app/key_supersession.py::supersede_same_key_rows::1               
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
+server/memory/app/labels.py::_publishers::1                                            fail_closed  # who could publish a kept row, unread: the write's answer offers no request_publication route, as when no one could; the write stands
 server/memory/app/labels.py::_read_people::1                                           fail_closed  # the target's readers unread count as not all admitted, as readers that cannot all be named do: the write is kept, and one stored labelled answers withheld without kept_in in place of a count
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
@@ -828,6 +833,11 @@ server/memory/app/projection_errors.py::record_input_projection_failure::1      
 server/memory/app/promote.py::handle_memory_promote::1                                 write
 server/memory/app/proposals.py::_surface_conflicts::1                                  write
 server/memory/app/proposals.py::policy_for::1                                          settings
+server/memory/app/publish_requests.py::_close_moved_on::2                              write  # the close a requests list writes for the requests whose row moved on, after the read that confirmed it: the list answers what that read found, and a later list closes them
+server/memory/app/publish_requests.py::close_on_disclosure::1                          write  # closes a published row's requests once its disclosure is recorded: the publication stands and answers, and a request left open names a published version
+server/memory/app/publish_requests.py::close_on_removal::1                             write  # closes a removed row's requests once its tombstone landed: the removal stands, and a request left open admits no one to a removed row
+server/memory/app/publish_requests.py::still_holds::1                                  fail_closed  # a holder's check on an open request: a check that cannot run refuses as for a holder who no longer passes, so the request admits no read of its row and neither the Requests view nor the worklist lists it
+server/memory/app/publish_requests.py::withdraw_on_revision::1                         write  # withdraws a revised row's requests once the new version is stored: the revision stands, and a request left open names a version that is no longer the row's
 server/memory/app/query.py::_record_read_exposure::1                                   telemetry
 server/memory/app/read_batch.py::Table.send::1                                         telemetry
 server/memory/app/read_receipts.py::_never_fails.safe::1                               telemetry

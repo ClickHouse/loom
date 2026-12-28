@@ -1695,9 +1695,12 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. A move of a document namespace to
-a scan or to clusters keeps the graph serving until its recall check passes, and its
-partitions are dropped only from that `ready` row
+read the method as `hnsw` may still read the index. That write, as the one that turns
+the index off for the deployment below, reads the `build` row again first and leaves a
+row a set or another process wrote since the pass read it (`domain.same_row`): a move a
+set queued meanwhile stands, and is checked in a later pass. A move of a document
+namespace to a scan or to clusters keeps the graph serving until its recall check
+passes, and its partitions are dropped only from that `ready` row
 ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
 checks no move. Once an hour one read of the index table's namespaces finds those that
 hold index rows, each with whether it holds a `method` row. The pass drops the
