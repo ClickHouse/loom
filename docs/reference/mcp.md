@@ -1347,13 +1347,13 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 20,582 | 20.6 | 5,145 |
 | `tasks`, `compact` | 16 | 15,095 | 15.1 | 3,773 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 53 | 54,894 | 54.9 | 13,723 |
-| `assistant`, `compact` | 38 | 55,934 | 55.9 | 13,983 |
-| `all`, `compact` | 88 | 109,332 | 109.3 | 27,333 |
-| `context`, `compact` | 4 | 10,961 | 11.0 | 2,740 |
-| `core+context`, `compact` | 11 | 22,051 | 22.1 | 5,512 |
-| `coding+context`, `compact` | 26 | 39,562 | 39.6 | 9,890 |
-| `all`, `full` | 88 | 720,204 | 720.2 | 180,051 |
+| `readonly`, `compact` | 54 | 57,313 | 57.3 | 14,328 |
+| `assistant`, `compact` | 39 | 58,276 | 58.3 | 14,569 |
+| `all`, `compact` | 89 | 111,751 | 111.8 | 27,937 |
+| `context`, `compact` | 4 | 10,942 | 10.9 | 2,735 |
+| `core+context`, `compact` | 11 | 22,032 | 22.0 | 5,508 |
+| `coding+context`, `compact` | 26 | 39,543 | 39.5 | 9,885 |
+| `all`, `full` | 89 | 733,591 | 733.6 | 183,397 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,019 | 173.0 | 43,254 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,861 | 96.9 | 24,215 |

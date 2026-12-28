@@ -81,7 +81,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `row_count` | `int` | How many rows `rows` holds, at most `limit`. |
 | `sql_digest` | `str` | The digest of `statement` (`sha256:<hex>/<length>`), which a citation of the statement is checked against; with no document set, the one the request ledger records for `sql`. |
 | `doc_sets` | `list[DocSetReport]` | The document sets the statement read, in name order; empty without `doc_sets`. |
-| `statement` | `str` | The statement that ran: the SQL headed by one comment line per document set naming what it selects; '' without `doc_sets`. |
+| `statement` | `str` | The requested report headed by one comment line per document set naming what it selects; '' without `doc_sets`. |
 
 ## `insights.sql_access`
 
