@@ -230,8 +230,9 @@ def strip_parentheticals(text: str) -> str:
 _MINUS = re.compile(r"(?<!\w)[-−](?=[$€£]?\d)")
 # Keep an attached unit with its entire amount. Otherwise "12ms" can
 # match just "1" or be mistaken for a name in a change of value.
+_FRACTION = r"(?<![\d/])\d+/\d+(?![\d/])"
 _VALUE_RE = re.compile(
-    r"(?<![A-Za-z])(?:(?<!\w)[-−])?(?:\$|€|£)?\d+(?:[.,:]\d+)*"
+    rf"(?<![A-Za-z])(?:(?<!\w)[-−])?(?:\$|€|£)?(?:{_FRACTION}|\d+(?:[.,:]\d+)*)"
     r"(?:°?[^\W\d_]{1,20}(?:/[^\W\d_]{1,20})?|\s?(?:%|am|pm|k|km|kg|lb|lbs|mi|hrs?|min|s))?"
     r"(?![A-Za-z\d])",
     re.IGNORECASE,
@@ -333,9 +334,11 @@ _WRITTEN_DAY = (
     r"(?:,?\s+\d{4})?"
 )
 _NUMERIC_DAY = r"(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)"
+_SCHEDULE_DAY = (
+    rf"(?:(?:{_WEEKDAY},?\s+)?(?:{_WRITTEN_DAY}|{_NUMERIC_DAY}|(?:the\s+)?{_ORDINAL})|{_WEEKDAY})"
+)
 _SERVICE_DAY = re.compile(
-    rf"\s+on\s+(?:(?:{_WEEKDAY},?\s+)?(?:{_WRITTEN_DAY}|{_NUMERIC_DAY}|(?:the\s+)?{_ORDINAL})"
-    rf"|{_WEEKDAY}|{_MONTH}(?:\s+\d{{4}})?|\d{{4}})\b",
+    rf"\s+on\s+(?:{_SCHEDULE_DAY}|{_MONTH}(?:\s+\d{{4}})?|\d{{4}})\b",
     re.I,
 )
 _MERIDIEM = r"[ap]\.?\s*m"
@@ -429,7 +432,8 @@ _HISTORY_LINK = (
     r"|\.\s+it\s+(?:(?P<movement>moved|changed|switched)\s+from|(?P<was>was)))"
 )
 _HISTORY_END = re.compile(
-    _HISTORY_LINK + rf"\s+(?P<previous>{_OLD_VALUE})(?P<day>\s+on\s+{_CALENDAR_DAY})?\.?\s*$",
+    _HISTORY_LINK
+    + rf"\s+(?P<previous>{_SCHEDULE_DAY}|{_OLD_VALUE})(?P<day>\s+on\s+{_SCHEDULE_DAY})?\.?\s*$",
     re.IGNORECASE,
 )
 _QUALIFIED_HISTORY = re.compile(
@@ -514,7 +518,7 @@ def _unit(value: str) -> str:
     end = part.start() if (part := re.search(DENOMINATOR, value, re.I)) else len(value)
     # Preserve the case of symbols such as MB and Mb even if the
     # surrounding words differ only in capitalization.
-    unit = re.sub(r"[\d.,\s−-]", "", value[:end])
+    unit = re.sub(r"[\d.,\s−-]|(?<=\d)/(?=\d)", "", value[:end])
     # In “ms per MB”, both symbols are part of the unit.
     rate = re.sub(DENOMINATOR, lambda m: m[0].lower(), value[end:], flags=re.I)
     return unit + _THOUSANDS.sub("", " ".join(rate.split()))
@@ -707,10 +711,9 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
         if tail["movement"] and _current_place(claim):
             return previous if _unqualified_name(previous) else ""
         return previous if _same_measure_or_state(claim, previous) else ""
-    if tail["alternative"] and (meeting := _SCHEDULE.search(claim)):
-        # “Instead of” can replace the last field of the schedule.
-        field = _CLOCK if meeting["time"] else _CALENDAR_DAY
-        return previous if re.fullmatch(field, previous, re.I) else ""
+    if tail["alternative"] and _SCHEDULE.search(claim):
+        # “Instead of” may refer to either field, regardless of their order.
+        return previous if _SCHEDULE_FIELD.fullmatch(previous) else ""
     if _same_prior_attribute(claim, previous):
         return previous
     if tail["attribute"]:
@@ -1495,9 +1498,8 @@ def _has_other_reading(text: str) -> bool:
     return bool(_READING.search(_LOCATION_FIELD.sub(" ", text)))
 
 
-_CLAUSE_GAP = re.compile(
-    rf"{_SENTENCE_GAP.pattern}|[,;]\s+|\s+(?:and|or|but|while|whereas)\s+", re.I
-)
+_CONJUNCTION = r"\s+(?:and|or|but|while|whereas)\s+"
+_CLAUSE_GAP = re.compile(rf"{_SENTENCE_GAP.pattern}|[,;]\s+|{_CONJUNCTION}", re.I)
 # A note can give the service and then add an independent decision.
 # Only split separators outside names such as api-v2 and cache:read.
 _SERVICE_GAP = re.compile(
@@ -1659,6 +1661,10 @@ def _separate_readings(left: str, right: str, *, schedule_changed: bool) -> bool
             return True
     if schedule_changed:
         return True
+    # A comma in a meeting date does not introduce another quantity.
+    first_meeting, second_meeting = _schedule_fields(left), _schedule_fields(right)
+    if first_meeting and second_meeting and first_meeting[0] == second_meeting[0]:
+        return False
     a, b = _joined_readings(left), _joined_readings(right)
     if a is None or b is None:
         return True
@@ -1964,20 +1970,34 @@ def _same_clock_text(a: str, b: str) -> bool:
     )
 
 
+# A comma can belong to a date, as in “March 12, 2025”.
+_STATEMENT_GAP = re.compile(rf"{_SENTENCE_GAP.pattern}|(?<=;)\s+")
+_EVENT_GAP = re.compile(rf"{_STATEMENT_GAP.pattern}|(?P<joined>{_CONJUNCTION})", re.I)
+
+
 def _scheduled_event(text: str) -> str | None:
     """Keep the first amount with its statement and compare the rest as a whole."""
     # Split the original statements before normalizing clock spellings.
-    if not _SENTENCE_GAP.search(text):
+    if not _EVENT_GAP.search(text):
         return None
     reading = _VALUE_RE.search(text)
-    if not reading or not (gap := _SENTENCE_GAP.search(text, reading.end())):
+    if not reading or not (gap := _EVENT_GAP.search(text, reading.end())):
         return None
+    # “A 5K run and a time of 25:50” gives one result. Only split a
+    # conjunction after an asserted reading or a change of value.
+    if gap["joined"] and not (
+        _MEASURE.search(text, 0, reading.end())
+        or _READING.search(text, 0, reading.end())
+        or _FROM.search(text, 0, reading.end())
+    ):
+        if not (gap := _STATEMENT_GAP.search(text, gap.end())):
+            return None
     # “At 8 a.m. in production.” can place a site after the clock's
     # last stop. Keep a full clause like “In billing, we stop” separate.
     if (
         _IN_CLOCK.search(text, 0, gap.start())
         and not _EVENT_TIME.match(text, gap.start())
-        and (following := _SENTENCE_GAP.search(text, gap.end()))
+        and (following := _EVENT_GAP.search(text, gap.end()))
     ):
         site = text[gap.start() : following.start() - 1]
         if _LEADING_SITE.fullmatch(site.strip()) or _FOR_TARGET.fullmatch(site):
@@ -1986,17 +2006,19 @@ def _scheduled_event(text: str) -> str | None:
     # a change that starts in the previous sentence.
     history = _WAS_NOW.search(text) if _NOW.match(text, gap.start() - 1) else None
     if history and history.start() < gap.start() < history.end():
-        if not (gap := _SENTENCE_GAP.search(text, history.end())):
+        if not (gap := _EVENT_GAP.search(text, history.end())):
             return None
     # A service restriction belongs to the measurement above it.
     while applies := _APPLIES.match(text, gap.start()):
-        if not (gap := _SENTENCE_GAP.search(text, applies.end())):
+        if not (gap := _EVENT_GAP.search(text, applies.end())):
             return None
     # “It was 4 pm” can finish the previous change.
     if past := _HISTORY_END.match(text, gap.start() - 1):
         if _previous_value(text[: past.start()], past):
             return None
-    event = _clock_text(text[gap.start() :])
+    # Keep the leading space the day and time patterns expect, without
+    # counting the conjunction as part of the event.
+    event = _clock_text(text[gap.end() - 1 :])
     body, count = _EVENT_TIME.subn("", event)
     if not count or not _UNIT_WORD.search(body):
         return None
@@ -2205,9 +2227,10 @@ def first_statement(text: str) -> str:
     return _SENTENCE_GAP.split(text, maxsplit=1)[0]
 
 
+_SCHEDULE_FIELD = re.compile(rf"(?:{_TIME_OF_DAY}|{_SCHEDULE_DAY})", re.I)
 _SCHEDULE = re.compile(
-    rf"\b(?:is|are)\s+(?:now\s+)?(?:(?:on\s+)?(?P<day>{_CALENDAR_DAY})\s+at\s+(?P<time>{_CLOCK})"
-    rf"|(?:at\s+)?(?P<start>{_CLOCK})\s+on\s+(?P<date>{_CALENDAR_DAY}))$",
+    rf"\b(?:is|are)\s+(?:now\s+)?(?:(?:on\s+)?(?P<day>{_SCHEDULE_DAY})\s+at\s+(?P<time>{_TIME_OF_DAY})"
+    rf"|(?:at\s+)?(?P<start>{_TIME_OF_DAY})\s+on\s+(?P<date>{_SCHEDULE_DAY}))$",
     re.I,
 )
 
@@ -2877,6 +2900,8 @@ def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
 def _amount_number(value: str) -> Decimal | str:
     """Compare the first amount only. A rate can repeat it in the denominator."""
     number = _THOUSANDS.sub("", value).replace("−", "-")
+    if fraction := re.match(rf"-?{_FRACTION}", number):
+        return fraction[0]
     if not _TIME.search(value) and (m := re.match(r"-?\d+(?:\.\d+)?(?![\d.,:])", number)):
         return Decimal(m[0])
     return next(_values(value))

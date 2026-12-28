@@ -2587,6 +2587,38 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
         ("The rent rose from 1000 to 1700.", "The rent rose from 1200 to 1700."),
         ("The delay is now 500 ms, previously 200 ms.", "The delay is 500 ms."),
         (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is at 10:00 on March 12 instead of 09:00.",
+        ),
+        (
+            "The meeting is on March 18 at 09:00.",
+            "The meeting is on March 18 at 09:00 instead of March 12.",
+        ),
+        (
+            "The meeting is on Tuesday at 10:00.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on Wednesday.",
+            "The meeting is at 09:00 on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 18, 2025.",
+            "The meeting is at 09:00 on March 18, 2025 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on Friday at 10 am.",
+            "The meeting is on Friday at 10 am instead of 9 am.",
+        ),
+        (
+            "The meeting is on Wednesday, March 12 at 10:00.",
+            "The meeting is on Wednesday, March 12 at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on 3/18/2025.",
+            "The meeting is at 09:00 on 3/18/2025 instead of 3/12/2025.",
+        ),
+        (
             "The meeting is at 10:00 on 2025-04-12.",
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
         ),
@@ -2601,6 +2633,18 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
         (
             "The meeting is at 10:00 on 12 March 2025.",
             "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
+            "The limit is 1/3 second.",
+            "The limit changed from 1/2 second to 1/3 second.",
+        ),
+        (
+            "The limit is 4/5.",
+            "The limit changed from 3/4 to 4/5.",
+        ),
+        (
+            "The limit is -2/3s.",
+            "The limit changed from -1/3s to -2/3s.",
         ),
         (
             "The retry limit is 40 for billing.",
@@ -3828,6 +3872,11 @@ def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
                 ("tomorrow", "today"),
             ]
         ],
+        *[
+            (f"{claim}{gap}on Tuesday we stop.", f"{claim}{gap}on Friday we stop.")
+            for claim in ["The limit changed from 20 to 40", "The retry delay is 2ms for billing"]
+            for gap in ["; ", " and ", ", but "]
+        ],
         (
             "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
             "The retry delay changed from 1ms to 2ms for billing. On Friday we stop.",
@@ -4737,6 +4786,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
             "The limit is 5. The timeout is 1.0ms. The retry delay changed from 1.2 ms to 12 ms.",
         ),
         (
+            "The limit is 1/2 second.",
+            "The limit changed from 1/2 second to 1/3 second.",
+        ),
+        (
+            "The limit is 3/4.",
+            "The limit changed from 3/4 to 4/5.",
+        ),
+        (
+            "The limit is -1/3s.",
+            "The limit changed from -1/3s to -2/3s.",
+        ),
+        (
             "The retry limit is 12 attempts per batch.",
             "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
         ),
@@ -4774,6 +4835,46 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         (
             "The meeting is March 12 at 09:00.",
             "The meeting changed from March 12 to March 18 at 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is at 10:00 on March 12 instead of 09:00.",
+        ),
+        (
+            "The meeting is on March 12 at 09:00.",
+            "The meeting is on March 18 at 09:00 instead of March 12.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on Tuesday.",
+            "The meeting is at 09:00 on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is at 09:00 on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is at 09:00 on March 18, 2025 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on March 12, 2025 at 09:00.",
+            "The meeting is at 09:00 on March 18, 2025 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is at 9 am on Friday.",
+            "The meeting is on Friday at 10 am instead of 9 am.",
+        ),
+        (
+            "The meeting is on Wednesday, March 12 at 09:00.",
+            "The meeting is on Wednesday, March 12 at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on 3/12/2025.",
+            "The meeting is at 09:00 on 3/18/2025 instead of 3/12/2025.",
         ),
         (
             "The meeting is on March 12 at 09:00.",
