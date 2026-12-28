@@ -551,6 +551,22 @@ an object. The file must rank first locally without a tie. A class
 name in a comment cannot establish a match. Verify the suggested
 methods before relying on the match.
 
+Two classes in different Python files can explain separate parts of a
+report. For example, “The receipt looks wrong. Where does Invoice add
+the receipt to the parcel label and where does Parcel display the
+formatted address?” The SDK checks both class and method spans against
+the checkout. A direct method in each class must use an identifier from
+its own question. One method must use a reported value alongside a word
+from the other class name. Both details must occur in that method’s
+question. Keep the objects short. The check accepts one or two words
+per noun group, skips some ambiguous endings and excludes requests for
+a specific branch. An explicit decision input must occur in a condition.
+For a placement between two values, both must appear in the same
+method. Comments, strings and nested functions cannot supply
+these identifiers. A direct method can do the work without an `if` statement.
+The SDK suggests the two files in question order. Check the methods
+before inferring a call between them.
+
 A filename example such as “a filename ending in daily-sales.csv” can
 look like a symbol. When a hyphenated example describes the input to
 the first operation, the SDK can use the rest of the question if the

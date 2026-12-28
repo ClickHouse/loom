@@ -124,6 +124,7 @@ Retrieve task context by passing the task as `query`.
 | `vocabulary_seen` | `list[str]` | *(computed)* | Vocabulary entries ('&lt;kind>/&lt;name>') the session already holds: not served again, and still counted as held when a governed definition of the same term is weighed. |
 | `vocabulary_query` | `str \| None` | `None` | The text the vocabulary is matched against when it is not `query`: a coding-agent plugin sends the prompt here when its recall searches other words. |
 | `vocabulary_manifest` | `bool` | `False` | Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to match prompts and files itself. |
+| `kept_count` | `bool` | `False` | Also count the rows kept in the caller's own scope because they drew on items only some readers may open (`kept`): a coding-agent plugin's session start sends it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -150,6 +151,7 @@ Retrieve task context by passing the task as `query`.
 | `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
 | `scoped_ended` | `ScopedEnded \| None` | The caller's session and branch memories that ended since `scoped_ended_since`; None when the request sent no such time, is not a startup pack, or the count was not read in time. |
 | `out_of_date` | `OutOfDateSlot \| None` | Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise. |
+| `kept` | `KeptCount \| None` | The caller's kept rows (`KeptCount`), 0 included; set only when the request sent `kept_count` and the count was read. |
 | `coverage` | `Coverage \| None` | What the pack covers, in the summary view: one leg per section the request asked for, in pack order (`searched`, `cut_off` by the deadline or as advice not ready yet, `unavailable` with the error code, or skipped by the request), the… |
 | `vocabulary_manifest` | `VocabularyManifest \| None` | Startup with vocabulary_manifest: the compiled team vocabulary for local matching; null when the namespace delivers no entry or delivery is off. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked: the `include_per_item` entry, counting what the pack left out and naming the caller's own profile sections with per-item entries it served. |

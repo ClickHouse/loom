@@ -473,14 +473,14 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     [
         # A page of 125 rows reads its 135 candidate keys in three keyed reads, in the
         # graph read and in each of the exact and the codes-first scans of the copy,
-        # each scan beside one scan of the shadows, and the shadows of the graph's
-        # namespaces in one more.
-        ({}, {}, 3 + 2 * (3 + 1) + 1),
+        # each scan beside a scan of the shadows for each precision they are read at,
+        # and the shadows of the graph's namespaces in one statement per precision more.
+        ({}, {}, 3 + 2 * (3 + 2) + 2),
         # Removals on a cut namespace form two more groups, which a short page sends to
         # the rest of their candidates in up to eight keyed reads each.
-        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + 1) + 1),
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + 2) + 2),
         # A filter puts every leg in one group, whose short page reads up to eight at once.
-        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 2 * (3 + 1) + 1),
+        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 2 * (3 + 2) + 2),
     ],
     ids=["plain", "removals", "filtered"],
 )
@@ -492,10 +492,10 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
 ) -> None:
     """The cut read asks for a slot for each statement it can send at once, by what the
     request shows before its plan: a scan per scan method, each with the keyed reads of
-    its ranking of the copy and the scan of the readable shadows beside it, the
-    scan of the readable shadows of the namespaces read through an index and the keyed
-    reads of the groups of graph legs it can form; with no room it is not sent, and the
-    page is served."""
+    its ranking of the copy and the scans of the readable shadows beside it, one per
+    precision, the scans of the readable shadows of the namespaces read through an index,
+    one per precision too, and the keyed reads of the groups of graph legs it can form;
+    with no room it is not sent, and the page is served."""
     from server.core import label_scope
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:

@@ -831,7 +831,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or (
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
-                or file_scoped_pairs.shared_file(catalog, query, _terms) is not None
+                or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -2096,17 +2096,21 @@ class SourceCatalog:
             pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
         ):
             return pair
-        if (
-            self._branches.scoped
-            and (shared := file_scoped_pairs.shared_file(self.catalog, query, _terms))
-            and shared.supported(self._branches.scoped)
-            and any(
-                doc.path == shared.path and shared.modifiers.issubset(doc.positions)
-                for doc in self._documents
-            )
-            and (len(self._documents) == 1 or self._leads(shared.path, query))
+        if self._branches.direct and (
+            shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
         ):
-            return (shared.path,)
+            if isinstance(shared, file_scoped_pairs.RelatedActions):
+                if shared.supported(self._branches.direct):
+                    return shared.paths
+            elif (
+                shared.supported(self._branches.scoped)
+                and any(
+                    doc.path == shared.path and shared.modifiers.issubset(doc.positions)
+                    for doc in self._documents
+                )
+                and (len(self._documents) == 1 or self._leads(shared.path, query))
+            ):
+                return (shared.path,)
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):

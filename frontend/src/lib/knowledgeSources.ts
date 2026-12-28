@@ -996,6 +996,9 @@ export interface KnowledgeSource {
   extractors?: SourceExtractor[];
   /** The re-derivation of its stored items after a change of its link profile. */
   derivation?: SourceDerivation | null;
+  /** Its unresolved-reference report, on a list read with `unresolved` by a namespace
+   *  admin; absent otherwise, and for a source whose links are not checked. */
+  unresolved?: UnresolvedReport | null;
 }
 
 /** One reference extractor a source's link profile runs, with what it did since this
@@ -1595,8 +1598,46 @@ export interface UnfurlView {
   stored?: UnfurlStoredView | null;
 }
 
+/** One group of a source's unresolved references: its checked links of one relation to
+ *  one container of one target scheme. `samples` are target addresses of its unresolved
+ *  links, as the server lists them. */
+export interface UnresolvedGroup {
+  relation: string;
+  /** `issue`, `https://<host>`, or "" for an address without one. */
+  scheme: string;
+  /** The address up to its last `/`: "" for one whose only `/` is its first character. */
+  container: string;
+  links: number;
+  unresolved: number;
+  /** In a scheme the source declares unresolvable: counted apart, never looked up. */
+  unresolvable: number;
+  samples: string[];
+}
+
+/** The links a source's items assert whose target the reader cannot read. */
+export interface UnresolvedReport {
+  links: number;
+  unresolved: number;
+  unresolvable: number;
+  /** The most unresolved first; the totals count every group. */
+  groups: UnresolvedGroup[];
+  /** More groups than `groups` lists. */
+  truncated: boolean;
+  /** When the check last ended a lap of the namespace's links; null before its first lap
+   *  and for a source with no checked link. */
+  checked_at: string | null;
+  /** False while the first walk of the namespace's links runs: what it has not reached is
+   *  in no count. */
+  complete: boolean;
+}
+
 export interface KnowledgeSourceList {
   sources: KnowledgeSource[];
+  /** Request fields a server a release behind did not apply. */
+  ignored_args?: string[] | null;
+  /** Request fields the answer served otherwise, with why: `unresolved` for a caller who
+   *  is not a namespace admin. */
+  applied?: AppliedOption[];
   /** Whether this deployment runs the sync worker. */
   enabled: boolean;
   /** False where add would refuse the namespace; absent from an older server. */
