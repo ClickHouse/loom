@@ -42,10 +42,16 @@ def _check_window(source: str) -> None:
     from scripts.codegen.common import session_content_ops
 
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
+    # automaticRead takes the op as its first argument. Every use must name a known
+    # read on the client as given, and both reads must still pass the registry check.
+    reads = re.findall(r'\bclient\.automaticRead\(\s*"([^"]+)"\s*,', code)
+    assert len(reads) == len(re.findall(r"\bautomaticRead\b", code))
+    assert sorted(reads) == ["conversation.get", "conversation.threads"]
+
     calls = [
         (field, method)
         for field, method in re.findall(r"\b(client|writer)\.(\w+)\(", code)
-        if method not in CONSTRUCTOR_CALLS | GETTERS
+        if method not in CONSTRUCTOR_CALLS | GETTERS | {"automaticRead"}
     ]
     assert calls, "the window calls no client method"
     unknown = sorted({method for _, method in calls} - METHOD_OPS.keys())
@@ -65,7 +71,7 @@ def _check_window(source: str) -> None:
     assert copied is None, f"a variable holds a client: {copied.group(0) if copied else ''}"
 
     marked = set(session_content_ops())
-    by_client = {METHOD_OPS[method] for field, method in calls if field == "client"}
+    by_client = set(reads) | {METHOD_OPS[method] for field, method in calls if field == "client"}
     by_writer = {METHOD_OPS[method] for field, method in calls if field == "writer"}
     assert not by_client & marked, f"sent outside the automatic client: {by_client & marked}"
     assert by_writer <= marked, f"not session content: {by_writer - marked}"
@@ -85,6 +91,10 @@ POINTER_WRITE = "    writer.conversationCreate(threadId, extra);\n"
 @pytest.mark.parametrize(
     "second_write",
     [
+        pytest.param(
+            '    client.automaticRead("conversation.create", extra);\n', id="write-as-read"
+        ),
+        pytest.param("    client.automaticRead(op, extra);\n", id="dynamic-op"),
         pytest.param("    client.conversationCreate(threadId, extra);\n", id="the-client-as-given"),
         pytest.param(
             "    java.util.function.BiConsumer<String, java.util.Map<String, ?>> create =\n"
