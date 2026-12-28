@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core.ttl_cache import memo
+from server.memory.domain.prompt_fence import fence_label
 
 # "fired" when the last synthesis call carried the note, "" otherwise.
 LAST_ATTRIBUTION: ContextVar[str] = ContextVar("loom_ask_attribution", default="")
@@ -111,7 +112,12 @@ def named_speaker(question: str, names: set[str]) -> str:
 
 def attribution_note(question: str, memories: list[Any]) -> str:
     """One sentence for the user message, or "" when the window does not
-    make the contrast."""
+    make the contrast.
+
+    The name the question gives prints as the roster holds it, which is a whole word of
+    the question, case apart, so the caller's own text. The other speaker's name is a
+    row's tag, which the row's writer chose, and the note stands outside every fence, so
+    that name prints by the fence's label rule (`prompt_fence.fence_label`)."""
     if not question or not memories:
         return ""
     names = roster(memories)
@@ -146,7 +152,8 @@ def attribution_note(question: str, memories: list[Any]) -> str:
             others[sp] += 1
     if about_named or not others:
         return ""
-    other, n = others.most_common(1)[0]
+    tag, n = others.most_common(1)[0]
+    other = fence_label(tag)
     rows = "row is" if n == 1 else "rows are"
     rows = rows.replace(" ", " on this topic ")
     return (

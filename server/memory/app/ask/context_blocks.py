@@ -6,12 +6,13 @@ from __future__ import annotations
 import logging
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_passages import CheckedPassages, collect
 from server.llm.cache import bypass
 from server.memory.app.ask.source_context import PreparedKnowledge, prepare_knowledge
+from server.memory.domain.prompt_fence import NONCE_CHARS, fence, fence_label, new_nonce
 from server.observability import degradations
 from server.observability.genai import current_stage, llm_stage
 from server.settings import settings
@@ -19,18 +20,38 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 
+# A fence's markers are as long for every nonce `new_nonce` draws, so the block's bound
+# counts them before the nonce is drawn from the passages it keeps.
+_NO_NONCE: Final = "0" * NONCE_CHARS
+
+
+def _passage(label: str, body: str, nonce: str) -> str:
+    """One passage of the knowledge block: its head, then its text between a memory's
+    markers (`prompt_fence.fence`), whose label is the head's, cut where a label ends."""
+    return f"[{label}] {fence(label, body, nonce)}"
+
+
 def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
     """Render knowledge.search hits as one labelled block, each passage
     bounded, the block bounded (lowest-ranked dropped first), with the hits whose
-    line the block holds, in order: a passage cut to its bound is held, a hit with
+    passage the block holds, in order: a passage cut to its bound is held, a hit with
     no content and one dropped at the block's bound are not. Empty when there are
-    no hits with content."""
+    no hits with content.
+
+    A passage's text, its title or section and its source address are text a document's
+    writer chose. The text is fenced under the passage's head as a memory's is in the
+    window, whatever class the passage names, its title or section on the first line
+    inside the fence, and the head prints the address and the index by the fence's label
+    rule (`prompt_fence.fence_label`). A passage is cut to its bound before it is fenced,
+    and the block's bound, which counts each passage with its markers, drops a passage
+    whole, so no bound cuts a marker. The nonce is drawn from the passages the block
+    keeps, so the same passages render the same block."""
     passage_max = settings.memory_ask_knowledge_passage_max_chars
     block_max = settings.memory_ask_knowledge_block_max_chars
     # A collection's search reads the collections inside it, where two documents can share
     # a uri: hits from several namespaces name theirs.
     spans = len({str(getattr(h, "namespace", "") or "") for h in hits}) > 1
-    lines: list[str] = []
+    passages: list[tuple[str, str]] = []
     kept: list[Any] = []
     for h in hits:
         content = str(getattr(h, "content", "") or "").strip()
@@ -43,15 +64,21 @@ def knowledge_block(hits: list[Any]) -> tuple[str, list[Any]]:
         title = str(getattr(h, "title", "") or getattr(h, "section", "") or "").strip()
         namespace = str(getattr(h, "namespace", "") or "")
         place = f"{namespace}/" if spans and namespace else ""
-        head = f"[knowledge:{place}{src}#{idx}]" + (f" ({title})" if title else "")
-        lines.append(f"{head} {content}")
+        label = f"knowledge:{fence_label(f'{place}{src}')}#{fence_label(str(idx))}"
+        passages.append((label, f"{title}\n{content}" if title else content))
         kept.append(h)
-    while lines and sum(len(x) + 1 for x in lines) > block_max:
-        lines.pop()
-    if not lines:
+    # The markers are measured around no text and the text counts whole: the fence rewrites
+    # a closing marker in it only under the block's own nonce, and then to a shorter one.
+    sizes = [len(_passage(label, "", _NO_NONCE)) + len(body) + 2 for label, body in passages]
+    while passages and sum(sizes[: len(passages)]) > block_max:
+        passages.pop()
+    if not passages:
         return "", []
-    text = "KNOWLEDGE PASSAGES (documents this namespace holds; not memories):\n" + "\n".join(lines)
-    return text, kept[: len(lines)]
+    nonce = new_nonce(*(f"{label}\x00{body}" for label, body in passages))
+    text = "KNOWLEDGE PASSAGES (documents this namespace holds; not memories):\n" + "\n\n".join(
+        _passage(label, body, nonce) for label, body in passages
+    )
+    return text, kept[: len(passages)]
 
 
 @dataclass(frozen=True)

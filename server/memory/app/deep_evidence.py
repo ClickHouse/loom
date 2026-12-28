@@ -22,8 +22,8 @@ Shape:
    unattested `external` rows out of its pool, a turn probation holds is not opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    tagged with a role of a closed set and labelled with each key the prompt shows its
-   memory under so citations keep working, a turn copied from outside Loom fenced as a
-   memory's text is.
+   memory under so citations keep working, its text fenced as a memory's text is
+   whatever class its row stores.
 
 A key is text its writer chose, and both prompts print it outside every fence, by the
 fence's label rule (`prompt_fence.fence_label`).
@@ -61,7 +61,7 @@ from server.memory.domain.prompt_fence import (
     printed_key,
     turn_role,
 )
-from server.memory.domain.provenance import copied_of, hits_copied_class
+from server.memory.domain.provenance import hits_copied_class
 from server.memory.domain.search_types import RowKey, hit_row_key
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -95,10 +95,6 @@ class EvidenceTurn:
     observed_at: str
     content: str
     support_type: str = ""
-    # The copied class the turn's evidence row is read by (`provenance.copied_of`):
-    # `imported`, also for a row that stores no class Loom knows, or `external`; '' for a
-    # turn written in Loom.
-    source_class: str = ""
 
 
 @dataclass
@@ -467,7 +463,6 @@ async def fetch_raw_evidence(
                 observed_at=str(r.get("observed_at") or "")[:19],
                 content=piece,
                 support_type=support,
-                source_class=copied_of(str(r.get("source_class") or "")),
             )
         )
     # Keep the block chronological across memories so "what changed" reads
@@ -480,28 +475,23 @@ SUMMARY_KEY_PREFIX = "summary:"
 
 
 def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
-    """The block the synthesizer reads. Empty string when there is nothing. A turn copied
-    from outside Loom (`source_class`) is fenced as a memory's text is in the window
-    (`prompt_fence.fence`), labelled with the first key it is shown under, the nonce
-    drawn from the block's own turns so the same turns render the same block. The role
-    and the keys stand outside the fence: the role is named from a closed set
-    (`prompt_fence.turn_role`) and each key prints by the fence's label rule
-    (`prompt_fence.printed_key`), an empty key empty, as the window prints it, so a
-    citation of it names the same row (`result._keys_cited`)."""
+    """The block the synthesizer reads. Empty string when there is nothing. A turn is
+    words a conversation's speaker chose, whatever class its row stores, so every turn
+    is fenced as a memory's text is in the window (`prompt_fence.fence`), labelled with
+    the first key it is shown under, the nonce drawn from the block's own turns so the
+    same turns render the same block. The role and the keys stand outside the fence:
+    the role is named from a closed set (`prompt_fence.turn_role`) and each key prints
+    by the fence's label rule (`prompt_fence.printed_key`), an empty key empty, as the
+    window prints it, so a citation of it names the same row (`result._keys_cited`)."""
 
     if not turns:
         return ""
     nonce = new_nonce(*(t.content for t in turns))
-
-    def text(t: EvidenceTurn) -> str:
-        if not t.source_class:
-            return t.content
-        return fence(t.memory_keys[0] if t.memory_keys else "", t.content, nonce)
-
     parts = [
         f"[{t.observed_at[:10] or 'undated'}]"
         f" [{'] ['.join(printed_key(k) for k in t.memory_keys)}]"
-        f" ({turn_role(t.role)}) {text(t)}"
+        f" ({turn_role(t.role)})"
+        f" {fence(t.memory_keys[0] if t.memory_keys else '', t.content, nonce)}"
         for t in turns
     ]
     return "\n\n".join(parts)

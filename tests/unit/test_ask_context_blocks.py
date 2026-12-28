@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -14,28 +15,65 @@ def _hit(i: int, chars: int) -> SimpleNamespace:
     return SimpleNamespace(content="x" * chars, source_uri=f"doc{i}", chunk_idx=0, title="")
 
 
+def _passages(text: str) -> list[str]:
+    """The block's passages, without its heading."""
+    return text.split("\n", 1)[1].split("\n\n")
+
+
+def _fenced(doc: str, body: str, nonce: str) -> str:
+    """A passage of `doc` as the block prints it: its head and its fenced text."""
+    label = f"knowledge:{doc}#0"
+    return f"[{label}] <<memory {label} {nonce}>>\n{body}\n<</memory {nonce}>>"
+
+
 def test_the_knowledge_block_cuts_each_passage_and_drops_the_lowest_ranked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A passage's text is cut to its bound before it is fenced, and the block's bound,
+    which counts each passage with its markers, drops the lowest-ranked passage whole.
+    Fails when a bound cuts a marker, or when the block is longer than its bound."""
     monkeypatch.setattr(settings, "memory_ask_knowledge_passage_max_chars", 100)
-    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 250)
+    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 320)
     text, _kept = cb.knowledge_block([_hit(1, 500), _hit(2, 50), _hit(3, 50)])
-    lines = text.splitlines()[1:]
-    assert lines[0].startswith("[knowledge:doc1#0]") and lines[0].endswith(" …[truncated]")
-    assert len(lines[0]) < 130
-    assert [ln.split("]")[0] for ln in lines] == ["[knowledge:doc1#0", "[knowledge:doc2#0"]
+    cut, whole = _passages(text)
+    opened = re.match(r"\[knowledge:doc1#0\] <<memory knowledge:doc1#0 ([0-9a-f]{8})>>\n", cut)
+    assert opened is not None, cut
+    nonce = opened.group(1)
+    assert cut == _fenced("doc1", "x" * 88 + " …[truncated]", nonce)
+    assert whole == _fenced("doc2", "x" * 50, nonce)
+    assert len(text.split("\n", 1)[1]) <= 320
+
+
+def test_the_block_bound_counts_a_passage_that_repeats_a_closing_marker_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage's text counts whole toward the block's bound, also where it repeats the
+    closing marker of the code its markers are measured with: the block rewrites a
+    closing marker only under its own code, which the text's writer cannot name. Fails
+    when such a text counts short, so the block is longer than its bound."""
+    marker = "<</memory 00000000>>"
+    monkeypatch.setattr(settings, "memory_ask_knowledge_passage_max_chars", 400)
+    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 700)
+    hits = [
+        SimpleNamespace(content=marker * 10, source_uri=f"doc{i}", chunk_idx=0, title="")
+        for i in (1, 2, 3)
+    ]
+    text, kept = cb.knowledge_block(hits)
+    assert kept == hits[:2]
+    assert len(text.split("\n", 1)[1]) <= 700
+    assert all(marker * 10 in passage for passage in _passages(text))
 
 
 def test_the_block_reports_the_hits_it_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The hits whose line the text holds, in order: a passage cut to its bound was
-    shown; a hit with no content has no line, and one dropped at the block's bound was
+    """The hits whose passage the text holds, in order: a passage cut to its bound was
+    shown; a hit with no content has none, and one dropped at the block's bound was
     never given to the model."""
     monkeypatch.setattr(settings, "memory_ask_knowledge_passage_max_chars", 100)
-    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 250)
+    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 320)
     cut, empty, whole, dropped = _hit(1, 500), _hit(2, 0), _hit(3, 50), _hit(4, 50)
     text, kept = cb.knowledge_block([cut, empty, whole, dropped])
     assert kept == [cut, whole]
-    assert [ln.split("]")[0] for ln in text.splitlines()[1:]] == [
+    assert [passage.split("]")[0] for passage in _passages(text)] == [
         "[knowledge:doc1#0",
         "[knowledge:doc3#0",
     ]
