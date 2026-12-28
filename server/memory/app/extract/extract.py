@@ -175,8 +175,7 @@ def _extraction_system_prompt(
     coding_session: bool = False,
     fix_record: bool = False,
     types_block: str = "",
-    extract_profile: ExtractProfile = "balanced",
-    input_chars: int = 0,
+    profile_block: str = "",
 ) -> str:
     """The extractor's system prompt: the base prompt (under the strict-examples
     preamble when it is the conversation prompt), the fence note, the namespace's
@@ -188,8 +187,7 @@ def _extraction_system_prompt(
         agent_learnings=agent_learnings,
         coding_session=coding_session,
         fix_record=fix_record,
-        extract_profile=extract_profile,
-        input_chars=input_chars,
+        profile_block=profile_block,
     )
     # The preamble binds the reply to numbered examples and rules out judging
     # whether a case is worth a fact; a coding session's prompt has no such
@@ -543,8 +541,7 @@ def _extract_prompt_parts(
         coding_session=coding_session,
         fix_record=fix_record,
         types_block=types_block,
-        extract_profile=profile,
-        input_chars=input_chars,
+        profile_block=profile_block,
     )
     return base_prompt, with_policy(base_prompt, operator_policy), user_prompt, profile_block
 

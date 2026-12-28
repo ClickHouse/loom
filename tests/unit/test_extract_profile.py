@@ -104,19 +104,25 @@ def test_extraction_base_prompt_wires_profile_for_standard_and_coding_prompts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "memory_capture_structured_answers", False)
-    assert _extraction_base_prompt(False, extract_profile="balanced") == _EXTRACTION_SYSTEM_PROMPT
+    assert _extraction_base_prompt(False, profile_block="") == _EXTRACTION_SYSTEM_PROMPT
     assert (
-        _extraction_base_prompt(False, coding_session=True, extract_profile="balanced")
+        _extraction_base_prompt(False, coding_session=True, profile_block="")
         == _CODING_SESSION_SYSTEM_PROMPT
     )
 
-    quality_std = _extraction_base_prompt(False, extract_profile="quality", input_chars=300)
-    compact_std = _extraction_base_prompt(False, extract_profile="compact", input_chars=300)
+    quality_std = _extraction_base_prompt(
+        False, profile_block=extraction_profile_block("quality", input_chars=300)
+    )
+    compact_std = _extraction_base_prompt(
+        False, profile_block=extraction_profile_block("compact", input_chars=300)
+    )
     assert "EXTRACTION DENSITY PROFILE: QUALITY" in quality_std
     assert "EXTRACTION DENSITY PROFILE: COMPACT" in compact_std
 
     compact_code = _extraction_base_prompt(
-        False, coding_session=True, extract_profile="compact", input_chars=300
+        False,
+        coding_session=True,
+        profile_block=extraction_profile_block("compact", input_chars=300),
     )
     assert compact_code.startswith(_CODING_SESSION_SYSTEM_PROMPT)
     assert "EXTRACTION DENSITY PROFILE: COMPACT" in compact_code
@@ -176,8 +182,7 @@ def test_slim_sweep_prompt_preserves_profile_block_once_and_orders_sections() ->
             namespace_categories=None,
             custom_instructions="caller note",
             types_block=types_block,
-            extract_profile="compact",
-            input_chars=600,
+            profile_block=compact_block,
         )
         slim = slim_sweep_system_prompt(base, types_block, profile_block=compact_block)
         assert slim.count(compact_block) == 1
@@ -196,8 +201,7 @@ def test_slim_sweep_prompt_preserves_profile_block_once_and_orders_sections() ->
         existing_memories=None,
         namespace_categories=None,
         custom_instructions="",
-        extract_profile="balanced",
-        input_chars=600,
+        profile_block="",
     )
     assert "EXTRACTION DENSITY PROFILE:" not in slim_sweep_system_prompt(
         balanced_base, "", profile_block=extraction_profile_block("balanced", input_chars=600)
@@ -342,8 +346,7 @@ def test_coding_sweep_keeps_the_namespace_and_caller_instructions(profile: Extra
         namespace_categories=[{"name": "release_policy", "description": "Release dates"}],
         custom_instructions="EXAMPLE: Only store release dates.",
         coding_session=True,
-        extract_profile=profile,
-        input_chars=600,
+        profile_block=block,
     )
     slim = slim_sweep_system_prompt(base, "", profile_block=block)
     assert slim.count(block) == 1

@@ -20,7 +20,6 @@ from server.memory.domain.extraction_prompts import (
     _STRUCTURED_ANSWER_PROMPT_BLOCK,
     ExtractProfile,
     compact_extraction_prompt,
-    extraction_profile_block,
 )
 from server.settings import settings
 
@@ -51,14 +50,13 @@ def _extraction_base_prompt(
     agent_learnings: bool = False,
     coding_session: bool = False,
     fix_record: bool = False,
-    extract_profile: ExtractProfile = "balanced",
-    input_chars: int = 0,
+    profile_block: str = "",
 ) -> str:
     """The extraction system prompt before the preamble: a coding session's own
     prompt at every input size, which takes no flag-gated block (`agent_learnings`
     is not read for it) and asks for a `fix_record` only when the session made a
     change its tests passed on, else the full or the compact examples plus the
-    flag-gated blocks. A non-default `extract_profile` appends its density block."""
+    flag-gated blocks. The optional profile block follows them."""
     if coding_session:
         base_prompt = _CODING_SESSION_FIX_PROMPT if fix_record else _CODING_SESSION_SYSTEM_PROMPT
     else:
@@ -77,7 +75,6 @@ def _extraction_base_prompt(
             base_prompt = base_prompt + "\n\n" + _AGENT_LEARNINGS_PROMPT_BLOCK
     # `slim_sweep_system_prompt` slices only OUTPUT SCHEMA, so `_coverage_sweep`
     # passes this block separately.
-    profile_block = extraction_profile_block(extract_profile, input_chars=input_chars)
     if profile_block:
         base_prompt = base_prompt + "\n\n" + profile_block
     return base_prompt
