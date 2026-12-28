@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import itertools
 import threading
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -14,14 +16,16 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import faults, hosted
 from scripts.gates.testsupport.fault_gate.deployment import (
+    _OWED,
     ClickHouseDeployment,
     GateError,
+    PostgresDeployment,
     ReplicatedDeployment,
     behind,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.erasure.store import org_deletions
 
 
@@ -113,6 +117,44 @@ def test_caught_up_and_owed_read_both_replicas_logs() -> None:
     assert replicas.owed(()) == 1
     replicas.rows = _logs((0, 0))
     assert replicas.caught_up(1) and replicas.owed(()) == 0
+
+
+@pytest.mark.parametrize("stopped", [None, 1000.0])
+def test_a_quiesce_leaves_out_the_deliveries_the_workers_published_since(
+    stopped: float | None,
+) -> None:
+    """The workers rewrite memories for as long as they run, so a settled delivery of theirs
+    is always there; one still to be published counts whoever wrote it."""
+    asked: list[str] = []
+
+    def psql(_container: str, sql: str) -> str:
+        asked.append(sql)
+        return "3"
+
+    d = object.__new__(PostgresDeployment)
+    d.primary, d.psql = "pg", psql  # type: ignore[method-assign]
+    assert d.owed(("fg-a", "fg-b"), stopped) == 3
+    (sql,) = asked
+    assert sql.count("org IN ('fg-a', 'fg-b')") == len(_OWED)
+    since = "(NOT settled OR committed_at <= to_timestamp(1000.0))"
+    memory = f"FROM loom.memory_deliveries WHERE org IN ('fg-a', 'fg-b') AND {since})"
+    assert (memory in sql) == (stopped is not None) == (sql.count("settled") == 1)
+
+
+async def test_a_quiesce_asks_what_is_owed_as_of_the_writers_stop(tmp_path: Path) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[float] = []
+
+    def owed(_orgs: tuple[str, ...], stopped: float) -> int:
+        asked.append(stopped)
+        return 0
+
+    runner = Runner(cast(Any, SimpleNamespace(owed=owed)), load, 7)
+    before = time.time()
+    await runner.quiesce()
+    await load.client.close()
+    assert len(asked) == 1 and before + TIMEOUT_S <= asked[0] <= time.time() + TIMEOUT_S
+    assert runner.violations == []
 
 
 def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -> None:
