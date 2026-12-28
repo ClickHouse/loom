@@ -79,7 +79,7 @@ _POSITIONS = (
     "SELECT table, is_readonly OR is_session_expired OR zookeeper_exception != '',"
     " log_pointer, log_max_index FROM system.replicas WHERE database = 'loom'"
 )
-# The replica's clock.
+# The clock the queue's create_time is on.
 _CLOCK = "SELECT toUnixTimestamp(now())"
 # Each queued entry other than a merge, which changes no row, and when it was logged.
 _QUEUED = (
@@ -158,6 +158,8 @@ class CatchUp:
                 out.append(f"{table} (its log cannot be read)")
                 continue
             mark, by = self._marks.setdefault(table, (newest, now))
+            if newest < mark:  # a refreshable view put a new table, with a log of its own, here
+                mark, by = self._marks[table] = (newest, now)
             if table not in passed:
                 out.append(f"{table} (the other replica does not list it)")
                 continue

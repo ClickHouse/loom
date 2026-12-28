@@ -180,6 +180,14 @@ def test_a_catch_up_marks_a_table_once_its_log_can_be_read() -> None:
     assert waiting.left(_waiting(8, 8, 111), {"memory": 0}) == []
 
 
+def test_a_catch_up_marks_a_table_again_once_another_takes_its_name() -> None:
+    """A refreshable view exchanges its target for a new table, whose log starts again."""
+    waiting = CatchUp()
+    assert waiting.left(_waiting(5, 7, 100), {"memory": 0}) != []
+    assert waiting.left(_waiting(1, 1, 110), {"memory": 0}) != []
+    assert waiting.left(_waiting(2, 3, 111), {"memory": 0}) == []
+
+
 def test_a_catch_up_waits_for_the_tables_a_starting_replica_does_not_list() -> None:
     waiting = CatchUp()
     assert waiting.left(lambda sql: [(1,)] if "now()" in sql else [], {}) == [
