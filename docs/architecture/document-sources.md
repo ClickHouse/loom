@@ -7126,7 +7126,7 @@ statements and census keys against these, and its tests pin each one:
   every live replica past the per-item migration; N-1 serves them by the switch alone, so
   during a roll with the switch on they are served from N-1's replicas and not from N's
   until the fleet mark, while both read and turn a shared-credential mirror ([mirror
-  readiness](#mirror-readiness), rule 991 of [rolling upgrades](rolling-upgrades.md)).
+  readiness](#mirror-readiness), rule 993 of [rolling upgrades](rolling-upgrades.md)).
 - **N-1 cannot operate on a source it must not.** N-1 reads `kind`, unseals
   `credential_enc` and reads `config_json`, and knows none of the new columns. A source
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
