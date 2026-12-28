@@ -33,6 +33,7 @@ from server.knowledge.api.models_query import (
     QueryResultColumn,
 )
 from server.knowledge.app import facet_reads
+from server.knowledge.domain.docset import DocSetFilter, docset_sql
 from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.facet_query import resolve_facets
 from server.knowledge.domain.query import param_text
@@ -504,6 +505,17 @@ def test_an_answer_over_found_facet_rows_must_cite_the_plan_statement() -> None:
     assert evidence.support(cited, receipts, citations_of(cited, receipts)) == rule.SUPPORTED
 
 
+def test_a_statement_shared_by_different_document_filters_verifies_neither_count() -> None:
+    runs = []
+    for i, value in enumerate(("timeout", "refused")):
+        where, params = docset_sql(DocSetFilter(contains=value))
+        sql = facet_query_store.document_count(where, mirrors=False)
+        result = {"receipt": {"sql": sql, "params": params}, "rows": [[i]], "complete": True}
+        runs.append(Receipt("knowledge.query", {}, result, "model_tool", i))
+    (cited,) = citations_of(_fenced(sql), runs)
+    assert not cited.verified and cited.reason == REASON_TEXT["params_ambiguous"]
+
+
 def test_a_corpus_answer_counts_and_cites_without_facets_or_sql(
     monkeypatch: pytest.MonkeyPatch, declared: Declared
 ) -> None:
@@ -740,11 +752,14 @@ def test_the_corpus_block_names_the_counting_tools_it_offers_and_no_statement() 
     both = _flat(instructions.corpus_block({**base, **counting}))
     assert "Count documents by text or URI prefix with loom_knowledge_query" in both
     assert "use loom_insights_query with doc_sets for other document aggregations" in both
+    assert "compare filters in one call" in both
     assert 'say the count is a lower bound ("at least N")' in both
     facets = _flat(instructions.corpus_block({**base, "knowledge.query": "kq"}))
     assert "Count documents by text or URI prefix with kq using kind documents" in facets
     assert "break documents down by facet with kq" in facets
     assert "Report an incomplete count as a lower bound" in facets
+    assert "Run one such count per answer" in facets
+    assert "separate document filters cannot be compared" in facets
     assert "cite the statement each result returns in a fenced sql block" in facets
     assert "doc_sets" not in facets and "loom_insights_query" not in facets
     neither = _flat(instructions.corpus_block(base))

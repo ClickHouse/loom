@@ -390,9 +390,7 @@ async def test_sources_and_kinds_narrow_the_rows_to_their_items(
     assert answer(other_kind) == answer(both) == ([["A", 3], ["B", 2]], 5, {"component": 0.8})
 
 
-async def _mirror_reader_query(
-    org: str, subject: str, *, documents: bool = False
-) -> dict[str, Any]:
+async def _mirror_reader_query(org: str, subject: str, *, prefix: str = "") -> dict[str, Any]:
     """A count as `subject`, in a task of its own with its own request bag, as the
     transport runs one, so the read of the mirror is marked for this request alone."""
     from server.core import request_work
@@ -411,9 +409,12 @@ async def _mirror_reader_query(
         filters = (
             {
                 "datasets": [{"kind": "documents"}],
-                "where": [{**_col("text"), "op": "contains", "value": "mirrored"}],
+                "where": [
+                    {**_col("text"), "op": "contains", "value": "mirrored"},
+                    {**_col("source_uri"), "op": "starts_with", "value": prefix},
+                ],
             }
-            if documents
+            if prefix
             else {"group_by": [_col("component")]}
         )
         request = _input(
@@ -458,9 +459,11 @@ async def test_a_mirrored_copy_is_a_row_for_a_reader_its_list_admits(
         )
         owner = await _mirror_reader_query(org, "source-owner")
         other = await _mirror_reader_query(org, "someone-else")
-        matched = await _mirror_reader_query(org, "source-owner", documents=True)
-        withheld = await _mirror_reader_query(org, "someone-else", documents=True)
+        matched = await _mirror_reader_query(org, "source-owner", prefix=copy.public_uri)
+        withheld = await _mirror_reader_query(org, "someone-else", prefix=copy.public_uri)
+        suffix = await _mirror_reader_query(org, "source-owner", prefix=copy.public_uri + "#")
     assert matched["rows"] == [[1]] and withheld["rows"] == [[0]]
+    assert suffix["rows"] == [[0]]
     assert owner["rows"] == [["A", 3], ["B", 2], ["C", 1]]
     assert owner["receipt"]["items"] == 6
     assert owner["receipt"]["coverage"] == {"component": round(5 / 6, 4)}

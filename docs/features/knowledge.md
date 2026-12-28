@@ -10427,7 +10427,7 @@ loom call knowledge.search query="checkout outage" \
 
 ### Document counts
 
-Use `knowledge.query` with a `documents` dataset to count readable documents in
+Use `knowledge.query` with a `documents` dataset to count readable indexed documents in
 one namespace. This works with SQL analysis switched off and requires no facet fields.
 For example, this plan counts manuals that mention an error.
 
@@ -10445,8 +10445,9 @@ For example, this plan counts manuals that mention an error.
 Each filter is optional and may appear once. With both, a document must match both.
 `contains` finds a literal string of 1 to 200 characters in a passage, ignoring case.
 Loom refuses the text filter when a field class hides values from the caller.
-`starts_with` matches the start of the address, including case. Omit `where` to
-count every readable document.
+`starts_with` matches the start of the public address, including case. Omit `where`
+to count the full [set used for facet counts](#facets). This set excludes documents
+awaiting embedding under the deployment's current model, even when `complete` is true.
 
 Use one dataset and one `count` without a column. The result holds one row, such
 as `"rows": [[3]]`. Each document counts once across its matching passages and

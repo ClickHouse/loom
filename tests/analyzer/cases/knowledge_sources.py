@@ -333,7 +333,7 @@ async def _document_count(ch: RecordingCH, c: dict[str, Any]) -> None:
             home_from=[f"{_MIRROR}#{_SOURCE}"],
             home_to=[NS],
         )
-    sql = facet_query.document_count(where, mirrors=mirrors)
+    sql = facet_query.document_count(where, mirrors=mirrors, has_prefix=bool(query.uri_prefixes))
     await facet_query.run(sql, params, mirrors=mirrors, ch=ch)
 
 

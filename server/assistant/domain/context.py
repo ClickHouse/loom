@@ -138,7 +138,7 @@ _SQL_CITED = (
 # not run, `settings.analysis_runs`, is not offered the SQL tool, and `agent._arguments`
 # refuses a call to it).
 DOCUMENT_COUNT = (
-    'Count readable documents with datasets:[{kind:"documents"}], '
+    'Count readable indexed documents in the home namespace with datasets:[{kind:"documents"}], '
     'aggregates:[{fn:"count",name:"n"}]. Optional where filters use '
     '{column:{column:"text"},op:"contains",value:"..."} (case insensitive, 200 characters '
     "at most) or source_uri with starts_with. Cite receipt.sql in a fenced sql block. "

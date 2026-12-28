@@ -671,7 +671,7 @@ that ran:
    and its reason says the SQL ran more than once with different document sets and to
    cite the statement the result returned.
 
-A facet count cites the same way. A `knowledge.query` result returns the statement its
+Document and facet counts cite the same way. A `knowledge.query` result returns the statement its
 plan compiled to as `receipt.sql`, and a block whose text is it binds to that call under
 rule 1. That statement writes every value as a parameter (`{fq0:String}`): the org and
 namespace, each facet field it reads, each filter value and the row limit, which the
@@ -681,7 +681,10 @@ parameters. Otherwise it is unverified, bound to no run, and its reason says the
 statement ran more than once with different parameters. A plan sends no SQL, so rule 2
 never binds one, and a result whose statement could not be read binds no block. Its
 citation's `sql_digest` is '' and its `doc_sets` empty: the result returns no digest, and
-a plan reads no document set. The step of a facet count shows that statement too.
+a plan reads no document set. The step of a typed count shows that statement too.
+The assistant runs one `documents` count per answer in its home namespace. Where
+SQL is enabled it can compare filters in one call with separate `doc_sets`.
+Otherwise it explains why it cannot verify separate counts in that answer.
 
 Texts compare exactly once their outer whitespace is stripped: a statement with a comment
 line reordered or rewritten, or with only some of its comment lines dropped, matches no

@@ -957,7 +957,9 @@ async def count_documents(input: KnowledgeQueryInput, plan: dict[str, Any]) -> K
     )
     cs = await count_set(q, access)
     mirrors = bool(cs.mirrors)
-    sql = facet_query_store.document_count(cs.where, mirrors=mirrors)
+    sql = facet_query_store.document_count(
+        cs.where, mirrors=mirrors, has_prefix=bool(q.uri_prefixes)
+    )
     with (
         query_tag("knowledge.documents.count"),
         private_work() if mirrors else nullcontext(),
