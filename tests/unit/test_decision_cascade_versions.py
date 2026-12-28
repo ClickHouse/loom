@@ -409,7 +409,7 @@ async def test_a_decision_left_with_no_version_notes_its_restatable_ones_purged(
     verdict = await acts.act_versions(batch, KEY, Verdict("delete", "retention"), "", T0)
     assert verdict == Verdict("delete", "retention")
     assert noted == [] and batch.gone_whole == {KEY: q}
-    assert world.named("lease") == [0] and world.named("settle_versions") == []
+    assert world.named("holding") == [0] and world.named("settle_versions") == []
     await acts.note_gone_whole(batch, [(KEY, verdict)])
     assert noted == [("whole", MKEY, {}, {"v1": reason}, "retention")]
 

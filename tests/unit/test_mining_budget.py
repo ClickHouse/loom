@@ -116,8 +116,8 @@ def test_a_rederivation_s_spend_is_one_row_of_its_kind_and_removal_on_the_utc_da
     src: Any = SimpleNamespace(namespace=NS, source_id=DECKS)
     before = datetime.now(UTC).date()
     asyncio.run(mining_budget.record_rederive(ORG, src, 0.25, 1, "rm1"))
-    [(*row, day, kw)] = rows
-    assert row == [ORG, NS, DECKS, mining_spend.REDERIVE, 0.25, 1]
+    [(org, ns, sid, day, spends, kw)] = rows
+    assert (org, ns, sid, spends) == (ORG, NS, DECKS, {mining_spend.REDERIVE: (0.25, 1)})
     assert kw == {"removal_id": "rm1"} and before <= day <= datetime.now(UTC).date()
 
 

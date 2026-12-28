@@ -869,7 +869,7 @@ async def _settled(org: str, key: MemoryKey, head: MemoryRow, plan: VersionPlan)
             raise
         return False
     if plan.dropped:
-        await decision_sources.drop_edges(org, plan.dropped, wait=True, removed=True)
+        await decision_sources.drop_edges(org, plan.dropped, wait=True, any_state=True)
     return True
 
 

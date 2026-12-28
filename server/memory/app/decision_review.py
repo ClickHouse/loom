@@ -870,12 +870,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if head is None:
         raise _not_found(input.memory_id)
     action = input.action
-    if action in HASHED_ACTIONS:
-        sha = _check_hash(head, input.if_match_sha256)
-        _check_lock(head, action)
-    else:
-        sha = served_content_sha256(head.value)
-    await _unless_rederiving(input.org, head)
+    sha = await _checked_sha(input, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
     stored = await _store_adopted(head, facts, stored)
@@ -948,6 +943,20 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
         out.check_flags_reviewed = flags
     return out
+
+
+async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
+    """The content hash the review of `head` decides on: for an action that names one,
+    the caller's, checked against the head and its lock (`_check_hash`, `_check_lock`);
+    else the head's. Then the 409 of a decision being stated again
+    (`_unless_rederiving`)."""
+    if input.action in HASHED_ACTIONS:
+        sha = _check_hash(head, input.if_match_sha256)
+        _check_lock(head, input.action)
+    else:
+        sha = served_content_sha256(head.value)
+    await _unless_rederiving(input.org, head)
+    return sha
 
 
 async def _unless_rederiving(org: str, head: MemoryRow) -> None:
