@@ -277,6 +277,20 @@ def test_a_reference_title_can_wrap_within_a_paragraph(separator: str) -> None:
     assert _raws(text) == shown == ["a.md", "ok.md"]
 
 
+def test_prose_before_a_reference_like_line_keeps_the_next_link_visible() -> None:
+    text = 'Intro\n[id]: https://example.org "topic\n[ok](ok.md) continued"'
+    assert _raws(text) == ["ok.md"]
+
+
+def test_consecutive_wrapped_definitions_keep_their_original_lines() -> None:
+    text = '[a]: a.md "topic\n[bad](x.md)"\n[b]: b.md "more\ntext"\n[ok](ok.md)'
+    assert [(link.raw, link.line) for link in _links(text)] == [
+        ("a.md", 1),
+        ("b.md", 3),
+        ("ok.md", 5),
+    ]
+
+
 def test_an_unclosed_reference_title_does_not_hide_the_next_paragraph() -> None:
     assert _raws('[id]: a.md "topic\n\n[ok](ok.md) continued"') == ["ok.md"]
 

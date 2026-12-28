@@ -40,11 +40,9 @@ _INLINE = re.compile(
     rf"(?:\s+{_TITLE})?\s*\)"
 )
 # A definition starts on its own line. Its title can wrap within the paragraph.
-_REFERENCE = re.compile(
-    r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(<[^<>\n]*>|[^<\s]\S*)"
-    rf"(?:[ \t\r\n]+{_TITLE})?[ \t\r]*$",
-    re.MULTILINE,
-)
+_DEFINITION = r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(<[^<>\n]*>|[^<\s]\S*)"
+_REFERENCE = re.compile(rf"{_DEFINITION}(?:[ \t\r\n]+{_TITLE})?[ \t\r]*$", re.MULTILINE)
+_BARE_REFERENCE = re.compile(rf"{_DEFINITION}[ \t\r]*$")
 _TICKS = re.compile(r"`+")
 # What the scan for hidden spans stops at: a backslash with the character it escapes, a
 # backtick run, a comment's `<!--`.
@@ -236,17 +234,11 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
         yield run
 
 
-def _destinations(run: Sequence[Line], refs: dict[int, re.Match[str]]) -> Iterator[tuple[int, int]]:
-    """Reference definitions and inline destinations and titles, including those of images."""
-    skip = 0
+def _destinations(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
+    """Inline destinations and titles, including those of images."""
     for _, offset, line in run:
-        base = offset - run[0][1]
-        if base < skip or "[" not in line:
-            continue
-        if ref := refs.get(base):
-            skip = ref.end()
-            yield base, skip
-        else:
+        if "[" in line:
+            base = offset - run[0][1]
             for link in _INLINE.finditer(line):
                 yield base + link.start(2), base + link.end()
 
@@ -295,19 +287,26 @@ def _written_links(prose: Iterable[Line]) -> Iterator[tuple[int, int, str]]:
     """Line number, document offset and destination, in document order."""
     for run in _paragraphs(prose):
         text = "\n".join(line for _, _, line in run)
-        refs = {m.start(): m for m in _REFERENCE.finditer(text)} if "]:" in text else {}
-        masked = blank_ranges(text, list(_hidden_spans(text, _destinations(run, refs))))
-        skip = 0
+        # A title can span lines only in the leading run of definitions.
+        # Once prose starts, a definition-like line cannot hide the next line.
+        first = 0
+        pos = 0
+        while first < len(run) and (ref := _REFERENCE.match(text, pos)):
+            number, offset, _ = run[first]
+            yield number, offset, ref.group(2)
+            pos = ref.end() + 1
+            while first < len(run) and run[first][1] < run[0][1] + pos:
+                first += 1
+        if first:
+            run = run[first:]
+            text = text[pos:]
+        masked = blank_ranges(text, list(_hidden_spans(text, _destinations(run))))
         for number, offset, line in run:
             start = offset - run[0][1]
-            if start < skip:
-                continue
             clean = masked[start : start + len(line)]
-            # Blanking a span cannot turn prose into a definition. A definition
-            # includes its title, even when the title looks like another link.
-            if clean == line and (ref := refs.get(start)):
+            # Loom also follows a bare reference on its own line after prose.
+            if clean == line and (ref := _BARE_REFERENCE.fullmatch(line)):
                 yield number, offset, ref.group(2)
-                skip = ref.end()
             else:
                 for link in _INLINE.finditer(clean):
                     if not link.group(1):
