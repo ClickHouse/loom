@@ -591,7 +591,7 @@ def confirmed_paths(
             return paths
     # A class such as User can start with the same letters as a caller
     # request. Check the report and the actions without their subjects.
-    context = " ".join((pair.report, roles[0].action, roles[1].action))
+    context = " ".join(f"{pair.report} {roles[0].action} {roles[1].action}".split())
     if (
         anchors != {role.name for role in roles}
         # A decision about whether to act still belongs to its named

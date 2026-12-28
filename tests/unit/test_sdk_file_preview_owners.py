@@ -1650,6 +1650,7 @@ async def test_class_names_and_action_words_do_not_ask_for_callers(name: str, ot
         (_ONE, "west.py", "in the project root"),
         ("src/legacy/east.py", _TWO, "directly in the src root"),
         (_ONE, "west.py", "in the top level"),
+        (_ONE, "west.py", "in the top  level"),
         (_ONE, "west.py", "in the parent"),
     ],
 )
