@@ -637,12 +637,18 @@ class Workload:
                 return True
         return False
 
-    def met(self, e: Erasure) -> int:
-        """The writes in `e`'s scope answered since its request was sent, or still open, but
-        those sent once its writers had stopped."""
+    def met(self, e: Erasure) -> dict[str, int]:
+        """The writes in `e`'s scope answered since its request was sent, by outcome, and
+        those still open, but those sent once its writers had stopped."""
         stop = e.t_stop if e.t_stop is not None else float("inf")
-        met = [w for w in self.ledger.writes if w.answered >= e.t_send]
-        return sum(e.holds(w) and w.sent < stop for w in (*met, *self._in_flight.values()))
+        met = [w for w in self.ledger.writes if w.answered >= e.t_send and w.sent < stop]
+        held = [w for w in met if e.holds(w)]
+        acknowledged = sum(w.acknowledged() for w in held)
+        return {
+            "acknowledged": acknowledged,
+            "not_acknowledged": len(held) - acknowledged,
+            "open": sum(e.holds(w) and w.sent < stop for w in self._in_flight.values()),
+        }
 
     async def erase(
         self,
@@ -699,7 +705,7 @@ class Workload:
         makes no connection) is sent again once the list answers without the row, and one
         whose answer was lost once the list has gone on without it for LOST_S. A request
         refused for good, or that no server took within TAKEN_S, leaves `e` refused."""
-        begun = time.monotonic()
+        end = time.monotonic() + TAKEN_S
         while True:
             e.t_send = time.time()
             a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
@@ -715,14 +721,14 @@ class Workload:
             again = time.monotonic() + (0.0 if refused else LOST_S)
             row: dict[str, Any] | None = None
             # None is a list that did not answer, which says nothing of the row.
-            while row is None or time.monotonic() < again:
+            while (row is None or time.monotonic() < again) and time.monotonic() <= end:
                 # A row the refused request still wrote is there by the time it is sent again.
                 await asyncio.sleep(2.0)
                 row = await self.listed(e, server)
                 if row:
                     self._registered(e, row)
                     return
-            if time.monotonic() - begun > TAKEN_S:
+            if time.monotonic() > end:
                 break
         e.state, e.failure_reason = "refused", str(a)
 

@@ -159,11 +159,17 @@ class Phase:
     steps: tuple[Step, ...] = ()
 
 
-def _burst(at_s: float, server: str = "A") -> Step:
+# How long before a kill of a store the burst's first call goes. Its calls are spread over
+# it, and a call takes a second to six, so the kill finds some at each step of a write.
+BURST_S = 6
+
+
+def _burst(kill_at_s: float, server: str = "A") -> Step:
     # Writes in flight for the kill in the next step: the writers' own rate leaves about
     # none. It cuts them where `server` writes to the store it kills; on ClickHouse-only no
     # server writes to replica 2, and they leave parts it has yet to copy.
-    return Step("bulk_burst", at_s, args={"calls": 4, "entries": 10, "server": server})
+    args = {"calls": 4, "entries": 10, "server": server, "spread_s": BURST_S}
+    return Step("bulk_burst", kill_at_s - BURST_S, args=args)
 
 
 def _erase(at_s: float, fault: str) -> Step:
@@ -187,8 +193,8 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             4,
             (
                 _erase(10, "F1a"),
-                _burst(15),
-                Step("kill_primary", 15, opens="F1a"),
+                _burst(16),
+                Step("kill_primary", 16, opens="F1a"),
                 Step("promote"),
                 Step("switch_pg"),
                 Step("rebuild_standby", closes="F1a"),
@@ -252,11 +258,11 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             "F8",
             5,
             (
-                _burst(0, server="B"),
-                Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
+                _burst(BURST_S, server="B"),
+                Step("kill_replica", BURST_S, opens="F8a", args={"replica": 2}),
                 Step("switch_b_to_ch1"),
-                _erase(5, "F8a"),
-                Step("start_replica", 60, args={"replica": 2}),
+                _erase(BURST_S + 5, "F8a"),
+                Step("start_replica", BURST_S + 60, args={"replica": 2}),
                 Step("switch_b_back", after="replica_answers", closes="F8a"),
                 _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
@@ -308,10 +314,10 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             "F8",
             6,
             (
-                _burst(0),  # leaves parts replica 2 has yet to copy
-                Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
-                _erase(5, "F8a"),
-                Step("start_replica", 60, args={"replica": 2}),
+                _burst(BURST_S),  # leaves parts replica 2 has yet to copy
+                Step("kill_replica", BURST_S, opens="F8a", args={"replica": 2}),
+                _erase(BURST_S + 5, "F8a"),
+                Step("start_replica", BURST_S + 60, args={"replica": 2}),
                 Step("wait_caught_up", closes="F8a", args={"fault": "F8a"}),
                 _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),

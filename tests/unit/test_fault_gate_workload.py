@@ -15,13 +15,14 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 
 from scripts.gates.testsupport.fault_gate import schedule, workload
 from scripts.gates.testsupport.fault_gate.deployment import ROOT
+from scripts.gates.testsupport.fault_gate.faults import Runner
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
@@ -196,7 +197,11 @@ async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(
 
 @pytest.mark.parametrize(
     ("answer", "listed"),
-    [(Answer(503, None, "OVERLOADED"), 200), (Answer(422, None, "VALIDATION_FAILED"), 503)],
+    [
+        (Answer(503, None, "OVERLOADED"), 200),
+        (Answer(503, None, "OVERLOADED"), 503),
+        (Answer(422, None, "VALIDATION_FAILED"), 503),
+    ],
 )
 async def test_an_erasure_no_server_took_ends_refused(
     answer: Answer, listed: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -297,13 +302,37 @@ def test_a_contended_erasure_met_the_writes_sent_before_its_writers_stopped(
 ) -> None:
     load = Workload(7, {"A": "http://a"}, tmp_path)
     e = Erasure(1, "user_id", "fg-a", "u-1", 5.0, contended=True)
-    for n, (sent, answered) in enumerate([(1.0, 2.0), (4.0, 6.0), (7.0, 8.0), (12.0, 13.0)]):
-        load.ledger.writes.append(
-            Write(n, "memory.set", "fg-a", "ns-1", "k", user_id="u-1", sent=sent, answered=answered)
-        )
-    assert load.met(e) == 3
+    write = Write(0, "memory.set", "fg-a", "ns-1", "k", user_id="u-1")
+    for sent, answered, status in ((1, 2, 200), (4, 6, 200), (7, 8, 503), (12, 13, 200)):
+        load.ledger.writes.append(replace(write, sent=sent, answered=answered, status=status))
+    assert load.met(e) == {"acknowledged": 2, "not_acknowledged": 1, "open": 0}
     e.t_stop = 10.0
-    assert load.met(e) == 2
+    assert load.met(e) == {"acknowledged": 1, "not_acknowledged": 1, "open": 0}
+
+
+async def test_a_burst_is_spread_up_to_the_kill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Sent together a moment before it, every call would still be reading when the store
+    dies, and the kill would cut no write."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    sent: list[tuple[float, str, str]] = []
+
+    async def bulk_set(org: str, ns: str, _keys: list[str], *, server: str) -> None:
+        sent.append((round(clock.monotonic() - started, 3), org, ns))
+
+    monkeypatch.setattr(load, "bulk_set", bulk_set)
+    runner = Runner(cast("Any", SimpleNamespace()), load, 7)
+    started = clock.monotonic()
+    with idle_time(asyncio.get_running_loop(), clock):
+        await runner.bulk_burst(calls=4, entries=10, spread_s=schedule.BURST_S)
+        await asyncio.gather(*runner.background)
+    await load.client.close()
+    assert [at for at, _, _ in sent] == [n / 2 for n in range(12)]
+    assert {(org, ns) for _, org, ns in sent} == {
+        (org, ns) for org in load.orgs[:3] for ns in schedule.NAMESPACES
+    }
 
 
 async def test_the_preloads_calls_in_flight_go_to_different_namespaces(
