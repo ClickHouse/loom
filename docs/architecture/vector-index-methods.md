@@ -306,9 +306,9 @@ A namespace with a live access mirror lists the documents scope `mirror` last, r
 `refused` naming `hnsw` and `ivf`. The status gives its live chunk rows to a platform
 admin alone: the count includes copies whose access lists may leave the namespace's
 admin out. An org admin still learns the size of a mirror near or past a threshold:
-`knowledge.vector_search_report` gives its vectors, and the `vector_method_threshold`
-incident of `ops.incidents` its share of the threshold. A viewer reads the scope without
-rows or refusals, and no answer names the mirror itself.
+`knowledge.vector_search_report` gives its vectors, and a `vector_method_threshold`
+incident of `ops.incidents` that names this scope gives its share of the threshold. A
+viewer reads the scope without rows or refusals, and no answer names the mirror itself.
 
 A namespace whose derived shadow holds rows of documents, memory or conversations, or
 that holds a `method` row of the class's scope `derived`, lists that scope: memory last,
