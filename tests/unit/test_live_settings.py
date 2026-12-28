@@ -8,9 +8,9 @@ start) is read where the test cannot follow, except as the argument of
 name `readiness.register` gives a check, an `OpsHealthCheck` or a `loom doctor` line
 carries, as the `setting` an answer's `Applied` or a `ValidationError` names, as the
 model setting of a job in `job_models.JOBS`, which `job_problems` reads with `getattr`
-each time it runs, or as a key, a value or an item of a module-level census in
-`_CENSUSES`, on the side where that census names settings, which read no setting; nor
-does a string that `_HOMONYMS` says names another thing in its module. A field
+each time it runs, or as a key or a value of a module-level census in `_CENSUSES`, on
+the side where that census names settings, which read no setting; nor does a string
+that `_HOMONYMS` says names another thing in its module. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
 is not LIVE.
@@ -42,38 +42,20 @@ _ONCE = {"__init__", "__post_init__"}
 CALIBRATED = frozenset(n for n in dir(embedder_calibration) if n.startswith("effective_"))
 # Module-level dicts that name settings and read none (`_reads`), by module and name, with
 # the side whose strings name them; a string on the other side, or in another module, counts.
-# A tuple's items are its values.
 _CENSUSES: dict[tuple[str, str], Literal["keys", "values"]] = {
     ("server/core/governance_fields.py", "GOVERNED_SETTINGS"): "keys",
     ("server/llm/job_models.py", "NOT_JOBS"): "keys",
     ("server/knowledge/domain/archive_jobs.py", "ARCHIVE_SETTINGS"): "values",
     ("server/memory/app/ask/handler.py", "_PROBATION_HOLD"): "keys",
-    ("server/cli/cell_move_inventory.py", "_CH_FENCED"): "values",
 }
 # The grades of a `loom doctor` line, `(name, grade, detail)`.
 GRADES = frozenset({"PASS", "WARN", "FAIL"})
 # Strings that name a setting but another thing in one module (`_reads`), by module and
 # string, with what they name there: no read of the setting.
 _HOMONYMS: dict[tuple[str, str], str] = {
+    ("server/cli/cell_move_inventory.py", "memory_ask_precedents"): "a ClickHouse table",
     ("server/cli/doctor.py", "capacity_class"): "the class in a restore drill's report",
 }
-
-
-def _census_names(node: ast.stmt, path: str) -> list[ast.expr]:
-    """The strings on its listed side of the census `node` assigns, if `_CENSUSES` names
-    it for `path`: a dict's keys or values, or a tuple's items."""
-    if isinstance(node, ast.AnnAssign):
-        target = node.target
-    elif isinstance(node, ast.Assign) and len(node.targets) == 1:
-        target = node.targets[0]
-    else:
-        return []
-    side = _CENSUSES.get((path, ast.unparse(target)))
-    if isinstance(node.value, ast.Dict) and side:
-        return list(node.value.keys if side == "keys" else node.value.values)
-    if isinstance(node.value, ast.Tuple) and side == "values":
-        return list(node.value.elts)
-    return []
 
 
 def _cached(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -126,10 +108,9 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
     on the side `_CENSUSES` gives for it (the governance inventory's `GOVERNED_SETTINGS`,
     which names a setting whose override it classifies, `job_models.NOT_JOBS`, which says
     why a model setting has no job, `archive_jobs.ARCHIVE_SETTINGS`, the setting behind an
-    archive import's count, the ask's `_PROBATION_HOLD`, the setting an ask reads once and
-    hashes as it read it, and a move's inventory's `_CH_FENCED`, whose items name tables):
-    all but the first read no setting. A string `_HOMONYMS` names for `path` names another
-    thing there, and is no read.
+    archive import's count, and the ask's `_PROBATION_HOLD`, the setting an ask reads once
+    and hashes as it read it): the second, the third and the last read no setting. A
+    string `_HOMONYMS` names for `path` names another thing there, and is no read.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -179,7 +160,14 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
             and len(node.elts) == 3
             and {n.id for n in ast.walk(node.elts[1]) if isinstance(n, ast.Name)} & GRADES
         }
-        | {id(named) for node in tree.body for named in _census_names(node, path)}
+        | {
+            id(named)
+            for node in tree.body
+            if isinstance(node, ast.AnnAssign)
+            and isinstance(node.value, ast.Dict)
+            and (side := _CENSUSES.get((path, ast.unparse(node.target))))
+            for named in (node.value.keys if side == "keys" else node.value.values)
+        }
     )
 
     def visit(node: ast.AST, where: str) -> None:
