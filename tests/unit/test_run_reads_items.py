@@ -191,6 +191,7 @@ async def test_two_items_of_one_mirror_are_two_rows_with_the_reader_and_audience
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bound = SimpleNamespace(
+        org=ORG,
         mode="delegated",
         person="ana@example.com",
         audience=SimpleNamespace(wire=lambda: ""),
