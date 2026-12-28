@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from loom.erasure import speaker_request_from_preview
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Ident, Read, ReadBack, Write
@@ -687,8 +688,6 @@ class Workload:
                 return
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
-        from loom.erasure import speaker_request_from_preview
-
         namespace = schedule.NAMESPACES[0]
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
         a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)

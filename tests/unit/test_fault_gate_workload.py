@@ -7,6 +7,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +19,7 @@ import httpx
 import pytest
 
 from scripts.gates.testsupport.fault_gate import schedule, workload
+from scripts.gates.testsupport.fault_gate.deployment import ROOT
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
@@ -302,3 +306,12 @@ async def test_the_preload_writes_in_every_scope_a_fault_erases(
             assert held >= {"conversation.append"}, value
             assert scope_type == "session" or held >= {"memory.set", "memory.bulk_set"}, value
             assert scope_type != "namespace" or "knowledge.upsert" in held, value
+
+
+def test_the_gate_finds_the_sdk_on_its_own() -> None:
+    """These tests have the SDK on their path; a run of the gate has only the checkout, and
+    builds a person's erasure with it."""
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    argv = [sys.executable, "-m", "scripts.gates.fault_gate", "--help"]
+    done = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr

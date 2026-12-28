@@ -42,6 +42,9 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+# The workload builds a person's erasure with the SDK, which `uv sync` does not install.
+sys.path.append(str(Path(__file__).resolve().parents[2] / "sdk" / "python"))
+
 from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
 from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
