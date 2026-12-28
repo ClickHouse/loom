@@ -7,7 +7,7 @@ the generated schema has it, each erasure census row's predicates read its table
 shard made before the lexical layout takes it while `postings` and `term_df` are empty and
 refuses it, dropping nothing, while either holds a row; a shard made before `postings` took
 granularity 2,048 refuses it, dropping nothing, while `postings` holds a row, and takes it
-with those rows once they are copied aside and back; every statement on a shard runs with
+with its rows once they are set aside and moved back; every statement on a shard runs with
 the condition cache off and under sequential consistency; `heads`, `vectors` and
 `chunk_terms` write compact parts whose forced lightweight deletes write patch parts; a pass
 run's `pass_sets` partition drops with no mutation and a done `hold_waits` row is deleted by
@@ -209,7 +209,6 @@ async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) 
     # The lexical layout: postings by level and the first 8 bytes of the document key, term
     # counts by the same level, and each chunk's terms at vectors' granularity.
     assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
-    assert "index_granularity = 2048," in _create_query(ch_client, shard, "postings")
     assert found["term_df"][1] == "org_id, ns_id, term, level"
     assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
 
@@ -304,12 +303,8 @@ _POSTINGS = (
     "100 + number % 50, number % 7 FROM numbers(6144)"
 )
 # The operator's step on a refused shard (docs/architecture/content-shards.md#the-schema):
-# the rows aside, the files applied on the empty table, the rows back.
-_ASIDE = (
-    "CREATE TABLE {db}.postings_kept AS {db}.postings",
-    "INSERT INTO {db}.postings_kept SELECT * FROM {db}.postings",
-    "TRUNCATE TABLE {db}.postings",
-)
+# the table renamed aside, the files applied with no `postings`, the rows back.
+_ASIDE = "RENAME TABLE {db}.postings TO {db}.postings_kept"
 _BACK = (
     "INSERT INTO {db}.postings SELECT * FROM {db}.postings_kept",
     "DROP TABLE {db}.postings_kept",
@@ -331,7 +326,7 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
 ) -> None:
     """A shard migrated before `postings` took granularity 2,048 refuses it, dropping
     nothing, while `postings` holds a row, and takes it with every row once the rows are
-    copied aside and back."""
+    moved aside and back."""
     files = content_migrate.migration_files()
     [step] = [f.name for f in files if f.name.endswith("_postings_granularity.sql")]
     database = f"cs_{uuid.uuid4().hex[:12]}"
@@ -349,8 +344,7 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
         assert step not in _ledger(ch_client, database)
         assert "index_granularity = 1024," in _create_query(ch_client, database, "postings")
         assert _postings(ch_client, database) == rows
-        for statement in _ASIDE:
-            ch_client.command(statement.format(db=database))
+        ch_client.command(_ASIDE.format(db=database))
         assert await _migrate(database) == [f.name for f in files if f.name >= step]
         for statement in _BACK:
             ch_client.command(statement.format(db=database))

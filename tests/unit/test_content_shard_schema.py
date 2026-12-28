@@ -309,12 +309,12 @@ def test_the_granularity_file_changes_only_the_postings_granularity() -> None:
     [step] = [f for f in files if f.name.endswith("_postings_granularity.sql")]
     before = content_schema.tables([f for f in files if f.name < step.name])
     after = content_schema.tables([f for f in files if f.name <= step.name])
+    assert after.keys() == before.keys()
     assert [name for name in after if after[name] != before[name]] == ["postings"]
     old, new = before["postings"], after["postings"]
     assert (new.columns, new.indexes, new.clauses) == (old.columns, old.indexes, old.clauses)
     assert list(new.settings) == list(old.settings)
-    assert {**new.settings, "index_granularity": "1024"} == old.settings
-    assert new.settings["index_granularity"] == "2048"
+    assert new.settings == {**old.settings, "index_granularity": "2048"}
 
 
 def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:

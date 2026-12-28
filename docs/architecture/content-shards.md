@@ -20,19 +20,19 @@ that database's own `_migrations` ledger, under the rules of the cell's
 [migrations](../development/migrations.md): additive only, and an applied file never
 edited. ClickHouse retypes no sort-key column and changes no table's index granularity, so a
 file that changes either drops the table and makes it again, after a statement that refuses
-a shard where the table holds a row (`005_lexical_layout.sql`,
-`006_postings_granularity.sql`): no such file drops a row. Table names are unqualified: the
-runner connects to the shard's database, so a warehouse holds several shards, each with its
-tables and ledger.
+a shard where the table holds a row (`005_lexical_layout.sql`): no such file drops a row.
+Table names are unqualified: the runner connects to the shard's database, so a warehouse
+holds several shards, each with its tables and ledger.
 
-A change of granularity alone keeps every row as it is. On a shard that
-`006_postings_granularity.sql` refuses, the operator stops the shard's writers and, in the
-shard's database, keeps the rows aside while the runner makes the table again:
+The rows of `postings` do not depend on the granularity, so on a shard that
+`006_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
+the table again. From the rename to the drop nothing else may reach the shard: no ingestion,
+restore or move, no erasure pass or namespace drop, no masking or compaction pass, no
+recount and no search. A delete in that time misses the rows set aside, which then come
+back, and a search finds no postings. In the shard's database:
 
 ```sql
-CREATE TABLE postings_kept AS postings;
-INSERT INTO postings_kept SELECT * FROM postings;
-TRUNCATE TABLE postings;
+RENAME TABLE postings TO postings_kept;
 -- run the runner on the shard, then:
 INSERT INTO postings SELECT * FROM postings_kept;
 DROP TABLE postings_kept;
@@ -136,8 +136,7 @@ part, which reads apply and merges fold in, instead of rewriting a compact part 
 `heads` uses granularity 256 and 4 KiB compression blocks; `vectors` and `chunk_terms`
 granularity 8, so a candidate's keyed read is one small granule. `postings` use granularity
 2,048 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
-fewer rows but cost more CPU a granule, and 2,048 returns the same postings as 1,024 for
-less CPU.
+fewer rows but cost more CPU a granule, and 2,048 costs less CPU than 1,024.
 
 `segments`, `vectors` and `chunk_terms` lead their keys with `content_version`, which rises
 with the batches that write it, so a merged part holds a run of versions and a key falls in

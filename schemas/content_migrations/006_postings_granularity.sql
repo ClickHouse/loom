@@ -1,10 +1,10 @@
--- `postings` at index granularity 2,048, where the lexical leg reads the same postings as
--- at 1,024 for less CPU (docs/architecture/content-shards.md#partitions-and-parts), with
--- the lexical layout's columns, key and other settings. ClickHouse changes no table's
+-- `postings` at index granularity 2,048, where the lexical leg's statements cost less CPU
+-- than at 1,024 (docs/architecture/content-shards.md#partitions-and-parts), with the
+-- lexical layout's columns, key and other settings. ClickHouse changes no table's
 -- granularity, so the file makes `postings` again, and refuses first, on a shard where it
--- holds a row, rather than drop it: the page's schema section has the step that keeps
--- its rows.
-SELECT throwIf(countIf(total_rows > 0) > 0, 'postings hold rows, which this file does not carry over: copy them aside first (docs/architecture/content-shards.md#the-schema)')
+-- holds a row, rather than drop it: the page's schema section has the step that keeps its
+-- rows.
+SELECT throwIf(countIf(total_rows > 0) > 0, 'postings hold rows, which this file does not carry over: move them aside first (docs/architecture/content-shards.md#the-schema)')
 FROM system.tables
 WHERE database = currentDatabase() AND name IN ('postings');
 
