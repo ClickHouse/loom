@@ -24530,7 +24530,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.
 
-980. **Decision and review text drawn from per-item reads is refused, and capture review
+989. **Decision and review text drawn from per-item reads is refused, and capture review
      reads the caller's own kept captures** (no migration; nothing stored). N refuses
      `decision.record`, `decision.outcome` and a `decision.review` correction, note or
      reject reason 422 `derived_from_mirror` when the item entries of the writer's run, or
