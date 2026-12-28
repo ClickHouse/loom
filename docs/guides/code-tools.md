@@ -481,7 +481,9 @@ to live search.
 
 In a Python-only catalog with `include_links=True`, “Where does the queue
 build its default cache directory using the root and its label?” can
-identify the caller alone. The client checks that the helper returns an
+identify the caller alone. You can also name the root in a condition,
+as in “Given a root, where does the code join it with the queue label
+to build the default cache path?” The client checks that the helper returns an
 optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
