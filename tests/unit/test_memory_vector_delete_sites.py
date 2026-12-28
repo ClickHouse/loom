@@ -175,7 +175,7 @@ def test_each_purge_site_requests_the_purge_after_its_delete(table: str) -> None
 def test_a_redaction_purges_the_index_of_the_table_it_deleted() -> None:
     assert redaction._PURGED == {
         redaction._EMBEDDINGS_PURGE: MEMORY_INDEX,
-        redaction._CHUNKS_PURGE: MEMORY_CHUNK_INDEX,
+        redaction.CHUNKS_PURGE: MEMORY_CHUNK_INDEX,
     }
 
 

@@ -1218,12 +1218,12 @@ async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, st
 
 
 async def evidence_turn_rows(
-    ch: _CHClient, org: str, namespace: str, ids: list[str], scope: ReadFilters
+    ch: _CHClient, org: str, namespaces: list[str], ids: list[str], scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """The live `loom.memory_evidence` rows of `ids` in the caller's read `scope`, each
-    with the session (`ev_session`) and the metadata `msg_id` (`turn_id`) of the turn it
-    copies. Versioned, not FINAL: the latest row per id."""
-    params: dict[str, Any] = {"o": org, "n": namespace, "ids": ids}
+    """The live `loom.memory_evidence` rows of `ids` in `namespaces` and the caller's read
+    `scope`, each with the session (`ev_session`) and the metadata `msg_id` (`turn_id`) of
+    the turn it copies. Versioned, not FINAL: the latest row per id."""
+    params: dict[str, Any] = {"o": org, "ns": namespaces, "ids": ids}
     return await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(role, created_at) AS role, "
         "argMax(observed_at, created_at) AS observed_at, "
@@ -1233,7 +1233,7 @@ async def evidence_turn_rows(
         "JSONExtractString(argMax(metadata, created_at), 'msg_id') AS turn_id, "
         "argMax(tombstoned_at, created_at) AS tomb_latest "
         "FROM loom.memory_evidence "
-        "WHERE org = {o:String} AND namespace = {n:String} "
+        "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "
         "AND evidence_id IN {ids:Array(UUID)}"
         + scope_and(scope, params)
         + " GROUP BY evidence_id HAVING tomb_latest IS NULL",

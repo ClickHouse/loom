@@ -1129,9 +1129,11 @@ async def _rejudge(
 async def _apply_namespace(
     run: saga.SpeakerRun, ns: str, items: Sequence[tuple[str, dict[str, Any]]]
 ) -> tuple[bool, list[tuple[str, dict[str, Any]]], int]:
-    """`items` of one stored namespace applied. Answers whether it erased or scrubbed a
-    row, the erased rows whose judged head a write superseded, left untouched, and the
-    number of documents a purge left."""
+    """`items` of one stored namespace applied, and for a shadow the turns the captures of
+    its erased rows stored beside them deleted, all of them at once
+    (`derived_erasure.purge_turns`). Answers whether it erased or scrubbed a row, the
+    erased rows whose judged head a write superseded, left untouched, and the number of
+    documents a purge left."""
     reason = f"person erasure {run.erasure_id}"
     erase_docs = [
         (k, v) for k, v in items if v.get("kind") == "document" and v.get("action") == "erase"
@@ -1140,13 +1142,16 @@ async def _apply_namespace(
         (k, v) for k, v in items if v.get("kind") == "document" and v.get("action") == "scrub"
     ]
     changed, moved, left = await _apply_documents(run, ns, erase_docs, scrub_docs)
+    erased: list[tuple[MemoryKey, int]] = []
     for key, v in items:
         if v.get("kind") == "document" or v.get("action") not in ("erase", "scrub"):
             continue
         if v["action"] == "erase":
-            if not await _erase_memory(run, ns, key, v, reason):
+            end = await _erase_memory(run, ns, key, v, reason)
+            if end is None:
                 moved.append((key, v))
                 continue
+            erased.append(end)
         else:
             await derived_erasure.redact(
                 run.org,
@@ -1155,21 +1160,23 @@ async def _apply_namespace(
                 redacted_by=SPEAKER_ERASURE_ACTOR,
             )
         changed = True
+    if erased and is_shadow(ns):
+        await derived_erasure.purge_turns(run.org, erased)
     return changed, moved, left
 
 
 async def _erase_memory(
     run: saga.SpeakerRun, ns: str, key: str, v: dict[str, Any], reason: str
-) -> bool:
+) -> tuple[MemoryKey, int] | None:
     """One erased memory: the version that ends the head it was judged on, recorded
     (`through`) once written, then every version up to it redacted, oldest first, so a
     version's redaction scrubs its later copies with it. A version above it is a later
-    write the erasure never judged. False, nothing written, when a write superseded the
-    judged head."""
+    write the erasure never judged. Answers the memory's key and that version; None,
+    nothing written, when a write superseded the judged head."""
     mkey = cast(MemoryKey, derived_rows.parse_key(key)[1])
     through = await _end_head(run.org, mkey, int(v["head"]), reason)
     if through is None:
-        return False
+        return None
     if v.get("through") != through:
         v["through"] = through
         await run.record([(ITEM, ns, key, dumps(v))])
@@ -1182,7 +1189,7 @@ async def _erase_memory(
         )
         if page[-1].version > through:
             break
-    return True
+    return mkey, through
 
 
 async def _end_head(org: str, key: MemoryKey, head: int, reason: str) -> int | None:
@@ -1347,7 +1354,8 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
     """What the recorded decisions left, per census key `derived:<table>`, a page of the
     record at a time: an erased memory's versions up to the one that ended its judged
     head still holding text, and the key while that one is no tombstone (a later write is
-    not the erasure's), a scrubbed one's named versions, an erased document's rows
+    not the erasure's), an erased shadow row's turns stored beside it
+    (`derived_erasure.turns_left`), a scrubbed one's named versions, an erased document's rows
     (`derived_residue`, by the removal that took it) and a scrubbed one's named
     revisions; under the Postgres authority, an erased or scrubbed memory's rows there
     too (`derived:pg:<table>`). Held documents are skipped: their hold keeps them until
@@ -1378,6 +1386,11 @@ async def residue(run: saga.SpeakerRun) -> dict[str, int]:
                 scrubbed += [(mkey, str(m), int(n)) for m, n in v.get("versions") or ()]
         left = await derived_rows.erased_left(run.org, ends)
         out["derived:loom.memory"] += left + await derived_rows.versions_left(run.org, scrubbed)
+        turns = await derived_erasure.turns_left(
+            run.org, [(k, end) for k, end in ends if is_shadow(k[0])]
+        )
+        for table, n in turns.items():
+            out[f"derived:{table}"] += n
         for table, n in (await derived_erasure.authority_left(run.org, ends, scrubbed)).items():
             out[f"derived:pg:{table}"] += n
         for ns, uris in sorted(erased_docs.items()):

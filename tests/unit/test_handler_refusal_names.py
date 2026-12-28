@@ -609,7 +609,9 @@ def test_the_session_delete_refusal_names_the_session_and_the_namespace_through_
     name = _NAMES[name_id]
 
     async def _two_writers(_org: str, pairs: list[tuple[str, str]], **_k: Any) -> Any:
-        return {pair: {"alice", "ben"} for pair in pairs}
+        return conversations.session_lexical.SessionWriters(
+            {pair: {"alice", "ben"} for pair in pairs}, {}
+        )
 
     async def _mine(*_a: Any, **_k: Any) -> tuple[str, ...]:
         return ("alice",)

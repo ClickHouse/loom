@@ -2,11 +2,13 @@
 writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
 removals, rows whose label carries items (below the release whose writes keep a row's
 items, too) or link target checks that carry removals exist, below the release that
-leaves a kept version beside the shared one while such a pair exists, and below the
-release that reads a source's disclosure option while a source turned it off; it warns
-while per-item reads an older build cannot erase are held or a bot keeps contexts apart,
-and never passes on a store it could not read. The registered bots and the blocks come
-from the store that holds them, and a writer's age from ClickHouse's clock."""
+leaves a kept version beside the shared one while such a pair exists, below the release
+that reads a source's disclosure option while a source turned it off, and below the
+releases that hold a conversation turn or a capture's turns in a derived shadow while one
+is held there; it warns while per-item reads an older build cannot erase are held or a
+bot keeps contexts apart, and never passes on a store it could not read. The registered
+bots and the blocks come from the store that holds them, and a writer's age from
+ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import instances, pg
 from server.core.label_scope import (
+    CAPTURE_TURNS_MIGRATION,
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
     KEPT_SIDES_MIGRATION,
@@ -79,6 +82,7 @@ class FakeCH:
         disclosure_off: int = 0,
         off_rows: list[dict[str, Any]] | None = None,
         turns: bool = False,
+        capture_turns: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -90,8 +94,9 @@ class FakeCH:
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         # The one table of `doctor_rollback._LINE_TABLES` that holds a line with items.
         self.item_reads, self.line_table = item_reads, line_table
-        # Whether a conversation turn carries a label set.
-        self.turns = turns
+        # Whether a conversation turn carries a label set, and an evidence row is stored
+        # in a shadow.
+        self.turns, self.capture_turns = turns, capture_turns
         self.line_reads: list[str] = []
         self.question_lines = question_lines
         self.check_removals = check_removals
@@ -113,6 +118,8 @@ class FakeCH:
             raise ConnectionError("connection refused")
         if sql.startswith(doctor_rollback._LABELLED_TURN):
             return [{"1": 1}] if self.turns else []
+        if sql == doctor_rollback._SHADOW_EVIDENCE:
+            return [{"1": 1}] if self.capture_turns else []
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
         if "kind = 'question'" in sql:
@@ -196,7 +203,7 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
         assert f"(migration {migration})" in intro
 
 
-def test_a_target_that_serves_turns_checks_nothing_more() -> None:
+def test_a_target_that_erases_a_captures_turns_apart_checks_nothing_more() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -208,11 +215,50 @@ def test_a_target_that_serves_turns_checks_nothing_more() -> None:
         kept=1,
         disclosure_off=1,
         turns=True,
+        capture_turns=True,
     )
-    lines = _lines(TURN_PER_ITEM_MIGRATION, ch)
+    lines = _lines(CAPTURE_TURNS_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
     assert ch.sent == []
+
+
+@pytest.mark.parametrize("target", [TURN_PER_ITEM_MIGRATION, CAPTURE_TURNS_MIGRATION - 1])
+def test_below_the_capture_turns_release_an_evidence_row_in_a_shadow_fails(target: int) -> None:
+    """A build whose session erasure reads a session's evidence rows in its target alone,
+    and whose person erasure leaves the turns stored beside a fact it erases, would leave a
+    capture's turns stored apart behind and pass its census."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True)
+    lines = _lines(target, ch)
+    assert list(lines) == ["rollback_target", "rollback_capture_turns"]
+    grade, detail = lines["rollback_capture_turns"]
+    assert grade == FAIL and f"below migration {CAPTURE_TURNS_MIGRATION}" in detail
+    assert ch.sent == [doctor_rollback._SHADOW_EVIDENCE]
+    assert _lines(target, FakeCH())["rollback_capture_turns"] == (
+        PASS,
+        "no capture's turns are stored in a shadow",
+    )
+    unread = _lines(target, FakeCH(broken="FROM loom.memory_evidence"))
+    grade, detail = unread["rollback_capture_turns"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_capture_turns_read_finds_an_evidence_row_in_a_shadow_alone() -> None:
+    """Fails when the read counts a target's evidence rows, which every build erases, or
+    misses one stored in a derived shadow."""
+    columns = "(org, namespace, agent, session_id, content, content_sha256)"
+    sha = "0" * 64
+
+    def seed(namespace: str) -> str:
+        return (
+            f"INSERT INTO loom.memory_evidence {columns} "
+            f"VALUES ('acme', '{namespace}', 'a', 's1', 'turn', '{sha}')"
+        )
+
+    sql = doctor_rollback._SHADOW_EVIDENCE
+    assert clickhouse_local.run([ddl("memory_evidence"), seed("eng")], sql, {}) == []
+    assert len(clickhouse_local.run([ddl("memory_evidence"), seed("eng~derived")], sql, {})) == 1
 
 
 def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_option() -> None:
@@ -231,6 +277,7 @@ def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_optio
         "rollback_kept_sides",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_kept_sides"] == (PASS, "no kept version stands beside a shared one")
 
@@ -251,6 +298,7 @@ def test_a_target_that_serves_question_lines_checks_the_kept_versions_and_link_c
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
 
@@ -348,7 +396,11 @@ def test_below_the_turn_release_a_turn_that_carries_items_fails(target: int) -> 
     summary every reader of the thread reads, and leaves it behind with its session."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, line_table="loom.tasks", turns=True)
     lines = _lines(target, ch)
-    assert list(lines) == ["rollback_target", "rollback_conversation_turns"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_conversation_turns",
+        "rollback_capture_turns",
+    ]
     grade, detail = lines["rollback_conversation_turns"]
     assert grade == FAIL and f"below migration {TURN_PER_ITEM_MIGRATION}" in detail
     assert _lines(target, FakeCH())["rollback_conversation_turns"][0] == PASS
@@ -372,6 +424,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -393,6 +446,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -535,6 +589,7 @@ def test_below_the_question_release_a_question_line_fails(target: int) -> None:
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
@@ -591,6 +646,7 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     grade, detail = lines["rollback_task_lines"]
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
@@ -646,6 +702,7 @@ def test_a_target_that_leaves_kept_versions_beside_checks_the_disclosure_option_
         "rollback_target",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
 
@@ -738,6 +795,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
@@ -760,6 +818,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -779,6 +838,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_link_check_labels",
         "rollback_disclosure_off",
         "rollback_conversation_turns",
+        "rollback_capture_turns",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 

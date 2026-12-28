@@ -57,7 +57,6 @@ from server.erasure.domain.scopes import (
     MEMORY_PRINCIPALS,
     RESOLVER,
     WRITER,
-    session_columns,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store import memory_names
@@ -108,7 +107,7 @@ from server.erasure.store.predicates import (
     memory_act,
     names_user,
     resolver_pattern,
-    session_pred,
+    table_session_pred,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -1740,10 +1739,11 @@ async def delete_raw_evidence_by_session(
     ch: _CHClient | None = None,
 ) -> int:
     """Hard-delete one session's raw transcript (evidence rows, queued extraction requests
-    and the user corrections read from them). Returns rows deleted."""
-    where = f"org = {{org:String}} AND {session_pred('session_id')}"
+    and the user corrections read from them), the evidence rows stored in the namespace's
+    derived shadow too. Returns rows deleted."""
     total = 0
     for table in _RAW_EVIDENCE_TABLES:
+        where = f"org = {{org:String}} AND {table_session_pred(table)}"
         total += await count_then_mutate(
             table,
             count_where=where,
@@ -1828,13 +1828,12 @@ async def delete_link_suggestions_by_session(
 ) -> int:
     """Hard-delete one session's suggestion jobs and rejections, and every version of each
     suggestion one of whose versions names the session. Returns rows deleted."""
-    match = session_pred("session_id")
     return await _delete_link_suggestions(
         org,
         {"ns": namespace, "sid": session_id},
-        jobs=match,
-        suggestions=match,
-        rejections=match,
+        jobs=table_session_pred(JOBS_TABLE),
+        suggestions=table_session_pred(SUGGESTIONS_TABLE),
+        rejections=table_session_pred(REJECTIONS_TABLE),
         ch=ch,
     )
 
@@ -1933,7 +1932,7 @@ async def delete_change_requests_by_session(
     return await delete_scoped(
         CHANGE_REQUESTS_TABLE,
         org=org,
-        scope_where=session_pred(*session_columns(CHANGE_REQUESTS_TABLE)),
+        scope_where=table_session_pred(CHANGE_REQUESTS_TABLE),
         params={"ns": namespace, "sid": session_id},
         ch=ch,
     )

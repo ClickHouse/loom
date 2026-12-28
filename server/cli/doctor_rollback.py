@@ -50,12 +50,16 @@ while a registered source turned disclosure off. Below the release that holds a
 conversation turn drawn from per-item reads in its thread's derived shadow
 (`label_scope.TURN_PER_ITEM_MIGRATION`) a build would fold such a turn into a compaction
 summary every reader of the thread reads, and leave it behind when its session is
-deleted, so the check refuses while a turn carries a label set. Every line reads with the
-deployment's credentials: ClickHouse, and the registered bots, the memory and document
-rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
-label sets, the item reads, the tasks, the unsent task events and the source registry
-from Postgres under the Postgres authority, which holds them there. It needs no running
-server (docs/operations/upgrades.md).
+deleted, so the check refuses while a turn carries a label set. Below the release that
+erases the turns a capture drawn from per-item reads stores with its facts in a derived
+shadow (`label_scope.CAPTURE_TURNS_MIGRATION`) a build's session and person erasures
+leave those turns behind and pass their census, so the check refuses while an evidence
+row is stored in a shadow. Every line reads with the deployment's credentials:
+ClickHouse, and the registered bots, the memory and document rows not yet delivered to
+ClickHouse, the working-memory blocks, the thread heads, the label sets, the item reads,
+the tasks, the unsent task events and the source registry from Postgres under the
+Postgres authority, which holds them there. It needs no running server
+(docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -77,6 +81,7 @@ from server.cli.doctor import (
 from server.core import instances, naming, pg, set_ids
 from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
+    CAPTURE_TURNS_MIGRATION,
     CARRYING_DERIVED,
     DERIVED_LABEL_MIGRATION,
     KEPT_SIDES_MIGRATION,
@@ -124,6 +129,7 @@ RELEASES: tuple[tuple[int, str], ...] = (
     (KEPT_SIDES_MIGRATION, "a person's kept version stays beside its key's shared version"),
     (DISCLOSURE_MIGRATION, "a source's disclosure option is read"),
     (TURN_PER_ITEM_MIGRATION, "conversation turns carry items"),
+    (CAPTURE_TURNS_MIGRATION, "a capture's turns are stored with its facts"),
 )
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
@@ -325,6 +331,9 @@ _LINE_TABLES = tuple(sorted(LINE_TABLES))
 _TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
 # A conversation turn stored with a label set: only one drawn from per-item reads is.
 _LABELLED_TURN = "SELECT 1 FROM loom.conversations WHERE label_set_id != 0 LIMIT 1"
+# An evidence row stored in a derived shadow: only a capture drawn from per-item reads
+# stores its turns there, beside the facts it stores apart.
+_SHADOW_EVIDENCE = f"SELECT 1 FROM loom.memory_evidence WHERE {naming.shadow_name_sql()} LIMIT 1"
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
 # it reaches loom.task_events. The text is matched, not cast to jsonb, which refuses the
@@ -865,6 +874,27 @@ def _turns_line(query: Query) -> Line:
     )
 
 
+def _capture_turns_line(query: Query) -> Line:
+    """FAIL while an evidence row is stored in a derived shadow: a build below
+    `CAPTURE_TURNS_MIGRATION` erases a session's evidence rows in its target alone and
+    leaves the turns stored beside a fact its person erasure erases, and passes its census
+    either way. The evidence rows are in ClickHouse under either memory authority."""
+    try:
+        held = bool(query(_SHADOW_EVIDENCE, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_capture_turns", FAIL, f"could not read the evidence rows: {e}")
+    if not held:
+        return ("rollback_capture_turns", PASS, "no capture's turns are stored in a shadow")
+    return (
+        "rollback_capture_turns",
+        FAIL,
+        "a capture drawn from per-item reads stored its turns in a derived shadow, beside "
+        f"the facts it stored apart, and a build below migration {CAPTURE_TURNS_MIGRATION} "
+        "leaves them behind when it erases their session or one of those facts, and passes "
+        "its census. Erase those sessions first, or roll forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -985,14 +1015,15 @@ def rollback_checks(
     writers', the labelled state's (in Postgres too), the derived rows' and the link target
     checks' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
     working-memory blocks' read on ClickHouse, the per-item rows', the kept versions' and
-    the per-item reads', the task lines', the question lines' and the turns'; the
-    registry's reads and the source disclosure options' wait 10 seconds. `query`, `bots`,
-    `pg_heads` (the Postgres thread heads that carry removals) and `pg_query` (the rows not
-    yet delivered, the label sets, the item reads, the bots that keep contexts apart, the
-    tasks, the unsent task events and the source registry under the Postgres authority)
-    stand in for ClickHouse, the bot registry and Postgres in tests."""
+    the per-item reads', the task lines', the question lines', the turns' and the evidence
+    rows'; the registry's reads and the source disclosure options' wait 10 seconds.
+    `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
+    `pg_query` (the rows not yet delivered, the label sets, the item reads, the bots that
+    keep contexts apart, the tasks, the unsent task events and the source registry under
+    the Postgres authority) stand in for ClickHouse, the bot registry and Postgres in
+    tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= TURN_PER_ITEM_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= CAPTURE_TURNS_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -1035,5 +1066,7 @@ def rollback_checks(
             lines.append(_check_removals_line(scan))
         if target_schema < DISCLOSURE_MIGRATION:
             lines.append(_disclosure_line(registry, pg_read))
-        lines.append(_turns_line(scan))
+        if target_schema < TURN_PER_ITEM_MIGRATION:
+            lines.append(_turns_line(scan))
+        lines.append(_capture_turns_line(scan))
     return lines
