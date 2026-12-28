@@ -77,7 +77,7 @@ class Clickhouse:
         self.created = False
 
     def start(self) -> None:
-        cmd = gate.clickhouse_run_args(self.name, self.port)
+        cmd = ["docker", "run", "-d", *gate.clickhouse_options(self.name, self.port)]
         # --rm: the daemon removes a container it created and could not start.
         cmd += ["--rm", "--user", f"{os.getuid()}:{os.getgid()}"]
         cmd += ["-v", f"{self.data}:/var/lib/clickhouse"]

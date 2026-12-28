@@ -49,7 +49,7 @@ def test_a_servers_environment_puts_it_in_the_shared_deployment_with_one_lane(
 
 
 def test_the_gate_starts_each_store_in_memory_under_its_own_name(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     started: dict[str, object] = {}
 
@@ -72,7 +72,6 @@ def test_the_gate_starts_each_store_in_memory_under_its_own_name(
     monkeypatch.setattr(
         gate.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 0)
     )
-    monkeypatch.setattr(gate.tempfile, "mkdtemp", lambda prefix: str(tmp_path / "work"))
     monkeypatch.setattr(gate, "clickhouse", clickhouse)
     monkeypatch.setattr(gate, "postgres", postgres)
     monkeypatch.setattr(gate, "base_tree", no_builds)

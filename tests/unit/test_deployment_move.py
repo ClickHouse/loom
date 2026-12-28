@@ -3157,6 +3157,41 @@ def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
     ]
 
 
+@pytest.mark.parametrize("failing", ["create", "start"])
+def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: 18123)
+    stores = deployment_moves.Stores(keep=False)
+    with pytest.raises(subprocess.CalledProcessError):
+        stores.clickhouse("a")
+    stores.close()
+    name = f"loom-moves-{os.getpid()}-ch-a"
+    create = calls[0]
+    assert create[:2] == ["docker", "create"] and create[-1] == deployment_moves.CH_IMAGE
+    assert create[create.index("--name") + 1] == name
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert calls == [create]
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
+        # container, removed with the others.
+        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
+
+
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:
     deployment, expected = _seeded()
     deployment.rename_org("acme", "merged")
