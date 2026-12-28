@@ -199,7 +199,7 @@ describe("a scope's phase, progress and serving line", () => {
       const s = scope as unknown as VectorScopeStatus;
       expect(followsUnbuilt(s), JSON.stringify(scope)).toBe(follows);
       expect(noBuildComing(s), JSON.stringify(scope)).toBe(no_build);
-      if (s.phase === "queued") expect(transient(s), JSON.stringify(scope)).toBe(!no_build);
+      expect(transient(s), JSON.stringify(scope)).toBe(!no_build && s.phase !== "ready");
     }
   });
 

@@ -2508,7 +2508,8 @@ async def test_with_every_index_turned_off_a_memory_scope_is_served_by_its_scan(
     `building` drop row, then `off`), and no memory search reads a graph or clusters
     (`memory_vector_leg`): a scope set to `hnsw`, one whose `ivf` served, and the chunks
     that follow them are served by their scan, reason `disabled`, as the documents scope
-    is, not queued for a build slot that never frees."""
+    is, not queued for a build slot that never frees. The chunks' scan is their own
+    table's, here one with no codec."""
     world.present = frozenset({"documents", "memory"})
     world.memory_slots.update(
         {
@@ -2522,11 +2523,16 @@ async def test_with_every_index_turned_off_a_memory_scope_is_served_by_its_scan(
     assert _memory(await _status())["shared"] == ("ivf", "ivf", "ready", "override")
 
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
-    answer = await _status()
+    columns = {f"loom.{t}.{c}" for t, (cols, _) in CODED_TABLES.items() for c in cols}
+    codes_state.set_coded(columns - {"loom.memory_chunks.embedding"})
+    try:
+        answer = await _status()
+    finally:
+        codes_state.reset()
 
-    for name in ("private", "shared", "chunks"):
+    for name, scan in (("private", "codes_first"), ("shared", "codes_first"), ("chunks", "exact")):
         scope = _scope(answer, "memory", name)
-        assert (scope.serving, scope.reason) == ("codes_first", rules.REASON_DISABLED), name
+        assert (scope.serving, scope.reason) == (scan, rules.REASON_DISABLED), name
         assert scope.detail.startswith("Graph and cluster indexes are switched off"), name
     # The phase stays what the rows say; the reason says no build moves it on.
     assert _scope(answer, "memory", "private").phase == (

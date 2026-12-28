@@ -215,8 +215,8 @@ def follows_unbuilt(scope: dict[str, Any]) -> bool:
 def no_build_coming(scope: dict[str, Any]) -> bool:
     """Whether no build moves the scope on: it follows a default no build reads
     (`follows_unbuilt`), or every index is switched off (the reason `disabled`), which
-    leaves a graph or clusters set for the scope `queued` too. The dashboard's
-    `noBuildComing` is tested against the same scopes."""
+    leaves a graph or clusters in the phase their rows hold, `queued`, `building` or
+    `ready`. The dashboard's `noBuildComing` is tested against the same scopes."""
     return follows_unbuilt(scope) or scope.get("reason") == REASON_DISABLED
 
 

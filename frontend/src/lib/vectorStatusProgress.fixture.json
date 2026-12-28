@@ -258,7 +258,7 @@
         "label": "",
         "configured": "hnsw",
         "serving": "codes_first",
-        "phase": "queued",
+        "phase": "building",
         "source": "override",
         "reason": "disabled",
         "progress": null,

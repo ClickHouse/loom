@@ -57,7 +57,7 @@ def test_a_scope_no_build_moves_on_prints_no_phase_as_the_dashboard_shows_none()
         assert line.endswith("; serving codes_first") is case["no_build"], line
     unbuilt, switched_off, coming = (cases[i]["scope"] for i in (0, 3, 4))
     assert cli.scope_line(unbuilt) == "whole namespace: configured ivf; serving codes_first"
-    # A graph set while every index is switched off stays queued, yet no slot frees for it.
+    # A graph set while every index is switched off keeps its rows' phase; no build moves it.
     assert (switched_off["source"], switched_off["reason"]) == ("override", "disabled")
     assert cli.scope_line(switched_off) == "whole namespace: configured hnsw; serving codes_first"
     # The graph default the discovery queued waits for a slot, as the dashboard says.

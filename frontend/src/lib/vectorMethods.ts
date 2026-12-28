@@ -232,9 +232,9 @@ export const followsUnbuilt = (s: Pick<VectorScopeStatus, "source" | "reason">):
   s.source === "default" && s.reason === "default_not_built";
 
 /** Whether no build moves the scope on: it follows a default no build reads, or every
- *  index is switched off (the reason `disabled`), which leaves a graph or clusters set for
- *  the scope `queued` too. Its phase is left unsaid, as the command line's
- *  `no_build_coming` leaves it, tested against the same scopes. */
+ *  index is switched off (the reason `disabled`), which leaves a graph or clusters in the
+ *  phase their rows hold, `queued`, `building` or `ready`. Its phase is left unsaid, as the
+ *  command line's `no_build_coming` leaves it, tested against the same scopes. */
 export const noBuildComing = (s: Pick<VectorScopeStatus, "source" | "reason">): boolean =>
   followsUnbuilt(s) || s.reason === "disabled";
 

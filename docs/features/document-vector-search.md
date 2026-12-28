@@ -71,16 +71,17 @@ a move off its graph keeps that graph serving, the org's active parts in that in
 (`chunk_vectors` for an index with no graph slot row) over its share of the part budget
 (`parts_share`). The index table's own parts are printed to a platform admin alone.
 
-A scope no build moves on prints no phase, as the dashboard shows none: its status says
-`queued`, yet nothing begins until the method is set for it or the budget is raised, and
-its sentence, on the next line, says why it is scanned. That is a scope on a class default
-that no build reads, as its reason says (`default_not_built`), and, while every index is
-switched off (`disabled`), every scope of any class on a graph or clusters, set for it or
-its class default, which its scan then serves. A default whose build is coming, such as a
-graph the build's discovery queued or one that waits for its back-fill or for room in the
-memory budget, prints its phase. A cluster count follows `serving ivf` alone, as the
-dashboard shows it, and a copy filled again prints its start, then
-`(copy rows were missing)`.
+A scope no build moves on prints no phase, as the dashboard shows none, and its sentence,
+on the next line, says why it is scanned. That is a scope on a class default that no build
+reads, as its reason says (`default_not_built`): its status says `queued`, yet nothing
+begins until the method is set for it. It is also, while every index is switched off
+(`disabled`), every scope of any class on a graph or clusters, set for it or its class
+default, which its scan then serves: its status keeps the phase its rows hold, such as
+`queued`, `building` or `ready`, and nothing begins until the budget is raised. A default
+whose build is coming, such as a graph the build's discovery queued or one that waits for
+its back-fill or for room in the memory budget, prints its phase. A cluster count follows
+`serving ivf` alone, as the dashboard shows it, and a copy filled again prints its start,
+then `(copy rows were missing)`.
 
 The documents whole-namespace scope answers:
 
@@ -306,10 +307,11 @@ sentence, each warning, the clusters line the command prints, and for a ready gr
 checked recall, its sizes and one line per replica. A scope no build moves on shows no
 phase, as the command prints none, and is not read again for it: its sentence says why it
 is scanned. That is a scope on a class default that no build reads (reason
-`default_not_built`), and, while every index is switched off (reason `disabled`), any
-scope of any class on a graph or clusters, set for it or its class default, which its scan
-then serves. A default whose build is coming shows its phase, as **Waiting for a build
-slot**. Under each class's name the coded copy reads as the command prints it,
+`default_not_built`, phase `queued`), and, while every index is switched off (reason
+`disabled`, in whatever phase its rows hold), any scope of any class on a graph or
+clusters, set for it or its class default, which its scan then serves. A default whose
+build is coming shows its phase, as **Waiting for a build slot**. Under each class's name
+the coded copy reads as the command prints it,
 `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`, then its start and, for a
 copy filled again, `(copy rows were missing)`.
 Above the tables are the org's share of the vector index budget and each class's default,

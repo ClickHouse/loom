@@ -126,8 +126,9 @@ the clusters and progress of its namespace's one copy build, from that build's
 (source `upgrade`, `vector_index_upgrade`) that holds the graph minimum's chunks warns
 `kept_by_upgrade` while its class default is a graph or clusters. With every index
 switched off (budget 0), a scope of any class whose method, or the method it serves, is a
-graph or clusters is served by its scan, reason `disabled`: no search reads them and no
-build moves them on. The class also carries its coded copy (`vector_copy`).
+graph or clusters is served by its scan, reason `disabled`, in the phase its rows hold:
+no search reads them and no build moves them on. The class also carries its coded copy
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget and, once the
 namespace's index is placed or while a move off its graph keeps it serving, of its part
@@ -878,8 +879,8 @@ async def _scope(
     for an admin (`reads`) the part figures; a memory scope whose `ivf` serves or
     clusters, its copy build's clusters and progress, from that build's rows `builds`
     holds once a scope of the class read them (`_memory_clusters`). With every index
-    switched off, any scope on a graph or clusters is served by its scan, reason
-    `disabled`."""
+    switched off, any scope on a graph or clusters is served by its scan
+    (`methods.served_scan`), reason `disabled`, in the phase its rows hold."""
     state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
     read_only = rules.READ_ONLY.get((cls, scope))
     # A read-only scope names why it follows others, unless what it serves has a reason
@@ -923,10 +924,9 @@ async def _scope(
     if budget.switched_off() and (state.configured in _INDEXED or state.serving in _INDEXED):
         # With every index turned off no search reads a graph or clusters, and no build
         # begins, moves or clusters one (`build.disable`, `vector_index_read.plan`,
-        # `memory_vector_leg`): the scope's scan serves, the one `method_from` serves on
-        # an unread state, whatever its rows say.
-        scan = methods.method_from(None, namespace, cls, scope).serving
-        fields.update(serving=scan, reason=rules.REASON_DISABLED)
+        # `memory_vector_leg`): the scope's scan serves, whatever its rows say, in the
+        # phase they hold.
+        fields.update(serving=methods.served_scan(cls, scope), reason=rules.REASON_DISABLED)
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]

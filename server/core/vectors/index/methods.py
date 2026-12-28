@@ -375,6 +375,14 @@ def scope_scan(cls: VectorClass, scope: str = "") -> Scan:
     return shadow_scan(cls) if scope == DERIVED_SCOPE else class_scan(cls)
 
 
+def served_scan(cls: VectorClass, scope: str = "") -> Scan:
+    """The scan that serves a scope of the class while no graph or clusters do: that of
+    the scope's own base table (`_SCOPE_BASES`, the chunk table for memory's `chunks`,
+    whose leg reads it), else the scope's (`scope_scan`)."""
+    base = _SCOPE_BASES.get((cls, scope))
+    return scope_scan(cls, scope) if base is None else scan_method(base)
+
+
 def scope_default(cls: VectorClass, scope: str = "") -> Method:
     """The method a scope with no `method` row takes: for the scope `derived`, its scan,
     whatever the class default, which can be a graph no shadow takes; the class default
@@ -699,7 +707,7 @@ def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
     ranked = [class_scan("memory") if asking and not _asked(m) else m.configured for m in scopes]
     configured = chunks_method(*ranked)
     picked = private if ranked[0] == configured else shared
-    serving: Method = scan_method(_CHUNKS_TABLE)
+    serving: Method = served_scan("memory", CHUNKS_SCOPE)
     if configured == "codes_first" and serving == "exact":
         configured = "exact"
     phase: MethodPhase = "ready"

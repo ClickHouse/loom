@@ -368,7 +368,8 @@ class ScopeStatus(BaseModel):
     # check of the serving generation or of a build under way or failed, so null while a
     # ready build serves no generation.
     recall: float | None = None
-    # ivf: the clusters of the serving generation; null at generation 0.
+    # ivf: the clusters of the generation the build keeps, which searches read only
+    # while `serving` is ivf, never at budget 0; null at generation 0.
     clusters: int | None = None
     # ivf: the serving centroid generation; 0 while the copy is read as one cluster.
     generation: int | None = None
