@@ -515,9 +515,10 @@ These checks use Python source and a cataloged call between files.
 For a Python encoder with several optional inputs, report both inputs and
 the result. For example, “Our message arrived as XML even though we supplied
 both JSON and XML. Which branch chooses the body to encode?” The source
-catalog checks that each branch passes its own parameter after a check for `None` to the
-corresponding encoder and that the reported format comes first in branch
-order. It does not check the encoded bytes.
+catalog checks that each branch passes the parameter it tests for
+`None` to the corresponding encoder. The reported format must be
+tested before the other supplied input. The check does not verify
+the encoded bytes.
 
 A named parameter can also connect a lookup to an encoder. For example,
 “Our shipment must reuse the label supplied in Parcel-Info. Where is the

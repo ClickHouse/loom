@@ -55,6 +55,8 @@ def test_precedence_comes_from_the_branches_not_the_parameter_order(query: str) 
     "old,new",
     [
         ("xml is not None", "xml"),
+        ("return None", "encode_xml = encode_text\n    return None"),
+        ("return None", "from .other import encode_xml\n    return None"),
         ("xml is not None", "xml is None"),
         ("encode_xml(xml)\n    elif", "encode_xml(json)\n    elif"),
         ("encode_json(json)\n    return None", "encode_text(json)\n    return None"),
@@ -96,6 +98,14 @@ def test_missing_helper_and_duplicate_owners_do_not_require_a_checkout() -> None
     for sources in (
         {**_FILES, _PATH: _SOURCE.replace("def encode_json", "def pack_json")},
         {**_FILES, "lib/duplicate.py": _SOURCE},
+        {
+            **_FILES,
+            _PATH: _SOURCE.replace(
+                "def encode_xml(xml):\n    return xml",
+                "class Wrapper:\n    def encode_xml(self,xml): return xml",
+            ),
+        },
+        {**_FILES, "lib/duplicate.py": "def encode_xml(xml): return xml\n"},
     ):
         catalog = _catalog(sources, ())
         reader = Mock(side_effect=AssertionError)

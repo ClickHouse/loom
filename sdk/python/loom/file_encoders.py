@@ -46,6 +46,21 @@ def _format(value: str) -> str:
     return "text" if value == "plain text" else value
 
 
+def _owner(catalog: FileCatalog, name: str) -> str:
+    rows = catalog._owners.get(name, ())
+    if len(rows) != 1:
+        return ""
+    row = rows[0]
+    if (
+        row.kind != "function"
+        or not row.path.endswith(".py")
+        or row.qualified != row.path[:-3].replace("/", ".") + "::" + name
+        or not 0 < row.start <= row.end
+    ):
+        return ""
+    return row.path
+
+
 def paths(
     catalog: FileCatalog, query: str, sites: tuple[Site, ...] | None = None
 ) -> tuple[str, ...] | None:
@@ -61,16 +76,9 @@ def paths(
     if a == b or chosen not in (a, b):
         return ()
     encoder = "encode_" + report["subject"]
-    rows = catalog._owners.get(encoder, ())
-    if len(rows) != 1 or rows[0].kind != "function":
-        return ()
-    path = rows[0].path
-    if any(
-        not any(
-            row.path == path and row.kind == "function"
-            for row in catalog._owners.get("encode_" + arg, ())
-        )
-        for arg in (a, b)
+    path = _owner(catalog, encoder)
+    if not path or any(
+        arg == report["subject"] or _owner(catalog, "encode_" + arg) != path for arg in (a, b)
     ):
         return ()
     if sites is not None:
@@ -118,7 +126,13 @@ def _order(fn: ast.FunctionDef) -> tuple[str, ...]:
                 branches = step.orelse
             case _:
                 return ()
-    return tuple(order) if len(order) == len(params) else ()
+    if len(order) != len(params):
+        return ()
+    # A later assignment binds the helper throughout the dispatch function.
+    names = _bindings(fn, namespace_only=True)
+    if any(names["encode_" + arg] for arg in order):
+        return ()
+    return tuple(order)
 
 
 def sites(
@@ -127,9 +141,9 @@ def sites(
     if not sources:
         return ()
     by_path: dict[str, list[str]] = {}
-    for name, rows in catalog._owners.items():
-        if name.startswith("encode_") and len(rows) == 1 and rows[0].kind == "function":
-            by_path.setdefault(rows[0].path, []).append(name)
+    for name in catalog._owners:
+        if name.startswith("encode_") and (path := _owner(catalog, name)):
+            by_path.setdefault(path, []).append(name)
     found = []
     for path, names in by_path.items():
         if not 3 <= len(names) <= 64 or path not in sources or "None" not in sources[path]:
