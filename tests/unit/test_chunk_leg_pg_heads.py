@@ -609,17 +609,23 @@ def _user(session: str) -> str:
     return "-" if session == "s6" else "u"
 
 
-def _chunk_insert(session: str, index: int, parent: str, cos: float, user: str) -> str:
+def _chunk_insert(
+    session: str, index: int, parent: str, cos: float, user: str, stored: str = ""
+) -> str:
+    """One chunk row, whose row stores the class `stored`: none unless a case names one."""
     return (
         "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, "
         "chunk_index, content_sha256, content, embedding, embedding_model, embedding_dim, "
-        f"parent_memory_key) VALUES ('{_ORG}', '{_NS}', 'bot', '{user}', '{session}', "
-        f"{index}, repeat('a', 64), 'harbor binoculars {session} {index}', {_vector(cos)}, "
-        f"'{_MODEL}', 3072, '{parent}')"
+        f"parent_memory_key, source_class) VALUES ('{_ORG}', '{_NS}', 'bot', '{user}', "
+        f"'{session}', {index}, repeat('a', 64), 'harbor binoculars {session} {index}', "
+        f"{_vector(cos)}, '{_MODEL}', 3072, '{parent}', '{stored}')"
     )
 
 
-def _setup() -> list[str]:
+def _setup(stored: dict[tuple[str, int], str] | None = None) -> list[str]:
+    """The fixture's statements; `stored` names the class a chunk's row stores, by its
+    session and index."""
+
     def when(text: str | None) -> str:
         return f"'{text}'" if text else "NULL"
 
@@ -647,7 +653,10 @@ def _setup() -> list[str]:
             f"{when(anchor)}, {when(valid)}, '{_class(session, key)}', "
             f"{int((session, key) in _ATTESTED)})"
         )
-    out.extend(_chunk_insert(*chunk) for chunk in _CHUNKS)
+    out.extend(
+        _chunk_insert(*chunk, stored=(stored or {}).get((chunk[0], chunk[1]), ""))
+        for chunk in _CHUNKS
+    )
     out.append(
         "INSERT INTO loom.session_summaries (org, namespace, session_id, summary_text, "
         "summary_embedding, embedding_model, embedding_dim, valid_at) VALUES "
@@ -740,28 +749,41 @@ def _copied_turn(session: str, index: int, turn: int, stored: str, *, sha: str =
 @pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
-    ("stored", "hold", "held"),
-    [("external", True, True), ("extracted", True, False), ("external", False, False)],
-    ids=["external_turn", "own_turn", "hold_off"],
+    ("row", "turn", "hold", "held"),
+    [
+        ("", "external", True, (True, True)),
+        ("", "extracted", True, (False, True)),
+        ("", "external", False, (False, False)),
+        ("external", "extracted", True, (True, True)),
+        ("extracted", "external", True, (False, False)),
+    ],
+    ids=["external_turn", "own_turn", "hold_off", "external_row", "own_row"],
 )
-async def test_both_modes_hold_a_parentless_chunk_by_the_turns_it_copies(
-    monkeypatch: pytest.MonkeyPatch, stored: str, hold: bool, held: bool
+async def test_both_modes_hold_a_chunk_by_its_row_s_class_else_the_turns_it_copies(
+    monkeypatch: pytest.MonkeyPatch, row: str, turn: str, hold: bool, held: tuple[bool, bool]
 ) -> None:
     """Each mode's statements over the fixture of `test_both_modes_serve_the_same_chunks`,
-    where the parent key of `chunk:s3:0` has no row. While memory.ask's pool holds
-    `external` rows out, that chunk is held when the turn it copies stores `external` and
-    served as it is when the turn stores another class; with the hold off it is served.
-    `chunk:s1:0` has a live parent of Loom's own text: the `external` turn it copies holds
-    it in no mode. Fails when a parentless chunk that copies an `external` turn is not
-    held under the hold, or when the two modes hold different chunks."""
+    where the parent key of `chunk:s3:0` has no row and `chunk:s1:0` has a live parent of
+    Loom's own text; both rows store the class `row`, `chunk:s3:0` copies a turn that
+    stores `turn` and `chunk:s1:0` an `external` turn. `held` is whether each is held.
+
+    While memory.ask's pool holds `external` rows out, a chunk whose row stores no class
+    is held when a turn it copies stores `external`, with a live parent too, and served
+    as it is when its turns store another class. A chunk whose row stores `external` is
+    held whatever its turns and its parent store. One whose row stores `extracted` is
+    served though a link at its session and index names an `external` turn: that link
+    can be another request's, and the row is the record of its own. With the hold off
+    every chunk is served. Fails when a chunk is not held by its row's class, when a
+    chunk without a class that copies an `external` turn is not held, or when the two
+    modes hold different chunks."""
     from server.memory.app.retrieval.chunks import _search_memory_chunks
     from server.memory.domain import probation
 
     ch = LocalCH(
-        *_setup(),
+        *_setup({("s3", 0): row, ("s1", 0): row}),
         ddl("memory_chunk_sources"),
         ddl("memory_evidence"),
-        *_copied_turn("s3", 0, 1, stored),
+        *_copied_turn("s3", 0, 1, turn),
         *_copied_turn("s1", 0, 2, "external"),
     )
     q = _q(
@@ -785,20 +807,20 @@ async def test_both_modes_hold_a_parentless_chunk_by_the_turns_it_copies(
     on_postgres = await served()
 
     assert on_postgres == on_clickhouse
-    # `chunk:s3:0` is the third chunk served; no other chunk changes.
-    expected = [*_SERVED_HELD[:2], held, *_SERVED_HELD[3:]]
+    # `chunk:s1:0` is the first chunk served and `chunk:s3:0` the third; no other changes.
+    expected = [held[1], _SERVED_HELD[1], held[0], *_SERVED_HELD[3:]]
     assert on_clickhouse == list(zip([key for key, *_ in _SERVED], expected, strict=True))
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_an_external_turn_holds_each_parentless_chunk_of_its_session_and_index() -> None:
+async def test_an_external_turn_holds_each_unclassed_chunk_of_its_session_and_index() -> None:
     """A link names its chunk by session and index, and each request numbers its chunks
-    from 0. So the `external` turn one request's chunk copies also holds the parentless
-    chunk another request of the session wrote at that index, which copies a turn of
-    Loom's own class; the chunk at the next index, which copies no `external` turn, is
-    served. Fails when the read holds a chunk at another index, or tells apart two chunks
-    their links name alike."""
+    from 0. So the `external` turn one request's chunk copies also holds the chunk
+    without a class another request of the session wrote at that index, which copies a
+    turn of Loom's own class; the chunk at the next index, which copies no `external`
+    turn, is served. Fails when the read holds a chunk at another index, or tells apart
+    two chunks their links name alike."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
@@ -839,11 +861,15 @@ class _CopiedTurnsCH(StubCH):
         ]
 
 
-def _window_rows(postgres: bool) -> list[Any]:
-    """Stage 2's rows: `chunk:s1:0`, whose parent `live` has a row of Loom's own text,
-    and its window row `chunk:s1:1`, whose parent `orphan` has none, as each mode's
-    statement returns them."""
-    rows = [_row("s1", 0, "live", 0.1), _row("s1", 1, "orphan", 0.15, is_neighbor=1)]
+def _window_rows(postgres: bool, window: str = "") -> list[Any]:
+    """Stage 2's rows: `chunk:s1:0`, whose row stores `extracted` and whose parent `live`
+    has a row of Loom's own text, and its window row `chunk:s1:1`, whose row stores the
+    class `window` and whose parent `orphan` has no row, as each mode's statement
+    returns them."""
+    rows = [
+        _row("s1", 0, "live", 0.1, source_class="extracted"),
+        _row("s1", 1, "orphan", 0.15, is_neighbor=1, source_class=window),
+    ]
     if not postgres:
         rows[0].update(parent_classes=["asserted"], parent_unattested_external=0)
         rows[1].update(parent_classes=[], parent_unattested_external=0)
@@ -862,13 +888,13 @@ def either_mode(request: Any, monkeypatch: pytest.MonkeyPatch) -> bool:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
-async def test_a_parentless_window_row_is_held_by_the_turns_it_copies(
+async def test_a_window_row_without_a_class_is_held_by_the_turns_it_copies(
     either_mode: bool, hold: bool
 ) -> None:
     """A window row is classed as a candidate is. While memory.ask's pool holds `external`
-    rows out, the leg reads the turns its parentless chunks copy in one keyed read per
-    set of rows, and none for a set whose chunks all have a live parent: here none for
-    the candidate and one for its window row, which is held. With the hold off the leg
+    rows out, the leg reads the turns its chunks without a class copy in one keyed read
+    per set of rows, and none for a set whose rows all store a class: here none for the
+    candidate and one for its window row, which is held. With the hold off the leg
     reads no link."""
     from server.memory.domain import probation
 
@@ -887,11 +913,33 @@ async def test_a_parentless_window_row_is_held_by_the_turns_it_copies(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["external", "extracted"])
+async def test_the_leg_reads_no_turn_for_rows_that_store_a_class(
+    either_mode: bool, stored: str
+) -> None:
+    """Under the hold a set of rows that all store a class is judged with no read of
+    their links: the window row is held when its row stores `external` and served when
+    it stores `extracted`, and a read that would fail is never sent."""
+    from server.memory.domain import probation
+
+    ch = _CopiedTurnsCH(None)
+    ch.query_all_returns += [[_cand("s1", 0, "live", 0.1)], _window_rows(either_mode, stored)]
+    with probation.holding_out(True):
+        hits = await _leg(ch, top_k=5)
+
+    assert [(h.memory_key, h.repeats_unattested_external) for h in hits] == [
+        ("chunk:s1:0", False),
+        ("chunk:s1:1", stored == "external"),
+    ]
+    assert ch.copied == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("window", [True, False], ids=["window_row", "candidate"])
 async def test_a_failed_read_of_the_copied_turns_drops_the_rows_it_would_class(
     either_mode: bool, monkeypatch: pytest.MonkeyPatch, window: bool
 ) -> None:
-    """The class of a parentless chunk whose turns could not be read is not known, so
+    """The class of a chunk without one whose turns could not be read is not known, so
     under the hold the leg serves none of the rows that read was for and notes it: the
     window rows (`chunk_windows_dropped`), or the candidates (`chunk_leg_dropped`)."""
     from server.memory.domain import probation
@@ -902,7 +950,7 @@ async def test_a_failed_read_of_the_copied_turns_drops_the_rows_it_would_class(
     ch = _CopiedTurnsCH(None)
     rows = _window_rows(either_mode)
     if not window:
-        # The parentless chunk is the candidate: the read for the candidates fails.
+        # The chunk without a class is the candidate: the read for the candidates fails.
         rows = [{**rows[1], "chunk_index": 0, "memory_key": "chunk:s1:0", "is_neighbor": 0}]
     ch.query_all_returns += [[_cand("s1", 0, rows[0]["parent_memory_key"], 0.1)], rows]
     with probation.holding_out(True):

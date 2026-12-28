@@ -866,8 +866,8 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
-    # their chunk reads, and under memory.ask's hold the read of the turns a chunk with no
-    # live parent copies.
+    # their chunk reads, and under memory.ask's hold the read of the turns a chunk whose
+    # row stores no class copies.
     chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
     await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):

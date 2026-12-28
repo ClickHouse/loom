@@ -149,8 +149,8 @@ async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The read of a chunk's parent classes that memory.get and memory.ask run after their
-    chunk reads, and under memory.ask's hold the read of the turns a chunk with no live
-    parent copies."""
+    chunk reads, and under memory.ask's hold the read of the turns a chunk whose row
+    stores no class copies."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
