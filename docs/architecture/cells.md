@@ -2339,10 +2339,10 @@ the org active again, and its name is never given to another org.
   delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
   one runs; the content writers' [batch logs](content-writers.md#the-batch-log), with no
   `org` column, take theirs by the orgs' ids in the content directory. While a
-  `loom authority migrate` pre-copy exists, each org is then deleted from its Postgres too, refusals included
-  ([authority migration](authority-migration.md)), in transactions of at most
-  `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share of
-  the pass's time, never less than one Postgres statement's bound
+  `loom authority migrate` pre-copy exists, each org is then deleted from its Postgres too,
+  refusals included ([authority migration](authority-migration.md)), in transactions of at
+  most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share
+  of the pass's time, never less than one Postgres statement's bound
   (`LOOM_PG_STATEMENT_TIMEOUT_MS`) while the pass has that much left. An org its share runs
   out on, or that finds every long Postgres session of the process in use, goes on at the
   next pass; one the step cannot reach otherwise counts a round. The audit trail, the

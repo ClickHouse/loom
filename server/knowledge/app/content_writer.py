@@ -109,9 +109,13 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
     return _ttl() + rmt_carry.send_bound_s()
 
 
-# Not a setting: the most sends, one after another, around a bucket's last batch and in its
+# Not a setting: the sends, one after another, around a bucket's last batch and in its
 # release: the wait for an unanswered one before each; then the close of a batch that did
 # not land, its mark, log, heads and second mark, the wait for them, and the closing record.
+# Left out: a batch that first opens the bucket's epoch (its placement row, the close of the
+# epoch before and the epoch), and the client's retries of a send. An org's deletion counts
+# the batch logs a pass or more after it deletes them, so it finds a row such a batch lands
+# in between, and its next round deletes it.
 _LAST_SENDS: Final = 8
 
 

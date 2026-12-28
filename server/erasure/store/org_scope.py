@@ -80,9 +80,10 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
-    # Keyed by the content directory's numeric org id: `org_tables` lists it under the
-    # Postgres authority, so the coalesced delete and count reach it by that id.
-    BATCH_LOGS: "org_delete.batch_logs",
+    # No erasure step of the census: keyed by the content directory's numeric org id, it is
+    # listed last by `org_tables` under the Postgres authority, and the job's coalesced
+    # delete and count reach it by that id.
+    BATCH_LOGS: "org_scope.delete_orgs",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,
@@ -578,7 +579,7 @@ _MARK = "'loom.org_delete' = 'loom.org_delete'"
 
 async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
     """Every class `org` table of the live schema, with its engine, and under the Postgres
-    authority, the only one a content writer runs under, `BATCH_LOGS`."""
+    authority, the only one a content writer runs under, `BATCH_LOGS`, last."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}

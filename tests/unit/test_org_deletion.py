@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import local_orgs, tenancy
 from server.core import authority_copy, instances, org_registry, pg, rmt_carry
+from server.core.ch import statement_timeout_var
 from server.core.errors import (
     BackendUnavailableError,
     OrgDeleteGraceError,
@@ -1643,6 +1644,45 @@ async def test_a_batch_log_delete_that_outlasts_its_pass_is_waited_for_and_sent_
     logs.finish()
     await _passes(store, 4400, 4500)
     assert store.records["acme"].step == "done" and logs.held == {8: 2}
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_batch_logs_that_cannot_be_counted_count_a_round_and_close_no_org(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when a failed replica sync or count ends the pass with no round counted, closes
+    the org, holds up an org at another step, or runs past the pass."""
+    store, chs = job
+    failing = [step == "delete"]
+    bounds: list[float | None] = []
+
+    async def _with_logs() -> dict[str, str]:
+        return {**await chs.org_tables(), org_scope.BATCH_LOGS: "MergeTree"}
+
+    async def _count(table: str, orgs: list[str]) -> dict[str, int]:
+        if table == org_scope.BATCH_LOGS:
+            bounds.append(statement_timeout_var.get())
+            if failing[0]:
+                raise RuntimeError("the replica did not sync")
+        return await chs.count_orgs(table, orgs)
+
+    monkeypatch.setattr(org_scope, "org_tables", _with_logs)
+    monkeypatch.setattr(org_scope, "count_orgs", _count)
+    store.states = {"acme": "deleting"}
+    chs.rows["loom.memory"] = {"acme": 1}
+    await _passes(store, 0, 4200)
+    if step == "count":
+        assert store.records["acme"].step == "count"
+        failing[0] = True
+        store.states["beta"] = "deleting"
+        await _passes(store, 4300)
+        assert store.records["beta"].step == "wait"
+    assert (store.records["acme"].step, store.records["acme"].rounds) == (step, 1)
+    assert chs.deletes == [("loom.memory", ["acme"])]  # the other tables' deletes ran
+    assert all(b is not None and 0 < b <= 600 for b in bounds)
+    failing[0] = False
+    await _passes(store, 4400, 4500)
+    assert store.records["acme"].step == "done"
 
 
 async def test_one_orgs_failed_erase_stops_no_other_org(
