@@ -467,6 +467,9 @@ def test_selected_operations_and_check_never_overwrite_stale_output(
     assert "pub struct OpsCapabilitiesOutput" in preview
     output = tmp_path / "contracts.rs"
     assert gen.main(["--out", str(output)]) == 0
+    assert output.read_text() == text
+    assert "fn default_" in text
+    assert "wire_defaults.rs" not in text
     assert gen.main(["--out", str(output), "--check"]) == 0
     output.write_text("stale")
     assert gen.main(["--out", str(output), "--check"]) == 1

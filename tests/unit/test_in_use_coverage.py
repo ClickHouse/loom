@@ -80,6 +80,19 @@ EXEMPT: dict[str, str] = {
         "written for, which a later owner's source does not carry, and the namespace "
         "erasure deletes them"
     ),
+    "loom.decision_mining": (
+        "where the decision mining of a source's documents stands: addresses, revisions, "
+        "times and codes, no text; read only by the source id or the document address it was "
+        "written for, and the namespace erasure deletes the rows of both"
+    ),
+    "loom.decision_mining_spend": (
+        "a source's daily spend on mining and on stating decisions again after a removal: "
+        "sums, call counts and removal ids, no address or text; read only by the source id "
+        "it was written for. A later owner's registered source has an id of its own; the id of "
+        "a name's uploads is made from the name, so its uploads' daily budget counts what an "
+        "earlier owner's spent the same UTC day, and nothing else of it is served. Aged out "
+        "after 400 days"
+    ),
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
     "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
@@ -394,6 +407,10 @@ PG_EXEMPT: dict[str, str] = {
     # deletes them with those rows.
     "loom.label_sets": "label state: set ids and label entries, no content",
     "loom.label_removals": "label state: removal entries, no content",
+    "loom.publication_requests": (
+        "a request to publish a kept row of the shadow it names: ids, a content hash, the "
+        "people asked, no content; it admits a holder only to that version of the row"
+    ),
     "loom.run_read_items": (
         "read back only by run key (`reads_of`), so no read serves them to an owner of the "
         "name; item addresses, no content, kept `run_reads_retention_days`"

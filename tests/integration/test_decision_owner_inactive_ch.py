@@ -189,6 +189,8 @@ async def test_an_owner_who_left_waits_on_the_worklist_until_reassigned(
     (entry,) = [e for e in out["entries"] if e["kind"] == KIND]
     oldest = rows[1]
     assert (entry["label"], entry["open_count"]) == (w.owner, 3), entry
+    # The writer gave the owner on a decision written in Loom: the entry names no class.
+    assert "source_class" not in entry, entry
     assert (entry["target_key"], entry["ref"], entry["agent"]) == (
         oldest["key"],
         oldest["memory_id"],

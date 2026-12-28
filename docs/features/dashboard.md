@@ -832,19 +832,20 @@ open imported documents.
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which holds the default answer set;
 **Governance**, which holds the attribution opt-out, the labelling of people's writes, the
-decision categories and the labels; and **Vector search**, which holds the **Document
-vector search** block (a repository's namespace has the same tabs, with nothing to set
-under Governance or Vector search). Anyone else reads one pane with no tab bar: General
-with every field locked and the reason, then the vector search method and its state. A
-field the server does not return, as from a server a release behind, is read-only with
-"This server does not serve this setting yet." A shared collection's menu offers
-**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
-it unavailable with the role it needs), on the same four tabs: General and Governance hold
-the same archive, person grouping, opt-out, label and decision category fields as a
-namespace's, saved through `collection.settings_set`, Governance also holds the
-collection's two per-item limits, Answers holds the same default answer set, and Vector
-search has nothing to set yet. A server without
-`collection.settings_set` is said: "This server does not serve collection settings yet."
+decision categories and the labels; and **Vector search**, which holds the vector search
+methods of every class and scope the namespace holds (a repository's namespace has the
+same tabs, with nothing to set under Governance). Anyone else reads one pane with no tab
+bar, from the row menu's **Settings** or the address: General with every field locked and
+the reason, then the vector search methods and their states. A field the server does not
+return, as from a server a release behind, is read-only with "This server does not serve
+this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
+its admins and to platform admins (anyone else sees it unavailable with the role it
+needs), on the same four tabs: General and Governance hold the same archive, person
+grouping, opt-out, label and decision category fields as a namespace's, saved through
+`collection.settings_set`, Governance also holds the collection's two per-item limits,
+Answers holds the same default answer set, and Vector search the methods of the
+collection's own address. A server without `collection.settings_set` is said: "This server
+does not serve collection settings yet."
 
 On both, Answers' **Default answer set** is the namespaces an answer there reads when its
 question names none, each reader seeing only the ones they can read. It lists, as tick
@@ -1020,34 +1021,33 @@ line that says so when there are none
 org's admin sets them on the **Guardrails** page. A caller the server does not show the
 rules to sees no block.
 
-On a namespace that holds documents, the **Vector search** tab's
-**Document vector search** block sets the
-[vector search method](document-vector-search.md) of the namespace's documents:
-**Exact scan**, **Compressed scan**, **Graph index (HNSW)** or **Clusters (IVF)**, each
-with one line on what it does. Picking a method sends a dry run and shows what the
-change would cost, one figure a line (the parts, loaded memory and storage, build,
-rebuild and cold-load times, the dead-row rebuild cadence, the org's share of loaded
-memory) and each warning with its setting; **Confirm** applies it and **Cancel** changes
-nothing. Confirm is disabled when the server did not take a field of the call. A
-namespace that follows the class default picks the default's own method like any other:
-no build begins until it is set. A method the server refuses now is disabled, and its
-sentence is under the control. Below it the block says the scope's phase with its
-progress (read again every ten seconds while a method the namespace set is being built)
-and the server's sentence, and for a ready graph the recall checked on the namespace's
-own chunks and its size on disk and in memory. Under a ready graph one line adds the
-embedding model and its dimensions, when the index was built and last verified, its
-parts and the share of its rows that are dead. Under a graph searches can read, one row
-for each ClickHouse replica says whether it has loaded the graph, when, and after a
-restart how long it took ([warm-up](document-vector-search.md#warm-up-and-fallback)):
-searches read the graph only once every replica has, and a ready graph's phase reads
-**Warming** until then. Under a scope read through clusters, one line in the words
-`loom knowledge vector-search status` prints: the serving generation and its clusters or
-the copy read as one cluster, the probes, the codes multiplier, the recall, the fresh
-tier's rows and whether upkeep is due. Then each warning of the scope, the coded copy's
-progress and every class's default, read-only; a platform admin is pointed at
-**Deployment settings**, where the defaults are changed. A failed build offers
-**Retry build**, which sends the dry run again. A viewer sees the method and the state;
-an admin of the namespace changes them.
+The **Vector search** tab shows a table for each
+[vector class](document-vector-search.md#vector-classes-and-their-default-method) the
+namespace holds, a row for each scope: the method set (**Exact scan**, **Compressed
+scan**, **Graph index (HNSW)** or **Clusters (IVF)**, with **Class default** under it
+while the scope follows the class default, or **Default (the shadow's scan)** on a derived
+shadow, and, under a graph, what its searches
+[fall back to](document-vector-search.md#warm-up-and-fallback)), the method searches read
+now and the state: the phase with its progress, the server's sentence, each warning, the
+clusters line `loom knowledge vector-search status` prints, and for a ready graph its
+checked recall, its sizes, the embedding model, when it was built and last verified, its
+parts, the share of its rows that are dead and one row for each ClickHouse replica
+([warm-up](document-vector-search.md#warm-up-and-fallback)). Under each class's name a
+line gives its coded copy's progress, and above the tables are the org's share of the
+vector index budget and every class's default, read-only; a platform admin gets a link to
+the default on **Deployment settings**. The status is read again every ten seconds while a
+copy fills or a scope's build moves on, and a screen reader hears each scope whose phase
+changed. An admin gets **Change** on each row a set reaches, which opens on the first
+method the threshold report recommends that the server does not refuse now, else on the
+one the scope holds: picking another method sends a dry run and shows what the change
+would cost, one figure a line, with each warning and its setting, and beside a documents
+graph a choice of what its searches fall back to, with that choice's cost; **Confirm**
+applies it, **Cancel** changes nothing, a method the class does not serve or the server
+refuses now is unavailable with its sentence, and a failed build offers **Retry build**
+([in the dashboard](document-vector-search.md#in-the-dashboard)). The address
+`?settings=open&settings_tab=vector_search` on Namespaces in your org opens this tab, and
+`settings_tab=vector_search` beside a Library address's `collection=` opens a
+collection's; Health's links use them.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
@@ -3686,9 +3686,10 @@ with the same badges; a badge whose read fails is hidden.
 
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
-projection failures, for an org admin), **Decision mining spend** (for an org admin) and
-**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
-decisions from each source cost today and over the last 7 days, in UTC, and its
+projection failures, for an org admin), **Decision mining spend** and **Re-derivation
+after removals** (for an org admin) and **Repairs**. Each spend section reads the org's
+ledger once, when you first expand it or follow a link to it. **Decision mining spend** shows
+what mining decisions from each source cost today and over the last 7 days, in UTC, and its
 **Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
 try's included, whatever model calls it made), with an **All sources** row first, a
 namespace's uploads as `Uploaded files in <namespace>`
@@ -3698,11 +3699,15 @@ registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-a
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
 not counted, and the section says so), **This namespace's memory** and, once the namespace
-has a consolidation run, **Merged memories**. The operation mix's **Whole org** choice counts the org only for an
-admin that reads all of it: for one a restricted namespace or a repository is hidden from,
-the org is counted per namespace, so the namespace's mix stays and a note takes the
-choice's place, or, with no namespace picked, the section asks for one. Each section says in a sentence or two what it shows and what to do
-about it. On **Is it working**, a healthy part stays short: with every worker healthy the
+has a consolidation run, **Merged memories**. For an admin of the namespace, **This
+namespace's memory** lists each vector scope of the namespace past its search method's
+threshold, or whose graph is not helping, with **Review in Vector search**, which opens
+the namespace's Vector search settings. The operation mix's **Whole org** choice counts
+the org only for an admin that reads all of it: for one a restricted namespace or a
+repository is hidden from, the org is counted per namespace, so the namespace's mix stays
+and a note takes the choice's place, or, with no namespace picked, the section asks for
+one. Each section says in a sentence or two what it shows and what to do about it. On **Is
+it working**, a healthy part stays short: with every worker healthy the
 workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
 with no projection failure open that section is one line saying no write is waiting on a
 projection, and **Repairs** stays folded until it is opened. Above the workers' toolbar a
@@ -3713,9 +3718,9 @@ journal](../architecture/governance-journal.md#verification)). A platform or org
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page
-opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`, `repairs`,
-`extraction`, `opmix`, `namespace` or `consolidations`) opens its tab scrolled to it, and
-`?tab=repairs` also unfolds the repairs.
+opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`,
+`rederive_spend`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens
+its tab scrolled to it, unfolded where the section folds.
 
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it

@@ -68,6 +68,8 @@ class CompatibleEmbedder:
     # Not a setting: the share of the endpoint's stated limit Loom keeps, since its
     # cl100k count can be below the endpoint's own for the same text.
     COUNT_SHARE: ClassVar[float] = 0.8
+    # Not a setting: the most inputs one request carries, a conservative bound.
+    REQUEST_INPUTS: ClassVar[int] = 32
 
     def __init__(
         self,
@@ -170,9 +172,9 @@ class CompatibleEmbedder:
             for text in texts:
                 check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)
         results: list[list[float]] = []
-        # Conservative batch bound.
-        for offset in range(0, len(texts), 32):
-            batch = texts[offset : offset + 32]
+        step = self.REQUEST_INPUTS
+        for offset in range(0, len(texts), step):
+            batch = texts[offset : offset + step]
             try:
                 results.extend(await self._request(batch))
             except Exception as e:  # a length answer to one input is that input's refusal

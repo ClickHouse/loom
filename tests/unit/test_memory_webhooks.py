@@ -35,6 +35,7 @@ from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
     EVENT_TYPES,
     MEMORY_EVENT_TYPES,
+    STATE_CHANGED,
     backoff_seconds,
     event_body,
     memory_change,
@@ -246,12 +247,12 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.redacted",
         "memory.erased",
     }
-    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE}
+    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE, STATE_CHANGED}
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
-    # The notice goes only to a webhook that names it.
+    # A source event goes only to a webhook that names it.
     assert WebhookRegisterInput(
         org="acme", namespace="chat", url="https://x", secret_ref=REF
     ).events == list(MEMORY_EVENT_TYPES)

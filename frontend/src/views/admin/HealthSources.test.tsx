@@ -440,6 +440,39 @@ describe("HealthSources for an org admin", () => {
     expect(orgCalls("synced")).toHaveLength(1);
   });
 
+  // The upstream API is turned off between two polls: the next refresh's State cell reads
+  // not syncing, the badge and the admin action.
+  it("shows a source whose upstream API was turned off within one refresh, with the admin action", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    let off = false;
+    answer(() =>
+      page({
+        sources: [
+          off
+            ? synced({
+                name: "docs",
+                state: "not_syncing",
+                status: "upstream_disabled",
+                detail: "the upstream API is turned off (accessnotconfigured)",
+                disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+              })
+            : synced({ name: "docs", status: "ok" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "docs"))[3]).toBe(STATE_WORDS.current);
+    off = true;
+    await tick();
+    await waitFor(async () =>
+      expect(cells(await rowOf("Synced sources", "docs"))[3]).toBe(
+        `${STATE_WORDS.not_syncing}Upstream API turned off${action}`,
+      ),
+    );
+    expect(orgCalls("synced")).toHaveLength(2);
+  });
+
   it("pages with Next and Previous, each reading its own cursor", async () => {
     answer((body) =>
       body.cursor === "c2"

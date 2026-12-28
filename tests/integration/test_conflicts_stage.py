@@ -62,7 +62,11 @@ async def test_undecided_leaves_rule_active(control_plane_url: str, mint_test_to
     ) as a:
         await _register(a)
         await a.memory.set(
-            "style", "Always use 2-space indentation", memory_type="preference", tags=RULE_TAGS
+            "style",
+            "Always use 2-space indentation",
+            memory_type="preference",
+            tags=RULE_TAGS,
+            labels=[],
         )
         await _searchable(a, "2-space indentation", "style")
         idea = await a.memory.set(
@@ -71,6 +75,7 @@ async def test_undecided_leaves_rule_active(control_plane_url: str, mint_test_to
             memory_type="preference",
             tags=IDEA_TAGS,
             wait_for_verdict=True,
+            labels=[],
         )
         assert idea["conflict_verdict"] == "clear" and idea["peers"] == []
         assert await _status(a, "style") == "active"
@@ -104,6 +109,7 @@ async def test_decided_write_leaves_idea_live(
             "Always use 2-space indentation",
             memory_type="preference",
             tags=IDEA_TAGS,
+            labels=[],
         )
         await _searchable(a, "2-space indentation", "style_idea")
         rule = await b.memory.set(
@@ -112,6 +118,7 @@ async def test_decided_write_leaves_idea_live(
             memory_type="preference",
             tags=RULE_TAGS,
             wait_for_verdict=True,
+            labels=[],
         )
         assert rule["conflict_verdict"] == "clear" and rule["peers"] == []
         assert await _status(a, "style_idea") == "active"
@@ -135,6 +142,7 @@ async def test_step_records_dispute_nothing(control_plane_url: str, mint_test_to
             memory_type="semantic",
             tags=STEP_TAGS,
             source_trace=STEP_TRACE,
+            labels=[],
         )
         await _searchable(a, "2-space indentation", "step_1", memory_type="semantic")
         step = await a.memory.set(
@@ -144,6 +152,7 @@ async def test_step_records_dispute_nothing(control_plane_url: str, mint_test_to
             tags=STEP_TAGS,
             source_trace=STEP_TRACE,
             wait_for_verdict=True,
+            labels=[],
         )
         assert step["conflict_verdict"] == "clear" and step["peers"] == []
         assert await _status(a, "step_1") == "active"

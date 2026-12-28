@@ -537,9 +537,10 @@ def test_qualify_a_revision_prints_its_words_and_whether_it_can_be_approved(
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
         "listing: proven 2026-12-01",
         "link_pattern https://wiki.example.com/p/{id}: proven 2026-12-01",
-        "approvable: yes; approve it with loom knowledge source assign, the source's "
-        f"assignment and --profile-digest {REVISION}, sent by the account that assigned the "
-        "source (--dry-run previews it)",
+        "approvable: yes; approve it with `loom knowledge source assign --namespace docs "
+        f"--name decks --profile-digest {REVISION} --server-url http://x --org acme` and the "
+        "rest of the source's assignment, sent by the account that assigned the source "
+        "(--dry-run previews it)",
     ]
     # A finished report that fails its link pattern is a result too: exit 0.
     failed = _revision(

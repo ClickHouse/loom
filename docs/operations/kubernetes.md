@@ -991,8 +991,10 @@ server on a GPU, serving one open-weights embedding model over the OpenAI-compat
 embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
 `<release>-content-embedder`. It is off by default, and content then embeds with the
 embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
-answer-quality gate and the cost gate pass. It needs `postgres.host`: content embeds only
-under the Postgres authority, so the render refuses the embedder without it.
+answer-quality gate and the cost gate pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs `postgres.host`:
+content embeds only under the Postgres authority, so the render refuses the embedder without
+it.
 
 ```yaml
 contentEmbedder:
@@ -1055,9 +1057,11 @@ secrets:
   web and workers pods on 8080, and either form of the Loom pods' policy allows egress to
   them.
 - The server batches the inputs of every Loom pod's calls, whatever their org, and keeps no
-  state. Its log level is `warn`, which drops its per-request info line, and its spans are
-  off, so its log holds no input; it exports no trace, and `contentEmbedder.env` refuses
-  `LOG_LEVEL`, `API_KEY` and `OTLP_ENDPOINT`. Loom's own query cache is keyed by org.
+  state. It takes inputs in arrival order, so while it embeds a backfill a search's query
+  embed waits behind the inputs queued before it. Its log level is `warn`, which drops its
+  per-request info line, and its spans are off, so its log holds no input; it exports no
+  trace, and `contentEmbedder.env` refuses `LOG_LEVEL`, `API_KEY` and `OTLP_ENDPOINT`.
+  Loom's own query cache is keyed by org.
 - The Service is plain HTTP inside the cluster. A call carrying a restricted namespace's
   content goes to it only once `model_endpoint_insecure_allowed` lists its host,
   `<release>-content-embedder`, or `<release>-content-embedder-previous`, with a reason

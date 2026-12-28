@@ -11778,7 +11778,7 @@ export interface LabelView {
   disclosure_target?: string | null;
   /** This row is kept for you and you may share it with the readers of its target whom its items' lists admit: `memory.update_by_id` with `per_item_outcome: labelled */
   can_share?: boolean;
-  /** This row is kept for you and you cannot publish it yourself: you may ask the people who could to publish it to a target (`memory.publish_request`). */
+  /** This row is kept for you and you cannot publish it yourself: you may ask the people who could to publish it to a target from the dashboard. */
   can_request_publication?: boolean;
 }
 
@@ -13891,6 +13891,7 @@ export interface LinkedTo {
   relations?: string[] | null;
   direction?: "out" | "in" | "both";
   authority?: "strong" | "all";
+  attributes?: Record<string, string | string[]> | null;
 }
 
 export interface NotLinked {
@@ -16044,6 +16045,7 @@ export interface KnowledgeSourceListInput {
 
 export interface KnowledgeSourceEntry {
   name: string;
+  source_id?: string;
   kind: string;
   credential_mode?: string;
   owned_by_caller?: boolean;
@@ -32332,6 +32334,9 @@ export interface WebhookDelivery {
   memory_key: string;
   memory_id: string;
   version: number;
+  source_id?: string;
+  source_state?: string;
+  previous_state?: string;
   occurred_at: string; // date-time
   status: "pending" | "delivered" | "dead";
   attempts: number;
@@ -32353,7 +32358,7 @@ export interface WebhookInfo {
   webhook_id: string;
   url: string;
   secret_ref: string;
-  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
+  events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice" | "source.state_changed">;
   require_tag?: string;
   created_at: string; // date-time
   secret_present?: boolean;
@@ -32373,8 +32378,8 @@ export interface WebhookRegisterInput {
   namespace: string;
   url: string;
   secret_ref: string;
-  /** List events (all memory events by default), or send types and require_tag to filter writes and revisions. Only a list can request source.erasure_notice. */
-  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice"> | TaggedEvents;
+  /** List events (all memory events by default), or send types and require_tag to filter writes and revisions. Only a list can request a source event. */
+  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice" | "source.state_changed"> | TaggedEvents;
 }
 
 export interface WebhookRegisterOutput {

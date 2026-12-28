@@ -350,6 +350,11 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
     )
 
 
+async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The titles of a source's copies by item id, which a source's exposure reads."""
+    await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
@@ -378,6 +383,7 @@ def cases() -> list[Case]:
             {},
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
+        Case("source_copy_titles", sources.__name__, _copy_titles, {}),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
         Case("field_class_reads", field_classes.__name__, _field_classes, {}),
         Case("source_card_column_reads", catalog.__name__, _card_columns, {}),
