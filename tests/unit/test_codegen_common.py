@@ -175,9 +175,9 @@ def test_every_op_continued_by_its_position_has_its_continuation_checked() -> No
 
     table = applied_fields()
     assert table["knowledge.outline"]["reply_offset"] == ""
-    assert table["memory.history"]["reply_offset"] == ""
+    assert table["memory.timeline"]["reply_offset"] == ""
     hooked = [op for op in ALL_OPERATIONS if op.reply_shape and callable(op.reply_shape.resume)]
-    assert {"knowledge.list", "context.fetch"} <= {op.name for op in hooked}
+    assert {"knowledge.list", "context.fetch", "memory.history"} <= {op.name for op in hooked}
     assert not [op.name for op in hooked if "reply_offset" in table.get(op.name, {})]
     resumed = {op.name for op in ALL_OPERATIONS if issubclass(op.input_model, ReplyResume)}
     assert {name for name, fields in table.items() if "reply_offset" in fields} == resumed
