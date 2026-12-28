@@ -373,7 +373,7 @@ async def test_summarize_returns_the_rows_and_the_live_row_count(monkeypatch):
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: FakeClient())
     assert await led.summarize("acme", "shop") == (summary, 7)
-    assert counts == [{"org": "acme", "ns": "shop"}]
+    assert counts == [{"org": "acme", "ls_t0": "shop"}]  # the namespace condition (`label_scope`)
 
 
 def test_schema_has_the_ledger_the_writer_fills():

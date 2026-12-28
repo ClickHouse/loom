@@ -29,6 +29,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -37,6 +38,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.cli._client import (
     AGENT_SOURCE,
@@ -56,6 +58,7 @@ from server.cli._client import (
     server_stored,
     token_refusal,
 )
+from server.cli._client import post_json as mcp_post
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
     HOOK_PLATFORM_NOTE,
@@ -71,9 +74,11 @@ from server.cli.install_hooks import (
     written_entries,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
-from server.code.domain.index.remote import identity_parts
+from server.code.domain.index.remote import checkout_reference, identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
+from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_names
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
+from server.operations.agent_connection import CODE, SAVE, connection_tools
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 Check = tuple[str, str, str]
@@ -127,6 +132,20 @@ def _init_agent(server: Sequence[str]) -> str:
 # ---- what the hooks would resolve ------------------------------------------------
 
 
+def _claim_name(value: object) -> str:
+    """An unverified name on a client line. Keep the escapes inside the outer quotes."""
+    return quoted_name(value).strip("'")
+
+
+def _named_namespaces(claims: dict[str, Any]) -> Iterator[str]:
+    """Only strings in the list name a namespace. The wildcard names none directly."""
+    names = claims.get("namespaces")
+    if isinstance(names, list):
+        for name in names:
+            if isinstance(name, str) and name and name != "*":
+                yield name
+
+
 def intended_namespace(home: Path, env: dict[str, str], claims: dict[str, Any]) -> str:
     """The namespace the hooks will write to: LOOM_NAMESPACE, the config
     file (never for an agent), the token's `saves_to` claim, its first
@@ -139,12 +158,7 @@ def intended_namespace(home: Path, env: dict[str, str], claims: dict[str, Any]) 
     saves_to = claims.get("saves_to")
     if isinstance(saves_to, str) and saves_to.strip():
         return saves_to.strip()
-    ns = claims.get("namespaces") or []
-    if isinstance(ns, list):
-        for n in ns:
-            if n and n != "*":
-                return str(n)
-    return "coding"
+    return next(_named_namespaces(claims), "coding")
 
 
 # ---- the checks --------------------------------------------------------------------
@@ -157,9 +171,7 @@ def probe_body(claims: dict[str, Any]) -> dict[str, Any]:
     authority to an unscoped call — so the
     probe names the token's first concrete namespace when it has one."""
     body: dict[str, Any] = {"org": str(claims.get("org") or "dev")}
-    ns = claims.get("namespaces") or []
-    first = next((str(n) for n in ns if n and n != "*"), "") if isinstance(ns, list) else ""
-    if first:
+    if first := next(_named_namespaces(claims), None):
         body["namespace"] = first
     return body
 
@@ -230,8 +242,8 @@ def server_check(base_url: str, source: str, get_json: GetJson) -> tuple[Check, 
 def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     """The gaps in past-session search the server's `/v1/health` body shows, one WARN line
     each, the fix the operator's: the extraction worker off (`extraction_queue_enabled`
-    false; a server that does not answer the field shows none) and no embedder
-    (`fake_embedding`)."""
+    false; a server that does not answer the field shows none) and no search by meaning
+    (`fake_embedding`), whose cause and fix the server's own `loom doctor` names."""
     # Read when the doctor runs: the module is heavier than the rest of this one needs.
     from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
 
@@ -299,12 +311,13 @@ def capture_review_checks(
     gap = "unavailable: capture review — "
     if not switch:
         return []
+    shown = _claim_name(namespace)
     if own is False and shaped:
-        cause = f'this token does not act as {namespace}\'s owner; use a "My coding agent" token'
+        cause = f'this token does not act as {shown}\'s owner; use a "My coding agent" token'
         return [(name, WARN, gap + cause)]
     if own is False:
         used = "memories from your sessions there are saved and used as before"
-        return [(name, WARN, f"{gap}{namespace} is shared; {used}")]
+        return [(name, WARN, f"{gap}{shown} is shared; {used}")]
     if counts is not None and "expiring_3d" not in counts:
         return [(name, WARN, gap + "the server does not support it yet; upgrade the server")]
     return []
@@ -406,12 +419,15 @@ def token_check(
                 f"the token from {source} expires in {int((exp - now) // 3600)} h. "
                 f"Fix: {_agent_token_fix(base_url) if agent else 'mint a new one soon'}.",
             )
-    who = f"{claims.get('sub', '?')} @ {claims.get('org', '?')}"
+    who = f"{_claim_name(claims.get('sub', '?'))} @ {_claim_name(claims.get('org', '?'))}"
+    names = claims.get("namespaces", [])
+    listed = quoted_names(names) if isinstance(names, list) else None
+    scope = listed if listed is not None else NAME_NOT_SHOWN
     kind = "service account" if claims.get("sa") else "user"
     return (
         name,
         PASS,
-        f"{kind} {who} from {source}; namespaces {claims.get('namespaces') or ['*']}",
+        f"{kind} {who} from {source}; namespaces [{scope}]",
     )
 
 
@@ -463,6 +479,23 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     ]
 
 
+_HOOK_WRITERS = frozenset({"writer", "admin", "org_admin", "platform_admin"})
+_UNCONFIRMED = "unconfirmed"
+
+
+def _hook_role(row: dict[str, Any], claims: dict[str, Any], roles_read: bool) -> str | None:
+    """Match namespace.list_mine. A scoped or delegated token may hold less than its owner."""
+    if row.get("status") != "active":
+        return None
+    role = row.get("token_role")
+    if row.get("role") == "jwt" or claims.get("creator") or claims.get("ns_roles"):
+        if not roles_read:
+            return _UNCONFIRMED
+    elif role is None:
+        role = row.get("role")
+    return role if isinstance(role, str) else None
+
+
 def auth_check(
     base_url: str,
     token: str,
@@ -477,7 +510,6 @@ def auth_check(
     name = "client:auth"
     if not token:
         return (name, WARN, "skipped: no token to present"), []
-    org = str(claims.get("org") or "dev")
     status, body = post_json(base_url, "namespace.list_mine", probe_body(claims), token, 10.0)
     if status == 0:
         return (name, WARN, "skipped: the server was not reachable"), []
@@ -505,9 +537,13 @@ def auth_check(
         )
     if status != 200:
         return (name, WARN, f"namespace.list_mine answered HTTP {status}: {_detail(body)}"), []
-    rows = body.get("rows") if isinstance(body, dict) else None
-    rows = [r for r in rows or [] if isinstance(r, dict)]
-    roles = sorted({str(r.get("role")) for r in rows})
+    raw = body.get("rows") if isinstance(body, dict) else None
+    roles_read = isinstance(body, dict) and body.get("token_roles_read") is True
+    rows = [
+        {**r, "role": _hook_role(r, claims, roles_read)} for r in raw or [] if isinstance(r, dict)
+    ]
+    roles = sorted({str(r["role"]) for r in rows if r["role"]})
+    org = _claim_name(claims.get("org") or "dev")
     return (
         name,
         PASS,
@@ -530,6 +566,12 @@ def reads_check(
     name = "client:reads"
     if not token or not auth_ok:
         return (name, WARN, "skipped: check auth first")
+    if any(row.get("role") == _UNCONFIRMED for row in rows):
+        return (
+            name,
+            WARN,
+            "the server could not confirm every token role. Retry to check what the token reads.",
+        )
     memory = sorted(str(r.get("namespace")) for r in rows if r.get("kind") not in {"code"})
     code_rows = [r for r in rows if r.get("kind") == "code"]
     parts = [f"{len(memory)} namespace(s): {', '.join(memory) or '-'}"]
@@ -543,7 +585,7 @@ def reads_check(
         # A restricted repository the token NAMES in its own
         # claim carries a direct grant of its own and is
         # readable; only an unnamed restricted repository is excluded.
-        named = {str(n) for n in (claims.get("namespaces") or [])}
+        named = set(_named_namespaces(claims))
         readable: dict[str, int] = {}
         named_restricted: dict[str, int] = {}
         excluded: dict[str, int] = {}
@@ -576,27 +618,40 @@ def reads_check(
 
 def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth_ok: bool) -> Check:
     name = "client:namespace"
+    shown = quoted_name(namespace)
     if not token or not auth_ok:
-        return (name, WARN, f"skipped: hooks would write to {namespace!r}; check auth first")
-    mine = {str(r.get("namespace")): str(r.get("role")) for r in rows}
+        return (name, WARN, f"skipped: hooks would write to {shown}; check auth first")
+    mine = {str(r.get("namespace")): r.get("role") for r in rows}
     role = mine.get(namespace)
-    if role in {"writer", "admin", "jwt", "org_admin", "platform_admin"}:
-        return (name, PASS, f"hooks write to {namespace!r} as {role}")
+    if role in _HOOK_WRITERS:
+        return (name, PASS, f"hooks write to {shown} as {role}")
     if role == "viewer":
         return (
             name,
             FAIL,
-            f"hooks write to {namespace!r} but the token is a viewer there; "
+            f"hooks write to {shown} but the token is a viewer there; "
             "observe.record needs writer. "
             "Fix: mint a writer token, or set LOOM_NAMESPACE to one you can write.",
         )
-    return (
-        name,
-        FAIL,
-        f"hooks write to {namespace!r} but the token has no grant there "
-        f"(it has {sorted(mine) or 'none'}). Fix: set LOOM_NAMESPACE / `namespace` in "
-        "~/.loom/config.json to one of those, or join it in the dashboard.",
+    if role == _UNCONFIRMED:
+        return (
+            name,
+            FAIL,
+            f"could not confirm writer access to {shown}. Retry the check before recording.",
+        )
+    writers = sorted(
+        str(r["namespace"])
+        for r in rows
+        if r.get("role") in _HOOK_WRITERS
+        and r.get("namespace")
+        and (r.get("kind") or "memory") == "memory"
     )
+    fix = (
+        f"Set LOOM_NAMESPACE or `namespace` in ~/.loom/config.json to one of {writers}."
+        if writers
+        else "Join with writer access or use a token with writer access."
+    )
+    return (name, FAIL, f"hooks write to {shown} but the token has no active grant there. {fix}")
 
 
 def recording_check(
@@ -619,22 +674,23 @@ def recording_check(
     status, body = post_json(
         base_url, "namespace.get", {"org": org, "namespace": namespace}, token, 10.0
     )
+    shown = quoted_name(namespace)
     if status != 200 or not isinstance(body, dict) or not body.get("found"):
         return (
             name,
             WARN,
-            f"could not read the Record conversations switch for {namespace!r} (HTTP {status})",
+            f"could not read the Record conversations switch for {shown} (HTTP {status})",
         )
     if body.get("conversation_logging_enabled") is False:
         return (
             name,
             WARN,
-            f"conversation recording is off for {namespace!r} (the owner's Record conversations "
+            f"conversation recording is off for {shown} (the owner's Record conversations "
             "switch on the dashboard's Conversations page): the hooks send no full transcripts; "
             "turns kept for memories are still searched. Turn it on there if you want full "
             "transcripts.",
         )
-    return (name, PASS, f"conversation recording is on for {namespace!r}")
+    return (name, PASS, f"conversation recording is on for {shown}")
 
 
 def claude_code_checks(
@@ -662,6 +718,7 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
+    hit.sort(key=lambda name: not _guided(servers[name]))
     plugin = claude_plugin_installed(home, project, env)
     recorded = _claude_plugin_ids(home, env)
     if hit:
@@ -684,17 +741,31 @@ def claude_code_checks(
                 base_url,
                 post_json,
                 now,
+                guided=_guided(entry),
                 absent_note=(
                     "no static bearer in the entry (OAuth or a headersHelper supplies it)"
                     if entry.get("headersHelper") or not entry.get("headers")
                     else "no Authorization header in the entry"
                 ),
-                fix=f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
+                fix="replace the entry with the setup from Settings → Tokens → Connect an agent"
+                if _guided(entry)
+                else f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
                 f"`{carried.install('claude-code', hit[0], new_token=True)}`, "
                 "or Settings → Claude Code in the dashboard",
             )
         )
-        if plugin:
+        out.extend(
+            _setup_checks(
+                "claude-code",
+                base_url,
+                entry,
+                _bearer_from_headers(entry.get("headers")),
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(hit),
+            )
+        )
+        if plugin and not _guided(entry):
             out.append(duplicate_registration_check(hit[0], servers[hit[0]]))
     elif plugin:
         # The plugin mounts the server from its own `.mcp.json`
@@ -734,6 +805,8 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
+    if hit and _guided(servers[hit[0]]):
+        return out
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         move = _claude_move(home, project, env, "loom@loom", endpoint)
@@ -841,8 +914,9 @@ def _checkout_slug(cwd: Path) -> str | None:
     fragment is a part of it, and an origin whose path has one part is named by its
     host and name. "" outside a git repo and without an origin; None for an origin with
     no repository identity (a path on the machine, written with `/` or with `\\`,
-    included), or whose reduction is one part (a host alone), which names no
-    repository."""
+    included), for one whose text before its host holds a `/` or a square bracket
+    (`checkout_reference`), or whose reduction is one part (a host alone), which names
+    no repository."""
     try:
         url = subprocess.run(
             ["git", "-C", str(cwd), "config", "--get", "remote.origin.url"],
@@ -855,7 +929,7 @@ def _checkout_slug(cwd: Path) -> str | None:
         return ""
     if not url:
         return ""
-    parts = identity_parts(url)
+    parts = identity_parts(checkout_reference(url))
     return "/".join(parts[-2:]) if len(parts) >= 2 else None
 
 
@@ -887,7 +961,7 @@ def code_access_check(
         if status != 200:
             continue
         rows = [r for r in (body.get("repos") or []) if r.get("readable", True)]
-        who = f"{label} ({claims.get('sub', '?')})"
+        who = f"{label} ({_claim_name(claims.get('sub', '?'))})"
         seen[who] = sorted({str(r.get("namespace")) for r in rows})
     if not seen:
         return []
@@ -976,6 +1050,7 @@ def codex_checks(
         if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
     ]
     started = [(n, e) for n, e in here if e.get("enabled") is not False]
+    started.sort(key=lambda item: not _guided(item[1]))
     name, entry = next(iter(started), ("", None))
     # A disabled `loom` first: it is the one that replaces the plugin's entry.
     offs = [n for n, e in here if e.get("enabled") is False]
@@ -1000,8 +1075,12 @@ def codex_checks(
                         FAIL,
                         f"~/.codex/config.toml reads the bearer from ${var}, which is not set in "
                         f"this shell — a Codex started here connects without a token. Fix: "
-                        f"`export {var}=…` in the shell profile "
-                        f"(`{carried.install('codex', name)}` prints the line).",
+                        f"`export {var}=…` in the shell profile."
+                        + (
+                            ""
+                            if _guided(entry)
+                            else f" (`{carried.install('codex', name)}` prints the line)."
+                        ),
                     )
                 )
             else:
@@ -1014,11 +1093,27 @@ def codex_checks(
                         post_json,
                         now,
                         absent_note="",
-                        fix=f"re-export {var} with a fresh token "
+                        guided=_guided(entry),
+                        fix=f"set {var} with a token from Settings → Tokens → Connect an agent"
+                        if _guided(entry)
+                        else f"re-export {var} with a fresh token "
                         "(`loom mint-token --save` prints one)",
                     )
                 )
+        out.extend(
+            _setup_checks(
+                "codex",
+                base_url,
+                entry,
+                env.get(var, "").strip() if isinstance(var, str) else "",
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(started),
+            )
+        )
         out.extend(codex_limits_check(started, carried))
+        if _guided(entry):
+            return out
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -1083,17 +1178,28 @@ def codex_limits_check(
     there is the user's). The fix names the entry, as install's `--name` writes it."""
     out: list[Check] = []
     for name, server in entries:
-        missing = [t for t in LARGE_REPLY_TOOLS if t not in _object(server, "tools")]
+        subset = connection_tools(str(server.get("url") or ""))
+        missing = [
+            t
+            for t in LARGE_REPLY_TOOLS
+            if (subset is None or t in subset) and t not in _object(server, "tools")
+        ]
         if missing:
-            cmd = carried.install("codex", name)
+            if subset is not None:
+                tables = ", ".join(f"[mcp_servers.{name}.tools.{tool}]" for tool in missing)
+                fix = f"Add {tables} with output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT}."
+            else:
+                cmd = carried.install("codex", name)
+                fix = (
+                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
+                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each."
+                )
             out.append(
                 (
                     "client:codex:mcp-limits",
                     WARN,
                     f"[mcp_servers.{name}] in ~/.codex/config.toml sets no output_token_limit "
-                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: "
-                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
-                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each.",
+                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: {fix}",
                 )
             )
     return out
@@ -1143,6 +1249,118 @@ def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
     return ""
 
 
+def _guided(entry: dict[str, Any]) -> bool:
+    return connection_tools(str(entry.get("url") or "")) is not None
+
+
+def _setup_checks(
+    client: str,
+    base: str,
+    entry: dict[str, Any],
+    token: str,
+    probe: bool,
+    plugin: bool,
+    entries: int,
+) -> list[Check]:
+    """Check the registration the client uses. Never take the destination from a file."""
+    url = str(entry.get("url") or "")
+    expected = connection_tools(url)
+    if expected is None:
+        return []
+    prefix = f"client:{client}"
+    checks: list[Check] = [
+        (
+            prefix + ":plugin",
+            WARN if plugin else PASS,
+            "A Loom plugin can still run hooks and record conversations. Check its settings."
+            if plugin
+            else "No active Loom plugin detected for this tools-only setup.",
+        )
+    ]
+    if entries > 1:
+        checks.append(
+            (prefix + ":registrations", WARN, "Multiple MCP entries point here. Keep one.")
+        )
+    name = prefix + ":tools"
+    parts = urlsplit(url)
+    if not expected or parts.path != "/mcp" or parts.fragment:
+        checks.append((name, FAIL, "Unexpected connection URL. Check the generated entry."))
+    elif not probe or not token:
+        checks.append((name, WARN, "Could not verify tools with the registered token."))
+    else:
+        checks.append(_check_listing(name, base, parts.query, token, expected))
+    return checks
+
+
+def _check_listing(name: str, base: str, query: str, token: str, expected: frozenset[str]) -> Check:
+    status, body = mcp_post(
+        base.rstrip("/") + "/mcp?" + query,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        token,
+        10.0,
+    )
+    result = _object(body, "result")
+    tools = result.get("tools")
+    names = [t.get("name") for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+    if (
+        status != 200
+        or result.get("nextCursor")
+        or not isinstance(tools, list)
+        or len(tools) != len(expected)
+        or not expected.issubset(n for n in names if isinstance(n, str))
+    ):
+        return (name, FAIL, "Tools differ from setup. Check the server version and MCP entry.")
+    claims = jwt_claims(token)
+    spaces = claims.get("namespaces")
+    save = bool(expected & SAVE)
+    project = bool(expected & CODE)
+    if (
+        not isinstance(spaces, list)
+        or len(spaces) != (2 if project else 1)
+        or not all(isinstance(ns, str) and ns and ns != "*" for ns in spaces)
+    ):
+        return (name, FAIL, "Expected a token limited to the selected namespaces.")
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    actual = [_object(claims, "ns_roles").get(ns, default) for ns in spaces]
+    if actual != (["writer" if save else "viewer"] + (["viewer"] if project else [])):
+        return (name, FAIL, "Token roles differ from setup. Check the token in Settings.")
+    access = "read and save" if save else "read only"
+    code = f", code read only in {_claim_name(spaces[1])}" if project else ""
+    return (
+        name,
+        PASS,
+        f"{len(expected)} tools, memory {access} in {_claim_name(spaces[0])}{code}.",
+    )
+
+
+def _grant_problem(name: str, claims: dict[str, Any], body: dict[str, Any]) -> Check | None:
+    """A signed grant is a ceiling. Its owner can lose access before it expires."""
+    if body.get("token_roles_read") is not True or not isinstance(body.get("rows"), list):
+        return (name, WARN, "The server could not confirm current access. Retry the check.")
+    rows = {
+        r["namespace"]: r
+        for r in body["rows"]
+        if isinstance(r, dict) and isinstance(r.get("namespace"), str)
+    }
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    for i, space in enumerate(_named_namespaces(claims)):
+        row = rows.get(space, {})
+        signed = _object(claims, "ns_roles").get(space, default)
+        if (
+            row.get("kind") != ("code" if i else "memory")
+            or not signed
+            or _hook_role(row, claims, True) != signed
+        ):
+            return (
+                name,
+                FAIL,
+                f"Access to {_claim_name(space)} differs from setup. Check the current grant.",
+            )
+    return None
+
+
 def registration_token_check(
     name: str,
     token: str,
@@ -1153,6 +1371,7 @@ def registration_token_check(
     *,
     absent_note: str,
     fix: str,
+    guided: bool = False,
 ) -> Check:
     """One line for the token a client's MCP registration carries: absent
     (a note, never a failure — OAuth and header helpers exist), not printable
@@ -1176,8 +1395,9 @@ def registration_token_check(
             FAIL,
             f"the bearer in {source} expired {int((t - exp) // 3600)} h ago. Fix: {fix}.",
         )
+    subject = _claim_name(claims.get("sub", "?"))
     if post_json is None:
-        return (name, PASS, f"bearer in {source} for {claims.get('sub', '?')} (not probed)")
+        return (name, PASS, f"bearer in {source} for {subject} (not probed)")
     status, body = post_json(base_url, "namespace.list_mine", probe_body(claims), token, 10.0)
     if status == 401:
         return (
@@ -1190,7 +1410,10 @@ def registration_token_check(
         return (name, WARN, "skipped: the server was not reachable")
     if status != 200:
         return (name, WARN, f"probe answered HTTP {status}: {_detail(body)}")
-    return (name, PASS, f"the bearer in {source} is accepted ({claims.get('sub', '?')})")
+    if guided:
+        if problem := _grant_problem(name, claims, body):
+            return problem
+    return (name, PASS, f"the bearer in {source} is accepted ({subject})")
 
 
 def _user_scope_bearers(
@@ -1225,7 +1448,6 @@ _HOOK_BOUND_DEFAULT_MS = 3000
 # not a setting: mirrors MAX_BOUND_MS in the plugin's lib/hook-bounds.mjs
 _HOOK_BOUND_MAX_MS = 8000
 _HOOK_TIMERS = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS")
-_HOOK_OVERRIDES = (*_HOOK_TIMERS, "LOOM_SHUNT_READ_CAP")
 
 
 _JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
@@ -1419,24 +1641,21 @@ def _timer_message(
 
 
 def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
-    """One WARN per hook override found in the environment or in a settings
-    file's `env` (which Claude Code applies to its hooks), saying what each
-    one does."""
+    """Warn about hook timer overrides in the environment and Claude Code settings.
+    The code hook reports its own effective read thresholds and their sources."""
     sources: list[tuple[Mapping[str, Any], str]] = [(env, "the environment")]
     docs = _claude_settings_docs(home, project, env)
     for label, doc, _ in docs:
         sources.append((_object(doc, "env"), f"{label} env"))
     managed = {f"{label} env" for label, _, is_managed in docs if is_managed}
     found: list[tuple[str, str, str]] = []
-    for name in _HOOK_OVERRIDES:
+    for name in _HOOK_TIMERS:
         for where, source in sources:
             value = (where or {}).get(name)
             raw = str(value or "")
             # An empty string in a settings file overrides the shell's value and the hooks
             # ignore it; an empty variable in the environment is the same as an unset one.
-            if raw or (
-                isinstance(value, str) and source != "the environment" and name in _HOOK_TIMERS
-            ):
+            if raw or (isinstance(value, str) and source != "the environment"):
                 found.append((name, raw, source))
     in_session = bool(env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID"))
     if in_session:
@@ -1448,14 +1667,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     winners = _hook_winners(found, labels)
     out: list[Check] = []
     for name, raw, source in found:
-        if name == "LOOM_SHUNT_READ_CAP":
-            why = (
-                f"{name}={_shown(raw)} in {source}: the ranged-read cap is a bench arm "
-                "(it measured no effect), not a product default — remove it unless you are "
-                "measuring it."
-            )
-        else:
-            why = _timer_message((name, raw, source), found, labels, winners, in_session)
+        why = _timer_message((name, raw, source), found, labels, winners, in_session)
         if source in managed:
             why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))
@@ -2006,6 +2218,157 @@ def flush_check(tmp: Path, now: float) -> Check:
     )
 
 
+SESSION_STATE = Path(".loom") / "session-protection" / "v1"
+# A session root's directory name (`ROOT_ID` in lib/session-protection.mjs).
+_SESSION_ROOT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_RWX = os.R_OK | os.W_OK | os.X_OK
+# The keys of an alias and of a root's `root.json`, each at version 1 (`readAlias`, `location`).
+_ALIAS_KEYS = frozenset({"version", "identity", "root"})
+_ROOT_KEYS = frozenset({"version", "id"})
+
+
+def _session_state_entries(state: Path) -> Iterator[tuple[Path, bool, int]]:
+    """What the hooks read of the state, each with whether it is a directory and the
+    access they need, every directory before what it holds: `v1`, its aliases, then each
+    root with its `state` and `root.json`. Lists a directory only once it was yielded."""
+    yield state, True, _RWX
+    names = sorted(os.listdir(state))
+    if "aliases" in names:
+        aliases = state / "aliases"
+        yield aliases, True, _RWX
+        for name in sorted(os.listdir(aliases)):
+            yield aliases / name, False, os.R_OK
+    for name in names:
+        if _SESSION_ROOT.fullmatch(name):
+            yield state / name, True, _RWX
+            yield state / name / "state", False, os.R_OK | os.W_OK
+            yield state / name / "root.json", False, os.R_OK
+
+
+def _session_state_fault(path: Path, *, directory: bool, access: int) -> tuple[str, Path | None]:
+    """Why the hooks read `path` as damaged state, as `privateDirectory`, `privateText`
+    and `readPrivateFile` check it, with what to delete, once no session it serves will
+    be resumed or forked, where no mode or owner brings it back: an entry of the wrong
+    type (a symbolic link, or a file where a directory belongs), or the root of a `state`
+    or `root.json` that is of the wrong type or not there, as a start stopped between
+    making the root and its files leaves it. ('', None) when they read it."""
+    # What a delete fixes: the entry, or for a root's `state` or `root.json`, the root.
+    owner = path.parent if _SESSION_ROOT.fullmatch(path.parent.name) else path
+    try:
+        st = path.lstat()
+    except OSError as e:
+        unfinished = isinstance(e, FileNotFoundError) and owner != path
+        return f"{tilde(path)} cannot be read ({e.strerror})", owner if unfinished else None
+    if not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)):
+        return f"{tilde(path)} is not a {'directory' if directory else 'regular file'}", owner
+    if st.st_uid != os.getuid():
+        return f"{tilde(path)} belongs to another user", None
+    if st.st_mode & 0o077:
+        return f"{tilde(path)} has mode {stat.S_IMODE(st.st_mode):o}", None
+    if not directory and st.st_nlink != 1:
+        return f"{tilde(path)} has other hard links", None
+    if not os.access(path, access):
+        return f"{tilde(path)} is not {'writable' if access & os.W_OK else 'readable'} by you", None
+    return "", None
+
+
+def _session_record(path: Path, keys: frozenset[str]) -> dict[str, Any] | None:
+    """`path` parsed as the hooks parse a record: a JSON object of exactly `keys` at
+    version 1, else None."""
+    try:
+        record = json.loads(path.read_bytes().decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or record.keys() != keys:
+        return None
+    version = record["version"]
+    return record if version == 1 and not isinstance(version, bool) else None
+
+
+def _session_record_fault(state: Path, path: Path) -> tuple[str, Path | None]:
+    """Why the hooks read an alias or a root's `root.json` as damaged, as `readAlias` and
+    `location` parse it, with what to delete once no session it serves will be resumed or
+    forked: the alias, or the root's directory. An alias names its own key (its file
+    name) and a root that is there; a `root.json` its root's id (the directory's name).
+    ('', None) for any other entry and for a record they read."""
+    if path.parent == state / "aliases":
+        alias = _session_record(path, _ALIAS_KEYS)
+        root = alias["root"] if alias else None
+        if (
+            not alias
+            or alias["identity"] != path.name.removesuffix(".json")
+            or not isinstance(root, str)
+            or not _SESSION_ROOT.fullmatch(root)
+        ):
+            return f"{tilde(path)} is not an alias the hooks can read", path
+        if not (state / root).is_dir():
+            return f"{tilde(path)} names a root that is not there", path
+    elif path.name == "root.json":
+        manifest = _session_record(path, _ROOT_KEYS)
+        if not manifest or manifest["id"] != path.parent.name:
+            return f"{tilde(path)} is not a root record the hooks can read", path.parent
+    return "", None
+
+
+def session_state_check(home: Path) -> Check:
+    """The plugins' session rule state (`lib/session-protection.mjs`): the hooks keep it
+    only in directories and files private to the user, and a session whose state they
+    cannot keep or read is held, with no primer, recall or capture. Names the first entry
+    they would read as damaged; where none is made yet, the nearest directory that is must
+    take the ones the first session makes. None is kept on Windows."""
+    name = "client:session-state"
+    state = home / SESSION_STATE
+    if WINDOWS:
+        return (name, PASS, "not kept on Windows")
+    cost = (
+        "the Loom plugin keeps nothing automatically from a session whose state it cannot "
+        "keep or read, so such sessions get no primer, recall or capture."
+    )
+    if not os.path.lexists(state):
+        ancestor = state.parent
+        while not os.path.lexists(ancestor):
+            ancestor = ancestor.parent
+        # The hooks make the rest with one recursive mkdir, which needs only this one writable.
+        if ancestor.is_dir() and os.access(ancestor, os.W_OK | os.X_OK):
+            return (name, PASS, f"{tilde(state)} is not made yet; the first session makes it")
+        return (
+            name,
+            FAIL,
+            f"{tilde(state)} cannot be made: {tilde(ancestor)} is not a directory you can "
+            f"write in, and {cost} Fix: make {tilde(ancestor)} a directory of yours that you "
+            "can write in.",
+        )
+    fault = ""
+    damaged: Path | None = None
+    try:
+        for path, directory, access in _session_state_entries(state):
+            fault, damaged = _session_state_fault(path, directory=directory, access=access)
+            if not fault:
+                fault, damaged = _session_record_fault(state, path)
+            if fault:
+                break
+    except OSError as e:
+        fault = f"{tilde(Path(e.filename or state))} cannot be read ({e.strerror})"
+    if fault and damaged:
+        # A session with no alias reads unflagged, so the delete unflags those it served.
+        return (
+            name,
+            FAIL,
+            f"{fault}: {cost} Fix: delete {tilde(damaged)} only once no session it serves will "
+            "be resumed or forked again, since such a session then starts unflagged and its "
+            "hooks may send per-item content it saw.",
+        )
+    if fault:
+        return (
+            name,
+            FAIL,
+            f"{fault}: {cost} Fix: {tilde(state)} and each directory in it must be yours, "
+            "writable and private (`chmod 700`), and each file in them yours and private "
+            "(`chmod 600`).",
+        )
+    return (name, PASS, f"{tilde(state)} is private to you")
+
+
 # ---- the code hook ---------------------------------------------------------------------
 
 # not a setting: above bin/loom-code-check.mjs's own 6 s bound, so its lines arrive
@@ -2054,11 +2417,12 @@ def code_hook_checks(
         out.append(line)
         if runner is None and line[1] != FAIL:
             runner = _hook_code_check(state, env)
-    found = runner or _plugin_code_check(home, env, project, carried)
+    found = (*runner, env) if runner else _plugin_code_check(home, env, project, carried)
     if isinstance(found, str) or unstarted:
         out.append((f"{_CODE_HOOK}:checkout", WARN, found if isinstance(found, str) else unstarted))
         return out
-    return out + _code_check_lines(*found, cwd, env)
+    node, script, check_env = found
+    return out + _code_check_lines(node, script, cwd, check_env)
 
 
 def _hook_client_line(state: HookState, shipped: str, carried: Carried = _NOTHING) -> Check | None:
@@ -2118,8 +2482,8 @@ def _hook_code_check(state: HookState, env: dict[str, str]) -> tuple[str, Path] 
 
 def _plugin_code_check(
     home: Path, env: dict[str, str], project: Path | None, carried: Carried = _NOTHING
-) -> tuple[str, Path] | str:
-    """(the Node 18+ on PATH, the check script) of the enabled Claude Code plugin, else of
+) -> tuple[str, Path, dict[str, str]] | str:
+    """(Node 18+ on PATH, script, environment) of the enabled Claude Code plugin, else of
     the Codex plugin copy `_codex_plugin_copy` picks; else why the checkout is skipped,
     naming the update of a plugin on disk that predates the script."""
     claude = _claude_plugin_record(home, project, env)
@@ -2128,7 +2492,22 @@ def _plugin_code_check(
     for root in roots:
         if (root / _CODE_CHECK).is_file():
             node = _node_on_path(env)
-            return (node, root / _CODE_CHECK) if node else _no_code_check(carried)
+            if not node:
+                return _no_code_check(carried)
+            if claude and root == claude[1]:
+                # The project may set hook limits. Never copy its commands or credentials
+                # into doctor. In a running session the hook already has its environment.
+                settings = _claude_settings_env(home, project, env)
+                keys = (
+                    "LOOM_SHUNT_MAX_LINES",
+                    "LOOM_SHUNT_READ_CAP",
+                    "LOOM_SHUNT_REPORT",
+                    "LOOM_CODE_SHUNT",
+                )
+                limits = {key: settings[key] for key in keys if key in settings}
+                live = env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID")
+                env = {**limits, **env} if live else {**env, **limits}
+            return node, root / _CODE_CHECK, env
     if not roots:
         return _no_code_check(carried)
     fix = (
@@ -2224,7 +2603,7 @@ def client_checks(
     """Every client-side line, in reading order: server and the warnings it
     reports, token, auth, namespace, the two clients' wiring, the hooks' Node,
     each client's code hook and what it does in the current checkout, stranded
-    captures, the native memory beside Loom."""
+    captures, the session rule's state, the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -2265,7 +2644,7 @@ def client_checks(
         # token check names the command); none of these can ask it.
         why = "skipped in agent mode: these checks act for no one"
         where = (
-            f"{target!r} (LOOM_NAMESPACE)"
+            f"{quoted_name(target)} (LOOM_NAMESPACE)"
             if env.get("LOOM_NAMESPACE", "").strip()
             else "the exchanged token's namespace"
         )
@@ -2275,7 +2654,8 @@ def client_checks(
     else:
         checks.append(namespace_check(target, rows, token, auth[1] == PASS))
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
-        checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
+        readable = [row for row in rows if row.get("role")]
+        checks.append(reads_check(base_url, token, claims, readable, post_json, auth[1] == PASS))
         if auth[1] == PASS:
             org = str(claims.get("org") or "dev")
             switch = capture_review_switch(home, env)
@@ -2301,6 +2681,7 @@ def client_checks(
     cwd = Path(env.get("PWD") or os.getcwd())
     checks.extend(code_hook_checks(home, env, cwd, project, carried, unstarted))
     checks.append(flush_check(tmp, now))
+    checks.append(session_state_check(home))
     from server.cli.native_memory import native_memory_checks  # it imports this module
 
     checks.extend(native_memory_checks(home, env, project))

@@ -41,17 +41,29 @@ public roots the other calls of the process need.
 
 Check the result with `GET /v1/health?include=langfuse`: it reports local exporter state
 and, under `scores` and `retrieval_judge`, how many scores were posted, failed or dropped
-(queue full, breaker open). This is not a remote Langfuse readiness probe. The boot log's
+(queue full, breaker open, shutdown). The judge counts apart the searches it drops unjudged
+because `LOOM_LLM_PROVIDER=none` took effect after they were queued
+(`dropped_llm_disabled`). This is not a remote Langfuse readiness probe. The boot log's
 `mode` token includes `langfuse` when both settings are present.
 
 ## Traces
 
 Loom attaches a second span processor beside the ClickHouse exporter and forwards the
 OpenTelemetry span tree to Langfuse's OTLP endpoint. Each Loom call is its own trace,
-rooted at its call span (`loom.http` or `mcp.tool`), with the handler's spans and each
-generation beneath it, the session id and per-generation cost; see
+rooted at its call span (`loom.http`, `mcp.tool` or `assistant.chat`), with the handler's
+spans and each model call beneath it, and the session id; see
 [Loom call observations](../../operations/monitoring.md#loom-call-observations).
-A chat call is a `GENERATION` observation and an embedding call that reached the provider
+A model call is a plain `llm.<stage>` span with one `GENERATION` observation per request
+it sent, so a retried call shows a generation for each try. Cost appears only on a
+generation the provider billed; a failed request's generation carries its error and no
+cost. Langfuse 4.31.0 and later take the prompt-cache shares
+(`gen_ai.usage.cache_read.input_tokens`, `cache_write.input_tokens`) out of the input
+and the reasoning share (`gen_ai.usage.reasoning.output_tokens`) out of the output, so
+their token total counts each token once. An earlier release keeps a share it does not
+map as a usage type of its own and counts it twice in the token total:
+`cache_write.input_tokens` before 4.31.0, Langfuse 3 included, and
+`reasoning.output_tokens` before 4.7.0. The cost is Loom's `gen_ai.usage.cost` on every
+release. An embedding call that reached the provider
 is an `EMBEDDING`; an embedding served from Loom's own cache is a plain span. Every span
 a request opens once its caller is resolved carries the request's user id, session id,
 `org:` and `namespace:` tags and trace name, because Langfuse 4 reads them per
@@ -77,8 +89,14 @@ becoming retry pressure; the OTLP batch processor owns its own delivery queue, s
 export failure does **not** open it. The `loom.langfuse.breaker` gauge (0 closed,
 1 half-open, 2 open) therefore reads score posting, not remote availability. Worker spend
 traces are named `worker.<name>` with the worker's org and namespace. Embedding spans that
-are trace roots (the embedding backfill) and worker pass roots are never forwarded; a
-request-path embed nests under its handler span and is kept.
+are trace roots (the embedding backfill) or carry no operation (a provider, calibration or
+catalog card probe in background work), worker pass roots and background roots
+(`background.<name>`) are never forwarded, though the generations inside them are; a
+request-path embed nests under its handler span, carries the call's operation and is
+kept. A live leg runs in a trace of its own, a `live.leg` root linked to the call that ran
+it, and makes no model call: neither its root nor its upstream span (`live <operation>`,
+`live search <source>`) is forwarded, so a call that reads live sources stays one Langfuse
+trace, and its legs show in ClickStack.
 
 > **Tip:** span volume is dominated by worker embeddings. Turn
 > `LOOM_LANGFUSE_SAMPLE_RATE` down in production before configuring Langfuse.

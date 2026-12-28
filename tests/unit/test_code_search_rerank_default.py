@@ -90,7 +90,7 @@ def test_the_reranker_gets_the_org_the_search_addresses() -> None:
 
     async def fake_rerank(*, candidates, org, **_kw):
         orgs.append(org)
-        return list(reversed(candidates))
+        return memory_rerank.RerankOutcome(list(reversed(candidates)), "applied")
 
     with (
         patch.multiple(
@@ -100,7 +100,7 @@ def test_the_reranker_gets_the_org_the_search_addresses() -> None:
             code_search_concept_expand_model="",
             code_search_rerank_default="",
         ),
-        patch.object(memory_rerank, "rerank", fake_rerank),
+        patch.object(memory_rerank, "rerank_outcome", fake_rerank),
     ):
         asyncio.run(
             cs.search(

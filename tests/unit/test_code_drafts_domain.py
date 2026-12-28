@@ -160,11 +160,11 @@ def test_definitions_group_by_drafted_name_schema_first() -> None:
     (g,) = groups
     # Weight first, then uses, then path descending.
     assert g.members == (model, table, message, cls)
-    # The score is the best member's, which the most-used class can be.
+    # The score is the highest of the members' scores: the class's, listed last.
     assert g.score == max(3.0, math.log2(2 + 40))
 
 
-def test_groups_rank_by_best_member_then_name() -> None:
+def test_groups_rank_by_their_highest_member_score_then_name() -> None:
     groups = cd.group(
         [
             _c("Widget", kind="class", path="app/widget.py", uses=1000),

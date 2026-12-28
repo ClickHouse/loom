@@ -20,16 +20,26 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from server.core.read_envelope import LegState
+from server.live.domain.leg_identity import LegIdentity
 
 if TYPE_CHECKING:
     from server.core.upstream_budget import Declared
     from server.live.domain.sqltext import Lexed
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
+# Whose credential a call of each mode reads with, as a card or the dashboard words it.
+MODE_WORDS: Final[Mapping[CredentialMode, str]] = {
+    "service": "the source's service credential",
+    "connected": "each person's own account",
+    "obo": "each person's own account, also for an agent acting for them",
+    "none": "no credential",
+}
 CheckState = Literal["pending", "ready", "refused"]
 # Whether a registration answers: its check state, or `stale` for a ready one whose last
 # passing check is past its maximum age.
 ServingState = Literal["ready", "pending", "refused", "stale"]
+# What an approved operation's last golden-parameter probe found; unknown before one runs.
+ProbeState = Literal["ok", "failing", "unknown"]
 Engine = Literal["native", "clickhouse", "mapped", "promql", "postgres", "composite"]
 LegKind = Literal["search", "op", "verify", "sql", "promql"]
 OpKind = Literal["query", "get", "status", "search"]
@@ -57,6 +67,8 @@ OBJECTS_MAX: Final = 256
 VALUE_COLUMN_PATTERN: Final = (
     r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
 )
+# A SHA-256 digest in lowercase hex, such as a live profile's.
+DIGEST_PATTERN: Final = r"^[0-9a-f]{64}$"
 
 # The actor of what the live plane does outside any caller's token: a leg run for no
 # caller, a re-check's verdict, a notice to a source's owners.
@@ -110,7 +122,8 @@ class Registration:
     engine: Engine
     credential_mode: CredentialMode
     generation: int
-    # A connected registration's owner subject.
+    # A connected registration's owner, by login handle: its legs run only in the owner's
+    # own session (`leg_identity.identity_for`).
     owner: str = ""
     limits: Limits = Limits()
     # The approved spec's digest; "" with none.
@@ -118,6 +131,10 @@ class Registration:
     state: CheckState = "ready"
     # When every check last passed; None when none has.
     check_ok_at: datetime | None = None
+    # Its environment tier ('' takes the deployment's) and a namespace admin's override
+    # for another tier than the deployment's, as stored (`registration_tiers`).
+    tier: str = ""
+    tier_override: str = ""
 
 
 # The time a store row reads for a moment that never happened (`toDateTime64(0, 3)`).
@@ -186,6 +203,9 @@ class SourceRow:
     source_class: str
     created_at: datetime
     updated_at: datetime
+    # '' takes the deployment's tier; the override is `environment_tier.override_json`'s.
+    tier: str = ""
+    tier_override: str = ""
 
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> SourceRow:
@@ -224,6 +244,8 @@ class SourceRow:
             active_spec=self.active_spec,
             state=cast(CheckState, self.check_state),
             check_ok_at=instant(self.check_ok_at),
+            tier=self.tier,
+            tier_override=self.tier_override,
         )
 
 
@@ -268,8 +290,11 @@ class Operation:
     # Seconds a result may be served from a process's cache; None or 0: never cached.
     cache_ttl_s: float | None = None
     tags: tuple[str, ...] = ()
-    # What runs: one of {"sql": ...}, {"view": "<db>.<view>"} or {"endpoint": ...}.
-    body: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # What runs, in its engine's terms: one of {"sql": ...}, {"view": "<db>.<view>"} or
+    # {"endpoint": ...} for ClickHouse, {"promql": ..., "query": "range" | "instant"} for
+    # PromQL, and for a mapped operation `live_op` (its object as the spec writes it) with
+    # what is read of it once per definition (`mapped.body_of`).
+    body: Mapping[str, Any] = field(default_factory=dict, repr=False)
     params: tuple[Param, ...] = ()
     # The (name, type) of each column it answers, in order, as the target reports them.
     columns: tuple[tuple[str, str], ...] = ()
@@ -280,6 +305,21 @@ class Operation:
     # The most rows its estimate may read; None: the registration's bound.
     estimate_max_rows: int | None = None
     cluster_reads: bool = False
+    # Whose credential a call is sent with; None: the registration's mode.
+    credential_mode: CredentialMode | None = None
+
+
+def op_mode(op: Operation | None, reg: Registration | SourceRow) -> CredentialMode:
+    """The credential mode a call of `op` runs under: the operation's own, else its
+    registration's."""
+    if op is not None and op.credential_mode is not None:
+        return op.credential_mode
+    return cast(CredentialMode, reg.credential_mode)
+
+
+def effective_mode(leg: Leg) -> CredentialMode:
+    """The credential mode a leg runs under (`op_mode`)."""
+    return op_mode(leg.operation, leg.registration)
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,7 +330,8 @@ class Spec:
     namespace: str
     source_name: str
     operations: Mapping[str, Operation]
-    # The registration card's text and each allowed table's: {"description", "cards"}.
+    # The registration card's text and each allowed table's, {"description", "cards"}, and
+    # the entity catalogues it declares, "catalogues", only when it declares some.
     header: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -306,7 +347,8 @@ class LiveItem:
     kind: str
     # At most 200 characters.
     content: str = field(default="", repr=False)
-    # "<namespace>/<source_name>/<id>"
+    # Set by the engine: "<namespace>/<source_name>/<id>", or a mapped operation's
+    # "live:<namespace>/<source_name>/<operation>/<id>".
     locator: str = ""
 
 
@@ -352,6 +394,8 @@ class Estimate:
     # operation kind that has none.
     estimable: bool
     counts_withheld: bool
+    # A series engine's points per series, which `ceiling` then bounds; None for rows.
+    points: int | None = None
 
     @classmethod
     def unestimated(cls, ceiling: int) -> Estimate:
@@ -366,9 +410,17 @@ class Estimate:
         )
 
 
+def estimate_ceiling(op: Operation | None, limits: Limits) -> int:
+    """The most rows a call may read: the lower of its operation's own bound and the live
+    source's, the live source's alone for an ad hoc statement (`op` None)."""
+    own = op.estimate_max_rows if op is not None else None
+    return min(limits.estimate_max_rows, own or limits.estimate_max_rows)
+
+
 @dataclass(frozen=True, slots=True)
 class LegContext:
-    """What a runner knows of its leg's run. Never the caller's token or reach."""
+    """What a runner knows of its leg's run. Never the caller's token or reach: whom the leg
+    runs as is `identity`, and an `obo` runner's only bearer is `hop_grant()`."""
 
     org: str
     request_id: str
@@ -386,6 +438,12 @@ class LegContext:
     nonce: str
     # 0, or 1 on the broker's one retry.
     attempt: int = 0
+    # Whom the leg runs as (`leg_identity.identity_for`); None when the broker did not say,
+    # which a runner reading as a person refuses.
+    identity: LegIdentity | None = None
+    # On an `obo` leg, a new grant for each request the runner sends upstream, and
+    # TimeoutError past `deadline` (`hop_grant.signer`); None on every other leg.
+    hop_grant: Callable[[], str] | None = field(default=None, repr=False)
 
     def remaining_s(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -449,8 +507,10 @@ class LegFailure(Exception):
     and time is left. `breaker=None` lets the broker judge the outcome by the one breaker
     rule (`outcomes.breaker_verdict`); False frees the breaker's probe whatever the
     state. `code`: the error code the upstream answered with, when it named one.
-    `sent_before`: the statements the attempt sent before the one that failed, which the
-    broker counts with it."""
+    `answered`: the upstream refused the statement with an error of its own, a code or a
+    SQLSTATE; its end at its own time limit, a dropped connection or a failed read is
+    none. `sent_before`: the statements the attempt sent before the one that failed,
+    which the broker counts with it."""
 
     def __init__(
         self,
@@ -462,6 +522,7 @@ class LegFailure(Exception):
         breaker: bool | None = None,
         detail: Mapping[str, str] | None = None,
         code: int | None = None,
+        answered: bool = False,
     ) -> None:
         super().__init__(state, reason)
         self.state: LegState = state
@@ -471,6 +532,7 @@ class LegFailure(Exception):
         self.breaker = breaker
         self.detail: Mapping[str, str] = detail or {}
         self.code = code
+        self.answered = answered
         # The leg's estimate, set when its estimate statement answered before this failure:
         # the failed leg keeps it.
         self.estimate: Estimate | None = None
@@ -497,6 +559,10 @@ class Leg:
     # The ad hoc statement as the guard's text rules passed it when the call resolved, so
     # the runner never reads the text again.
     lexed: Lexed | None = field(default=None, repr=False)
+    # An ad hoc PromQL query's (range, resolution) of each `[range]` and
+    # `[range:resolution]`, in seconds, read with its selectors when the call resolved, so
+    # the runner never reads the text again.
+    ranges: tuple[tuple[float, float | None], ...] = ()
     # A search leg's query.
     query: str | None = field(default=None, repr=False)
     # The rows the call reads at most; None: the operation's own bound.
@@ -515,11 +581,15 @@ class Leg:
     # Each method class's limit an admin declared for that budget
     # (`source_draw.declared_of`); {} draws at the documented rates.
     declared: Mapping[str, Declared] = field(default_factory=dict, repr=False)
-    # The address of the one item a re-read leg reads, whatever its outcome; '' for any
-    # other leg, whose hits name themselves (`LiveItem.locator`).
+    # The address of the one item a re-read leg or an entity's live read reads, whatever
+    # its outcome; '' for any other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""
     # Answer the call's estimate and read no data; never answered from or kept in the cache.
     estimate_only: bool = False
+    # The namespace the leg's `live.leg` audit row is filed under; '' files it under the
+    # registration's. A permission recheck files it under the copy's mirror, which no
+    # token reads.
+    audit_namespace: str = ""
 
 
 @dataclass(frozen=True, slots=True)

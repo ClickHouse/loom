@@ -150,11 +150,9 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
 ) -> None:
     """The pool is what the first page's fallbacks left (lexical only after a dropped
     vector leg): page 2, served from it in another request, says so too."""
-    from types import SimpleNamespace
-
     from server.code.api.models_search import CodeSearchInput
     from server.code.app import search, search_cursor
-    from server.code.app.search import handler
+    from server.code.app.search import CodeSearchResult, handler
     from server.code.domain.search_scope import build_scope
     from server.code.domain.units import CodeUnit
     from server.settings import settings
@@ -193,24 +191,20 @@ def test_a_later_page_of_a_degraded_search_names_the_first_pages_notes(
     monkeypatch.setattr(search, "search", no_retrieval)
     request = CodeSearchInput(query="q", top_k=1)
     pool = [CodeUnit(unit_id="L1", path="src/a.cpp"), CodeUnit(unit_id="L2", path="src/b.cpp")]
-    first = SimpleNamespace(
+    first = CodeSearchResult(
         pool=pool,
         units=pool[:1],
-        abstain=False,
-        failure_reason="",
         route="hybrid",
         retrieval_risk="low",
         retrieval_confidence=0.9,
         route_agreement=1.0,
-        calibration_explanation="",
         top_similarity=0.5,
-        score_explanation="",
     )
-    cursor = handler._issue_search_cursor(
+    cursor, _ = handler._issue_search_cursor(
         request,
         "o",
         "n",
-        first,  # type: ignore[arg-type]
+        first,
         run_id="run",
         embedding_model=model,
         indexed_commit="c" * 40,
@@ -526,7 +520,8 @@ async def test_a_fallback_the_ops_own_field_reports_is_in_degraded_too() -> None
         [],
         max_nodes=5,
         virtual=False,
+        overlay=None,
     )
-    assert block.note == "candidate read failed; none listed"
+    assert block.note == "candidate read failed; no declined site listed"
     assert degradations.current() == ["code_index: candidate_sites_unread (ConnectionError)"]
     assert provider_health.status()["providers"] == {}

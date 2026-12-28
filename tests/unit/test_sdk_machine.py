@@ -25,7 +25,9 @@ from tests.unit.sdk_signin_header import FAILED_LINE, Handler, Op, assert_refusa
 def token_endpoint(monkeypatch) -> list[dict[str, str]]:
     sent: list[dict[str, str]] = []
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert url == "https://loom.example/oauth/token"
         sent.append(data)
         body = {"access_token": f"t{len(sent)}", "token_type": "Bearer", "expires_in": 3600}
@@ -127,7 +129,9 @@ def test_a_key_signs_for_the_endpoint_the_server_names(monkeypatch, tmp_path) ->
         meta = {"token_endpoint": "https://loom.example.com/oauth/token"}
         return httpx.Response(200, json=meta, request=httpx.Request("GET", url))
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert url == "http://loom.svc:7777/oauth/token"  # sent where the bot reaches it
         sent.append(data)
         return httpx.Response(200, json={"access_token": "t", "expires_in": 3600})
@@ -155,7 +159,9 @@ def test_a_key_on_an_org_host_signs_for_the_host_it_hands_sign_in_to(monkeypatch
         handed = {"error": "sign_in_elsewhere", "authorization_server": "https://loom.example.com"}
         return httpx.Response(404, json=handed, request=httpx.Request("GET", url))
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert url == "https://acme.orgs.example.com/oauth/token"  # the grant stays here
         sent.append(data)
         return httpx.Response(200, json={"access_token": "t", "expires_in": 3600})
@@ -179,6 +185,18 @@ def test_a_short_token_is_renewed_halfway(monkeypatch) -> None:
     login = machine.MachineLogin("https://loom.example", "deploy")
     assert login.token() == "t1"
     assert login._expires_at - login._renew_at == pytest.approx(120, abs=2)
+
+
+@pytest.mark.parametrize(("renew_before_s", "renewed_at_s"), [(None, 3_300), (960, 2_640)])
+def test_an_hour_token_is_renewed_renew_before_s_before_it_runs_out(
+    token_endpoint, monkeypatch, renew_before_s: int | None, renewed_at_s: int
+) -> None:
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "ci")
+    given = {} if renew_before_s is None else {"renew_before_s": renew_before_s}
+    login = machine.MachineLogin("https://loom.example", "deploy", **given)
+    issued = machine.time.time()
+    assert login.token() == "t1"
+    assert login._renew_at - issued == pytest.approx(renewed_at_s, abs=2)
 
 
 def test_the_cli_reads_a_bots_claims_before_its_first_request(token_endpoint, monkeypatch) -> None:
@@ -316,7 +334,9 @@ def signed(monkeypatch) -> list[dict[str, str]]:
         meta = {"token_endpoint": "https://loom.example/oauth/token"}
         return httpx.Response(200, json=meta, request=httpx.Request("GET", url))
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         sent.append(data)
         return httpx.Response(200, json={"access_token": f"t{len(sent)}", "expires_in": 3600})
 
@@ -525,7 +545,9 @@ def _issues(monkeypatch: pytest.MonkeyPatch, *tokens: str) -> None:
     """A token endpoint that issues `tokens` in turn to a bot with a CI token."""
     left = list(tokens)
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         return httpx.Response(200, json={"access_token": left.pop(0), "expires_in": 3600})
 
     monkeypatch.setattr(machine.httpx, "post", post)
@@ -660,3 +682,38 @@ def test_a_bot_keeps_its_token_when_a_renewal_refuses_the_runner_s_request_token
     login._renew_at = 0  # due for renewal, and not yet run out
     assert login.token() == "t1"
     assert runner.bearers == ["Bearer job-bearer"] and len(token_endpoint) == 1
+
+
+def test_a_person_assertion_names_the_person_and_the_server_takes_it(monkeypatch) -> None:
+    """The SDK's person assertion is the bot's key over the person's address, with the
+    header the server tells it from a client assertion by."""
+    import jwt as pyjwt
+
+    from server.auth import machines
+
+    endpoint = "https://loom.example/oauth/token"
+    private, public = machines.generate_key()
+    login = machine.MachineLogin(
+        "https://loom.example", "triage-bot", key_source=("LOOM_CLIENT_KEY", private.decode())
+    )
+    monkeypatch.setattr(login, "_audience_of_assertion", lambda: endpoint)
+    assertion = login.person_assertion("Ada@Example.com")
+    assert pyjwt.get_unverified_header(assertion)["typ"] == "loom-person+jwt"
+    claims = pyjwt.decode(assertion, options={"verify_signature": False})
+    assert (claims["iss"], claims["sub"], claims["aud"]) == (
+        "triage-bot",
+        "Ada@Example.com",
+        endpoint,
+    )
+    assert claims["exp"] - claims["iat"] <= 300
+    bot = {"name": "triage-bot", "public_keys": machines.public_jwks(public)}
+    assert machines.verify_person_assertion(assertion, bot, [endpoint]).email == "ada@example.com"
+    # The client assertion carries no such header, and the server takes it as no person's.
+    client = login.client_assertion()
+    assert "typ" not in pyjwt.get_unverified_header(client) or (
+        pyjwt.get_unverified_header(client)["typ"] != "loom-person+jwt"
+    )
+    with pytest.raises(machines.Refused):
+        machines.verify_person_assertion(client, bot, [endpoint])
+    with pytest.raises(AuthInvalid, match="needs the bot's key"):
+        machine.MachineLogin("https://loom.example", "ci-bot").person_assertion("ada@example.com")

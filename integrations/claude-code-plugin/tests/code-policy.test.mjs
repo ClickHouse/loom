@@ -21,6 +21,7 @@ import {
   RAN_LOCALLY_REASONS,
   TOOL_RE,
   judge,
+  readCheckoutTally,
 } from "../lib/code-policy.mjs";
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
@@ -266,6 +267,33 @@ test("a whole-file read is refused with its declarations: one answered event, sp
       seen.map((x) => x.url),
       ["/v1/code.outline"],
     );
+  });
+});
+
+test("a parallel hook rotating a full log keeps the last thousand decisions", async (t) => {
+  await inSession({}, {}, async ({ dir }) => {
+    await withEnv({ HOME: process.env.TMPDIR }, async () => {
+      const file = path.join(process.env.HOME, ".loom", "state", "shunt-tally.log");
+      const read = () => judge(readCall(dir, "src/small.cpp"), ample());
+      await read();
+      const line = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, line.repeat(5000));
+      // Another hook rotates and appends after this hook sees a full log.
+      const stat = fs.lstatSync;
+      let rotated = false;
+      t.mock.method(fs, "lstatSync", (name, ...args) => {
+        const result = stat(name, ...args);
+        if (name === file && !rotated) {
+          rotated = true;
+          fs.renameSync(file, file + ".previous");
+          fs.writeFileSync(file, line, { mode: 0o600 });
+        }
+        return result;
+      });
+      await read();
+      assert.equal(rotated, true);
+      assert.equal(readCheckoutTally(dir).under_max_lines, 1000);
+    });
   });
 });
 
@@ -635,6 +663,7 @@ test("a one-file grep that asks for lines runs as content, and a symbol grep is 
         ["/v1/code.outline", "src/a.cpp"],
       ],
     );
+    assert.equal(seen[0].body.include_relationships, false);
     const sha = headOf(dir).slice(0, 7);
     assert.equal(
       first.text,
@@ -837,12 +866,55 @@ test("the tracker answers an issue search once per query with no event, and stan
     const v = await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
     assert.deepEqual(v, { action: "allow", events: [] });
   });
-  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }]) {
+  for (const env of [{ LOOM_TRACKER_SHUNT: "off" }, { LOOM_MODE: "code" }, { LOOM_RECALL_HOLDOUT: "100" }]) {
     await inSession(TRACKER, env, async ({ dir, seen }) => {
       assert.equal(await judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample()), null);
       assert.deepEqual(seen, []);
     });
   }
+});
+
+test("a degraded duplicate check denies an issue search only for a duplicate it found", async () => {
+  const command = 'gh issue list --search "merge hangs"';
+  const judgeSearch = (dir) => judgeTracker(shellCall(dir, command), ghIssueSearchInCommand(command), ample());
+  const checks = (seen) => seen.filter((s) => s.url === "/v1/tracker.duplicate_check").length;
+  // A degraded none or related does not hold the answer in full: gh runs at once, and the
+  // query's denial is spent, so its repeat passes without asking the record again.
+  for (const [verdict, items] of [
+    ["none", []],
+    ["related", [{ number: 7, title: "merge stalls", score: 0.3 }]],
+  ]) {
+    const answer = { "/v1/tracker.duplicate_check": { verdict, epistemic: "degraded", items } };
+    await inSession(answer, {}, async ({ dir, seen }) => {
+      assert.deepEqual(await judgeSearch(dir), { action: "allow", events: [] }, verdict);
+      assert.equal(checks(seen), 1, verdict);
+      assert.deepEqual(await judgeSearch(dir), { action: "allow", events: [] }, verdict);
+      assert.equal(checks(seen), 1, `${verdict}: the repeat sends no request`);
+    });
+  }
+  const dup = {
+    verdict: "duplicate_of",
+    epistemic: "degraded",
+    items: [{ number: 7, title: "merge hangs", score: 0.9 }],
+  };
+  await inSession({ "/v1/tracker.duplicate_check": dup }, {}, async ({ dir, seen }) => {
+    const first = await judgeSearch(dir);
+    assert.equal(first.action, "deny");
+    assert.match(first.text, /"merge hangs" IS already reported \(verdict duplicate_of, degraded\)/);
+    assert.equal((await judgeSearch(dir)).action, "allow", "the same command passes on the next try");
+    assert.equal(checks(seen), 1);
+  });
+  // An uncalibrated check heard every leg: its related is denied, labelled.
+  const uncalibrated = {
+    verdict: "related",
+    epistemic: "uncalibrated",
+    items: [{ number: 7, title: "merge stalls", score: 0.3 }],
+  };
+  await inSession({ "/v1/tracker.duplicate_check": uncalibrated }, {}, async ({ dir }) => {
+    const v = await judgeSearch(dir);
+    assert.equal(v.action, "deny");
+    assert.match(v.text, /\(verdict related, uncalibrated\)/);
+  });
 });
 
 // ---- no full answer ----

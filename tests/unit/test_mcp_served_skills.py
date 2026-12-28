@@ -30,7 +30,7 @@ from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.core import served_skills
 from server.settings import settings
 from server.transport import mcp_skills
-from server.transport.mcp_config import INVALID_PARAMS, METHOD_NOT_FOUND
+from server.transport.mcp_config import INVALID_PARAMS, METHOD_NOT_FOUND, RESOURCE_NOT_FOUND
 from server.transport.mcp_skills import SKILLS_EXTENSION
 from tests.unit._mcp_request import handle_request
 
@@ -51,6 +51,8 @@ def _deployment(monkeypatch: pytest.MonkeyPatch) -> None:
         *,
         schema_profile: str | None = None,
         client_name: str | None = None,
+        code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -186,16 +188,43 @@ def test_get_of_a_uri_that_is_no_served_skill_is_invalid_params(uri: str | None)
     assert "No skill is served at" in error["message"]
 
 
+def _not_found(uri: str) -> dict[str, Any]:
+    """A session revision's answer to a read of a resource that is not there."""
+    message = f"Resource not found: {uri!r}"
+    return {"code": RESOURCE_NOT_FOUND, "message": message, "data": {"uri": uri}}
+
+
 def test_a_read_of_a_file_no_skill_has_is_an_unknown_resource() -> None:
     for uri in ("skill://loom-memory/scripts/run.sh", "skill://loom-status/SKILL.md"):
         error = _rpc("resources/read", {"uri": uri})["error"]
-        assert error == {"code": INVALID_PARAMS, "message": f"Unknown resource: {uri!r}"}
+        assert error == _not_found(uri)
 
 
 def test_no_served_file_is_a_script_or_tenant_data() -> None:
     entries, texts = served_skills.shipped()
     assert {uri.rsplit(".", 1)[1] for uri in texts} == {"md"}
     assert set(texts) == {r["uri"] for e in entries for r in e["resources"]}
+
+
+def test_the_memory_skill_asks_once_for_the_key_of_a_memory_that_helped_or_misled() -> None:
+    asks = (
+        "If a Loom memory changed what you did or misled you, name its key in `run.complete`, "
+        "together with your last check; otherwise skip it."
+    )
+    plugin = ROOT / "integrations/claude-code-plugin/skills/loom-memory/SKILL.md"
+    for text in (plugin.read_text(), served_skills.shipped()[1][MEMORY]):
+        assert " ".join(text.split()).count(asks) == 1
+        assert text.count("run.complete") == 1
+
+
+def test_the_memory_skill_says_once_to_name_a_replaced_decision_before_acting_on_it() -> None:
+    says = (
+        "If the request rests on something a Loom record says was replaced, say so before you "
+        "act on it."
+    )
+    plugin = ROOT / "integrations/claude-code-plugin/skills/loom-memory/SKILL.md"
+    for text in (plugin.read_text(), served_skills.shipped()[1][MEMORY]):
+        assert " ".join(text.split()).count(says) == 1
 
 
 # ---- which connection is served what ----
@@ -243,7 +272,7 @@ def _unserved(declares: dict[str, Any], **connection: Any) -> None:
         error = _rpc(method, {"uri": MEMORY}, **connection)["error"]
         assert error == {"code": METHOD_NOT_FOUND, "message": f"Method not found: {method!r}"}
     error = _rpc("resources/read", {"uri": MEMORY}, **connection)["error"]
-    assert error == {"code": INVALID_PARAMS, "message": f"Unknown resource: {MEMORY!r}"}
+    assert error == _not_found(MEMORY)
 
 
 @pytest.mark.parametrize("profile", PLUGIN_PROFILES)

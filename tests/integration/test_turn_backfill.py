@@ -142,7 +142,9 @@ async def _write_as_an_older_build(org: str, ns: str, zoom: dict[str, Any]) -> l
     drive_src = await source_store.get_source(org, ns, DRIVE)
     assert zoom_src is not None and drive_src is not None
     session = source_sync_recording.Session("zoom", "zoom-token")
-    reader = source_sync_recording.ZoomDiscussionSource(zoom_src, session, recording_links=False)
+    reader = source_sync_recording.ZoomDiscussionSource(
+        zoom_src, session, recording_links=False, fleet_reads_options=True
+    )
     written = []
     with pipeline_actor(SYNC_WORKER_ACTOR):
         for uuid_ in (KEPT, GONE):

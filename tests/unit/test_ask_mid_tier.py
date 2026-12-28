@@ -202,7 +202,8 @@ def test_the_ledger_row_names_the_tier_and_the_pins() -> None:
             query="q",
             mid_model="claude-sonnet-5",
             mid_routes="uncertain",
-        ).model_dump(exclude_none=True)
+        ).model_dump(exclude_none=True),
+        None,
     )
     assert args["mid_model"] == "claude-sonnet-5" and args["mid_routes"] == "uncertain"
     out = project_result(
@@ -273,7 +274,7 @@ def deep_env(env, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def fake_fetch(**kw: Any) -> list[Any]:
         return [
             deep.EvidenceTurn(
-                memory_key="m1",
+                memory_keys=("m1",),
                 role="user",
                 observed_at="2023-05-21 10:00",
                 content="I met Samantha at the beach outing",

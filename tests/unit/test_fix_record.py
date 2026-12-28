@@ -16,7 +16,14 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemorySetFromMessagesInput
 from server.memory.api.models_observe import ObserveRecordInput
-from server.memory.app import extraction_queue, fix_records, observe, pipeline, pipeline_state
+from server.memory.app import (
+    capture_landing,
+    extraction_queue,
+    fix_records,
+    observe,
+    pipeline,
+    pipeline_state,
+)
 from server.memory.app.extract.prompts import _extraction_base_prompt
 from server.memory.app.extract.sweep import slim_sweep_system_prompt
 from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
@@ -31,6 +38,23 @@ from tests.unit.llm_fake import ScriptedLLM
 
 # The read itself: the unit suite replaces it with a session that made no tool call.
 _SESSION_STEPS = fix_records.session_steps
+
+
+@pytest.fixture(autouse=True)
+def _no_capture_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No capture waits in the capture inbox here: an observation is written before its
+    answer, and a session's read finds none left to land."""
+
+    async def _not_queued(_row: Any) -> bool:
+        return False
+
+    async def _none(**_scope: str) -> None:
+        pass
+
+    monkeypatch.setattr(capture_landing, "may_queue", _not_queued)
+    monkeypatch.setattr(capture_landing, "land_session", _none)
+
+
 _FILE = "/work/repo/http/parse.py"
 _RUN = "pytest tests/test_parse.py -q 2>&1 | tail -5"
 _WRONG = (
@@ -1347,6 +1371,7 @@ async def test_a_session_holds_a_record_when_a_row_of_its_own_is_one(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_deployment_can_turn_the_model_calls_of_a_session_capture_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1450,8 +1475,8 @@ async def test_a_replayed_capture_reads_the_observations_its_session_stored(
     async def _no_policy(org: str, namespace: str) -> str:
         return ""
 
-    async def _no_ontology(org: str, namespace: str) -> dict[str, Any]:
-        return {}
+    async def _no_ontology(org: str, namespace: str, **_: Any) -> None:
+        return None  # the vocabulary unread: no notes, no fold
 
     monkeypatch.setattr(observe, "insert_memory_versions", _insert)
     monkeypatch.setattr(observe, "get_client", lambda: ch)
@@ -1496,7 +1521,7 @@ async def test_a_replayed_capture_reads_the_observations_its_session_stored(
     monkeypatch.setattr(handler, "get_client", lambda: ch)
     monkeypatch.setattr(extraction_policy, "effective", _no_policy)
     monkeypatch.setattr(pipeline, "run_pipeline", _pipeline)
-    monkeypatch.setattr(ontology, "load_namespace_ontology", _no_ontology)
+    monkeypatch.setattr(ontology, "snapshot_or_none", _no_ontology)
     monkeypatch.setattr(handler, "_write_source_evidence", _no_rows)
     for write in ("_link_written_memories_to_evidence", "write_memory_chunks"):
         monkeypatch.setattr(handler, write, _none)

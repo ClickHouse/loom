@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.tenant_pool import TenantPool
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import query_spelling as app
@@ -200,6 +202,59 @@ def test_an_answer_is_reused_for_the_same_bounds_and_words(monkeypatch):
     assert calls == ["u1", "u2"]
 
 
+# The namespace's scope with nothing left out, and one leaving out the rows of a lapsed entry.
+_PLAIN = LabelScope(targets=("ns",))
+_HIDING = LabelScope(targets=("ns",), unheld={"ns": ("finance#0:default_label",)})
+
+
+def _loads(monkeypatch, scope: list[LabelScope]) -> None:
+    """A loader answering `scope[0]` as the request's scope of the namespace."""
+
+    async def load(_org: str, _targets: tuple[str, ...] | None) -> LabelScope:
+        return scope[0]
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+def test_a_narrowed_answer_is_kept_per_label_scope(monkeypatch):
+    """Fails when spellings counted under one label scope serve a reader of the same
+    namespace and filters under another: the rows each may read differ."""
+    scanned = []
+
+    async def spelling_rows(_ch, q, _tokens):
+        scanned.append(q.label)
+        return {"DataLakeCatalog": 7}
+
+    monkeypatch.setattr(app, "spelling_rows", spelling_rows)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    current = [_PLAIN]
+    _loads(monkeypatch, current)
+    for scope in (_PLAIN, _HIDING, _PLAIN, _HIDING):
+        current[0] = scope
+        asyncio.run(_spellings(_input()))
+    assert scanned == [_PLAIN, _HIDING]
+
+
+def test_a_scope_that_leaves_rows_out_never_reads_the_rollup(monkeypatch):
+    """Fails when a whole-namespace reader whose label scope leaves rows out takes the
+    roll-up's counts, which count the rows it may not read."""
+    scanned = []
+
+    async def scan(_ch, q, _tokens):
+        scanned.append(q.label)
+        return {}
+
+    async def rollup(*_a):
+        raise AssertionError("the roll-up counts the rows the scope leaves out")
+
+    monkeypatch.setattr(app, "spelling_rows", scan)
+    monkeypatch.setattr(app, "namespace_spelling_rows", rollup)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    _loads(monkeypatch, [_HIDING])
+    assert asyncio.run(_spellings(_input(read_scope="namespace"))) == {}
+    assert scanned == [_HIDING]
+
+
 def test_memory_search_query_spelling_max_words_zero_reads_nothing(monkeypatch):
     from server.settings import settings
 
@@ -382,6 +437,44 @@ async def test_memory_search_trace_reports_the_spelling(monkeypatch, spellings, 
         MemorySearchTraceInput(org="o", namespace="ns", agent="*", query="datalakecatalog")
     )
     assert (out.query_spellings, out.query_spellings_skipped) == (reported, skipped)
+
+
+async def test_a_trace_hit_names_the_copied_class_its_row_was_stored_with(monkeypatch):
+    """A trace hit names its row's class when it was copied, so its excerpt is fenced,
+    and `imported` for a row that names none; a row written in Loom names none."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.search import trace
+    from server.memory.domain.search_types import SearchTraceHit
+
+    async def lookup(*_a):
+        return {}
+
+    async def hits(_q):
+        return [
+            SearchTraceHit(
+                memory_key=f"k-{cls or 'none'}",
+                memory_type="semantic",
+                content_excerpt="x",
+                distance=0.1,
+                source_class=cls,
+            )
+            for cls in ("asserted", "external", "")
+        ]
+
+    async def kept(*args):
+        return args[-1]
+
+    monkeypatch.setattr(app, "_read_rollup", lookup)
+    monkeypatch.setattr(app, "_scan_own_rows", lookup)
+    monkeypatch.setattr(trace, "get_embedder", lambda: _FakeEmbedder())
+    monkeypatch.setattr(retrieval, "vector_search_trace", hits)
+    monkeypatch.setattr(trace, "_served", kept)
+    monkeypatch.setattr(trace, "without_withheld_definitions", kept)
+    out = await trace.handle_memory_search_trace(
+        MemorySearchTraceInput(org="o", namespace="ns", agent="*", query="deploys")
+    )
+    assert [h.source_class for h in out.results] == ["", "external", "imported"]
 
 
 def test_the_back_off_map_stays_bounded_and_forgets_ended_streaks(monkeypatch):

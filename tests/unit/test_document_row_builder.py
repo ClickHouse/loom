@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.knowledge.app import writes as kh
 from server.knowledge.app.writes import _content_sha256
@@ -676,16 +677,18 @@ def test_a_source_written_while_its_leftovers_wait_keeps_its_chunks(monkeypatch,
 
     gone = _doc().model_copy(update={"superseded_at": datetime(2026, 1, 2)})
     again = _doc(version=2, revision=2)
-    reads = [gone, again, again]  # deleted when the delete first reads it, then written again
+    # no live document under either name, deleted when the delete reads its head, then
+    # written again
+    reads = [None, gone, again, again]
     retired: list[Any] = []
 
     async def _count(*a, **kw):
         return 2
 
-    async def _get_one(*a, **kw):
+    async def _get_one(org, namespace, *a, **kw):
         # every read under the claim, sequentially consistent
         assert claims.held == {"knowledge-source:o:n:doc-a"} and sequential_reads_active()
-        return reads.pop(0)
+        return None if namespace == naming.shadow_of("n") else reads.pop(0)
 
     async def _one(*a, **kw):
         retired.append(kw)

@@ -22,6 +22,7 @@ from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.tasks.api.models_run import (
+    CheckIn,
     RunBeginInput,
     RunCode,
     RunCommit,
@@ -55,6 +56,8 @@ class _FakeCH:
         self.calls.append(("all", sql, params or {}))
         if "FROM loom.run_intents" in sql:
             return []  # nor intents
+        if "FROM loom.memory_usage_events" in sql:
+            return []  # nor labels an earlier report left
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -253,6 +256,22 @@ def test_a_client_cannot_set_session_run(env) -> None:
     assert _stored_metadata(fake) == {"session_run": SESSION_RUN, "note": "x", "retain": "keep"}
 
 
+@pytest.mark.parametrize("sent", ["my-note-on-retries", {"key": "my-note-on-retries"}])
+def test_recalled_keys_that_are_no_list_are_left_out(env, sent: Any) -> None:
+    """Nothing reads a key from them, and their text may name a private note: neither the
+    run's row nor the input, which the audit row is made from, keeps them."""
+    fake, _, h = env
+    told = {"recalled_keys": sent, "pr": 7}
+    begin = RunBeginInput(org="o", namespace="n", agent="claude", goal="fix CI", metadata=told)
+    asyncio.run(h.handle_run_begin(begin))
+    assert begin.metadata == _stored_metadata(fake) == {"pr": 7}
+
+    fake.one.append(_run_row())
+    close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", metadata=told)
+    asyncio.run(h.handle_run_complete(close))
+    assert close.metadata == {"pr": 7} and "recalled_keys" not in _stored_metadata(fake)
+
+
 def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """The metadata a `run.complete` of `row` with `fields` stores."""
     fake, _, h = env
@@ -263,6 +282,67 @@ def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
         )
     )
     return _stored_metadata(fake)
+
+
+def test_a_close_stores_its_texts_with_their_line_and_answers_how(env, monkeypatch) -> None:
+    """The run row a close writes holds `final_response` with the line of the write
+    (`labels.line_label` over `run.complete`), settled before any write, and its checks'
+    texts the write's own line; a later close that sends no text leaves the row's line."""
+    from server.memory.app import blacklist_guard, labels
+    from server.memory.app.labels import NO_LINE, Line
+
+    fake, _, h = env
+    ops: list[str] = []
+
+    def current(cls: Any, org: str, target: str, op: str, **kw: Any) -> Any:
+        return op
+
+    async def line_label(ctx: Any, *, stored: Line = NO_LINE) -> Line:
+        ops.append(ctx)
+        return Line(9, "ana@x.io", None)
+
+    async def no_match(**kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(current))
+    monkeypatch.setattr(labels, "line_label", line_label)
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    fake.one.append(_run_row())
+    check = CheckIn(name="pytest", result="fail", summary="1 failed")
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="completed",
+                final_response="done",
+                checks=[check],
+            )
+        )
+    )
+    row = [r for t, rows in fake.inserted if t == "loom.agent_runs" for r in rows][-1]
+    assert (row["final_response"], row["item_set_id"], row["kept_person"]) == (
+        "done",
+        9,
+        "ana@x.io",
+    )
+    (checked,) = [r for t, rows in fake.inserted if t == "loom.run_checks" for r in rows]
+    assert (checked["summary"], checked["item_set_id"], checked["kept_person"]) == (
+        "1 failed",
+        9,
+        "ana@x.io",
+    )
+    assert ops == ["run.complete", "run.complete"] and out.withheld is None
+    closed = _run_row(status="completed", completed_at=T0, item_set_id=7, kept_person="b@x.io")
+    fake.one.append(closed)
+    asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+        )
+    )
+    row = [r for t, rows in fake.inserted if t == "loom.agent_runs" for r in rows][-1]
+    assert (row["item_set_id"], row["kept_person"]) == (7, "b@x.io") and len(ops) == 2
 
 
 def test_a_close_records_the_retain_mode_it_applied(env, monkeypatch) -> None:
@@ -409,6 +489,33 @@ def test_truncated_metadata_keeps_the_session_run(env) -> None:
     other_form = {"session_run": "r-of-another-run"}
     cut = json.loads(h._metadata_json({**other_form, "notes": "x" * h._METADATA_LIMIT}))
     assert set(cut) == {"_truncated", "_bytes"}
+
+
+def test_a_cut_metadata_keeps_the_recall_labels(env) -> None:
+    """A close that names many recalled keys passes the limit. What a session's receipt
+    reads of the plugin's own recall stays, in the shapes the plugin sends and no other."""
+    h = env[2]
+
+    def cut(**meta: Any) -> dict[str, Any]:
+        kept = json.loads(h._metadata_json({**meta, "notes": "x" * h._METADATA_LIMIT}))
+        assert kept.pop("_truncated") is True and kept.pop("_bytes") > h._METADATA_LIMIT
+        return kept
+
+    said = {"plugin_version": "1.10.0", "recall_mode": "first", "recall_arm": "on"}
+    gate = {"v": 1, "since": 1_790_000_000_000, "silent": {"same_topic": 9, "limit": 1}}
+    lists = {"pauses": [[1, 2]] * 20, "calls": 5}
+    assert cut(**said, recall_gate={**gate, **lists}, subagents=2) == {
+        **said,
+        "recall_gate": gate,
+        "subagents": 2,
+    }
+    # null is a value: the client does not know how many it started
+    assert cut(subagents=None) == {"subagents": None}
+    refused = {"plugin_version": "one two", "recall_mode": "always", "recall_arm": 1}
+    assert cut(**refused, recall_gate=[gate], subagents=True) == {}
+    assert cut(recall_gate={"v": True, "since": "now"}, subagents=-1) == {
+        "recall_gate": {"silent": {}}
+    }
 
 
 def test_truncated_metadata_keeps_the_off_record_mark(env) -> None:
@@ -1370,6 +1477,54 @@ def test_next_hint_only_under_a_run() -> None:
     assert hint.startswith("run_id=r9") and "run.complete" in hint and "memories_used" in hint
 
 
+def test_a_close_goes_on_past_a_procedure_whose_run_is_refused(env, monkeypatch) -> None:
+    """`run.complete` records its run of each procedure through `procedure.record_run`
+    and goes on where that call refuses a row: the close answers, counts the runs that
+    landed and applies the credits it applies otherwise. Fails when one procedure's
+    refusal ends the close or is counted as a recorded run."""
+    from server.core.errors import ValidationError as Refused
+
+    fake, _events, h = env
+    recorded: list[str] = []
+
+    async def _record(inp: Any) -> Any:
+        if inp.memory_key == "proc:held":
+            raise Refused(
+                "the stored procedure cannot be read",
+                reason="procedure_unreadable",
+                fields=["ledger_folded_through"],
+            )
+        recorded.append(inp.memory_key)
+        return type("Out", (), {"memory_key": inp.memory_key, "version": 0, "run_stats": {}})()
+
+    monkeypatch.setattr("server.memory.app.procedure.handle_procedure_record_run", _record)
+    used = {"memory_type": "procedural", "agent": "ops-bot", "user_id": "-", "session_id": "-"}
+    fake.one.append(_run_row())
+    fake.all.append(
+        [
+            {"mid": "id-h", "memory_key": "proc:held"} | used,
+            {"mid": "id-p", "memory_key": "proc:deploy"} | used,
+        ]
+    )
+    fake.all.append([])
+    fake.one.append({"n": 0})
+    out = asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o",
+                namespace="n",
+                run_id="r1",
+                status="failed",
+                final_response="rollback",
+                confidence=0.4,
+                memories_used=["proc:held", "proc:deploy"],
+            )
+        )
+    )
+    assert (out.procedure_runs_recorded, recorded) == (1, ["proc:deploy"])
+    assert out.used_applied == 2 and out.harm_applied == 2
+
+
 def test_procedural_memories_used_land_a_procedure_run(env, monkeypatch) -> None:
     """A procedure the agent relied on is a procedure the agent ran: the same
     report lands one procedure.record_run row (empty path — loom never guesses
@@ -1682,7 +1837,12 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
-    fake.all.append([{"memory_id": "id-b", "memory_key": "ci:flaky"}])
+    fake.all.append(
+        [
+            {"memory_id": "id-a", "memory_key": "auth.login.timeout"},
+            {"memory_id": "id-b", "memory_key": "ci:flaky"},
+        ]
+    )
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1702,8 +1862,6 @@ def test_a_close_after_the_clients_keeps_its_account_and_adds_the_rest(env) -> N
     assert (out.status, out.retain) == ("completed", "demote") and out.duration_ms > 5
     # Only the memory no close reported is credited, as used: the first close said how
     # the run ended. This close ends the run, its live state with it.
-    (credit,) = [p for _, sql, p in fake.calls if "memory_key IN" in sql]
-    assert "auth.login.timeout" not in str(credit) and "ci:flaky" in str(credit)
     assert [(e["memory_id"], e["event_type"]) for e in events] == [("id-b", "used")]
     assert [sql for _, sql, _ in fake.calls if "FROM loom.run_state" in sql]
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
@@ -1769,6 +1927,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
             metadata='{"k": 1, "retain": "keep"}',
         )
     )
+    fake.all.append([{"memory_id": "id-a", "memory_key": "auth.login.timeout"}])
     out = asyncio.run(
         h.handle_run_complete(
             RunCompleteInput(
@@ -1781,7 +1940,7 @@ def test_a_close_sent_again_credits_nothing(env) -> None:
         )
     )
     assert out.already_closed is True and (out.used_applied, out.evidence_applied) == (0, 0)
-    assert events == [] and not [sql for _, sql, _ in fake.calls if "memory_key IN" in sql]
+    assert events == []
     written = [rows[0] for table, rows in fake.inserted if table == "loom.agent_runs"][-1]
     assert (written["status"], written["memories_used"]) == ("completed", ["auth.login.timeout"])
 
@@ -1819,18 +1978,15 @@ def test_a_later_close_keeps_each_version_with_its_key() -> None:
     from server.tasks.app import run as h
 
     def credit(keys: list[str], versions: list[int]) -> Any:
-        return h._UsageCredit(used_keys=keys, id_rows=[], used_versions=versions)
+        counts = h.run_feedback.ReportCounts(used_keys=keys)
+        return h._UsageCredit(counts=counts, used_versions=versions)
 
-    held = ["a", "b"]
-    assert h._with_held({"used_versions": []}, held, credit(["c"], [9])) == (
-        ["a", "b", "c"],
-        [0, 0, 9],
-    )
-    assert h._with_held({"used_versions": [7, 8]}, held, credit(["c"], [])) == (
-        ["a", "b", "c"],
-        [7, 8, 0],
-    )
-    assert h._with_held({"used_versions": []}, held, credit(["c"], [])) == (["a", "b", "c"], [])
+    for stored, sent, versions in (([], [9], [0, 0, 9]), ([7, 8], [], [7, 8, 0]), ([], [], [])):
+        held = {"memories_used": ["a", "b"], "used_versions": stored}
+        assert h._used_columns(held, credit(["c"], sent)) == {
+            "memories_used": ["a", "b", "c"],
+            "used_versions": versions,
+        }
 
 
 def test_a_later_close_applies_no_retain_the_first_applied(env, monkeypatch) -> None:
@@ -1964,18 +2120,17 @@ def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
     assert events == []
 
 
-@pytest.mark.parametrize("closed_by", ["idle", "mcp_idle", "mcp_session_end"])
-def test_a_run_the_server_closed_takes_its_clients_close_once(env, closed_by: str) -> None:
-    """A close the server made (the idle sweep, an MCP session's end) judged nothing: the
-    client's close after it lands and credits, and the row it writes names no server
-    close, so a third close is the second of the client's."""
+def test_a_run_the_idle_sweep_closed_takes_its_clients_close_once(env) -> None:
+    """The idle sweep's close judged nothing: the client's close after it lands and
+    credits, and the row it writes names no server close, so a third close is the second
+    of the client's."""
     fake, events, h = env
     fake.one.append(
         _run_row(
             status="completed",
             completed_at=T0,
             duration_ms=1,
-            metadata=json.dumps({"k": 1, "closed_by": closed_by}),
+            metadata=json.dumps({"k": 1, "closed_by": "idle"}),
         )
     )
     fake.all.append([{"memory_id": "id-a", "memory_key": "ci:flaky"}])

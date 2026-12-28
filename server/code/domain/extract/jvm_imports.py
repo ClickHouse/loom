@@ -39,7 +39,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from server.code.domain.extract.lane_units import ancestor_candidates, dotted_scope
-from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, TOP_LEVEL_SCOPE
 
 # The packages of the JVM platforms and their standard libraries: an import of one names
 # no repository file
@@ -240,6 +240,22 @@ def wanted_paths(from_path: str, specs: list[str], lang: str) -> list[str]:
     for spec in specs:
         out.update(dict.fromkeys(candidates(from_path, spec, lang)))
     return list(out)
+
+
+def java_binding_path(path: str) -> str:
+    """One Java include to recheck when a same-stem JVM source changes.
+
+    A Java call can rely on a unique file only if every import candidate maps
+    back to this same include, including the other source languages.
+    """
+    if not path.endswith(EXTENSIONS["java"]):
+        return ""
+    parts = path.rpartition(".")[0].split("/")
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i] in LANG_DIRS:
+            parts[i] = "java"
+            break
+    return "/".join(parts) + ".java"
 
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str], lang: str) -> list[str]:
@@ -443,9 +459,10 @@ class TypeOrigins:
 
     def _directly_in(self, scope: str, dirs: Collection[str]) -> bool:
         """Whether the file scope `scope` is that of a present file directly in one of
-        `dirs`. A directory's scope is its path dotted as written, `scala-2.13` included."""
+        `dirs`. A directory's scope is its path dotted as written, `scala-2.13` included, and
+        the top level's is `TOP_LEVEL_SCOPE` (`dotted_scope`)."""
         for d in dirs:
-            prefix = f"{d.replace('/', '.')}." if d else "root."
+            prefix = f"{d.replace('/', '.') if d else TOP_LEVEL_SCOPE}."
             stem = scope[len(prefix) :] if scope.startswith(prefix) else ""
             if stem and "." not in stem and self._jvm_file(f"{d}/{stem}" if d else stem):
                 return True
@@ -522,6 +539,7 @@ __all__ = [
     "candidates",
     "import_specs",
     "is_platform",
+    "java_binding_path",
     "resolve_imports",
     "roots",
     "source_root",

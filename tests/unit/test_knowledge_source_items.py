@@ -547,7 +547,7 @@ def test_what_the_items_reach(state: dict[str, Any], reached: bool) -> None:
     listing = items_listing.Listing(
         folders={FOLDER},
         drives={DRIVE},
-        filters=[({"type": "filter", "name_contains": "plan"}, [DOCS])],
+        filters=[({"type": "filter", "name_contains": "plan"}, [DOCS], [])],
         mime_types=[DOCS],
     )
     assert listing.reaches("some-file", state) is reached

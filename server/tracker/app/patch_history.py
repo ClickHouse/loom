@@ -36,12 +36,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.code.app.index import gitrepo
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain.patch_presence import (
@@ -183,10 +183,10 @@ async def _git_rc(git_dir: str, *args: str, timeout_s: float) -> tuple[int, str]
         "git",
         "--git-dir",
         git_dir,
-        *args,
+        *gitrepo.git_args(*args),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        env=gitrepo.auth_env(),
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)

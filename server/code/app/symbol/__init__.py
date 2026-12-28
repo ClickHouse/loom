@@ -6,6 +6,7 @@ embeddings never consulted. Wire models are imported lazily (operations→handle
 One module per op, over shared layers that import nothing above them:
 
 - `resolve`: a name, id or `path:line` to definition rows; bodies and file rows.
+- `sent`: definitions and outlines of the files a request sent.
 - `diff`: unified-diff parsing for the diff-shaped ops.
 - `coverage`: what the index can vouch for (scip coverage, staleness, declined calls,
   constructor edges).

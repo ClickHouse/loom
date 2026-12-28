@@ -84,6 +84,8 @@ async def test_repo_lookup_uses_key_suffix_and_identity_eligibility() -> None:
     assert "scope = {scope:String}" in sql and "agent = {agent:String}" in sql
     assert "user_id = {user_id:String}" in sql and "tombstoned_at IS NULL" in sql
     assert "ORDER BY memory_key ASC" in sql
+    # the row's own date, which the hit is dated by
+    assert "toString(valid_at) AS valid_at" in sql
 
 
 @pytest.mark.asyncio
@@ -128,6 +130,7 @@ class _SearchInput:
     observation_date = None
     as_of = None
     run_id = None
+    reviewed_only = False
 
 
 def test_count_question_completes_the_facet_and_widens_the_window(
@@ -171,7 +174,7 @@ def test_count_question_completes_the_facet_and_widens_the_window(
     monkeypatch.setattr(settings, "memory_ask_identifier_injection", False)
     monkeypatch.setattr(settings, "memory_ask_code_enrichment", False, raising=False)
 
-    res = asyncio.run(ma.ask(_SearchInput(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SearchInput(), llm=None, allow_synthesis=False, held_out=True))
     assert res.source == "retrieval_only"
     assert res.facets == ["age"]
     assert res.facet_memories_added == 6  # the duplicate key was not added twice
@@ -204,7 +207,7 @@ def test_non_count_question_never_completes(monkeypatch: pytest.MonkeyPatch) -> 
     class _SI(_SearchInput):
         query = "How old is Maya?"
 
-    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False, held_out=True))
     assert res.facets == [] and res.facet_memories_added == 0
 
 

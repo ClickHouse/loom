@@ -32,9 +32,11 @@ def _ranges(arguments: dict[str, Any]) -> list[tuple[str, int, int]]:
         ({"path": "server/knowledge/api/models_sources.py"}, (1, READ_TOOL_LINES)),
         ({"path": "a.py", "offset": 40}, (40, 40 + READ_TOOL_LINES - 1)),
         ({"path": "a.py", "limit": 5}, (1, 5)),
-        # A zero offset is the first line; digits sent as text are numbers.
+        # A zero offset is the first line; digits sent as text, and a whole number sent as
+        # a float, are numbers.
         ({"path": "a.py", "offset": 0, "limit": 3}, (1, 3)),
         ({"path": "a.py", "offset": "7", "limit": "2"}, (7, 8)),
+        ({"path": "a.py", "offset": 7.0, "limit": 2.0}, (7, 8)),
         # A client that sends every field unset; a count past the op's last line stops there.
         ({"path": "a.py", "start_line": None, "ranges": [], "offset": 9, "limit": 2}, (9, 10)),
         ({"path": "a.py", "limit": 5_000_000_000}, (1, 2**32 - 1)),

@@ -1,0 +1,472 @@
+[
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "This conversation is not set up for answers; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "audience_required",
+    "retry_after_s": null,
+    "row": "audience",
+    "status": 422
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "This conversation is not set up for answers; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "audience_unresolved",
+    "retry_after_s": null,
+    "row": "audience",
+    "status": 422
+  },
+  {
+    "code": "RATE_LIMITED",
+    "in_stream": false,
+    "next_step": "Today's answer budget is spent; try again later.",
+    "outcome": "rate_limited",
+    "reason": "daily_cap",
+    "retry_after_s": null,
+    "row": "daily",
+    "status": 429
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This answer took too long; narrow the question or try again.",
+    "outcome": "timeout",
+    "reason": "deadline",
+    "retry_after_s": null,
+    "row": "deadline",
+    "status": 503
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "This namespace's default answer set is longer than the limit of 16; an admin must shorten it.",
+    "outcome": "misconfigured",
+    "reason": "default_namespaces_over_limit",
+    "retry_after_s": null,
+    "row": "default_namespaces",
+    "status": 422
+  },
+  {
+    "code": "MODEL_CALLS_DISABLED",
+    "in_stream": false,
+    "next_step": "Answers are switched off right now.",
+    "outcome": "disabled",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "disabled",
+    "status": 403
+  },
+  {
+    "code": "ANSWER_ALREADY_STARTED",
+    "in_stream": false,
+    "next_step": "This question is already being answered; use that answer.",
+    "outcome": "duplicate",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "duplicate",
+    "status": 409
+  },
+  {
+    "code": "ANSWER_ALREADY_STARTED",
+    "in_stream": false,
+    "next_step": "This question is already being answered; use that answer.",
+    "outcome": "duplicate",
+    "reason": "completed",
+    "retry_after_s": null,
+    "row": "duplicate",
+    "status": 409
+  },
+  {
+    "code": "ANSWER_ALREADY_STARTED",
+    "in_stream": false,
+    "next_step": "This question is already being answered; use that answer.",
+    "outcome": "duplicate",
+    "reason": "running",
+    "retry_after_s": null,
+    "row": "duplicate",
+    "status": 409
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "model_failed",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "namespace_not_in_set",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "tool_failed",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "A search or the model failed; try again in a minute.",
+    "outcome": "error",
+    "reason": "tool_outside_plan",
+    "retry_after_s": null,
+    "row": "failed",
+    "status": 503
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The request's history is not valid. Fix what the error names and ask again.",
+    "outcome": "misconfigured",
+    "reason": "history_invalid",
+    "retry_after_s": null,
+    "row": "history",
+    "status": 422
+  },
+  {
+    "code": "ASSISTANT_SELF_CALL",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 403
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "provider_refused",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 503
+  },
+  {
+    "code": "AUTH_INSUFFICIENT",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "narrowed",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 403
+  },
+  {
+    "code": "AUTH_INSUFFICIENT",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "no_read",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 403
+  },
+  {
+    "code": "AUTH_INSUFFICIENT",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "org_wide",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 403
+  },
+  {
+    "code": "AUTH_INSUFFICIENT",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "token_expires_soon",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 403
+  },
+  {
+    "code": "AUTH_INVALID",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 401
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The assistant is misconfigured; the team has been told.",
+    "outcome": "misconfigured",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "misconfigured",
+    "status": 422
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The request names too many namespaces.",
+    "outcome": "misconfigured",
+    "reason": "namespaces_over_limit",
+    "retry_after_s": null,
+    "row": "namespaces",
+    "status": 422
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The request carries an option Loom does not accept. Fix the named option and ask again.",
+    "outcome": "misconfigured",
+    "reason": "option_invalid",
+    "retry_after_s": null,
+    "row": "option",
+    "status": 422
+  },
+  {
+    "code": "INTERNAL_ERROR",
+    "in_stream": false,
+    "next_step": "The assistant is unavailable right now; try again in a minute.",
+    "outcome": "error",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "other",
+    "status": 500
+  },
+  {
+    "code": "RATE_LIMITED",
+    "in_stream": false,
+    "next_step": "Too many questions right now; try again in 7 s.",
+    "outcome": "rate_limited",
+    "reason": "",
+    "retry_after_s": 7,
+    "row": "rate",
+    "status": 429
+  },
+  {
+    "code": "AUTH_INSUFFICIENT",
+    "in_stream": false,
+    "next_step": "You don't have access to these sources.",
+    "outcome": "refused",
+    "reason": "subject_refused",
+    "retry_after_s": null,
+    "row": "refused",
+    "status": 403
+  },
+  {
+    "code": "OVERLOADED",
+    "in_stream": false,
+    "next_step": "The assistant is busy; try again in 7 s.",
+    "outcome": "rate_limited",
+    "reason": "",
+    "retry_after_s": 7,
+    "row": "slots",
+    "status": 503
+  },
+  {
+    "code": "OVERLOADED",
+    "in_stream": false,
+    "next_step": "The assistant is busy; try again in 7 s.",
+    "outcome": "rate_limited",
+    "reason": "answer_slots",
+    "retry_after_s": 7,
+    "row": "slots",
+    "status": 503
+  },
+  {
+    "code": "OVERLOADED",
+    "in_stream": false,
+    "next_step": "The assistant is busy; try again in 7 s.",
+    "outcome": "rate_limited",
+    "reason": "rollout_incomplete",
+    "retry_after_s": 7,
+    "row": "slots",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "context_bound",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "cost_ceiling",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "output_bound",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "output_token_cap",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "result_bound",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "step_budget",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "token_budget",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "This question needs more reading than one answer allows; narrow it to a source, channel or date range.",
+    "outcome": "too_broad",
+    "reason": "tool_budget",
+    "retry_after_s": null,
+    "row": "too_broad",
+    "status": 503
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "Your message is over 20,000 characters; send the relevant part.",
+    "outcome": "too_long",
+    "reason": "question_too_long",
+    "retry_after_s": null,
+    "row": "too_long",
+    "status": 422
+  },
+  {
+    "code": "VALIDATION_FAILED",
+    "in_stream": false,
+    "next_step": "The request's turn key is invalid.",
+    "outcome": "misconfigured",
+    "reason": "turn_key_invalid",
+    "retry_after_s": null,
+    "row": "turn_key",
+    "status": 422
+  },
+  {
+    "code": "ASSISTANT_UNAVAILABLE",
+    "in_stream": false,
+    "next_step": "The assistant is unavailable right now; try again in a minute.",
+    "outcome": "error",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "unavailable",
+    "status": 503
+  },
+  {
+    "code": "BACKEND_UNAVAILABLE",
+    "in_stream": false,
+    "next_step": "The assistant is unavailable right now; try again in a minute.",
+    "outcome": "error",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "unavailable",
+    "status": 503
+  },
+  {
+    "code": "BACKEND_UNAVAILABLE",
+    "in_stream": false,
+    "next_step": "The assistant is unavailable right now; try again in a minute.",
+    "outcome": "error",
+    "reason": "spend_unread",
+    "retry_after_s": null,
+    "row": "unavailable",
+    "status": 503
+  },
+  {
+    "code": "SCHEMA_PENDING",
+    "in_stream": false,
+    "next_step": "The assistant is unavailable right now; try again in a minute.",
+    "outcome": "error",
+    "reason": "",
+    "retry_after_s": null,
+    "row": "unavailable",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "The answer's sources could not be checked; ask again.",
+    "outcome": "error",
+    "reason": "unknown_name",
+    "retry_after_s": null,
+    "row": "unchecked",
+    "status": 503
+  },
+  {
+    "code": "ASSISTANT_UPSTREAM_FAILED",
+    "in_stream": true,
+    "next_step": "The answer's sources could not be checked; ask again.",
+    "outcome": "error",
+    "reason": "unverified_citation",
+    "retry_after_s": null,
+    "row": "unchecked",
+    "status": 503
+  }
+]

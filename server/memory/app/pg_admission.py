@@ -19,8 +19,9 @@ than the check reaches, measured on this process's copy of the vectors it commit
 near the reach is never ruled out on the local copy. Outside the transaction, a row another
 process committed is measured on the vectors its commit staged in Postgres while ClickHouse
 lacks its search document, and on ClickHouse's copy of its text once it is published
-(`_measure`, `embeddings.published_vectors`). A policy generation that moved (a blacklist or
-access change) always sends the write back to its check.
+(`_measure`, `embeddings.published_vectors`); a row whose vectors follow its answer, with
+none staged and no document yet, is out of reach. A policy generation that moved (a
+blacklist or access change) always sends the write back to its check.
 """
 
 from __future__ import annotations
@@ -32,10 +33,11 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import unconfirmed
+from server.core import label_scope, naming, unconfirmed
 from server.core.ch import shared_context
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
+from server.core.listed_names import quoted_name
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.memory.store import embeddings, pg_memory, visibility
@@ -132,11 +134,12 @@ async def wait_searchable(
     owed: int = pg_memory.SEARCHED,
     seqs: Sequence[int] | None = None,
 ) -> None:
-    """Return once every revision at or below `through` (of `seqs` alone when given) has
-    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    """Return once every revision at or below `through` (of `seqs` alone when given) has the
+    `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
     after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
     one budget over several. A writer's lease is LOOM_PG_PUBLISH_LEASE_SECONDS: past it,
-    what a writer that stopped left unpublished is published here."""
+    what a writer that stopped left unpublished is published here. A document whose vectors
+    follow its answer is not waited for (`pg_memory.search_backlog`)."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
@@ -152,7 +155,8 @@ async def wait_searchable(
             return
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
-                f"earlier writes to {namespace!r} have not reached search yet"
+                f"Earlier writes to {quoted_name(naming.target_of(namespace))} are still being "
+                "published. Try again shortly."
             )
         await asyncio.sleep(pause)
         pause = min(pause * 2, 0.05)
@@ -237,8 +241,9 @@ async def wait_key_published(
 
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     """The generations a check in (org, namespace) runs at: everything through them is
-    in ClickHouse, and the commit checks what commits later. A watermark held far back
-    (a writer that stopped before publishing) is first brought up to date."""
+    in ClickHouse but documents whose vectors follow (`pg_memory.capture`), and the commit
+    checks what commits later. A watermark held far back (a writer that stopped before
+    publishing) is first brought up to date."""
     generations, current = await pg_memory.capture(org, namespace)
     return await catch_up(org, namespace, generations, current)
 
@@ -302,11 +307,14 @@ async def _measure(
     and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
     For the other rows the write waits until ClickHouse holds every search document their
     keys' gap revisions owe, then reads ClickHouse's copy: a key published since owes none
-    and is read at once. Nothing else is waited for: not a copy's memory row, not a
-    retirement of older vectors (it tombstones only the versions below its own), not other
-    keys' revisions. A published row is measured on a vector of its own text alone: empty
-    when ClickHouse holds none, None when it cannot tell (`embeddings.published_vectors`).
-    ProjectionBehindError when the write's admission `deadline` passes first."""
+    and is read at once, and, once its memory row is published, one whose vectors follow its
+    answer is not waited for: it is measured on what ClickHouse holds, out of reach until
+    its document is in (`pg_memory.search_backlog`). Nothing else is waited for: not a
+    copy's memory row, not a retirement of older vectors (it tombstones only the versions
+    below its own), not other keys' revisions. A published row is measured on a vector of
+    its own text alone: empty when ClickHouse holds none, None when it cannot tell
+    (`embeddings.published_vectors`). ProjectionBehindError when the write's admission
+    `deadline` passes first."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name
@@ -393,11 +401,12 @@ async def absorb(
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, within `max_distance` on the stored
-    copy). None when the write must read its peers anew: a policy change, a long gap, or a
-    peer dropped from a full list (a farther row may take its place). A key to measure whose
-    vectors are neither staged nor published at the write's admission `deadline` raises
-    ProjectionBehindError (`_measure`)."""
+    (same type, another key, not the key a move renames, one the request's label scope
+    admits, within `max_distance` on the stored copy). None when the write must read its
+    peers anew: a policy change, a long gap, or a peer dropped from a full list (a farther
+    row may take its place). A key to measure whose vectors are neither staged nor
+    published at the write's admission `deadline` raises ProjectionBehindError
+    (`_measure`)."""
     from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
@@ -412,12 +421,14 @@ async def absorb(
     kept = [p for p in peers if key_in_namespace(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
+    label = await label_scope.scope(org, [namespace])
     candidates = [
         r
         for r in newest.values()
         if r["memory_type"] == memory_type
         and r["memory_key"] not in own
         and could_be_peer(r, user_id, write_scope)
+        and label_scope.admits(r, label)
     ]
     local = distances([_local_vector(r) for r in candidates], embedding)
     candidates = [

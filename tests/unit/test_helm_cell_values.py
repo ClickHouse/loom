@@ -17,7 +17,7 @@ from server.settings._file import read_settings_file
 from tests.unit.pg_pool_fake import opened_max_size
 
 pytestmark = pytest.mark.skipif(
-    not shutil.which("helm"), reason="needs helm (the CI helm job runs it)"
+    not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)"
 )
 
 

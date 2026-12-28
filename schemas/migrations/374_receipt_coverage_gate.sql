@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- receipts the history, grep, live, code, decision, run, timeline, related and inspect
+-- reads, a write's conflict check and a decision's resting documents
+-- (RECEIPT_COVERAGE_MIGRATION in server/memory/domain/read_receipts.py). Under
+-- `audit_reads_required` those reads commit their receipts before the reply only once no
+-- live process reports an older version (`instances.every_live_replica_at`): an older
+-- build serves them with no receipt.

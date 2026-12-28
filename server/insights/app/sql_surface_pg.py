@@ -164,10 +164,13 @@ async def _provision(ch: Any, conn: Any, name: str) -> Verdict:
             unprobed = await _open(computes, conn, name, deployment)
     except Exception as e:  # noqa: BLE001 — any failure closes the surface; the boot serves
         reason = e.reason if isinstance(e, Unprovisioned) else error_line(e, 300)
-        await store.close_views(ch)
-        log.warning("the SQL surface admits no row: %s", reason)
-        return Verdict(closed=reason)
-    return Verdict(unprobed=unprobed)
+    else:
+        return Verdict(unprobed=unprobed)
+    # Closed past the handler: a close that fails raises alone, never with the failure as
+    # its context, whose text can quote the collection's statement and its password.
+    await store.close_views(ch)
+    log.warning("the SQL surface admits no row: %s", reason)
+    return Verdict(closed=reason)
 
 
 async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> str:

@@ -4,18 +4,29 @@ no I/O.
 
 An `ids` source lists the meetings it names, as every build before the scope did, and
 stores exactly `{provider, ids}`. A `users` source reads every completed transcript of
-the store users it names, over its last `backfill_days`: a full listing walks windows of
-at most WINDOW_DAYS days, newest first, each for every user in `user_key` order before
-the next window (window-major), so the newest month of every user lands first. The
-windows hang from the phase's start, so a resumed phase walks the same ones. Once a full
-listing completes, incremental listings reach back SETTLE_S before the last complete one.
+the store users it names, and an `account` source those of every active user of the
+store account but the excluded ones, over its last `backfill_days`: a full listing walks
+windows of at most WINDOW_DAYS days, newest first, each for every user in `user_key`
+order before the next window (window-major), so the newest month of every user lands
+first. The windows hang from the phase's start, so a resumed phase walks the same ones.
+Once a full listing completes, incremental listings reach back SETTLE_S before the last
+complete one.
 
 The position (`WindowCursor`) names a user by `user_key`, a digest of the source id and
 the user, never the user, and never holds a page token. A scope other than `ids` reads
 meetings of people who did not choose the source, so writing one needs a person's
 statement that the notice (`notice_text`) was given to them (`participants_notified`,
-never stored). Every config key a build before RECORDING_SCOPE_MIGRATION does not read
-waits for the whole fleet (`gate_of`).
+never stored). Any scope names who reads its copies (`audience`), and an account scope
+must: every reader of the namespace, or each meeting's attendees, its copies then kept in
+the namespace's mirror under lists that also name the source's groups. Every config key a
+build before its marker migration does not read waits for the whole fleet (`gate_of`).
+
+Three options apply to every scope: `transcripts` (`all` reads the store's meeting
+transcript of an instance with no cloud transcript, `cloud` reads cloud transcripts
+alone), `summaries` (the store's summary of each meeting is copied beside its
+transcript) and `transcribe` (a meeting that still has no transcript once it settled is
+transcribed from its audio). A build before RECORDING_CONTENT_MIGRATION reads neither of
+the first two, and one before SOURCE_MEDIA_MIGRATION does not read `transcribe`.
 """
 
 from __future__ import annotations
@@ -29,6 +40,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, cast, get_args
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 
 WINDOW_DAYS = 30  # not a setting: the store lists at most one month a request
@@ -37,6 +49,7 @@ WINDOW_DAYS = 30  # not a setting: the store lists at most one month a request
 SETTLE_S = 172_800  # not a setting: the stores' processing delay, the same on every deployment
 MAX_USERS = 500  # not a setting: the wire bound of config.users
 MAX_EXCLUDED = 500  # not a setting: the wire bound of config.exclude_users
+MAX_GROUPS = 20  # not a setting: the wire bound of config.audience_groups
 MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of config.backfill_days
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of config.backfill_days
 MAX_WINDOW_PAGES = 34  # not a setting: about 10,000 meetings of one user in one window
@@ -50,20 +63,33 @@ INCREMENTAL_BATCH = 50  # not a setting: sized to the store's listing pace, on e
 # below is accepted only once every live process runs it (`machines.fleet_at`), since an
 # older build would read such a source as an id list.
 RECORDING_SCOPE_MIGRATION = 334
+# The marker migration whose build first reads the `transcripts` and `summaries` options.
+RECORDING_CONTENT_MIGRATION = 397
+# The marker migration whose build first reads an account scope and a source's audience:
+# an older build refuses such a config, and would never write a participants audience's
+# copies into the mirror.
+RECORDING_AUDIENCE_MIGRATION = 402
 # Each config key's marker migration, which an add or update that sends the key with a
-# value other than its default waits for.
+# value other than its default waits for; `scope: account` waits for
+# RECORDING_AUDIENCE_MIGRATION.
 GATES: Mapping[str, int] = {
     "scope": RECORDING_SCOPE_MIGRATION,
     "users": RECORDING_SCOPE_MIGRATION,
     "exclude_users": RECORDING_SCOPE_MIGRATION,
     "backfill_days": RECORDING_SCOPE_MIGRATION,
     "participants_notified": RECORDING_SCOPE_MIGRATION,
+    "transcripts": RECORDING_CONTENT_MIGRATION,
+    "summaries": RECORDING_CONTENT_MIGRATION,
+    "audience": RECORDING_AUDIENCE_MIGRATION,
+    "audience_groups": RECORDING_AUDIENCE_MIGRATION,
+    "transcribe": SOURCE_MEDIA_MIGRATION,
 }
 # The config keys this build reads.
 KEYS = frozenset({"provider", "ids", *GATES})
 # The config keys that name people: an audit row keeps each as a count and a digest, and
-# list and inspect answer them only to an administrator of the source's namespace.
-PEOPLE_KEYS = frozenset({"users", "exclude_users"})
+# list and inspect answer them only to an administrator of the source's namespace. A group
+# is any well-formed email, so a person's address may stand where a group's should.
+PEOPLE_KEYS = frozenset({"users", "exclude_users", "audience_groups"})
 # The sync-state keys a walk by scope keeps (`recording_discovery`), which a source that
 # lists meeting ids holds none of.
 WALK_KEYS = (
@@ -79,6 +105,23 @@ WALK_KEYS = (
     "config_sha256",
     "full_walked_from",
 )
+# What a walk records of its progress: days, users counted and a time, never a user or a
+# meeting, so a namespace's readers are shown them for a source whose copies they may not
+# read, beside the cursor's phase and window end (`window_shown`).
+PROGRESS_KEYS = (
+    "window_advanced_at",
+    "days_listed",
+    "days_total",
+    "users_walked",
+    "users_total",
+    "users_not_found",
+)
+# The cursor's phase and the newest day of its window, as a reader sees them
+# (`window_shown`).
+WINDOW_KEYS = ("window_phase", "window_end")
+# What a mirrored source's namespace row keeps of its walk, the cursor staying under the
+# mirror.
+SHOWN_KEYS = (*PROGRESS_KEYS, *WINDOW_KEYS)
 # A meeting id per provider, as an `ids` scope names one.
 ID_RE: Mapping[str, re.Pattern[str]] = {"zoom": re.compile(r"[0-9]{9,12}")}
 MAX_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
@@ -86,8 +129,17 @@ MAX_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
 _USER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _EMAIL_MAX = 254  # not a setting: the longest address the mail standards allow
 
-Scope = Literal["ids", "users"]
+Scope = Literal["ids", "users", "account"]
 SCOPES: tuple[Scope, ...] = get_args(Scope)
+# Which transcripts a source reads: `all` adds the meeting transcript of an instance with
+# no cloud transcript, `cloud` reads cloud transcripts alone.
+Transcripts = Literal["all", "cloud"]
+TRANSCRIPTS: tuple[Transcripts, ...] = get_args(Transcripts)
+# Who reads a source's copies: every reader of the namespace, or each meeting's attendees,
+# through the copy's access list in the namespace's mirror, which also names the source's
+# groups.
+Audience = Literal["namespace", "participants"]
+AUDIENCES: tuple[Audience, ...] = get_args(Audience)
 Phase = Literal["full", "incremental"]
 WindowPhase = Literal["backfill", "full", "incremental"]
 
@@ -103,6 +155,44 @@ class RecordingScope:
     users: tuple[str, ...] = ()
     exclude_users: frozenset[str] = frozenset()
     backfill_days: int = DEFAULT_BACKFILL_DAYS
+    transcripts: Transcripts = "all"
+    summaries: bool = False
+    audience: Audience = "namespace"
+    # Lower-cased group emails, sorted, each once, on every copy's list: a group admits
+    # its members only once Loom holds their membership, which the meeting store does not
+    # report.
+    audience_groups: tuple[str, ...] = ()
+    # A settled meeting with no transcript is transcribed from its audio or video.
+    transcribe: bool = False
+
+
+# A participants audience's copies live where only each meeting's attendees read them: the
+# controls that need copies in the namespace do not apply. The add form shows this
+# sentence word for word, and a refused control answers it.
+ATTENDEES_ONLY_TEXT = (
+    "Only attendees: this source keeps each copy where only that meeting's attendees read it, "
+    "so retention, following the meeting store's deletions and recording links do not apply "
+    "to it (exclusion rules and legal holds do), and its audience cannot change once it is added."
+)
+# An account with more active users than a source may read: the add, the check and every
+# turn answer it before anything is listed.
+TOO_MANY_USERS_TEXT = (
+    "The account has more than {bound} active users, the most "
+    "knowledge_recording_account_max_users lets a source read; nothing was listed, written "
+    "or retired. Ask a platform admin to raise knowledge_recording_account_max_users, or "
+    "name the users with scope users."
+)
+# A credential that cannot list the account's users, which an account scope reads first:
+# the add, the check and every turn name the scope it lacks.
+USERS_SCOPE_TEXT = (
+    "config.scope: an account scope needs the {scope} scope, which lists the account's "
+    "active users; add it to the meeting store app"
+)
+AUDIENCE_CHANGE_TEXT = (
+    "config.audience cannot change on a source: remove the source and add it again with the "
+    "other audience. The new source writes every meeting again where that audience reads "
+    "it, and the removed source's copies retire with it."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +255,9 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     """The scope a recording config asks for, and whether it states that the notice was
     given (`participants_notified`). BadConfigError naming the field, in this order: an
     unknown key, the provider, the scope, the ids, the users, the excluded users, the
-    backfill window, the statement."""
+    backfill window, the statement, the transcripts, the summaries, the audience and its
+    groups, the transcription. An account scope without an audience is refused with reason
+    `audience_required`."""
     if unknown := sorted(set(config) - KEYS):
         raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
     provider = config.get("provider")
@@ -182,7 +274,7 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     users = _users(config.get("users")) if scope == "users" else ()
     excluded = config.get("exclude_users", [])
     if scope == "ids" and "exclude_users" in config:
-        raise BadConfigError("config.exclude_users: only a users scope takes it")
+        raise BadConfigError("config.exclude_users: only a users or account scope takes it")
     exclude = frozenset(_people(excluded, "config.exclude_users", MAX_EXCLUDED, least=0))
     if users and exclude.issuperset(users):
         raise BadConfigError("config.exclude_users: it leaves out every user in config.users")
@@ -196,7 +288,57 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     notified = config.get("participants_notified", False)
     if not isinstance(notified, bool):
         raise BadConfigError("config.participants_notified: true or false")
-    return RecordingScope(provider, scope, ids, users, exclude, days), notified
+    transcripts = config.get("transcripts", "all")
+    if transcripts not in TRANSCRIPTS:
+        raise BadConfigError("config.transcripts: one of " + ", ".join(TRANSCRIPTS))
+    summaries = config.get("summaries", False)
+    if not isinstance(summaries, bool):
+        raise BadConfigError("config.summaries: true or false")
+    audience, groups = _audience(config, cast("Scope", scope))
+    transcribe = config.get("transcribe", False)
+    if not isinstance(transcribe, bool):
+        raise BadConfigError("config.transcribe: true or false")
+    scoped = RecordingScope(
+        provider,
+        scope,
+        ids,
+        users,
+        exclude,
+        days,
+        transcripts,
+        summaries,
+        audience,
+        groups,
+        transcribe,
+    )
+    return scoped, notified
+
+
+def _audience(config: Mapping[str, Any], scope: Scope) -> tuple[Audience, tuple[str, ...]]:
+    """Who reads the copies, and the groups each copy's list names beside its meeting's
+    attendees."""
+    if scope == "account" and "audience" not in config:
+        raise BadConfigError(
+            "config.audience: an account scope names who reads its copies: namespace or "
+            "participants",
+            reason="audience_required",
+        )
+    audience = config.get("audience", "namespace")
+    if audience not in AUDIENCES:
+        raise BadConfigError("config.audience: one of " + ", ".join(AUDIENCES))
+    if "audience_groups" not in config:
+        return audience, ()
+    if audience != "participants":
+        raise BadConfigError("config.audience_groups: only a participants audience takes it")
+    raw = config["audience_groups"]
+    if not isinstance(raw, list) or len(raw) > MAX_GROUPS:
+        raise BadConfigError(f"config.audience_groups: a list of at most {MAX_GROUPS} group emails")
+    groups: set[str] = set()
+    for n, one in enumerate(raw):
+        if not isinstance(one, str) or not _is_email(one):
+            raise BadConfigError(f"config.audience_groups[{n}]: not a group email")
+        groups.add(one.lower())
+    return audience, tuple(sorted(groups))
 
 
 def _ids(provider: str, raw: object) -> tuple[str, ...]:
@@ -237,30 +379,47 @@ def _person(raw: object) -> str | None:
         return None
     if _USER_ID_RE.fullmatch(raw):
         return raw
+    return raw.lower() if _is_email(raw) else None
+
+
+def _is_email(raw: str) -> bool:
     local, at, domain = raw.partition("@")
-    if (
-        not at
-        or not local
-        or not domain
-        or "@" in domain
-        or len(raw) > _EMAIL_MAX
-        or any(c.isspace() for c in raw)
-    ):
-        return None
-    return raw.lower()
+    return bool(
+        at
+        and local
+        and domain
+        and "@" not in domain
+        and len(raw) <= _EMAIL_MAX
+        and not any(c.isspace() for c in raw)
+    )
 
 
 def stored(rs: RecordingScope) -> dict[str, Any]:
     """The config a row keeps: every key at its default left out, the people sorted, so the
     same people sent in another order change nothing, and the statement never kept. An ids
-    scope is exactly `{provider, ids}`, which a build before the scope reads."""
+    scope with every option at its default is exactly `{provider, ids}`, which a build
+    before the scope reads. An account scope keeps its audience, which it must name."""
+    out: dict[str, Any] = {"provider": rs.provider}
     if rs.scope == "ids":
-        return {"provider": rs.provider, "ids": list(rs.ids)}
-    out: dict[str, Any] = {"provider": rs.provider, "scope": rs.scope, "users": sorted(rs.users)}
-    if rs.exclude_users:
-        out["exclude_users"] = sorted(rs.exclude_users)
-    if rs.backfill_days != DEFAULT_BACKFILL_DAYS:
-        out["backfill_days"] = rs.backfill_days
+        out["ids"] = list(rs.ids)
+    else:
+        out["scope"] = rs.scope
+        if rs.scope == "users":
+            out["users"] = sorted(rs.users)
+        if rs.exclude_users:
+            out["exclude_users"] = sorted(rs.exclude_users)
+        if rs.backfill_days != DEFAULT_BACKFILL_DAYS:
+            out["backfill_days"] = rs.backfill_days
+    if rs.transcripts != "all":
+        out["transcripts"] = rs.transcripts
+    if rs.summaries:
+        out["summaries"] = True
+    if rs.audience != "namespace" or rs.scope == "account":
+        out["audience"] = rs.audience
+    if rs.audience_groups:
+        out["audience_groups"] = list(rs.audience_groups)
+    if rs.transcribe:
+        out["transcribe"] = True
     return out
 
 
@@ -279,22 +438,42 @@ def is_id_list(config: Mapping[str, Any]) -> bool:
 
 def gate_of(config: Mapping[str, Any]) -> int:
     """The highest marker migration of the keys `config` sends with a value other than
-    the default; 0 for an id list."""
-    defaults = {"scope": "ids", "backfill_days": DEFAULT_BACKFILL_DAYS}
+    the default, an account scope's RECORDING_AUDIENCE_MIGRATION; 0 for an id list."""
+    defaults = {
+        "scope": "ids",
+        "backfill_days": DEFAULT_BACKFILL_DAYS,
+        "transcripts": "all",
+        "audience": "namespace",
+    }
     sent = [k for k, v in config.items() if k in GATES and v not in (defaults.get(k), [], False)]
-    return max((GATES[k] for k in sent), default=0)
+    account = RECORDING_AUDIENCE_MIGRATION if config.get("scope") == "account" else 0
+    return max((account, *(GATES[k] for k in sent)))
 
 
 def widens(before: RecordingScope | None, after: RecordingScope) -> bool:
-    """Whether `after` reads meetings of people, or more of them, than the notice of
-    `before` said: a scope wider than ids, a user added, an excluded user taken back, or
-    a longer window. Asked only when `after` is not an ids scope."""
+    """Whether `after` reads meetings of people, or more of them, or shows them to more
+    readers, than the notice of `before` said: a scope wider than ids, named users to the
+    whole account, a user added, an excluded user taken back, a longer window, summaries
+    or transcription turned on, or a group added. Asked only when `after` is not an ids
+    scope, and never across audiences, which a source cannot change
+    (`AUDIENCE_CHANGE_TEXT`)."""
     if before is None or before.scope == "ids":
         return True
+    if before.scope == "users" and after.scope == "account":
+        return True
+    if before.scope == "account" and after.scope == "users":
+        # The account read every user but the excluded ones.
+        added = bool((set(after.users) - after.exclude_users) & before.exclude_users)
+    else:
+        added = bool(set(after.users) - set(before.users)) or bool(
+            before.exclude_users - after.exclude_users
+        )
     return (
-        bool(set(after.users) - set(before.users))
-        or bool(before.exclude_users - after.exclude_users)
+        added
         or after.backfill_days > before.backfill_days
+        or (after.summaries and not before.summaries)
+        or (after.transcribe and not before.transcribe)
+        or bool(set(after.audience_groups) - set(before.audience_groups))
     )
 
 
@@ -382,8 +561,8 @@ def window_shown(raw: object) -> dict[str, str]:
 
 
 def audit_config(config: Mapping[str, Any]) -> dict[str, Any]:
-    """`config` as an audit row keeps it: `users` and `exclude_users` as their count and a
-    digest of the sorted list, so no person's id or email enters the row."""
+    """`config` as an audit row keeps it: each of `PEOPLE_KEYS` as its count and a digest
+    of the sorted list, so no person's id or email enters the row."""
     out = dict(config)
     for key in PEOPLE_KEYS:
         if isinstance(people := config.get(key), list):
@@ -402,23 +581,52 @@ def people(n: int) -> str:
     return "1 person" if n == 1 else f"{n} people"
 
 
+# The notice's clause for a source that transcribes meetings with no transcript.
+TRANSCRIBE_NOTICE = (
+    "A meeting with no transcript is transcribed from its audio by a speech-to-text service"
+    " this deployment runs or calls."
+)
+
+
 def notice_text(rs: RecordingScope, *, namespace_title: str) -> str:
     """The notice the people whose meetings a source reads are given before it reads them,
     built from fixed clauses: it names no person, and counts only the people it reads."""
-    who = f"the {people(sum(u not in rs.exclude_users for u in rs.users))} this source names"
+    if rs.scope == "account":
+        who = "everyone in the account"
+    else:
+        who = f"the {people(sum(u not in rs.exclude_users for u in rs.users))} this source names"
+    readers = "Every reader of the namespace can read the copies."
+    if rs.audience == "participants":
+        # A group admits its members only once Loom holds who they are, which the meeting
+        # store does not report.
+        groups = (
+            ", and the members of the groups this source names once Loom holds their membership"
+            if rs.audience_groups
+            else ""
+        )
+        readers = f"Only each meeting's attendees can read its copy{groups}."
     return " ".join(
         (
             f"Meetings recorded or transcribed in the meeting store by {who} are copied into "
             f'the Loom namespace "{namespace_title}": their transcripts from the last '
             f"{rs.backfill_days} days and from now on, with each speaker's name as the meeting "
             "store gives it.",
-            "Every reader of the namespace can read the copies.",
+            *(
+                ("The meeting store's AI-written summary of each meeting is copied too.",)
+                if rs.summaries
+                else ()
+            ),
+            *((TRANSCRIBE_NOTICE,) if rs.transcribe else ()),
+            readers,
             "To leave a meeting out or stop being named, ask the namespace's administrators.",
         )
     )
 
 
 __all__ = [
+    "ATTENDEES_ONLY_TEXT",
+    "AUDIENCES",
+    "AUDIENCE_CHANGE_TEXT",
     "CHECKPOINT_EVERY_S",
     "DEFAULT_BACKFILL_DAYS",
     "GATES",
@@ -427,18 +635,30 @@ __all__ = [
     "KEYS",
     "MAX_BACKFILL_DAYS",
     "MAX_EXCLUDED",
+    "MAX_GROUPS",
     "MAX_IDS",
     "MAX_USERS",
     "MAX_WINDOW_PAGES",
     "PAGE_RESTARTS",
     "PEOPLE_KEYS",
+    "PROGRESS_KEYS",
+    "RECORDING_AUDIENCE_MIGRATION",
+    "RECORDING_CONTENT_MIGRATION",
     "RECORDING_SCOPE_MIGRATION",
     "SCOPES",
     "SETTLE_S",
+    "SHOWN_KEYS",
+    "TOO_MANY_USERS_TEXT",
+    "TRANSCRIBE_NOTICE",
+    "TRANSCRIPTS",
+    "USERS_SCOPE_TEXT",
     "WALK_KEYS",
     "WINDOW_DAYS",
+    "WINDOW_KEYS",
+    "Audience",
     "RecordingScope",
     "Scope",
+    "Transcripts",
     "WindowCursor",
     "audit_config",
     "config_sha256",

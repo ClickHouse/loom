@@ -150,14 +150,15 @@ def _next_steps(*, base_url: str, org: str, namespace: str, agent: str, env_path
           set -a && . {env_path} && set +a
 
           # Claude Code / any MCP client — coding toolset
-          claude mcp add --transport http loom {base}/mcp?toolset=coding \\
+          claude mcp add --transport http loom "{base}/mcp?toolset=coding&schema_profile=compact" \\
             -H "Authorization: Bearer $LOOM_API_KEY" -s user
 
           # Python SDK (reads LOOM_API_KEY from the environment)
           from loom import Agent
           async with Agent(org={org!r}, namespace={namespace!r}, agent={agent!r},
                            base_url={base!r}) as a:
-              await a.memory.set("hello", {{"from": {agent!r}}})
+              # labels=[]: the token has read nothing, so it declares outside content
+              await a.memory.set("hello", {{"from": {agent!r}}}, labels=[])
 
           # Browse the namespace (paste the token when asked)
           {base}/

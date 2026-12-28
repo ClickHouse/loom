@@ -304,5 +304,21 @@ for (const width of [1400, 375]) {
       expect(await sideways(page)).toBeLessThanOrEqual(0);
       expect(await violations(page)).toEqual([]);
     });
+
+    test("the State filter lists the sources of one state, under the org's totals", async ({ page }) => {
+      const table = await openSources(page);
+      await expect(page.getByText("2 sources · 1 failing")).toBeVisible();
+      const row = table.locator("tbody tr").filter({ hasText: "handbook" });
+      await expect(row).toContainText("2h 0m / 3h 0m");
+      await expect(row).toContainText("3 failed (item) · 12 failed (dependency) · 5 queued");
+      await expect(row).toContainText("Failed ×3: credential refused");
+      await page.getByLabel("State", { exact: true }).click();
+      await page.getByRole("dialog").getByText("Not syncing", { exact: true }).click();
+      await expect(table.locator("tbody tr")).toHaveCount(1);
+      await expect(table.locator("tbody tr")).toContainText("handbook");
+      await expect(page.getByText("2 sources · 1 failing")).toBeVisible();
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
   });
 }

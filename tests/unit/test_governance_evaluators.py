@@ -126,6 +126,18 @@ async def test_a_drive_file_out_of_the_discussions_scope_cancels(world: dict[str
     assert await _verdict(_src("gdrive")) == "cancel"
 
 
+async def test_an_assigned_sources_released_record_is_judged_and_a_mirrored_one_cancels(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a copy a worker reported gone past retention, deferred by a hold, is not
+    removed once the hold ends, or a mirrored source's record, which takes no retention,
+    is."""
+    worker = {"credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    world["head"] = _head(item_type="other_document")
+    assert await _verdict(_src("mcp", **worker)) == "remove"
+    assert await _verdict(_src("mcp", access="mirrored", **worker)) == "cancel"
+
+
 async def test_a_failed_head_read_keeps_the_record(world: dict[str, Any]) -> None:
     world["head"] = RuntimeError("down")
     assert await _verdict(_src()) == "keep"

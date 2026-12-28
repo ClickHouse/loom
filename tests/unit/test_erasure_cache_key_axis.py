@@ -168,6 +168,7 @@ async def test_user_saga_runs_the_cache_steps_after_the_tombstone_with_no_commun
     monkeypatch.setattr(h, "_do_step", fake_do_step)
     monkeypatch.setattr(eb, "all_backends", list)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
+    monkeypatch.setattr(h, "pin_person_hashes", _noop)  # no directory to read
     await h._saga_user_id("o", "alice", completed=set(), row={})
     for step in ("graph_links.delete", "llm_response_cache.delete", "ask_precedents.delete"):
         assert step in calls, step
@@ -271,7 +272,9 @@ def test_communities_leave_when_only_the_users_memories_linked_the_entity() -> N
 def test_census_user_scope_counts_the_three_tables_with_the_step_predicates() -> None:
     ch = _RecCH(count=0)
     out = asyncio.run(
-        erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"])
+        erasure_census.residue_census(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )
     )
     by_table = {sql.split("FROM ")[1].split()[0]: sql for sql, _ in ch.queries}
     assert out["loom.llm_response_cache"] == 0
@@ -357,6 +360,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         redacted.append((key, mid, version, head))
         return [12]  # a later copy of the version's text on the key, scrubbed with it
 
+    traced: list[tuple[Any, ...]] = []
+
+    async def _copy_traces(key, mid, first, last):
+        traced.append((key, mid, first, last))
+        return {""}
+
     deleted: list[tuple[str, str, str]] = []
 
     async def _cache(org, key, *, ch=None):
@@ -372,7 +381,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         return 3
 
     monkeypatch.setattr(memory_repo, "find_history_target", _find)
-    monkeypatch.setattr(memory_repo, "get_by_key", _head)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", _head)
 
     scrubbed: list[tuple[Any, ...]] = []
 
@@ -408,6 +417,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", _profiles)
     monkeypatch.setattr(memory_repo, "shared_copies", _no_shared_copies)
     monkeypatch.setattr(memory_repo, "redact_versions", _redact_versions)
+    monkeypatch.setattr(memory_repo, "copy_traces", _copy_traces)
     monkeypatch.setattr(memory_repo, "next_version", _stamp)
     announced: list[tuple[str, int]] = []
 
@@ -425,6 +435,12 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", _prec)
     monkeypatch.setattr(memory_repo, "delete_code_answers_by_key", _code)
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
+    purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
+
+    async def _purge_requests(org, namespace, keys, *, ch=None):
+        purged.append((org, namespace, list(keys)))
+
+    monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)
     inp = SimpleNamespace(
         org="o",
         memory_id=_MEMORY,
@@ -439,6 +455,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
+    assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
@@ -452,6 +469,8 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
         ("code", "o", "user_employer"),
         ("prec", "o", "user_employer"),
     ]
+    # The requests agents made to change the key go too: one may quote the redacted text.
+    assert purged == [("o", "n", [("a", "u", "s", "user_employer")])]
 
 
 # ---------------------------------------------------------------------------
@@ -463,37 +482,79 @@ def test_events_scrub_rewrites_memory_key_and_identifier_args_in_both_streams() 
     from server.observability.event_args import IDENTITY_KEYS
 
     ch = _RecCH(count=5)
-    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ch=ch))
+    naming = ["alice", "alice@example.com"]
+    n = asyncio.run(memory_steps.scrub_events_by_user("o", "alice", ["alice"], naming, ch=ch))
     assert n == 10
     *scrubs, (wait, _) = ch.commands  # then the spend rollup's wait, with no row to delete
     assert wait == "SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh"
+    # A gateway's end user is named by its subject too, and a call answered to the user by
+    # its audience, under any of their spellings.
+    audience = (
+        "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
+    )
+    # A call made with a token whose `subject` is a spelling of the entry list, or carried
+    # for them, is named by that `subject`, which does not start with `user:`, and a call
+    # their token carried by its `impersonated_by`, on a row whose `subject` is the user's
+    # own `user:<id>` or no end user's.
+    by_subject = (
+        "(NOT startsWith(subject, 'user:') AND has({naming:Array(String)}, lowerUTF8(subject)))"
+    )
+    carried_by = (
+        "((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
+        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
+    )
+    by_column = (
+        f"(user_id = {{uid:String}} OR subject = {{p:String}} OR {audience} "
+        f"OR {by_subject} OR {carried_by})"
+    )
+    # An entry of a call of another caller names the user alone or after `user:`, under a
+    # spelling of the entry list, which is bound apart from the user's spellings, whole or
+    # as the ledger stored it cut.
+    forms = (
+        "arrayConcat({naming:Array(String)}, "
+        "arrayMap(s -> concat('user:', s), {naming:Array(String)}))"
+    )
+    entry = (
+        "k IN ('out_read_user_id', 'out_subject', 'read_user_id', 'subject') AND "
+        f"has(arrayConcat({forms}, arrayMap(f -> if(lengthUTF8(f) > 200, "
+        f"concat(substringUTF8(f, 1, 199), '…'), f), {forms})), lowerUTF8(v))"
+    )
     for table, (sql, params) in zip(
         ("loom.agent_events", "loom.agent_events_private"), scrubs, strict=True
     ):
-        # The user's own calls lose their user_id; a call answered to them keeps its caller's.
+        # The user's own calls lose their user_id; a call answered to them keeps its
+        # caller's, and a call selected by an entry alone keeps its `memory_key` too.
         assert sql.startswith(
-            f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, '<erased>', user_id), memory_key = if(memory_key = '', '', '<erased>'), args = mapApply((k, v) -> (k, if(k IN ("
+            f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} OR subject = {{p:String}}, '<erased>', user_id), "
+            f"memory_key = if({by_column} AND memory_key != '', '<erased>', memory_key), "
+            f"args = mapApply((k, v) -> (k, if((({by_column} AND k IN ("
         )
         for key in (
             "memory_key",
-            "memory_keys",
             "memory_id",
             "thread_id",
             "block_key",
-            "handoff_id",
             "entity",
             "subject",
+            "out_memory_key",
+            "_sha256",
+            "recall_cause",
         ):
             assert f"'{key}'" in sql, key
-        # A gateway's end user is named by its subject too, and a call answered to the
-        # user by its audience.
+        assert f")) OR ({entry}) OR k = '_sha256') AND v != '', '<erased>', v)), args), " in sql
         assert (
-            "WHERE (org = {org:String} AND (user_id = {uid:String} OR subject = {p:String} "
-            "OR audience = {p:String}))" in sql
+            f"WHERE (org = {{org:String}} AND ({by_column} "
+            f"OR mapExists((k, v) -> {entry}, args)))" in sql
         )
-        assert "subject = if(subject = {p:String}, '<erased>', subject)" in sql
-        assert "audience = if(audience = {p:String}, '<erased>', audience)" in sql
-        assert (params["uid"], params["p"]) == ("alice", "user:alice")
+        assert f"subject = if(subject = {{p:String}} OR {by_subject}, '<erased>', subject)" in sql
+        assert f"impersonated_by = if({carried_by}, '<erased>', impersonated_by)" in sql
+        assert f"audience = if({audience}, '<erased>', audience)" in sql
+        assert (params["uid"], params["p"], params["spellings"], params["naming"]) == (
+            "alice",
+            "user:alice",
+            ["alice"],
+            naming,
+        )
     # the identity tuple never reaches args (event_args strips it); the scrub list is the rest
     assert not (set(memory_steps.ARGS_SCRUB_KEYS) & IDENTITY_KEYS)
     assert erasure_census.STEP_ONLY_TABLES["agent_events.scrub"] == (

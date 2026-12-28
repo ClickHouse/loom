@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from scripts.gates.helm_metadata_egress import CHART, REQUIRED, sets
+from scripts.gates.helm_metadata_egress import CHART, required, sets
 
 EKS = ("-f", str(CHART / "values-eks.yaml"))
 CLOUD = (*EKS, "-f", str(CHART / "values-clickhouse-cloud.yaml"))
@@ -40,7 +40,7 @@ FORMING = "LOOM_CODE_SHARD_FORMING_S"
 
 
 def template(*args: str, chart: Path = CHART) -> subprocess.CompletedProcess[str]:
-    cmd = ["helm", "template", "loom", str(chart), *sets(*REQUIRED), *args]
+    cmd = ["helm", "template", "loom", str(chart), *required(*args), *args]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
 

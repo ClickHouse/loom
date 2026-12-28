@@ -59,6 +59,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from loom._address import SERVER_PLACEHOLDER, not_sendable, sendable, server_shown
+from loom._not_applied import AUDIENCE_HEADER
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     AuthInvalid,
@@ -67,6 +68,8 @@ from loom.errors import (
     RateLimited,
     _busy,
     _set_sdk_class,
+    delegation_required,
+    from_response,
 )
 
 CREDENTIALS_FILE = Path("~/.loom/credentials")
@@ -81,6 +84,8 @@ _DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 # upgrade, which cannot know this session. A server never seen sending it (a
 # proxy may strip it) has its refusals taken as they are.
 _SESSIONS_HEADER = "Loom-Sessions"
+# The header in which a trusted caller names the subject it acts for.
+ON_BEHALF_OF_HEADER = "X-Loom-On-Behalf-Of"
 # Refresh this long before the access token expires, so a call never leaves
 # with a token that dies in flight.
 _REFRESH_MARGIN_S = 60
@@ -1153,7 +1158,13 @@ def held_elsewhere(server: str) -> str:
     )
 
 
-def whoami(profile: str | None = None, server: str | None = None) -> dict[str, Any]:
+def whoami(
+    profile: str | None = None,
+    server: str | None = None,
+    *,
+    on_behalf_of: str = "",
+    audience: str = "",
+) -> dict[str, Any]:
     """Who the server verifies you as, asked with the credential a call sends
     (`loom.transport.resolve_credential`): with `profile` named, that session at the
     server it signed in to; otherwise at `server`, else `call_server()`, LOOM_API_KEY,
@@ -1166,10 +1177,24 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
     server refuses it or answers that it verifies no one (`authenticated: false`).
     `effective_subject` is the subject a call runs as and `impersonated_by` the trusted
     caller acting for it, or for an end-user token the service that signed it (`""` when
-    none); a server that predates them sends neither."""
-    # The transport imports this module.
-    from loom.transport import checked_base_url, resolve_credential
+    none); a server that predates them sends neither.
 
+    `on_behalf_of` and `audience` go as `X-Loom-On-Behalf-Of` and `X-Loom-Audience`, as a
+    call sends them, so the answer's `act`, `acting_for_mode` and `audience` are the
+    server's for that call: nothing here derives them. A value a header cannot carry is
+    refused before anything is sent, and the server's refusal of one is raised as the
+    typed error it answers."""
+    # The transport imports this module.
+    from loom.transport import check_header_value, checked_base_url, resolve_credential
+
+    asked: dict[str, str] = {}
+    for name, value, argument in (
+        (ON_BEHALF_OF_HEADER, on_behalf_of, "on_behalf_of"),
+        (AUDIENCE_HEADER, audience, "audience"),
+    ):
+        if value:
+            check_header_value("/v1/whoami", value, argument)
+            asked[name] = value
     server, key, auth, source = resolve_credential(
         server if profile else server or call_server(), None, profile
     )
@@ -1179,14 +1204,16 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
         # The session's own server: the call's address may write it otherwise.
         profile, server = auth.profile, auth.server
         token = access_token(profile, server=server)
-        bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
+        sent = {"Authorization": _bearer(token, f"the token from login:{profile}")}
+        used = {"profile": profile}
     elif auth is not None:
         server = checked_base_url(server)
-        bearer = _bearer(auth.token(), f"the token from bot:{auth.profile}")
+        # A bot's token bound to its proof key goes with a proof for this request.
+        sent = auth.authorization(auth.token(), "GET", f"{server}/v1/whoami")
         used, fix = {"credential": source}, "replace or unset it"
     elif key:
         server = checked_base_url(server)
-        bearer, used = _bearer(key, source), {"credential": source}
+        sent, used = {"Authorization": _bearer(key, source)}, {"credential": source}
         fix = "replace or unset it"
         if source in ("~/.loom/token", config_source()):
             # A session outranks only the saved tokens, so only there does signing in help.
@@ -1203,7 +1230,7 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
             f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
         )
     with _server(server) as client:
-        r = client.get("/v1/whoami", headers={"Authorization": bearer})
+        r = client.get("/v1/whoami", headers={**asked, **sent})
     if r.status_code == 200:
         answer = _json(r)
         if answer.get("authenticated") is False:
@@ -1212,9 +1239,25 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
             again = fix or f"run `{login_command(profile or default_profile(), server)}`"
             raise AuthInvalid(f"{doing}: the server verifies no one with {source}{why}; {again}")
         return {**used, "server": server_shown(server), **answer}
+    if asked and r.status_code in (403, 422) and (refused := _loom_refusal(r)):
+        # The header's subject or audience, refused as a call's would be; not the credential.
+        raise refused
     if fix and r.status_code in (401, 403) and _oauth_error(r) != "access_denied":
         raise AuthInvalid(f"{doing}: HTTP {r.status_code}; the server refused {source}; {fix}")
     raise _failed(r, doing, profile or default_profile(), server)
+
+
+def _loom_refusal(r: httpx.Response) -> LoomError | None:
+    """The typed error of an answer whose detail carries a Loom error `code`, else None:
+    a sign-in refusal or a proxy's page carries none."""
+    try:
+        body = r.json()
+    except ValueError:
+        return None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if not (isinstance(detail, dict) and detail.get("code")):
+        return None
+    return from_response(body, r.status_code, request_id=r.headers.get("X-Request-Id", ""))
 
 
 def _shown_reason(reason: object) -> str:
@@ -1271,7 +1314,7 @@ class StoredLogin(httpx.Auth):
         token = self._token(request)
         request.headers["Authorization"] = _bearer(token, source)
         response = yield request
-        if response.status_code == 401:
+        if response.status_code == 401 and not delegation_required(response.read()):
             request.headers["Authorization"] = _bearer(self._token(request, token), source)
             yield request
 
@@ -1283,7 +1326,7 @@ class StoredLogin(httpx.Auth):
         token = await asyncio.to_thread(self._token, request)
         request.headers["Authorization"] = _bearer(token, source)
         response = yield request
-        if response.status_code == 401:
+        if response.status_code == 401 and not delegation_required(await response.aread()):
             token = await asyncio.to_thread(self._token, request, token)
             request.headers["Authorization"] = _bearer(token, source)
             yield request

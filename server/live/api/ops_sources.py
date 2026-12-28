@@ -27,14 +27,15 @@ from server.live.app.sources import (
     handle_remove,
     handle_rotate,
     handle_set_spec,
+    remove_audit_subject,
     set_spec_audit_subject,
 )
 from server.operations.base import Operation, Role
 
 # The HTTP role refusal of an approval names the command the MCP refusal names.
 APPROVE_INSTEAD: Final = (
-    "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
-    f"{APPROVE_COMMAND}."
+    "A namespace admin approves the spec by its digest on the dashboard's Live tab under "
+    f"Library → Sources, or through {APPROVE_COMMAND}."
 )
 
 live_source_add = Operation(
@@ -75,7 +76,9 @@ live_source_remove = Operation(
     destructive=True,
     required_role=Role.ADMIN,
     audit=True,
-    audit_subject=audit_subject,
+    audit_subject=remove_audit_subject,
+    # An applied remove retires the source's schema cards inline, one per allowed table.
+    client_timeout_s=180,
 )
 live_source_list = Operation(
     name="live.source.list",

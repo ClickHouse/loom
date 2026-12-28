@@ -63,8 +63,8 @@ def outage() -> _Outage:
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
-    """A client answering the point read and the org read from `REGISTRY`, and any
-    other statement with no rows."""
+    """A client answering the point read and the org read from `REGISTRY`, the grant
+    map's read with its one row (no grants), and any other statement with no rows."""
     entry = repo_config(org=ORG, namespace=CONFIGURED, repo="acme/configured")
     monkeypatch.setattr(
         repos, "config_entry", lambda org, ns: entry if (org, ns) == (ORG, CONFIGURED) else None
@@ -93,6 +93,7 @@ def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
     ch = RecordingCH(strict=False)
     ch.on("SELECT active, row_kind FROM loom.code_repos", point_read)
     ch.on("SELECT namespace FROM loom.code_repos", org_read)
+    ch.on("groupArray((namespace, rank, classes))", [{"grants": [], "expires_at": None}])
     return ch.install(monkeypatch)
 
 
@@ -154,15 +155,24 @@ async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: R
     assert len(registry.statements(REGISTRY_READS)) == 1
 
 
+# Two namespaces the approvals statement counts the caller an admin of (`has_admin`).
+OWN = ["own-a", "own-b"]
+
+
 @pytest.mark.claim_cap
+@pytest.mark.parametrize(
+    ("window", "sees"),
+    [([*NAMES, *OWN], [*PLATFORM_ADMIN_SEES, *OWN]), (OWN, OWN)],
+)
 async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_once(
-    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch, window: list[str], sees: list[str]
 ) -> None:
-    """The bell asks the gate at admin about each namespace with no admin that a window
-    holds: one registry read for all of them and, with the gate refusing two of them (a
-    repository from the page and an operator's), one read of the caller's grants (the
-    cached grant map), not one per refused namespace. It keeps the requests the checks
-    one namespace at a time keep."""
+    """The bell asks the gate at admin about each namespace a window holds, those with no
+    admin and those the statement counts the caller an admin of alike, a window of the
+    latter alone included: one registry read for all of them and, with the gate refusing
+    two of them (a repository from the page and an operator's), one read of the caller's
+    grants (the cached grant map), not one per refused namespace. It keeps the requests
+    the checks one namespace at a time keep."""
     from datetime import datetime
 
     from server.auth import aliases, service_accounts
@@ -183,17 +193,17 @@ async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_on
                 "pending_role": None,
                 "pending_since": at,
                 "granted_at": at,
-                "has_admin": False,
+                "has_admin": ns in OWN,
             }
         )
-        for ns in NAMES
+        for ns in window
     ]
     monkeypatch.setattr(grants_repo, "pending_to_decide", AsyncMock(return_value=(requests, None)))
     monkeypatch.setattr(aliases, "subject_aliases", AsyncMock(return_value=["ops"]))
     monkeypatch.setattr(service_accounts, "inheriting_creator", AsyncMock(return_value=None))
     with acting_as(_platform_admin()):
         out = await handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [r.namespace for r in out.rows] == PLATFORM_ADMIN_SEES
+    assert [r.namespace for r in out.rows] == sees
     assert _reads(registry) == ["org"]
     assert len(registry.statements("loom.namespace_grants")) == 1
 

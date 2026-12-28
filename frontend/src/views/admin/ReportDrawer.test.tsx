@@ -291,6 +291,19 @@ describe("one problem report", () => {
         ["refund-window", { agent: "support", userId: "u-7", sessionId: "s-1", namespace: "team", exact: true }],
       ]);
       cleanup();
+      const unnamed = await open({ target_agent: "", target_user_id: "-", target_session_id: "-" });
+      await userEvent.click(within(unnamed).getByRole("button", { name: "refund-window" }));
+      expect(inspect).toHaveBeenLastCalledWith("refund-window", {
+        agent: "",
+        userId: "-",
+        sessionId: "-",
+        namespace: "team",
+        exact: true,
+      });
+      cleanup();
+      const gone = await open({ ...GONE, target_user_id: "-", target_session_id: "-" });
+      expect(within(gone).queryByRole("button", { name: "refund-window" })).toBeNull();
+      cleanup();
       // A server one release behind sends no identity: the key is text.
       const plain = await open({ target_agent: undefined, target_user_id: undefined, target_session_id: undefined });
       expect(under(plain, "Item")).toHaveTextContent("refund-window");

@@ -21,6 +21,7 @@ from server.tracker.app import test_signal as tsig
 from server.tracker.domain import test_daily as td
 from server.tracker.domain import test_signal as ts
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.namespaces import tracker_namespace
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 
@@ -683,6 +684,9 @@ class _WSource:
         self.calls.append(("seq", since, until))
         return [_seq("a")]
 
+    async def checks_source(self) -> str:
+        return src.checks_source_label(tracker_namespace(ORG, NS))
+
 
 class _WRepo:
     def __init__(self, rolled: dict[date, tuple[bool, datetime]] | None = None) -> None:
@@ -833,6 +837,9 @@ class _Source:
         if self.fail_live:
             raise TrackerUnavailable("test_history exceeded 8000 ms")
         return self.live
+
+    async def checks_source(self) -> str:
+        return src.checks_source_label(tracker_namespace(ORG, NS))
 
     async def co_failures_in_hours(self, org, ns, name, hours):
         self.calls.append(("co", hours))

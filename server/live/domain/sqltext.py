@@ -1,6 +1,6 @@
-"""An ad hoc statement's text, read as ClickHouse reads it: strings, quoted names,
-heredocs and comments are found first, so a `;`, a keyword or a placeholder inside one is
-never taken for the statement's own.
+"""An ad hoc statement's text, read as its engine reads it: strings, quoted names,
+heredocs or dollar quotes and comments are found first, so a `;`, a keyword or a
+placeholder inside one is never taken for the statement's own.
 
 `check` is the first half of the ad hoc SQL guard: one statement, of a form that only
 reads, with no SETTINGS or FORMAT clause, no query parameter, no table function, by-name
@@ -10,11 +10,20 @@ table before the plan is judged.
 The target's plan of the statement is judged next (`guard.PlanReader`), and the database
 user stays the boundary. A named operation's statement is read with the same functions.
 
+The `postgres` dialect reads text as Postgres does: standard strings (a backslash is a
+character), `E''` strings with backslash escapes, dollar quoting, nested block comments
+and `$n` placeholders. Its check is minimal, since the role and the read-only transaction
+each call runs in are the boundary: one statement that starts with SELECT, WITH, VALUES or
+TABLE, with no placeholder and no name that reaches the role's other sessions or runs a
+query written in a string.
+
 No I/O; each function is linear in the text.
 """
 
 from __future__ import annotations
 
+import hashlib
+import math
 import re
 from collections.abc import Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -23,6 +32,7 @@ from typing import Final, Literal
 from server.live.domain.guard import GuardRefusal, function_rule
 
 TokenKind = Literal["word", "quoted_ident", "string", "number", "punct", "semicolon", "param"]
+Dialect = Literal["clickhouse", "postgres"]
 Leading = Literal[
     "select",
     "with",
@@ -32,6 +42,8 @@ Leading = Literal[
     "show_columns",
     "show_create",
     "explain_estimate",
+    "values",
+    "table",
 ]
 
 # A C0 control character other than tab, line feed and carriage return.
@@ -181,6 +193,50 @@ _WORD: Final = re.compile(r"[^\W\d]\w*")
 # The statement's text a refusal names as its leading words, at most.
 _LEADING_CHARS: Final = 64
 
+# Postgres reads a character outside ASCII as an identifier's, and `$` inside one.
+_PG_PLAIN: Final = re.compile(
+    r"(?P<space>[ \t\n\r\f\v]+)"
+    r"|(?P<number>0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
+    r"|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?)"
+    r"|(?P<word>[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*)"
+    r"|(?P<param>\$\d+)"
+)
+# A dollar quote's delimiter: `$$`, or a tag of identifier characters but `$`.
+_PG_DOLLAR: Final = re.compile(r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
+_PG_ENDS: Final = {q: re.compile(rf"[\\{q}]") for q in "'\""}
+# A `--` comment ends at either line break: Postgres reads `\r` alone as one.
+_PG_NEWLINE: Final = re.compile(r"[\n\r]")
+# The words a Postgres statement may start with: each form only reads.
+_PG_LEADING: Final[Mapping[str, Leading]] = {
+    "SELECT": "select",
+    "WITH": "with",
+    "VALUES": "values",
+    "TABLE": "table",
+}
+# What an ad hoc Postgres statement may not name, since every reader of a source shares
+# its role: the view and functions that show the statements of the role's other sessions
+# or end them, which a role may do to its own without a grant, and the functions that run
+# a query written in a string, or read a table or schema named in one, which the guard
+# cannot read.
+_PG_REFUSED_NAMES: Final = frozenset(
+    {
+        "pg_stat_activity",
+        "pg_stat_get_activity",
+        "pg_cancel_backend",
+        "pg_terminate_backend",
+        "ts_stat",
+        "ts_rewrite",
+    }
+)
+_PG_REFUSED_PREFIXES: Final = (
+    "pg_stat_get_backend_",
+    "query_to_xml",
+    "table_to_xml",
+    "cursor_to_xml",
+    "schema_to_xml",
+    "database_to_xml",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Token:
@@ -267,12 +323,15 @@ def _dollar(text: str, at: int, out: list[Token], strict: bool) -> int | GuardRe
     return GuardRefusal("syntax", found, pos=at)
 
 
-def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
+def lex(
+    text: str, dialect: Dialect = "clickhouse", *, strict: bool = True
+) -> tuple[Token, ...] | GuardRefusal:
     """The tokens of `text`, comments and whitespace dropped, or a `syntax` refusal at the
     character of an unterminated string, quoted name, heredoc or comment, a control
     character, a quoted name that holds a line break or a backslash, a `$` that opens
     no heredoc, or a character outside ASCII anywhere but in a string, quoted name,
-    heredoc or comment.
+    heredoc or comment. The `postgres` dialect is `_lex_postgres`'s, which `strict` does
+    not change.
 
     `strict` False reads an admin's named operation, which the target runs to check it
     and whose plan the guard never reads: only an unterminated string, quoted name or
@@ -294,6 +353,8 @@ def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
     a word character follows is one bare word (`1where`), a `.` right after a name, a
     number or a closing bracket is a dot (`t .5where` is the name `t.5where`), and right
     after a dot only digits are a number (in `t.1. where`, `where` is a name)."""
+    if dialect == "postgres":
+        return _lex_postgres(text)
     if (control := _CONTROL.search(text)) is not None:
         return GuardRefusal("syntax", "a control character", pos=control.start())
     out: list[Token] = []
@@ -349,9 +410,78 @@ def lex(text: str, *, strict: bool = True) -> tuple[Token, ...] | GuardRefusal:
     return tuple(out)
 
 
-def lex_or_empty(text: str, *, strict: bool = True) -> tuple[Token, ...]:
-    """`lex(text, strict=strict)`, or no tokens for text it refuses."""
-    tokens = lex(text, strict=strict)
+def _pg_closing(text: str, start: int, quote: str, *, escapes: bool) -> int:
+    """The end of the Postgres string or quoted name that opens at `start`: past doubled
+    quotes, and past `\\x` escapes in an `E''` string (`escapes`); -1 when it never
+    closes."""
+    ends = _PG_ENDS[quote]
+    at = start + 1
+    while (found := ends.search(text, at)) is not None:
+        k = found.start()
+        if text[k] == "\\":
+            at = k + (2 if escapes else 1)
+        elif text.startswith(quote, k + 1):
+            at = k + 2
+        else:
+            return k + 1
+    return -1
+
+
+def _lex_postgres(text: str) -> tuple[Token, ...] | GuardRefusal:
+    """The tokens of `text` as Postgres reads it, comments and whitespace dropped, or a
+    `syntax` refusal at the character of an unterminated string, quoted name, dollar
+    quote or comment. A string is standard (`''` doubles a quote, a backslash is a
+    character) unless an `E` opens it; a dollar quote is one string; a `$n` is a
+    placeholder."""
+    out: list[Token] = []
+    at, n = 0, len(text)
+    while at < n:
+        c = text[at]
+        escaped = c in "eE" and text.startswith("'", at + 1)
+        if c in "'\"" or escaped:
+            quote = "'" if escaped else c
+            end = _pg_closing(text, at + escaped, quote, escapes=escaped)
+            if end < 0:
+                return GuardRefusal("syntax", _UNTERMINATED[quote], pos=at)
+            kind: TokenKind = "quoted_ident" if quote == '"' else "string"
+            out.append(Token(kind, text[at:end], text[at:end], at))
+            at = end
+        elif text.startswith("--", at):
+            line_end = _PG_NEWLINE.search(text, at)
+            at = n if line_end is None else line_end.end()
+        elif text.startswith("/*", at):
+            end = _comment_end(text, at)
+            if end < 0:
+                return GuardRefusal("syntax", "an unterminated comment", pos=at)
+            at = end
+        elif c == "$" and (tag := _PG_DOLLAR.match(text, at)) is not None:
+            close = text.find(tag.group(), tag.end())
+            if close < 0:
+                return GuardRefusal("syntax", "an unterminated dollar quote", pos=at)
+            end = close + len(tag.group())
+            out.append(Token("string", text[at:end], text[at:end], at))
+            at = end
+        elif c == ";":
+            out.append(Token("semicolon", c, c, at))
+            at += 1
+        elif (plain := _PG_PLAIN.match(text, at)) is not None:
+            word = plain.group()
+            if plain.lastgroup == "word":
+                out.append(Token("word", word, word.upper(), at))
+            elif plain.lastgroup in ("number", "param"):
+                out.append(Token(plain.lastgroup, word, word, at))  # type: ignore[arg-type]
+            at = plain.end()
+        else:
+            out.append(Token("punct", c, c, at))
+            at += 1
+    return tuple(out)
+
+
+def lex_or_empty(
+    text: str, dialect: Dialect = "clickhouse", *, strict: bool = True
+) -> tuple[Token, ...]:
+    """`lex(text, dialect, strict=strict)`, or no tokens for text it refuses."""
+    tokens = lex(text, dialect, strict=strict)
     return () if isinstance(tokens, GuardRefusal) else tokens
 
 
@@ -362,6 +492,12 @@ def name_of(token: Token) -> str:
         return token.text
     quote = token.text[0]
     return token.text[1:-1].replace(quote * 2, quote)
+
+
+def unqualified_in(database: str, dialect: Dialect) -> str:
+    """Where an unqualified table name is read: the live source's `database` on ClickHouse,
+    and on Postgres the `public` schema, which the default search path reads."""
+    return "public" if dialect == "postgres" else database
 
 
 def qualify(name: str, default_db: str) -> str:
@@ -645,23 +781,26 @@ def _form(tokens: Sequence[Token]) -> tuple[Leading, str | None, int] | GuardRef
 
 
 def one_statement(
-    text: str, tokens: tuple[Token, ...] | GuardRefusal | None = None
+    text: str,
+    tokens: tuple[Token, ...] | GuardRefusal | None = None,
+    dialect: Dialect = "clickhouse",
 ) -> tuple[tuple[Token, ...], int] | GuardRefusal:
     """The tokens of `text` as one statement, without a trailing `;`, and the character
     the statement ends at: that `;`, else the text's end. The `syntax` refusal of text
-    `lex` refuses, or `multiple_statements` for a token after a `;` or for a
-    `PARALLEL WITH`, which joins two statements. `tokens`: `lex(text)`, when the caller
-    holds it."""
+    `lex` refuses, or `multiple_statements` for a token after a `;` or, in ClickHouse,
+    for a `PARALLEL WITH`, which joins two statements. `tokens`: `lex(text, dialect)`,
+    when the caller holds it."""
     if tokens is None:
-        tokens = lex(text)
+        tokens = lex(text, dialect)
     if isinstance(tokens, GuardRefusal):
         return tokens
+    joins = dialect == "clickhouse"
     for i, t in enumerate(tokens):
         if t.kind == "semicolon":
             if i + 1 < len(tokens):
                 return GuardRefusal("multiple_statements", "", pos=tokens[i + 1].pos)
             return tokens[:i], t.pos
-        if _joins_statements(tokens, i):
+        if joins and _joins_statements(tokens, i):
             return GuardRefusal("multiple_statements", "", pos=tokens[i - 1].pos)
     return tokens, len(text)
 
@@ -703,7 +842,9 @@ def clause_refusal(tokens: Sequence[Token]) -> GuardRefusal | None:
 
 
 def check(
-    text: str, tokens: tuple[Token, ...] | GuardRefusal | None = None
+    text: str,
+    tokens: tuple[Token, ...] | GuardRefusal | None = None,
+    dialect: Dialect = "clickhouse",
 ) -> Lexed | GuardRefusal:
     """`text` as one ad hoc statement, or the first rule it breaks: more than one
     statement (one trailing `;` is allowed), a form other than SELECT, WITH, DESCRIBE,
@@ -711,8 +852,10 @@ def check(
     query, a DESCRIBE or SHOW form whose table name is not one plain name with nothing
     after it, a SETTINGS word, a FORMAT clause, a query parameter, then a table
     function, a by-name lookup, a connection detail or a subquery run while planned that
-    a query holds.
-    `tokens`: `lex(text)`, when the caller holds it."""
+    a query holds. The `postgres` dialect is `_check_postgres`'s. `tokens`:
+    `lex(text, dialect)`, when the caller holds it."""
+    if dialect == "postgres":
+        return _check_postgres(text, tokens)
     found = one_statement(text, tokens)
     if isinstance(found, GuardRefusal):
         return found
@@ -731,6 +874,114 @@ def check(
     statement = text[:end]
     body = statement[tokens[start].pos :] if start else statement
     return Lexed(tokens, leading, target, statement, body)
+
+
+def postgres_form(tokens: Sequence[Token]) -> Leading | None:
+    """The form of a Postgres statement, past any opening brackets: SELECT, WITH, VALUES
+    or TABLE; None for any other start."""
+    at = 0
+    while at < len(tokens) and tokens[at].text == "(":
+        at += 1
+    if at >= len(tokens) or tokens[at].kind != "word":
+        return None
+    return _PG_LEADING.get(tokens[at].upper)
+
+
+def _pg_unescaped(m: re.Match[str]) -> str:
+    if m.group(1):
+        return m.group(1)
+    code = int(m.group(2) or m.group(3), 16)
+    return chr(code) if code <= 0x10FFFF else "\ufffd"
+
+
+def _pg_plain_string(t: Token) -> str | None:
+    """The value of a string token that holds no escape: a standard string, an `E''` one
+    without a backslash, or a dollar quote; None for any other token."""
+    if t.kind != "string":
+        return None
+    text = t.text
+    if text[0] == "$":
+        tag = text.index("$", 1) + 1
+        return text[tag:-tag]
+    if text[0] in "eE":
+        if "\\" in text:
+            return None
+        text = text[1:]
+    return text[1:-1].replace("''", "'")
+
+
+def _pg_escape(tokens: Sequence[Token], at: int) -> str | GuardRefusal:
+    """The escape character of the `U&"…"` name at `at`: a backslash, or the one the
+    string after `UESCAPE` holds. Postgres also reads an `E''` string's escapes there and
+    joins a string continued on the next line, so a string this cannot read as one plain
+    character is refused, as is any other token after `UESCAPE`: the name it escapes
+    could then stand for any name."""
+    if at + 1 >= len(tokens) or tokens[at + 1].upper != "UESCAPE":
+        return "\\"
+    escape = _pg_plain_string(tokens[at + 2]) if at + 2 < len(tokens) else None
+    continued = at + 3 < len(tokens) and tokens[at + 3].kind == "string"
+    if escape is None or len(escape) != 1 or continued:
+        return GuardRefusal(
+            "syntax", "a UESCAPE that is not one plain character", pos=tokens[at + 1].pos
+        )
+    return escape
+
+
+def _pg_name(tokens: Sequence[Token], at: int) -> str | GuardRefusal:
+    """The name the word or quoted name at `at` stands for, as Postgres reads it: a word
+    in lower case, and a `U&"…"` name with its Unicode escapes read: the escape character
+    (`_pg_escape`) then 4 hex digits, a `+` and 6, or itself."""
+    t = tokens[at]
+    if t.kind == "word":
+        return t.text.lower()
+    name = name_of(t)
+    # `U&` right before the opening quote.
+    if at < 2 or (tokens[at - 2].upper, tokens[at - 1].text) != ("U", "&"):
+        return name
+    if tokens[at - 2].pos + 2 != t.pos:
+        return name
+    escape = _pg_escape(tokens, at)
+    if isinstance(escape, GuardRefusal):
+        return escape
+    e = re.escape(escape)
+    return re.sub(rf"{e}(?:({e})|\+([0-9A-Fa-f]{{6}})|([0-9A-Fa-f]{{4}}))", _pg_unescaped, name)
+
+
+def _pg_refused_name(tokens: Sequence[Token]) -> GuardRefusal | None:
+    """The first name the statement holds, wherever it stands, that shows or ends the
+    role's sessions or runs a query written in a string (`_PG_REFUSED_NAMES`), or the
+    refusal of a `U&"…"` name whose escape character cannot be read (`_pg_escape`)."""
+    for i, t in enumerate(tokens):
+        if t.kind in _NAMES:
+            name = _pg_name(tokens, i)
+            if isinstance(name, GuardRefusal):
+                return name
+            if name in _PG_REFUSED_NAMES or name.startswith(_PG_REFUSED_PREFIXES):
+                return GuardRefusal("pg_refused_name", name, pos=t.pos)
+    return None
+
+
+def _check_postgres(
+    text: str, tokens: tuple[Token, ...] | GuardRefusal | None
+) -> Lexed | GuardRefusal:
+    """`text` as one ad hoc Postgres statement, or the first rule it breaks: more than one
+    statement (one trailing `;` is allowed), a form other than SELECT, WITH, VALUES and
+    TABLE, a placeholder, or a name it may not hold (`_pg_refused_name`)."""
+    found = one_statement(text, tokens, "postgres")
+    if isinstance(found, GuardRefusal):
+        return found
+    tokens, end = found
+    leading = postgres_form(tokens)
+    if leading is None:
+        subject = _leading_subject(tokens, 0) if tokens else "no keyword"
+        return GuardRefusal("pg_leading_keyword", subject, pos=tokens[0].pos if tokens else 0)
+    for t in tokens:
+        if t.kind == "param":
+            return GuardRefusal("parameter", t.text, pos=t.pos)
+    if (refusal := _pg_refused_name(tokens)) is not None:
+        return refusal
+    statement = text[:end]
+    return Lexed(tokens, leading, None, statement, statement)
 
 
 def tables_named(tokens: Sequence[Token], default_db: str) -> tuple[str, ...]:
@@ -768,3 +1019,247 @@ def words(text: str) -> frozenset[str]:
             if len(w) >= 3 and w not in _KEYWORDS:
                 out.add(w)
     return frozenset(out)
+
+
+# ---- parameterized statements
+
+# not a setting: the literals a statement may hold to be parameterized
+PARAMS_MAX: Final = 256
+# not a setting: the largest value of ClickHouse's Int64, the type an integer parameter takes
+_INT64_MAX: Final = 2**63 - 1
+# not a setting: the largest value of UInt64, which carries a larger one
+_UINT64_MAX: Final = 2**64 - 1
+# A decimal integer with no leading zero. One with a leading zero stays as written, so a
+# parameter never holds another value than the one the target reads.
+_DECIMAL: Final = re.compile(r"(?:0|[1-9](?:_?\d)*)")
+_RADIX: Final = {"0x": 16, "0X": 16, "0b": 2, "0B": 2}
+# The words a number right after which the target reads as a row count, an offset or a
+# sample ratio, where it takes no parameter: kept as written, as is a number after a `,`
+# or `/` that follows one (`LIMIT 5, 10`, `SAMPLE 1/10`).
+_COUNT_WORDS: Final = frozenset({"LIMIT", "OFFSET", "TOP", "SAMPLE"})
+# The words that open a list whose bare number names a column by its position.
+_POSITIONAL_LISTS: Final = frozenset({"ORDER", "GROUP"})
+# The words a shape upper-cases; any other word is an identifier, compared as written.
+_SHAPE_KEYWORDS: Final = (
+    frozenset(w.upper() for w in _KEYWORDS)
+    | _CLAUSES
+    | {"AS", "ON", "IN", "IS", "OR", "NULL", "TRUE", "FALSE", "NULLS", "OVER", "PARTITION"}
+)
+# The escapes of a ClickHouse string; any other escaped character stands for itself.
+_STRING_ESCAPES: Final = {
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "0": "\0",
+    "a": "\a",
+    "v": "\v",
+    "e": "\x1b",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Parameterized:
+    """A query with each literal value made a typed parameter."""
+
+    # The text with each literal written `{pN:Type}`, comments dropped.
+    statement: str
+    # (pN, ClickHouse type) of each parameter, in order of appearance.
+    params: tuple[tuple[str, str], ...]
+    # The value each parameter held, by name.
+    example: Mapping[str, str | int | float]
+    # The sha256 hex of the statement's shape: every placeholder written `?`, keywords
+    # upper-cased, identifiers as written, one space between tokens.
+    shape: str
+
+
+def parameterize(text: str) -> Parameterized | None:
+    """`text`, a SELECT or WITH query, with every string and number literal a typed
+    parameter: a string `String`, an integer `Int64` (`UInt64` above its maximum) and a
+    float `Float64`, numbered from 1 in order of appearance. A literal the target reads
+    where it takes no parameter stays as written: a number after LIMIT, OFFSET, TOP or
+    SAMPLE, a tuple element's index (`t.1`), a column's position in an ORDER BY or GROUP
+    BY list, and a type's arguments (`AS Decimal(10, 2)`). Two runs of one query with other
+    values share a shape; an IN list of another length is another shape.
+
+    None when the text does not lex, is not a query, holds more than `PARAMS_MAX`
+    literals, or holds a value no parameter carries as written: an integer past UInt64, a
+    float past Float64, a string that is not UTF-8, or a `{name:Type}` parameter of its
+    own."""
+    tokens = lex(text)
+    if isinstance(tokens, GuardRefusal) or query_form(tokens) is None:
+        return None
+    if any(t.kind == "param" for t in tokens):
+        return None  # a name of its own could be one of the parameters'
+    if tokens[-1].kind == "semicolon":
+        tokens = tokens[:-1]
+    kept = _kept_literals(tokens)
+    parts: list[str] = []
+    shape: list[str] = []
+    params: list[tuple[str, str]] = []
+    example: dict[str, str | int | float] = {}
+    end = 0
+    for i, t in enumerate(tokens):
+        parts.append(_gap(text[end : t.pos]) if parts else "")
+        end = t.pos + len(t.text)
+        try:
+            typed = None if i in kept else _literal(t)
+        except _Uncarried:
+            return None
+        if typed is None:
+            parts.append(t.text)
+            shape.append(t.upper if t.kind == "word" and t.upper in _SHAPE_KEYWORDS else t.text)
+            continue
+        if len(params) == PARAMS_MAX:
+            return None
+        name, (kind, value) = f"p{len(params) + 1}", typed
+        params.append((name, kind))
+        example[name] = value
+        parts.append(f"{{{name}:{kind}}}")
+        shape.append("?")
+    return Parameterized(
+        statement="".join(parts),
+        params=tuple(params),
+        example=example,
+        shape=hashlib.sha256(" ".join(shape).encode()).hexdigest(),
+    )
+
+
+class _Uncarried(ValueError):
+    """A literal no parameter carries as written: the statement is not parameterized."""
+
+
+def _literal(t: Token) -> tuple[str, str | int | float] | None:
+    """The (type, value) of a string or number token; None for any other token.
+    `_Uncarried` for a literal no parameter carries as written."""
+    if t.kind == "string":
+        if (value := _string_value(t.text)) is None:
+            raise _Uncarried
+        return ("String", value)
+    if t.kind != "number":
+        return None
+    digits = t.text.replace("_", "")
+    if (base := _RADIX.get(t.text[:2])) is not None:
+        n = int(digits[2:], base)
+    elif _DECIMAL.fullmatch(t.text):
+        n = int(digits)
+    elif digits.isdigit():
+        return None  # a leading zero: kept as written
+    else:
+        f = float(digits)
+        if not math.isfinite(f):
+            raise _Uncarried
+        return ("Float64", f)
+    if n > _UINT64_MAX:
+        raise _Uncarried
+    return ("Int64" if n <= _INT64_MAX else "UInt64", n)
+
+
+def _string_value(text: str) -> str | None:
+    """The value of a string token as ClickHouse reads it: a heredoc's body as written,
+    a quoted string with its escapes and doubled quotes read; None when its bytes are not
+    UTF-8."""
+    if text.startswith("$"):
+        tag = text[: text.index("$", 1) + 1]
+        return text[len(tag) : -len(tag)]
+    out = bytearray()
+    body, at = text[1:-1], 0
+    while at < len(body):
+        c = body[at]
+        if c == "\\" and at + 1 < len(body):
+            nxt = body[at + 1]
+            if nxt in "xX" and re.fullmatch(r"[0-9A-Fa-f]{2}", body[at + 2 : at + 4]):
+                out.append(int(body[at + 2 : at + 4], 16))
+                at += 4
+                continue
+            out += _STRING_ESCAPES.get(nxt, nxt).encode()
+            at += 2
+        elif c == "'" and body.startswith("'", at + 1):
+            out += b"'"
+            at += 2
+        else:
+            out += c.encode()
+            at += 1
+    try:
+        return out.decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def _gap(between: str) -> str:
+    """The text between two tokens without its comments: its whitespace as written, or
+    one space where a comment alone stood between them."""
+    out: list[str] = []
+    at = 0
+    while at < len(between):
+        if between.startswith("/*", at):
+            at = _comment_end(between, at)
+        elif between.startswith(("--", "#"), at):
+            line_end = between.find("\n", at)
+            at = len(between) if line_end < 0 else line_end
+        else:
+            out.append(between[at])
+            at += 1
+    return "".join(out) or (" " if between else "")
+
+
+def _kept_literals(tokens: Sequence[Token]) -> set[int]:
+    """The indexes of the literals `parameterize` keeps as written (its docstring)."""
+    kept: set[int] = set()
+    # The numbers right after a count word, which a `,` or `/` continues (`LIMIT 5, 10`).
+    counts: set[int] = set()
+    # Per bracket depth: whether a position list (ORDER BY, GROUP BY) is open there, and
+    # whether the bracket holds a type's arguments.
+    positional: list[bool] = [False]
+    typed: list[bool] = [False]
+    for i, t in enumerate(tokens):
+        prev = tokens[i - 1] if i else None
+        if t.text in _OPENS:
+            # `AS T(` or `::T(` opens a type's arguments, and so does any bracket in them.
+            opens_type = (
+                prev is not None
+                and prev.kind == "word"
+                and i >= 2
+                and (
+                    tokens[i - 2].upper == "AS"
+                    or (i >= 3 and tokens[i - 3].text + tokens[i - 2].text == "::")
+                )
+            )
+            typed.append(typed[-1] or opens_type)
+            positional.append(False)
+            continue
+        if t.text in _CLOSES and len(typed) > 1:
+            typed.pop()
+            positional.pop()
+            continue
+        if t.kind == "word":
+            if t.upper == "BY" and prev is not None and prev.upper in _POSITIONAL_LISTS:
+                positional[-1] = True
+            elif t.upper in _CLAUSES:
+                positional[-1] = False
+            continue
+        if t.kind not in ("string", "number"):
+            continue
+        after = tokens[i + 1] if i + 1 < len(tokens) else None
+        if t.kind == "number" and prev is not None and prev.upper in _COUNT_WORDS:
+            counts.add(i)
+        if (
+            typed[-1]
+            or i in counts
+            or (
+                t.kind == "number"
+                and prev is not None
+                and (
+                    prev.text == "."
+                    or (prev.text in (",", "/") and i - 2 in counts)
+                    or (
+                        positional[-1]
+                        and (prev.upper == "BY" or prev.text == ",")
+                        and (after is None or after.text in (",", ")") or after.kind == "word")
+                    )
+                )
+            )
+        ):
+            kept.add(i)
+    return kept

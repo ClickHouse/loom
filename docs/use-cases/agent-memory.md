@@ -30,7 +30,7 @@ tests save and recall through separate client sessions.
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs [Loom Lite](loom-lite.md).
 
 <script type="application/ld+json">
 {
@@ -50,7 +50,7 @@ Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay 
       "name": "When not to pick ClickHouse Loom?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+        "text": "Do not pick ClickHouse Loom for rules that belong in every checkout. Those stay in the repository. Do not pick it for memory that lives inside an application you ship. One person on one machine runs Loom Lite."
       }
     }
   ]
@@ -232,6 +232,9 @@ sessions also used the plugin's hooks and code search. The benchmark measures th
 | Explain behavior, assess change impact, or trace its history | 24 questions, 3 paired runs each  | Judged answer score 0.78 → 0.84                | $0.212 → $0.170                 |
 | Locate the file that implements a feature                    | 36 questions, 10 paired runs each | Correct file among the top three 91.4% → 96.4% | $0.096 → $0.076                 |
 | Trace bugs to fixes, find tests, or follow call chains       | 24 questions, 3 paired runs each  | Judged answer score 0.72 → 0.76                | $0.423 → $0.396                 |
+
+On file lookup, only the sessions without Loom requested other agents. The logs do not
+establish which requests ran or how the client billed them.
 
 The score measures how well answers cover reference points verified in the code and penalizes
 contradictions. The measured cost covers the coding agent's model bill. Include Loom's server-side

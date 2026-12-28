@@ -114,9 +114,9 @@ async def ship(code_env: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     )
     read_round = RoundReads.prefetch_live
 
-    async def prefetch_live(self: Any, paths: list[str], embedding_model: str) -> None:
+    async def prefetch_live(self: Any, paths: list[str], model: str, **retired: Any) -> None:
         env.rounds.append(list(paths))
-        await read_round(self, paths, embedding_model)
+        await read_round(self, paths, model, **retired)
 
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: env.embedder)
     monkeypatch.setattr(apply, "bootstrap_embedder", lambda: env.embedder)

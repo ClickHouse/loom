@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.link_suggestions import (
     DECIDE_IDS,
@@ -28,11 +29,11 @@ from server.memory.domain.link_suggestions import (
     SuggestionType,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.reply_shape import ReplyResume
 
 
-class MemorySuggestionsInput(ReplyChars, PerItemInput):
+class MemorySuggestionsInput(ReplyResume, PerItemInput, AudienceInput):
     """Pending link and kind suggestions in the caller's read scope, newest first.
 
     Those naming a row the caller cannot read, or one that changed or was deleted since the
@@ -104,6 +105,11 @@ class Suggestion(BaseModel):
     # On a link, the words of a new row that state it; "" on a kind and when either end is
     # a high-sensitivity row.
     quote: str = ""
+    # `imported` or `external` when a row of the prompt it was made from, or either row it
+    # joins, was copied from outside Loom (a row whose class is unknown counts as
+    # `imported`, and so does a suggestion stored with no class); '' for any other. Over
+    # MCP the excerpts, the reason and the quote of such a suggestion are fenced as data.
+    source_class: str = ""
     # Who said the rows the suggestion rests on: `user`, `assistant` or `mixed`.
     said_by: SuggestionSaidBy
     # The person who said them: the caller when the caller's session captured them, else the
@@ -124,7 +130,7 @@ class Suggestion(BaseModel):
     expires_at: datetime
 
 
-class MemorySuggestionsOutput(BaseModel):
+class MemorySuggestionsOutput(AudienceEcho):
     # The page, newest first.
     suggestions: list[Suggestion] = Field(default_factory=list)
     # The pending suggestions the filters match, whether or not the caller can read their
@@ -167,7 +173,7 @@ class MemorySuggestionDecideInput(BaseModel):
     )
     # Why, kept with each decided suggestion when the call names a person (a token, or the
     # local user on a server without sign-in); "" (the default) for no note.
-    note: str = Field(default="", max_length=NOTE_CHARS)
+    note: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=NOTE_CHARS)
 
 
 class SuggestionEdge(BaseModel):

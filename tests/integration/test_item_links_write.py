@@ -6,7 +6,9 @@ link another item owns toward it stays; a namespace's erasure leaves no residue 
 rows the writer stored; a source's removal tombstones its items' rows and a second one
 writes none; an item a person's edit took from the sync keeps its lookup alias when the
 source goes; one org's write never reads or tombstones another's rows; the owned reads
-are keyed by owner; a declared link is stored without its signature parameters.
+are keyed by owner; a declared link is stored without its signature parameters; an
+expired entity record's aliases are tombstoned in both alias tables up to its cut, from the
+owner-keyed copy.
 
 A defect these fail on: a rewrite that splits an item over two statements; a tombstone
 that misses an end row; a census entry or a purge that misses a table the writer fills;
@@ -32,6 +34,8 @@ from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.item_links_write import assert_links, on_wave, retract_source
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
+    ALIAS_TABLE,
+    AliasAssertion,
     AliasReason,
     Authority,
     Basis,
@@ -51,7 +55,7 @@ from server.knowledge.store import item_links as store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import alias_row, link_row
 from server.memory.domain.provenance import pipeline_actor_var
-from tests.fixtures.links.index_analysis import assert_key_read
+from tests.fixtures.links.index_analysis import assert_statement_key_read
 from tests.fixtures.links.relation_seed_world import world as relation_world
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
@@ -96,7 +100,9 @@ def writers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(item_links_write, "load_relations", registry)
-    monkeypatch.setattr(item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), _refs),))
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), _refs),)
+    )
     token = pipeline_actor_var.set(REMOVER)
     yield
     pipeline_actor_var.reset(token)
@@ -350,7 +356,7 @@ async def test_owned_reads_are_keyed_by_owner(ch_client: Any) -> None:
     asked = owners[::2_000]
     params = {"org": org, "ns": ns, "owners": asked}
     for sql in (store._LIVE_OWNED, store._LIVE_ALIASES):
-        read = assert_key_read(
+        read = assert_statement_key_read(
             ch_client,
             sql,
             params,
@@ -392,3 +398,50 @@ async def test_a_declared_link_is_stored_without_its_signature(
     ).result_rows
     assert sorted(ends) == sorted([(owner, plain), (plain, owner)])
     assert not any(s in json.dumps([stored, ends]) for s in ("abc", "k1", "t9"))
+
+
+async def test_an_expired_records_aliases_go_from_both_alias_tables_up_to_its_cut(
+    writers: None, ch_client: Any
+) -> None:
+    """Fails when an alias of a record removed past the history window stays live in either
+    alias table, an alias its owner asserted after the cut (a record written again) is
+    tombstoned, or the owner read leaves the owner-keyed copy for the alias-keyed table."""
+    org = unique_org("linkretract")
+    gone, again = "entity:service/api", "entity:service/web"
+    catalogue = Writer(actor="process:entity-catalog", source_class="imported")
+    async with stores():
+        for owner in (gone, again):
+            await item_links_write.assert_aliases(
+                org,
+                NS,
+                {owner: [AliasAssertion(f"{owner}-old", owner, AliasReason.EXTERNAL_KEY)]},
+                writer=catalogue,
+                reasons=frozenset({AliasReason.EXTERNAL_KEY}),
+                source_name="catalog:inventory/services",
+            )
+        live = await store.live_aliases(org, NS, [gone, again])
+        cuts = {
+            gone: max(r.version for r in live[gone].values()),
+            again: min(r.version for r in live[again].values()) - 1,
+        }
+        retracted = await item_links_write.retract_aliases(org, NS, cuts, actor=REMOVER)
+    assert retracted == 1
+    for table in (ALIAS_TABLE, "loom.address_alias_owners"):
+        rows = ch_client.query(
+            f"SELECT owner_uri, removed, actor FROM {table} FINAL WHERE org = {{org:String}} "
+            "ORDER BY owner_uri",
+            parameters={"org": org},
+        ).result_rows
+        assert [tuple(r) for r in rows] == [
+            (gone, 1, REMOVER),
+            (again, 0, catalogue.actor),
+        ], table
+    assert ALIAS_TABLE not in store._LIVE_ALIASES
+    assert_statement_key_read(
+        ch_client,
+        store._LIVE_ALIASES,
+        {"org": org, "ns": NS, "owners": [gone]},
+        key=("org", "namespace", "owner_uri"),
+        # A granule in each of the two parts holding the owner's rows: assertion, tombstone.
+        granules_max=2,
+    )

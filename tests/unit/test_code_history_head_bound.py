@@ -74,7 +74,7 @@ def _repo(*state: str) -> CodeRepo:
     """Changes 1 and 2 touch a source file and its test; changes 3 and 4, merged later,
     touch the same source file, a file they add and the test of their fix."""
     return CodeRepo(
-        clickhouse_local.LocalCH(
+        clickhouse_local.LocalCH(  # type: ignore[arg-type]  # Only reads use this fixture.
             clickhouse_local.ddl("code_pr_history"),
             clickhouse_local.ddl("code_index_state"),
             _pr(1, _OLD),
@@ -97,8 +97,8 @@ async def _recent(r: CodeRepo) -> Any:
     return _numbers(await r.recent_prs(ORG, NS, days=365, limit=10))
 
 
-async def _linking(r: CodeRepo) -> Any:
-    return _numbers(await r.prs_linking_issue(ORG, NS, [7]))
+async def _among(r: CodeRepo) -> Any:
+    return _numbers(await r.prs_among(ORG, NS, [1, 2, 3, 4]))
 
 
 async def _for_path(r: CodeRepo) -> Any:
@@ -181,7 +181,7 @@ async def _co_change_rows(r: CodeRepo) -> Any:
 # whole ledger.
 _READS: list[tuple[str, _Read, Any, Any]] = [
     ("recent_prs", _recent, [1, 2], [1, 2, 3, 4]),
-    ("prs_linking_issue", _linking, [1, 2], [1, 2, 3, 4]),
+    ("prs_among", _among, [1, 2], [1, 2, 3, 4]),
     ("pr_history_for", _for_path, [1, 2], [1, 2, 3, 4]),
     ("pr_history_under", _under, [1, 2], [1, 2, 3, 4]),
     (
@@ -269,8 +269,8 @@ async def test_a_read_of_the_whole_ledger_lifts_the_bound() -> None:
     repo = _repo(*_head_at(2))
     for_path = await repo.pr_history_for(ORG, NS, paths=["src/x.py"], limit=10, within_head=False)
     assert _numbers(for_path) == [1, 2, 3, 4]
-    linking = await repo.prs_linking_issue(ORG, NS, [7], within_head=False)
-    assert _numbers(linking) == [1, 2, 3, 4]
+    among = await repo.prs_among(ORG, NS, [1, 2, 3, 4], within_head=False)
+    assert _numbers(among) == [1, 2, 3, 4]
     search = await repo.pr_history_search(ORG, NS, ["quota"], [1.0], within_head=False)
     assert _numbers(search) == [1, 2, 3, 4]
     assert await repo.pr_corpus_stats(ORG, NS, ["quota"], within_head=False) == ([4], 4)
@@ -441,7 +441,8 @@ async def test_the_row_a_pass_writes_bounds_the_reads_of_the_same_store(
                 "pr_number": i + 1,
                 "files": ["a.txt"],
                 "merge_commit_sha": sha,
-                "merged_at": datetime.fromtimestamp(_COMMITTED + 3600 * i + 1, UTC),
+                # JSONEachRow can infer offset-bearing timestamps as strings and store zero.
+                "merged_at": _COMMITTED + 3600 * i + 1,
             }
             for i, sha in enumerate(shas)
         ],
@@ -616,7 +617,7 @@ async def test_the_test_map_leg_mines_inside_the_head_and_retires_what_it_no_lon
                 "pr_number": number,
                 "files": [_SRC, test],
                 "merge_commit_sha": sha,
-                "merged_at": datetime.fromtimestamp(merged, UTC),
+                "merged_at": merged,
             }
             for number, sha, merged, test in ledger
         ],

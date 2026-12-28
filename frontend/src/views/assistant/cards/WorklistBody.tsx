@@ -10,6 +10,7 @@ import {
   type WorklistKind,
   type WorklistNotListed,
 } from "../../../api";
+import { answerLabelWords } from "../../../api/answerFeedback";
 import { reviewQuery as reviewDraftQuery } from "../../../api/documentDrafts";
 import { listTasks } from "../../../api/tasks";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
@@ -19,10 +20,11 @@ import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
+import { ORIGIN_WORDS } from "../../../lib/decisionWords";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { docsText } from "../../../lib/docsText";
 import { useAbortableEffect } from "../../../lib/hooks";
-import { WAITING_HEADING } from "../../../lib/knowledgeSources";
+import { MINING_GROUP, MINING_PENDING_NOTICE, WAITING_HEADING } from "../../../lib/knowledgeSources";
 import { learningSource } from "../../../lib/learningWords";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
@@ -34,10 +36,20 @@ import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
+  ASKED_TO_PUBLISH,
+  ASKS_TO_PUBLISH,
+  DECLINED,
+  ITEMS_GONE,
+  KEPT_FOR_PEOPLE_WHO_LEFT,
+  keptCount,
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
+  PERSON_LEFT,
+  PUBLICATION_DECLINED,
+  PUBLICATION_REQUESTS,
+  READS_FOR_NOBODY,
   REST_UNREAD,
   RETRY,
   retryName,
@@ -63,16 +75,17 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a meeting
- * or chat decision opens the Meetings and chat tab at the decision, a skill draft opens
+ * candidate and any other learning the tab, a duplicate opens the Duplicates tab, a decision
+ * opens the Decisions tab at the decision and a departed owner's entry the tab filtered to
+ * the decisions whose owner left, a skill draft opens
  * its skill's page on Changes, a suite whose draft cases
  * wait opens on Regression suites, a correction opens its record on the queue's
  * Corrections tab, a possibly stale section opens its document in the Library at the
- * section's callout, and a possibly stale term opens Settings → Structure at its row. A
- * kind the answer did not read for the caller is
- * one line with no number. Under the sections one line names the newest correction the
- * card's read found, where it found the kind listed. The card settles nothing: it links to
- * where a person does.
+ * section's callout, a possibly stale term opens Settings → Structure at its row, and a
+ * misleading memory opens Memories → Clean up at its row. A kind the answer did not read
+ * for the caller is one line with no number. Under the sections one line names the newest
+ * correction the card's read found, where it found the kind listed. The card settles
+ * nothing: it links to where a person does.
  *
  * What the answer left out stands first, in the server's notes, and an answer with a note
  * never reads as empty. A kind that holds more than the card read says how many of it show
@@ -115,12 +128,10 @@ const DISPUTE_STATE: Record<string, string> = {
   confirmed: "Disagreement confirmed",
 };
 
-/** Where a meeting or chat decision was taken, in the Meetings and chat tab's words; an
- *  origin a later server answers shows as its own word. */
-const DISCUSSION_ORIGIN: Record<string, string> = {
-  meeting: "From a meeting",
-  chat: "From a Slack conversation",
-};
+/** What a decision waits for: its origin in the Decisions tab's words, or the review kind
+ *  the worklist names (a proposed revision, a people lead) in its own words. */
+const decisionState = (state: string): string =>
+  Object.hasOwn(ORIGIN_WORDS, state) ? ORIGIN_WORDS[state as keyof typeof ORIGIN_WORDS].badge : kindWords(state);
 
 /** What happened to the document a fact cites, in words; a state a later server answers
  *  shows as its own words. */
@@ -133,12 +144,30 @@ const EVIDENCE_STATE: Record<string, string> = {
 const itemState = (state: string | undefined): string | null =>
   state ? (Object.hasOwn(EVIDENCE_STATE, state) ? EVIDENCE_STATE[state] : kindWords(state)) : null;
 
+/** Why an extractor version's links serve as leads, in words; a state a later server
+ *  answers shows as its own words. */
+const AUDIT_STATE: Record<string, string> = {
+  too_few_labels: "Too few labels",
+  below_floor: "Below the precision floor",
+  undecided: "Undecided",
+};
+
+/** The source and extractor of an `extractor_audit_due` entry's `<source>/<id>@<version>`;
+ *  null for a reference of another form. */
+export function auditRef(ref: string): { source: string; extractor: string } | null {
+  const at = ref.lastIndexOf("@");
+  const slash = at < 0 ? -1 : ref.lastIndexOf("/", at);
+  if (slash <= 0 || at <= slash + 1) return null;
+  return { source: ref.slice(0, slash), extractor: ref.slice(slash + 1, at) };
+}
+
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
 const KINDS: Record<string, KindSpec> = {
-  // A Slack channel a source's follow item found that waits for its notice: the Library's
-  // document sources, where an admin confirms it in the source's details.
+  // A chat channel a source's follow item found that waits for its notice, or a read one
+  // that waits for the notice that names decision mining: the Library's document sources,
+  // where an admin confirms it in the source's details.
   channel_pending_notice: {
     label: WAITING_HEADING,
     link: (e) => ({
@@ -146,7 +175,19 @@ const KINDS: Record<string, KindSpec> = {
       query: { sources: "open" },
       name: `Open Document sources to confirm ${e.label} of ${e.target_key}`,
     }),
-    stateWords: () => "Waiting for its notice",
+    stateWords: (state) => (state === MINING_PENDING_NOTICE ? MINING_GROUP : "Waiting for its notice"),
+    fact: (e) => `source ${e.target_key}`,
+  },
+  // A public chat channel a source's propose item offered: the same place, where an admin
+  // confirms it, then a person adds the app.
+  channel_proposed: {
+    label: "Channels proposed by name",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to confirm ${e.label} of ${e.target_key}`,
+    }),
+    stateWords: () => "Proposed",
     fact: (e) => `source ${e.target_key}`,
   },
   conflict: { label: "Conflicts", opens: "drawer" },
@@ -192,18 +233,78 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
   discussion_decision: {
-    label: "Meeting and chat decisions",
-    // The Meetings and chat tab pinned to the decision's key, whatever its date.
+    label: "Decisions to review",
+    // The Decisions tab pinned to the decision's key, whatever its date.
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "meetings_chat", key: e.target_key },
       name: `Open the decision ${e.label} in the Review queue`,
     }),
-    stateWords: (state) => (Object.hasOwn(DISCUSSION_ORIGIN, state) ? DISCUSSION_ORIGIN[state] : kindWords(state)),
+    stateWords: decisionState,
+  },
+  // A person who left with open decisions they own, named by the entry's label: the
+  // Decisions tab filtered to every decision whose owner left.
+  decision_owner_inactive: {
+    label: "Decisions whose owner left",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", kind: "owner_inactive" },
+      name: `Open the decisions whose owner left, ${e.label} among them, in the Review queue`,
+    }),
+    name: (e) => e.label,
+    stateWords: () => "Owner left",
+    fact: (e) =>
+      e.open_count === undefined ? null : `${fmtInt(e.open_count)} open decision${e.open_count === 1 ? "" : "s"}`,
   },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
+  // A source extractor version whose links serve as leads: the Review queue's Link audits
+  // tab with it picked, where an admin labels its samples.
+  extractor_audit_due: {
+    label: "Extractor audits",
+    link: (e) => {
+      const audit = auditRef(e.ref ?? "");
+      return audit
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "link_audits", audit_source: audit.source, audit_extractor: audit.extractor },
+            name: `Audit ${audit.extractor} of ${audit.source} in the Review queue`,
+          }
+        : null;
+    },
+    stateWords: (state) => (Object.hasOwn(AUDIT_STATE, state) ? AUDIT_STATE[state] : kindWords(state)),
+  },
+  // Rows a run derived that stay hidden behind the namespaces it read, or one run's
+  // Declared complete writes: the Review queue's Labelled outputs tab, where the caller
+  // declassifies them or marks the run reviewed.
+  labelled_output: {
+    label: "Labelled outputs",
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled" },
+      name: `Open the labelled outputs of ${e.ref ? `run ${e.ref}` : "no run"} in ${e.target_key} in the Review queue`,
+    }),
+    name: (e) => (e.ref ? `run ${e.ref}` : "no run"),
+    fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // A memory whose label carries an item that left Loom, shown by its id after who it is
+  // kept for (no one for a labelled memory): it reads for nobody, so no drawer opens it,
+  // and the card offers no delete; `loom worklist` prints the command that deletes it.
+  label_item_gone: {
+    label: ITEMS_GONE,
+    stateWords: (state) => sentenceCase(state),
+    fact: () => READS_FOR_NOBODY,
+  },
+  // A memory kept here for a person who left, shown by its id after the person, the
+  // person's first one with the count of the person's memories: as above, nothing opens it
+  // and `loom worklist` prints the command that deletes it.
+  kept_person_inactive: {
+    label: KEPT_FOR_PEOPLE_WHO_LEFT,
+    stateWords: () => PERSON_LEFT,
+    fact: (e) => (e.open_count === undefined ? null : keptCount(e.open_count)),
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -216,7 +317,59 @@ const KINDS: Record<string, KindSpec> = {
     // The state is the producer, in the Learnings tab's words.
     stateWords: learningSource,
   },
+  live_operation: {
+    label: "Proposed operations",
+    // The Definitions tab, whose Proposed operations section shows each one with the
+    // golden parameters its approval adds.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "definitions" },
+      name: `Open the proposed operation ${e.label} in the Review queue`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  names_replaced: {
+    label: "Names something from a replaced decision",
+    // The list under the upstream changes, whose rows open the memory where a person settles it.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "upstream" },
+      name: `Open ${e.label} in the Review queue`,
+    }),
+  },
+  misleading_memory: {
+    label: "Misleading memories",
+    // Memories → Clean up at the memory, by its id as well: two writers can hold one key.
+    link: (e) => ({
+      view: "clean-up",
+      query: { clean_up_key: e.target_key, clean_up_id: e.ref },
+      name: `Open ${e.label} in Clean up`,
+      arriveFocus: `clean-up:misleading:${e.ref}`,
+    }),
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A person's request to publish a memory kept for them, naming the caller: the Review
+  // queue's Labelled outputs tab on its Requests list, which publishes or declines it.
+  publication_requested: {
+    label: PUBLICATION_REQUESTS,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled", labelled_view: "requests" },
+      name: `Open the publication request of ${e.label} in the Review queue`,
+    }),
+    name: (e) => e.label,
+    fact: () => ASKS_TO_PUBLISH,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // The caller's request a holder declined, named by its target; the memory's drawer shows
+  // it, which the entry, holding the memory's id and not its key, cannot open.
+  publication_declined: {
+    label: PUBLICATION_DECLINED,
+    name: (e) => e.label,
+    fact: () => ASKED_TO_PUBLISH,
+    stateWords: () => DECLINED,
+  },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
   // answers it.
   question: {
@@ -245,6 +398,19 @@ const KINDS: Record<string, KindSpec> = {
     // The Reports tab's words for a report's kind and state.
     labelWords: reportKindLabel,
     stateWords: reportStateLabel,
+  },
+  answer_report: {
+    label: "Answer reports",
+    // The Reports tab's Answers view at the answer, where an admin reads the note and
+    // closes the report. Its key is the answer's run id.
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "reports", reports_view: "answers", answer_run: e.target_key },
+      // The name holds the link's visible text, the label in words.
+      name: `Open the ${answerLabelWords(e.label).toLowerCase()} label on this answer in the Review queue`,
+    }),
+    labelWords: answerLabelWords,
+    stateWords: () => "Waiting for an admin",
   },
   review: {
     label: "Reviews",
@@ -334,6 +500,18 @@ const KINDS: Record<string, KindSpec> = {
             name: `Open the changes to ${e.upstream.key} in the Review queue`,
           }
         : null,
+  },
+  entity_suggestion: {
+    label: "Entity suggestions",
+    // The Entity suggestions tab, where a namespace admin decides each pair.
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "entity_suggestions" },
+      name: "Open the entity suggestions in the Review queue",
+    }),
+    // An entry is an entity kind, labelled by its name, with its open suggestions.
+    stateWords: () => "Waiting for a namespace admin",
+    fact: (e) => (e.open_count === undefined ? null : `${e.open_count} open`),
   },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
@@ -545,7 +723,7 @@ function LastCorrection({ read, admin }: { read: LastCorrectionRead; admin: bool
         {admin ? "No correction has run." : "You have opened no correction."}
       </p>
     );
-  const outcome = outcomeWords(row);
+  const outcome = outcomeWords(row, true);
   const applied = row.applied_items ?? 0;
   return (
     <p className="text-xs text-text-muted tabular" data-last-correction>
@@ -836,13 +1014,13 @@ function Row({
   // belonged to.
   const windowed: ReactNode[] = [];
   if (served !== null) {
-    const by = `by ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
+    const to = `to ${item.served_agents.toLocaleString()} ${item.served_agents === 1 ? "agent" : "agents"}`;
     windowed.push(
       item.served_count === 0
         ? `No agent read in ${served}`
         : total == null
-          ? `Recalled ${item.served_count.toLocaleString()}× ${by} in ${served}`
-          : `Served ${item.served_count.toLocaleString()}× ${by}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
+          ? `Served ${item.served_count.toLocaleString()}× ${to} in ${served}`
+          : `Served ${item.served_count.toLocaleString()}× ${to}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
     );
   }
   const runs = runsPart(item, answer.runs_evidence);
@@ -1017,7 +1195,7 @@ function EntryRow({
       <p className="text-xs text-text-muted tabular">
         {fact !== null && `${fact} · `}
         {spec?.stateWords?.(entry.state) ?? kindWords(entry.state)}
-        {named !== undefined && !!entry.label && ` · ${entry.label}`} · waiting since{" "}
+        {named !== undefined && !!entry.label && named !== entry.label && ` · ${entry.label}`} · waiting since{" "}
         <ListTime time={entry.waiting_since} />
       </p>
     </li>

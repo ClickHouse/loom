@@ -8,7 +8,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getNamespace } from "../api";
 import { addKnowledgeSource } from "../api/knowledgeSources";
-import { sourceAddBody, SLACK_PRIVATE_ABOUT, SLACK_PRIVATE_WORDS, type SourceForm } from "../lib/knowledgeSources";
+import {
+  MIRRORED_NOT_MINED,
+  sourceAddBody,
+  SLACK_PRIVATE_ABOUT,
+  SLACK_PRIVATE_WORDS,
+  type SourceForm,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
@@ -30,6 +36,7 @@ const NS = { org: "acme", namespace: "research" };
 const TOKEN = "xoxb-1234567890-abcdefghij";
 const SECRET_CHANNEL = "G0123SECR";
 const COMMAND = "loom namespace set research classification=restricted --apply";
+const MINING = "Mine decisions from these documents";
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -51,7 +58,7 @@ function classified(classification: "standard" | "restricted") {
   >);
 }
 
-function open(slackPrivateChannels: boolean) {
+function open(slackPrivateChannels: boolean, slackPrivateChannelMembers = slackPrivateChannels) {
   render(
     <AddSourceDialog
       open
@@ -61,6 +68,7 @@ function open(slackPrivateChannels: boolean) {
       noun="namespace"
       onAdded={vi.fn()}
       slackPrivateChannels={slackPrivateChannels}
+      slackPrivateChannelMembers={slackPrivateChannelMembers}
     />,
   );
   fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
@@ -69,11 +77,16 @@ function open(slackPrivateChannels: boolean) {
   fireEvent.change(screen.getByLabelText(/^Bot token/), { target: { value: TOKEN } });
 }
 
-/** The `kind_options` the `n`th add call sends. */
-function sentOptions(n: number): unknown {
+/** The request body the `n`th add call sends. */
+function sentBody(n: number) {
   const call = vi.mocked(addKnowledgeSource).mock.calls[n];
   if (!call) throw new Error(`no add call ${n}`);
-  const body = sourceAddBody(call[0].org, call[0].namespace, call[1] as SourceForm, call[2]);
+  return sourceAddBody(call[0].org, call[0].namespace, call[1] as SourceForm, call[2]);
+}
+
+/** The `kind_options` the `n`th add call sends. */
+function sentOptions(n: number): unknown {
+  const body = sentBody(n);
   return "kind_options" in body ? body.kind_options : undefined;
 }
 
@@ -128,6 +141,52 @@ describe("private channels on a slack add", () => {
     await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
     expect(sentOptions(0)).toEqual({ private_channels: { access: "members" } });
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a source kept for its channels' members, which is never mined, offers the
+  // mining control or sends a choice.
+  it("shows why a source kept for its members is not mined, in place of the mining control", async () => {
+    classified("restricted");
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
+    open(true);
+    expect(screen.getByLabelText(MINING)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.queryByLabelText(MINING)).toBeNull();
+    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Research") }));
+    expect(screen.getByLabelText(MINING)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.members }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+  });
+
+  // Fails when member access is offered where the list does not, which the server refuses
+  // with mirrored sources off, or the place's readers are not the one choice left.
+  it("offers every reader of the place alone where the list offers no member access", async () => {
+    classified("restricted");
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("stop"));
+    open(true, false);
+    fireEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.queryByRole("radio", { name: SLACK_PRIVATE_WORDS.members })).toBeNull();
+    expect(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Research") })).toBeChecked();
+    expect(screen.getByText(SLACK_PRIVATE_WORDS.membersOff)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: SLACK_PRIVATE_WORDS.attest("Research") }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(1));
+    expect(sentOptions(0)).toEqual({ private_channels: { access: "namespace" }, audience_attested: true });
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a deployment without sign-in is told its mirrored sources are off, which the
+  // list cannot say: there the missing sign-in is why member access is not offered.
+  it("names sign-in as what member access needs where the deployment runs without it", async () => {
+    useStore.setState({ whoami: { authenticated: false, subject: "ada", org: "acme", roles: ["admin"] } });
+    classified("restricted");
+    open(true, false);
+    fireEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.getByText(SLACK_PRIVATE_WORDS.membersSignInOff)).toBeInTheDocument();
+    expect(screen.queryByText(SLACK_PRIVATE_WORDS.membersOff)).toBeNull();
   });
 
   it("sends namespace access with the audience statement only once a person ticks it", async () => {

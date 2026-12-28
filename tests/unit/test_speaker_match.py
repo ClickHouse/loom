@@ -170,6 +170,38 @@ def test_clear_and_hashed_people_match_alike() -> None:
     assert _match(clear, m, text, frozenset({clear.selection_key("Ana R.")})) == _match(
         hashed, m, text, frozenset({hashed.selection_key("Ana R.")})
     )
+    of_clear = sm.HashedPerson.of_clear("acme", clear)
+    assert (of_clear.emails, of_clear.slack_ids, of_clear.names, of_clear.uids) == (
+        hashed.emails,
+        hashed.slack_ids,
+        hashed.names,
+        frozenset(),
+    )
+
+
+def test_a_clear_persons_upstream_ids_are_hashed_and_a_blank_one_dropped() -> None:
+    person = sm.ClearPerson(frozenset(), frozenset(), frozenset({" "}), frozenset({"gh:ana"}))
+    hashed = sm.HashedPerson.of_clear("acme", person)
+    assert hashed.names == frozenset() and hashed.has_uid("gh", "ana")
+
+
+def test_a_user_id_is_found_by_email_then_by_directory_and_a_given_one_stays_supplied() -> None:
+    """Fails when the directory's step hides an identity's (an id both found reads as
+    looked up rather than stored beside the email), or a given id is answered as found:
+    `supplied` says the admin named it, whatever else found it."""
+    found = sm.resolve_item_ids(
+        [("linear", "u-given"), ("github", "id:7")],
+        {("github", "id:7"), ("linear", "u-stored"), ("notion", "u-both")},
+        {("linear", "u-given"), ("notion", "u-both"), ("notion", "u-listed")},
+    )
+    assert [(m.kind, m.id, m.step) for m in found] == [
+        ("linear", "u-given", "supplied"),
+        ("github", "id:7", "supplied"),
+        ("linear", "u-stored", "email"),
+        ("notion", "u-both", "email"),
+        ("notion", "u-listed", "directory"),
+    ]
+    assert sm.resolve_item_ids([], set(), set()) == ()
 
 
 def test_a_turn_hash_ignores_spacing_and_case_and_not_a_word() -> None:
@@ -198,8 +230,11 @@ def test_a_label_hash_is_keyed_by_the_org_and_blank_for_a_blank_label() -> None:
 
 def test_a_decision_quotes_the_person_from_eight_words_on() -> None:
     runs = sm.quote_runs(["one two three four five six seven eight nine"])
-    assert sm.quotes_person(["x one two three four five six seven eight y"], runs)
-    assert not sm.quotes_person(["one two three four five six seven"], runs)
+    assert sm.quoted_runs(["x one two three four five six seven eight y"], runs) == {
+        ("one", "two", "three", "four", "five", "six", "seven", "eight")
+    }
+    assert sm.quoted_runs(["one two three four five six seven"], runs) == frozenset()
+    assert sm.quoted_runs(["one two three four five six seven eight"], set()) == frozenset()
 
 
 def test_a_label_resembles_a_given_name() -> None:
@@ -430,3 +465,47 @@ def test_receipt_spellings_are_the_persons_values_lower_cased() -> None:
     unmapped, addresses = sm.receipt_spellings(person, values)
     assert unmapped == {"unmapped:u0acme42", "unmapped:ana@acme.com"}
     assert addresses == {"ana@acme.com"}
+
+
+# The person's spellings as `receipt_spellings` folds them: one address beyond ASCII.
+_EMILE = frozenset({"émile@acme.com", "unmapped:u0acme42"})
+
+
+@pytest.mark.parametrize(
+    "row, taken",
+    [
+        # A trusted caller acting for the person, in any case, a capital beyond ASCII
+        # included: Python folds the column as it folded the spellings.
+        ({"user_id": "-", "actor": "Émile@Acme.com"}, True),
+        ({"user_id": "-", "actor": "x", "delegator": "ÉMILE@acme.com"}, False),
+        ({"user_id": "-", "actor": "Émile@acme.com", "delegator": "ÉMILE@acme.com"}, True),
+        ({"user_id": "-", "actor": "émile@acme.com", "reader_person": "Émile@acme.com"}, True),
+        # A bot naming the person as its end user, and a trusted caller acting as itself
+        # for the unmapped person, whose subject and person read as are its own.
+        ({"user_id": "Émile@acme.com", "actor": "sa:bot"}, True),
+        ({"user_id": "unmapped:U0ACME42", "actor": "tc", "reader_person": "tc"}, True),
+        # A row that also names a Loom user id: as its end user, its subject, the person
+        # an item was read as or for, or in a `user:` audience.
+        ({"user_id": "u-123", "actor": "émile@acme.com"}, False),
+        ({"user_id": "-", "actor": "ana"}, False),
+        ({"user_id": "-", "actor": "émile@acme.com", "reader_person": "ana"}, False),
+        ({"user_id": "unmapped:U0ACME42", "actor": "tc", "delegator": "ana"}, False),
+        ({"user_id": "-", "actor": "émile@acme.com", "audience": "user:dee@acme.com"}, False),
+        ({"user_id": "-", "actor": "émile@acme.com", "audience": "user:Émile@acme.com"}, True),
+        ({"user_id": "-", "actor": "émile@acme.com", "audience": "group:eng"}, True),
+        # The person's end-user token, whose subject is `user:<id>`, with and without the
+        # end user it names; another end user's token stays.
+        ({"user_id": "Émile@acme.com", "actor": "user:Émile@acme.com"}, True),
+        ({"user_id": "-", "actor": "user:ÉMILE@acme.com"}, True),
+        ({"user_id": "Émile@acme.com", "actor": "user:dee@acme.com"}, False),
+        ({"user_id": "-", "actor": "émile@acme.com", "reader_person": "user:Émile@acme.com"}, True),
+    ],
+)
+def test_a_runs_read_is_the_persons_when_it_names_no_loom_user(
+    row: dict[str, str], taken: bool
+) -> None:
+    """Fails when a column folded otherwise than the spellings (Postgres's `lower()` under
+    the "C" collation folds ASCII letters alone), or the person's end-user principal
+    (`user:<id>`), reads the person as another Loom user, or when a row naming one is
+    taken."""
+    assert sm.run_read_is_persons({"audience": "", **row}, _EMILE) is taken

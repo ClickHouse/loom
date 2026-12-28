@@ -181,13 +181,45 @@ def test_a_commit_that_inserted_chunks_records_them_as_the_heads(
     assert args[8:] == ((1, 9) if chunked else (None, None))
 
 
+def test_no_commit_writes_a_heads_first_commit_time() -> None:
+    """The time of a head's first commit is the database's alone: the migration adds the
+    column `NOT NULL DEFAULT now()`, and no statement that inserts or replaces a head
+    names it, a commit's insert and update or the copy `loom authority migrate` makes.
+    So a new head takes the time of its insert, every later commit keeps it, and a build
+    without the column writes a head as this one does."""
+    from pathlib import Path
+
+    from server.cli import authority_mover
+
+    # Found by the end of its name: a renumbered file is the same migration.
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "pg_migrations"
+    (migration,) = migrations.glob("*_knowledge_head_first_commit.sql")
+    sql = [line for line in migration.read_text().splitlines() if not line.startswith("--")]
+    assert " ".join(" ".join(sql).split()) == (
+        "ALTER TABLE loom.knowledge_heads ADD COLUMN IF NOT EXISTS "
+        "first_committed_at timestamptz NOT NULL DEFAULT now();"
+    )
+    assert "first_committed_at" not in authority_mover.KNOWLEDGE_HEAD_COLUMNS
+    for statement in (
+        pg_documents._INSERT_HEAD,
+        pg_documents._UPDATE_HEAD,
+        authority_mover._INSERT_KNOWLEDGE_HEADS,
+    ):
+        assert "loom.knowledge_heads" in statement and "first_committed_at" not in statement
+
+
 def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_rows(
     conn: Any,
 ) -> None:
-    """Postgres makes each source's key under the namespace's lock and the heads' locks, and
-    the head and the delivery are stored with their text sealed under it."""
+    """Postgres makes each source's key under the namespace's lock and the heads' locks; the
+    delivery is stored with its text sealed under it, and the head without its text."""
     from server.core.seal import SEALED
-    from server.knowledge.domain.sealed_documents import open_document, source_key_ref
+    from server.knowledge.domain.document_heads import TEXT_KEYS
+    from server.knowledge.domain.sealed_documents import (
+        CONTENT_BYTES,
+        open_document,
+        source_key_ref,
+    )
 
     conn["conn"] = c = _Conn({"a": 5})
     _commit([{**_row("a", 9), "description": "said of it"}], {"a": 5})
@@ -204,14 +236,12 @@ def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_rows(
     assert order == sorted(order)
     [made] = [a for s, a in c.calls if s == content_keys._INSERT_KEYS]
     assert tuple(col[0] for col in made) == source_key_ref("o", "n", "a")
-    stored = [
-        a[7] if "knowledge_heads" in s else a[5]
-        for s, a in c.calls
-        if "UPDATE loom.knowledge_heads" in s or "INSERT INTO loom.knowledge_deliveries" in s
-    ]
-    assert len(stored) == 2
-    for row in stored:
-        assert SEALED in row and "content" not in row and "description" not in row
-        assert row["source_uri"] == "a" and row["version"] == 9  # the rest stays plain
-        opened = open_document(row, KEY)
-        assert (opened["content"], opened["description"]) == ("text", "said of it")
+    [head] = [a[7] for s, a in c.calls if "UPDATE loom.knowledge_heads" in s]
+    [row] = [a[5] for s, a in c.calls if "INSERT INTO loom.knowledge_deliveries" in s]
+    assert SEALED in row and "content" not in row and "description" not in row
+    assert row["source_uri"] == "a" and row["version"] == 9  # the rest stays plain
+    opened = open_document(row, KEY)
+    assert (opened["content"], opened["description"]) == ("text", "said of it")
+    assert not set(TEXT_KEYS) & set(head)
+    assert head == {k: v for k, v in row.items() if k not in TEXT_KEYS}
+    assert head[CONTENT_BYTES] == len("text")

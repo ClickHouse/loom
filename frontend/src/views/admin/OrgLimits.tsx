@@ -11,6 +11,7 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { listQuotas, setQuota, type QuotaList, type QuotaStanding, type QuotaUnit } from "../../api/orgs";
 import { ApiError } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { toastError } from "../../components/Toast";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { fieldError } from "../../components/ui/fieldError";
@@ -34,10 +35,10 @@ export interface OrgLimits {
   orgs: Record<string, QuotaStanding[]>;
 }
 
-/** The server refuses the read (403) or does not serve it (404, an older build): the
- *  page shows no limits and no control for them. */
+/** The server refuses the read (403) or does not serve it (`isOpAbsent`, an older build):
+ *  the page shows no limits and no control for them. */
 function withheld(e: unknown): boolean {
-  return e instanceof ApiError && (e.status === 403 || e.status === 404);
+  return (e instanceof ApiError && e.status === 403) || isOpAbsent(e);
 }
 
 /**

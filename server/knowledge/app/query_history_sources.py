@@ -23,7 +23,7 @@ from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_scope
-from server.core.secrets_at_rest import resealed, seal, unseal
+from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.knowledge.api.models_query_history import (
     QueryHistoryAddInput,
     QueryHistoryListInput,
@@ -241,11 +241,14 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     lease and written only while no erasure has reached the namespace since: a row erased
     since the scan is not written back. Such an erasure stops the reseal with
     ERASURE_RUNNING naming the namespace, and a lease held past its wait with OVERLOADED;
-    either way, run it again. How many were resealed (with `dry_run`, would be), and the
-    keys of those neither root opens."""
+    either way, run it again. A registration the scan read under the sealing root needs
+    nothing and takes no lease. How many were resealed (with `dry_run`, would be), and
+    the keys of those neither root opens."""
     count = 0
     lost: list[str] = []
     for seen in await repo.sealed_keys(ch=ch):
+        if under_target(remote.PASSWORD_PURPOSE, seen["password_enc"]):
+            continue
         org, namespace, name = seen["org"], seen["namespace"], seen["name"]
         started = int(time.time())
         async with _registry_lease(org, namespace, wait_s=_RESEAL_WAIT_S, ch=ch):

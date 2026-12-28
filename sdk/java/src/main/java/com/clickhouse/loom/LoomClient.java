@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -58,11 +59,18 @@ public final class LoomClient {
   public static final String PAST_TIME_NOT_ANSWERED = "PAST_TIME_NOT_ANSWERED";
 
   /**
+   * The {@link LoomException#code()} of a private save that the server stored for everyone who
+   * reads the namespace. The exception's {@link LoomException#detail()} is the server's answer.
+   */
+  public static final String PRIVATE_NOT_KEPT = "PRIVATE_NOT_KEPT";
+
+  /**
    * The reads whose {@code agent} defaults to every agent's rows ({@code OpFacts.every_agent} on
    * the server): sent with {@code "*"} there unless the call names an agent.
    */
   private static final Set<String> EVERY_AGENT_OPS =
       Set.of(
+          "consolidations.list",
           "conversation.threads",
           "decision.precedents",
           "memory.ask",
@@ -99,6 +107,13 @@ public final class LoomClient {
           Map.entry("facts.traverse", List.of("as_of")),
           Map.entry("facts.path", List.of("as_of")));
 
+  /**
+   * What the server reads as true in a boolean field, in any case: a caller's value can be the
+   * text of a setting or of a model's tool call, and 1 is sent as a number too. {@code asBoolean}
+   * reads {@code "true"} alone of the texts.
+   */
+  private static final Set<String> TRUE_TEXTS = Set.of("true", "1", "on", "t", "y", "yes");
+
   /** The longest op name the op-name refusal repeats: a line of a log holds it whole. */
   private static final int MAX_OP_NAME_SHOWN = 64;
 
@@ -124,6 +139,8 @@ public final class LoomClient {
   private final boolean declareProtection;
   /** Marks every call as one the application sends on its own. */
   private final boolean automatic;
+  /** What {@link #automaticRead} sends as {@code include_per_item}. */
+  private final AutomaticPerItem automaticPerItem;
 
   private LoomClient(LoomClient parent, String runLabel, boolean automatic) {
     this.baseUrl = parent.baseUrl;
@@ -137,6 +154,7 @@ public final class LoomClient {
     this.protection = parent.protection;
     this.declareProtection = parent.declareProtection;
     this.automatic = automatic;
+    this.automaticPerItem = parent.automaticPerItem;
   }
 
   private LoomClient(Builder b) {
@@ -158,6 +176,12 @@ public final class LoomClient {
     this.protection = b.protectionStore != null ? new SessionProtection(b.protectionStore) : null;
     this.declareProtection = b.declareProtection && this.protection != null;
     this.automatic = false;
+    this.automaticPerItem = b.automaticPerItem;
+  }
+
+  @Override
+  public String toString() {
+    return "LoomClient[redacted]";
   }
 
   public static Builder builder() {
@@ -275,7 +299,9 @@ public final class LoomClient {
 
   /**
    * {@code memory.set} with more input fields ({@code tags}, {@code memory_type}, {@code
-   * user_id}, …), named as docs/reference/operations/memory.md names them.
+   * user_id}, …), named as docs/reference/operations/memory.md names them. A save with {@code
+   * private} true whose answer does not say it is private throws {@link LoomException} with code
+   * {@link #PRIVATE_NOT_KEPT}: that server stored the text for everyone.
    */
   public SetResult set(String memoryKey, Object value, Map<String, ?> extra) {
     ObjectNode body = body("memory.set", extra);
@@ -332,6 +358,22 @@ public final class LoomClient {
   }
 
   /**
+   * {@link #call} for a read the client makes on its own rather than one a person asked for: a
+   * framework's recall callback or retriever. The body carries {@code include_per_item} set to
+   * the client's {@link Builder#automaticPerItem} (a value in {@code input} is replaced) and the
+   * request carries {@code X-Loom-Read: automatic}, so the server holds the read to what an
+   * automatic read may serve.
+   *
+   * @throws IllegalArgumentException when {@code op} is no op name, as {@link #call} says
+   */
+  public JsonNode automaticRead(String op, Map<String, ?> input) {
+    Objects.requireNonNull(op, "op");
+    ObjectNode body = body(op, Objects.requireNonNull(input, "input"));
+    body.set("include_per_item", automaticPerItem.wire());
+    return call(op, body, true);
+  }
+
+  /**
    * Semantic search over every agent's memories in the namespace, or one agent's when {@code
    * extra} names an {@code agent}; at most {@code topK} hits.
    */
@@ -346,7 +388,7 @@ public final class LoomClient {
     return SearchResult.of(call("memory.search", body));
   }
 
-  /** Tombstone a memory by key (recoverable from the dashboard for 14 days). */
+  /** Tombstone a memory by key; its value stays refused, so it is not restored or saved again. */
   public DeleteResult delete(String memoryKey) {
     return delete(memoryKey, Map.of());
   }
@@ -492,6 +534,11 @@ public final class LoomClient {
   }
 
   private JsonNode call(String op, ObjectNode body) {
+    return call(op, body, false);
+  }
+
+  /** {@code automaticRead} marks the request as a read the client makes on its own. */
+  private JsonNode call(String op, ObjectNode body, boolean automaticRead) {
     requireAutomaticAllowed();
     if (!OP_NAME.matcher(op).matches()) {
       throw opNameRefused(op);
@@ -505,6 +552,9 @@ public final class LoomClient {
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
         .header("User-Agent", USER_AGENT)
+        // Names this build, so the server serves the per-item defaults of the release it
+        // was built for.
+        .header("X-Loom-SDK", USER_AGENT)
         .header("X-Request-Id", requestId);
     if (token != null) {
       req.header("Authorization", "Bearer " + token);
@@ -515,32 +565,24 @@ public final class LoomClient {
     if (declareProtection) {
       req.header("X-Loom-Session-Protection", "v1");
     }
+    if (automaticRead) {
+      req.header("X-Loom-Read", "automatic");
+    }
     int status;
     HttpHeaders headers;
     String text;
     JsonNode parsed;
     if (protection == null) {
       HttpResponse<String> res =
-          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofString(), null);
+          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofString());
       status = res.statusCode();
       headers = res.headers();
       text = res.body();
       parsed = parse(text);
     } else {
-      // The handler runs once the status line and headers are read and before the body. The
-      // body is read as bytes: a text decoded by the HTTP client no longer shows what arrived.
-      AtomicBoolean answered = new AtomicBoolean();
+      // A text decoded by the HTTP client no longer shows which bytes arrived.
       HttpResponse<byte[]> res =
-          send(
-              op,
-              requestId,
-              req,
-              body,
-              info -> {
-                answered.set(true);
-                return HttpResponse.BodySubscribers.ofByteArray();
-              },
-              answered);
+          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofByteArray());
       status = res.statusCode();
       headers = res.headers();
       text = null;
@@ -561,13 +603,13 @@ public final class LoomClient {
           "internal", false, null, echoed, null, null);
     }
     requireCoverage(op, body, parsed, echoed);
+    requirePrivate(op, body, parsed, echoed);
     return parsed;
   }
 
   /**
-   * Sends the request and reads the answer with {@code handler}. {@code answered} is set by the
-   * handler of a client with a store once an answer began, and is null without a store. With a
-   * store, an answer that began and did not arrive whole, and an answer that is not HTTP, mark
+   * Sends the request and reads the answer with {@code handler}. With a store, an answer
+   * that began and did not arrive whole, and an answer that is not HTTP, mark
    * the store and are withheld, and an {@link Error} thrown once the answer began marks the store
    * and is thrown again. Every other failure marks nothing. With a store, an I/O failure
    * other than a timeout, or an unchecked exception, before the answer began is a
@@ -584,8 +626,9 @@ public final class LoomClient {
       String requestId,
       HttpRequest.Builder req,
       ObjectNode body,
-      HttpResponse.BodyHandler<T> handler,
-      AtomicBoolean answered) {
+      HttpResponse.BodyHandler<T> handler) {
+    // The handler runs after the status line and headers and before the first body byte.
+    AtomicBoolean answered = new AtomicBoolean();
     // Set by the body's read when the call's time is up before the body is whole.
     AtomicBoolean late = new AtomicBoolean();
     try {
@@ -598,17 +641,18 @@ public final class LoomClient {
       return http.send(
           request,
           info -> {
+            answered.set(true);
             HttpResponse.BodySubscriber<T> reader = handler.apply(info);
             return new TimedBody<>(reader, budget - (System.nanoTime() - start), late);
           });
     } catch (HttpTimeoutException e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         throw protection.refused();
       }
       throw noAnswer(op, "TIMEOUT", "timed out after " + timeout, requestId, e);
     } catch (IOException e) {
       // The message of a ProtocolException quotes the peer's first line.
-      if (began(answered) || (protection != null && notHttp(e))) {
+      if (protection != null && (answered.get() || notHttp(e))) {
         throw protection.refused();
       }
       if (late.get()) {
@@ -620,7 +664,7 @@ public final class LoomClient {
       }
       throw noAnswer(op, "UNREACHABLE", "no answer: " + e.getMessage(), requestId, e);
     } catch (InterruptedException e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         // The store is called before the interrupt is set again, so a store that does
         // interruptible I/O is not failed by it. The interrupt is set again whatever the store
         // throws.
@@ -635,7 +679,7 @@ public final class LoomClient {
       Thread.currentThread().interrupt();
       throw noAnswer(op, "INTERRUPTED", "interrupted", requestId, e);
     } catch (RuntimeException e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         throw protection.refused();
       }
       if (protection != null) {
@@ -643,16 +687,12 @@ public final class LoomClient {
       }
       throw e;
     } catch (Error e) {
-      if (began(answered)) {
+      if (protection != null && answered.get()) {
         // The answer was not checked: the store is marked before the error goes on.
         protection.refused();
       }
       throw e;
     }
-  }
-
-  private static boolean began(AtomicBoolean answered) {
-    return answered != null && answered.get();
   }
 
   /** An answer whose first line is not HTTP: the exception or its cause, by JDK update. */
@@ -685,6 +725,39 @@ public final class LoomClient {
             + " answers this way.";
     throw new LoomException(
         op, 200, PAST_TIME_NOT_ANSWERED, message, "dependency", true, null, requestId, null, null);
+  }
+
+  /**
+   * Throws when the request asked for a private note and the answer does not say it is one: a
+   * server that did not read {@code private} stored the text for everyone who reads the
+   * namespace. Not retryable, since the write stands; the answer is the exception's detail, so
+   * the caller can find the memory and delete it.
+   */
+  private static void requirePrivate(String op, ObjectNode body, JsonNode answer, String requestId) {
+    boolean asked =
+        ("memory.set".equals(op) || "memory.pin".equals(op))
+            && isTrue(body.path("private"))
+            && !isTrue(body.path("dry_run"));
+    if (!asked || answer.path("private").asBoolean()) {
+      return;
+    }
+    String namespace = answer.path("namespace").asText("");
+    if (namespace.isEmpty()) {
+      namespace = body.path("namespace").asText("");
+    }
+    String key = answer.path("merged_into_key").asText("");
+    if (key.isEmpty()) {
+      key = body.path("memory_key").asText("");
+    }
+    String message =
+        op + ": not kept private: the text is in the namespace '" + namespace + "' under '" + key
+            + "', for everyone who reads it. Delete it there or tell the person";
+    throw new LoomException(
+        op, 200, PRIVATE_NOT_KEPT, message, "dependency", false, null, requestId, answer, null);
+  }
+
+  private static boolean isTrue(JsonNode field) {
+    return TRUE_TEXTS.contains(field.asText().toLowerCase(Locale.ROOT));
   }
 
   private static LoomException noAnswer(
@@ -740,8 +813,14 @@ public final class LoomClient {
     private HttpClient httpClient;
     private SessionProtectionStore protectionStore;
     private boolean declareProtection;
+    private AutomaticPerItem automaticPerItem = AutomaticPerItem.OWN;
 
     private Builder() {}
+
+    @Override
+    public String toString() {
+      return "LoomClient.Builder[redacted]";
+    }
 
     /**
      * The server, an http(s) URL with a host, for example {@code http://localhost:7777}; else
@@ -821,6 +900,15 @@ public final class LoomClient {
      */
     public Builder declareSessionProtection(boolean declare) {
       this.declareProtection = declare;
+      return this;
+    }
+
+    /**
+     * What a read the client makes on its own ({@link LoomClient#automaticRead}) asks of per-item
+     * content (default {@link AutomaticPerItem#OWN}).
+     */
+    public Builder automaticPerItem(AutomaticPerItem setting) {
+      this.automaticPerItem = Objects.requireNonNull(setting, "automaticPerItem");
       return this;
     }
 

@@ -1,10 +1,13 @@
 /** `errorFromResponse` picks the class by HTTP status, as the Python SDK's `from_response` does for a code it does not register. */
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
+  AnswerAlreadyStarted,
   AuthError,
   BackendUnavailable,
   classed,
   connectFailed,
+  DelegationRequired,
   errorFromResponse,
   IdempotentConflict,
   IdempotentInProgress,
@@ -12,6 +15,7 @@ import {
   LoomError,
   NETWORK_ERROR_CODE,
   NotFound,
+  OrgMoving,
   PreconditionFailed,
   RateLimited,
   SecretRefused,
@@ -28,9 +32,11 @@ describe("errorFromResponse", () => {
     [409, "KEY_HOLDS_FACT", PreconditionFailed],
     [409, "IDEMPOTENT_CONFLICT", IdempotentConflict],
     [409, "WRONG_CELL", WrongCell],
+    [409, "ANSWER_ALREADY_STARTED", AnswerAlreadyStarted],
     [409, "OVERRIDE_NOT_STORED", LoomError],
     [423, "LOCKED", Locked],
     [503, "IDEMPOTENT_IN_PROGRESS", IdempotentInProgress],
+    [503, "ORG_MOVING", OrgMoving],
     [422, "BAD_NAMESPACE", ValidationError],
     [422, "SECRET_REFUSED", SecretRefused],
     [503, "OVERLOADED", BackendUnavailable],
@@ -48,6 +54,27 @@ describe("errorFromResponse", () => {
     expect([e.org, e.cell]).toEqual(["acme", "eu-2"]);
     const unnamed = errorFromResponse("memory.set", 409, { detail: { code: "WRONG_CELL" } }, "rid");
     expect((unnamed as WrongCell).cell).toBe("");
+    expect([(unnamed as WrongCell).host, (unnamed as WrongCell).reason]).toEqual(["", ""]);
+    const moved = { ...detail, host: "eu-2.example", reason: "moved" };
+    const sent = errorFromResponse("memory.set", 409, { detail: moved }, "rid") as WrongCell;
+    expect([sent.host, sent.reason]).toEqual(["eu-2.example", "moved"]);
+  });
+
+  it("names the org, the step and the retry hint on ORG_MOVING", () => {
+    const detail = { code: "ORG_MOVING", message: "m", org: "acme", state: "sealed", retry_after_s: 5 };
+    const e = errorFromResponse("memory.set", 503, { detail }, "rid") as OrgMoving;
+    expect(e).toBeInstanceOf(BackendUnavailable);
+    expect([e.org, e.state, e.retryAfterS]).toEqual(["acme", "sealed", 5]);
+  });
+
+  it("names the reason and the run on ANSWER_ALREADY_STARTED", () => {
+    const runId = `assistant-${"c".repeat(32)}`;
+    const detail = { code: "ANSWER_ALREADY_STARTED", message: "m", reason: "running", run_id: runId };
+    const e = errorFromResponse("assistant.ask", 409, { detail }, "rid") as AnswerAlreadyStarted;
+    expect(e).toBeInstanceOf(PreconditionFailed);
+    expect([e.reason, e.runId]).toEqual(["running", runId]);
+    const bare = errorFromResponse("assistant.ask", 409, { detail: { code: "ANSWER_ALREADY_STARTED" } }, "rid");
+    expect([(bare as AnswerAlreadyStarted).reason, (bare as AnswerAlreadyStarted).runId]).toEqual(["", ""]);
   });
 
   it("names what holds a LOCKED refusal", () => {
@@ -132,6 +159,16 @@ describe("errorFromResponse", () => {
     const wait = classed(new TimeoutError("still running", { op: "knowledge.ingest_status" }), "capacity", true);
     expect([wait.category, wait.retryable]).toEqual(["capacity", true]);
     expect(wait.detail).toEqual({});
+  });
+});
+
+describe("DelegationRequired", () => {
+  it("prints within the depth left to it when logged inside another value", () => {
+    const err = new DelegationRequired("show them consentLink", "https://loom.example/consent", {
+      detail: { held: { by: "group" } },
+    });
+    expect(inspect({ call: { err } }, { depth: 1 })).toBe("{ call: { err: [DelegationRequired] } }");
+    expect(inspect({ err }, { depth: 1 })).toContain("detail: [Object]");
   });
 });
 

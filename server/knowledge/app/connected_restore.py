@@ -176,11 +176,13 @@ async def _restore_owner(
         return (current, credential) if current is not None else None
 
 
-async def restore_all(*, apply: bool, ch: Any) -> None:
+async def restore_all(*, apply: bool, ch: Any, revoke: bool = True) -> None:
     """Maintenance for the configured deployment; no account survives a restore.
 
     Callers stop serving processes first. Recent worker activity always refuses,
-    including when an unrelated recovery command accepts a live override.
+    including when an unrelated recovery command accepts a live override. Without
+    `revoke`, each connection ends here alone and no provider is called: a restore
+    drill's copy holds grants the deployment it was copied from still serves on.
     """
     if ch is not ch_module.get_client():
         raise RestoreRefused("connected_restore_target_mismatch")
@@ -203,6 +205,8 @@ async def restore_all(*, apply: bool, ch: Any) -> None:
             if ended := await _restore_owner(owner, groups, prefixes, ch):
                 revocations.append(ended)
         await require_restore_erased(ch=ch)
+    if not revoke:
+        return
     deadline = time.monotonic() + settings.knowledge_connected_revoke_timeout_s
     for account, credential in revocations:
         await accounts._revoke(account, credential=credential, deadline=deadline)

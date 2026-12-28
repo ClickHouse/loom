@@ -20,6 +20,15 @@ from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import query_all_sliced
+from server.core.vectors.index import class_index
+from server.core.vectors.index.classes import BASES
+
+# Sent, not left to the server's defaults (`lexical_search_chunks` says why).
+_LEXICAL_INDEX_SETTINGS = {
+    "query_plan_direct_read_from_text_index": 1,  # answer the lookups from the index
+    "use_skip_indexes_if_final": 1,  # FINAL reads no skip index without it
+    "use_skip_indexes_if_final_exact_mode": 1,  # FINAL sees every version of a kept key
+}
 
 
 def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
@@ -60,13 +69,29 @@ class SearchMixin(CodeRepoBase):
         path_prefix: str = "",
         pool: int = 200,
         scope: SearchScope | None = None,
+        locations_only: bool = False,
     ) -> list[dict[str, Any]]:
-        """Lexical leg over app-tokenized lexemes: the idf-weighted sum of
-        `countSubstrings` over the deduplicated lexemes. tf counts space-bounded
-        token occurrences (0 or 1: the writer stores each token once), so a long
-        chunk wins by covering more query subtokens and pays nothing for its
-        length. idfs are app-computed from the corpus-stat MVs and bound
-        positionally (memory-plane convention).
+        """Lexical leg over app-tokenized lexemes: the idf-weighted sum of the query tokens
+        a chunk's lexemes hold whole. tf is 0 or 1 (the writer stores each token once), so a
+        long chunk wins by covering more query subtokens and pays nothing for its length.
+        idfs are app-computed from the corpus-stat MVs and bound positionally (memory-plane
+        convention); each is positive (`bm25.idf`), so every row that holds a token scores
+        above zero.
+
+        Each token is one whole-token lookup in the text index on `lexemes`, which splits on
+        the spaces the writer joins tokens with, so an underscore identifier is one token.
+        The lookups sit in the WHERE, where ClickHouse answers them from the index alone,
+        and the score reuses their answers: the statement reads the `lexemes` column of no
+        part that carries the index. The statement sets that direct read on
+        (`_LEXICAL_INDEX_SETTINGS`), with `use_skip_indexes_if_final`, without which FINAL
+        reads no index, and `use_skip_indexes_if_final_exact_mode`: for each range the index
+        keeps, ClickHouse also reads the other parts' rows of the same keys, so FINAL keeps
+        each key's newest version and the lookups decide on it. A key's versions can hold
+        different `lexemes` (a chunk restored after a tombstone is written again with fresh
+        ones), and without it a part holding only a newer version that matches no token
+        would be skipped, and FINAL would keep an older one that does. A lookup names no
+        tokenizer: in the WHERE it takes the index's, on a part written before the index
+        too, and ClickHouse 26.8 reads from the index only a lookup that names none.
 
         Rows with one score come in file order, the earlier lines first
         (`path, start_line, chunk_id`). A short query's rows tie by the
@@ -77,40 +102,31 @@ class SearchMixin(CodeRepoBase):
 
         `scope` adds the pattern / path predicates to the plain WHERE after
         the identity keys; unset, the statement is unchanged byte for byte.
-
-        The String query form of `hasAnyTokens` tokenizes the query with
-        the text index's splitByNonAlpha tokenizer. Its Array form takes
-        pre-tokenized terms, so whole underscore identifiers cannot gate
-        on it. The exact score rejects the coarse gate's partial matches.
-        Underscore-only lexemes have no text-index token and use only the
-        exact score predicate within the same scope.
-
-        The text-index gate avoids reading every chunk in the namespace.
         """
         if not tokens:
             return []
+        # One parameter per token: ClickHouse answers a lookup from the index only when its
+        # token is a constant, and an array element in a lambda is not one. Every lookup of
+        # the score is also in the WHERE, which gives it the index's tokenizer: on 26.8 and
+        # 26.9 a lookup in the select list alone splits on every non-alphanumeric character.
+        lookups = [f"hasAnyTokens(lexemes, [{{tok{i}:String}}])" for i in range(len(tokens))]
+        score = " + ".join(
+            f"toFloat64({{idf{i}:Float32}}) * {lookup}" for i, lookup in enumerate(lookups)
+        )
+        token_params = {f"tok{i}": tok for i, tok in enumerate(tokens)}
+        idf_params = {f"idf{i}": idf for i, idf in enumerate(idfs)}
+        payload = "symbol_ids" if locations_only else "content, symbol_ids, context_description"
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
-        gate = (
-            "AND hasAnyTokens(lexemes, {gate_query:String})"
-            if all(tok.strip("_") for tok in tokens)
-            else ""
-        )
-        score = (
-            "arraySum(arrayMap((tok, idf) -> idf * countSubstrings("
-            "concat(' ', lexemes, ' '), concat(' ', tok, ' ')), "
-            "{tokens:Array(String)}, {idfs:Array(Float32)}))"
-        )
         scope_sql, scope_params = _scope_sql(scope)
         return await self._ch.query_all(
             f"""
             SELECT chunk_id, path, scope, kind, start_line, end_line,
-                   content, symbol_ids, context_description,
+                   {payload},
                    {score} AS lex_score
             FROM loom.code_chunks FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
-              {gate}
-              AND {score} > 0
+              AND ({" OR ".join(lookups)})
               {where_prefix}
               {scope_sql}
             ORDER BY lex_score DESC, path, start_line, chunk_id
@@ -120,14 +136,62 @@ class SearchMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "model": model,
-                "tokens": tokens,
-                "idfs": idfs,
                 "pool": pool,
-                **({"gate_query": " ".join(tokens)} if gate else {}),
+                **token_params,
+                **idf_params,
                 **({"prefix": path_prefix} if path_prefix else {}),
                 **scope_params,
             },
+            settings=_LEXICAL_INDEX_SETTINGS,
         )
+
+    async def lexical_candidate_counts(
+        self,
+        org: str,
+        namespaces: list[str],
+        model: str,
+        tokens: list[str],
+        *,
+        path_prefix: str = "",
+        scope: SearchScope | None = None,
+        cap: int = 200,
+        settings: dict[str, Any] | None = None,
+    ) -> dict[str, int]:
+        """How many chunks of each of `namespaces` hold one of `tokens` whole, at most `cap`
+        each: the lexical leg's candidates there, as `lexical_search_chunks` admits them,
+        with no score. What an audience withheld from a search is counted with it, in one
+        statement that answers the tokens from the text index (`_LEXICAL_INDEX_SETTINGS`,
+        added to `settings`) and reads `namespace`, plus `path` and `content` when the
+        search narrows by path or pattern, and sorts nothing. The parameters are this
+        statement's own."""
+        if not tokens or not namespaces:
+            return {}
+        where_prefix = "AND startsWith(path, {wh_prefix:String})" if path_prefix else ""
+        scope_sql, scope_params = _scope_sql(scope)
+        rows = await self._ch.query_all(
+            f"""
+            SELECT namespace, count() AS n FROM (
+                SELECT namespace FROM loom.code_chunks FINAL
+                WHERE org = {{org:String}} AND namespace IN {{wh_ns:Array(String)}}
+                  AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+                  AND hasAnyTokens(lexemes, {{wh_tokens:Array(String)}})
+                  {where_prefix}
+                  {scope_sql}
+                LIMIT {{wh_cap:UInt32}} BY namespace)
+            GROUP BY namespace
+            """,
+            {
+                "org": org,
+                "wh_ns": namespaces,
+                "model": model,
+                "wh_tokens": tokens,
+                "wh_cap": cap,
+                **({"wh_prefix": path_prefix} if path_prefix else {}),
+                **scope_params,
+            },
+            settings={**(settings or {}), **_LEXICAL_INDEX_SETTINGS},
+        )
+        return {str(r["namespace"]): int(r["n"]) for r in rows}
 
     async def definition_chunks(
         self,
@@ -313,41 +377,62 @@ class SearchMixin(CodeRepoBase):
         from server.core.vectors.search_settings import vector_search_settings
         from server.settings import settings
 
-        # The cards' codes shortlist needs x10 where the default is x3 — on
-        # 202 real code questions over 49k live cards, rabitq at x3 kept
-        # recall@15 0.994 (188/202 identical), x10 1.000.
-        # Inert until loom.code_summaries carries the codec.
-        cards_settings = vector_search_settings(
-            limit=pool,
-            table="loom.code_summaries",
-            fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
-        )
         where_prefix = "AND startsWith(scope_path, {prefix:String})" if path_prefix else ""
         if skip_tests:
             # Source files only — two thirds of the ClickHouse
             # cards are tests, and for a behaviour question they are the nearest
             where_prefix += skip_tests_sql("scope_path")
-        rows = await self._ch.query_all(
-            f"""
-            SELECT scope_path AS path, summary, pagerank,
-                   cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-            FROM loom.code_summaries FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND scope_type = 'file'
-              AND embedding_dim > 0 AND tombstoned_at IS NULL AND summary != ''
-              {where_prefix}
-            ORDER BY distance ASC
-            LIMIT {{pool:UInt32}}
-            {cards_settings}
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "model": model,
-                "q": query_vec,
-                "pool": pool,
-                **({"prefix": path_prefix} if path_prefix else {}),
-            },
+        base = BASES["code_summaries"]
+
+        async def card_rows(
+            keys: list[Any] | None, limit: int, *, codes: bool
+        ) -> list[dict[str, Any]]:
+            keyed = f"AND {base.key_restriction}" if keys is not None else ""
+            # The cards' codes shortlist needs x10 — on 202 real code questions over
+            # 49k live cards, rabitq at x3 kept recall@15 0.994 (188/202 identical),
+            # x10 1.000.
+            # Inert until loom.code_summaries carries the codec.
+            fragment = vector_search_settings(
+                limit=limit,
+                table="loom.code_summaries",
+                fetch_multiplier=float(settings.code_search_cards_fetch_multiplier),
+                quantized=None if codes else False,
+            )
+            return await self._ch.query_all(
+                f"""
+                SELECT scope_path AS path, summary, pagerank,
+                       cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+                FROM loom.code_summaries FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}} AND scope_type = 'file'
+                  AND embedding_dim > 0 AND tombstoned_at IS NULL AND summary != ''
+                  {where_prefix}
+                  {keyed}
+                ORDER BY distance ASC
+                LIMIT {{pool:UInt32}}
+                {fragment}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "q": query_vec,
+                    "pool": limit,
+                    **({"prefix": path_prefix} if path_prefix else {}),
+                    **({"ck": keys} if keys is not None else {}),
+                },
+            )
+
+        rows = await class_index.nearest(
+            "code_summaries",
+            org,
+            ns,
+            model=model,
+            vector=query_vec,
+            limit=pool,
+            run=card_rows,
+            filtered=bool(path_prefix) or skip_tests,
+            ch=self._ch,
         )
         return _nearest_first(rows, "path")
 
@@ -432,6 +517,7 @@ class SearchMixin(CodeRepoBase):
         path_prefix: str = "",
         pool: int = 200,
         scope: SearchScope | None = None,
+        locations_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Brute-force cosine leg in the exact shape CH's vector rewrite
         needs (bare distance, single ASC sort, no GROUP BY) so a coded
@@ -442,9 +528,10 @@ class SearchMixin(CodeRepoBase):
         the scan becomes codes-first plus a full-precision rescore of LIMIT x
         multiplier candidates — 254 -> 120 ms p50 and 2,034 -> 959 MB read at
         recall@200 0.999; without the codec, a no-op."""
-        from server.core.vectors.code_tables import code_vector_table
+        from server.core.vectors.code_tables import DEFAULT_TABLE, code_vector_table
         from server.core.vectors.search_settings import vector_search_settings
 
+        payload = "symbol_ids" if locations_only else "content, symbol_ids, context_description"
         where_prefix = "AND startsWith(path, {prefix:String})" if path_prefix else ""
         # The pattern / path predicates sit in the plain WHERE (PREWHERE is
         # banned here); the scan then reads
@@ -454,31 +541,58 @@ class SearchMixin(CodeRepoBase):
         # maps to (the coded column is one width per table); the served
         # label resolves to loom.code_chunks.
         table = code_vector_table(model)
-        rows = await self._ch.query_all(
-            f"""
-            SELECT chunk_id, path, scope, kind, start_line, end_line,
-                   content, symbol_ids, context_description,
-                   cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
-            FROM {table} FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND embedding_model = {{model:String}} AND embedding_dim > 0
-              AND tombstoned_at IS NULL
-              {where_prefix}
-              {scope_sql}
-            ORDER BY distance ASC
-            LIMIT {{pool:UInt32}}
-            {vector_search_settings(limit=pool, table=table)}
-            """,
-            {
-                "org": org,
-                "ns": ns,
-                "model": model,
-                "q": query_vec,
-                "pool": pool,
-                **({"prefix": path_prefix} if path_prefix else {}),
-                **scope_params,
-            },
-        )
+        base = BASES["code_chunks"]
+
+        async def chunk_rows(
+            keys: list[Any] | None, limit: int, *, codes: bool
+        ) -> list[dict[str, Any]]:
+            keyed = f"AND {base.key_restriction}" if keys is not None else ""
+            fragment = vector_search_settings(
+                limit=limit, table=table, quantized=None if codes else False
+            )
+            return await self._ch.query_all(
+                f"""
+                SELECT chunk_id, path, scope, kind, start_line, end_line,
+                       {payload},
+                       cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+                FROM {table} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND embedding_model = {{model:String}} AND embedding_dim > 0
+                  AND tombstoned_at IS NULL
+                  {where_prefix}
+                  {scope_sql}
+                  {keyed}
+                ORDER BY distance ASC
+                LIMIT {{pool:UInt32}}
+                {fragment}
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "model": model,
+                    "q": query_vec,
+                    "pool": limit,
+                    **({"prefix": path_prefix} if path_prefix else {}),
+                    **scope_params,
+                    **({"ck": keys} if keys is not None else {}),
+                },
+            )
+
+        if table != DEFAULT_TABLE:
+            # A second width's table has no graph of its own: its scan serves.
+            rows = await chunk_rows(None, pool, codes=True)
+        else:
+            rows = await class_index.nearest(
+                "code_chunks",
+                org,
+                ns,
+                model=model,
+                vector=query_vec,
+                limit=pool,
+                run=chunk_rows,
+                filtered=bool(path_prefix) or bool(scope_sql),
+                ch=self._ch,
+            )
         return _nearest_first(rows, "path", "start_line", "chunk_id")
 
     async def vector_shortlist_ids(

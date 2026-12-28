@@ -5,17 +5,24 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+
+from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
+    LoomServerError,
     items_keeping_non_finite,
     listed_errors,
 )
+from server.core.leases import LeaseBusy
+from server.core.log_every import LogEvery
+from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
@@ -240,9 +247,31 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     logged as the caller, never as that user. A history rule keyed on the user counts
     the caller's own calls, whatever its body names.
 
-    Last, a row under an org that still names no user is filed under the unmapped person
+    Then a row under an org that still names no user is filed under the unmapped person
     a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
-    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`)."""
+    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`). That is
+    `sent_identity`. One that still names no session is filed under the conversation the
+    client declared (`with_declared_session`). Last, the row of a call about a private note
+    is filed in the person's own namespace, never in the team's (`_with_filed_namespace`)."""
+    named = with_declared_session(sent_identity(op_name, args, failed=failed))
+    return _with_filed_namespace(named)
+
+
+def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
+    """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
+    when that is another org's than the row's."""
+    from server.core import request_work
+    from server.core.naming import SENTINEL
+
+    filed = request_work.filed_in()
+    if filed is None:
+        return out
+    return {**out, "namespace": filed[1] if filed[0] == out["org"] else SENTINEL}
+
+
+def sent_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
+    """`ledger_identity` before the declared conversation: the session is the one the call
+    or its token names, which its exposure rows carry too."""
     from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -266,6 +295,19 @@ def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
     person = unmapped_person.person()
     if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
         return {**out, "user_id": person}
+    return out
+
+
+def with_declared_session(out: dict[str, str]) -> dict[str, str]:
+    """`out` filed under the conversation the client declared (`X-Loom-Conversation-Id`, or
+    `conversation_id` in an MCP call's `_meta.loom`), when the call names no session and
+    the row is under an org. A label: it scopes no read and earns no credit."""
+    from server.core.naming import SENTINEL, named
+    from server.observability import invocation
+
+    conversation = invocation.declared("conversation_id")
+    if conversation and named(out["session_id"]) is None and out["org"] != SENTINEL:
+        return {**out, "session_id": conversation}
     return out
 
 
@@ -321,6 +363,83 @@ def _unplaced(op_name: str) -> bool:
     return _held_namespace(op_name) is None
 
 
+def http_exception_note(he: HTTPException) -> HTTPException:
+    """The ledger's copy of a handler's HTTPException, for either transport: same class
+    and status, a detail that is a dict reduced to its `code`, a string to its lines
+    joined, any other to nothing, so the row reads `403: AUTH_INSUFFICIENT`. The other
+    values of a dict, and those of a list, can be the caller's and are not the row's to
+    hold. `bounded_error` replaces the quoted spans it pairs in a string and cuts it as it
+    does any error's text; its lines are joined first, so a span that crosses a line break
+    closes."""
+    detail = he.detail
+    if isinstance(detail, dict):  # the shape `wire_code` reads a code from
+        text = str(detail.get("code") or "")
+    elif isinstance(detail, str):
+        text = " ".join(detail.split())
+    else:
+        text = ""
+    note = HTTPException(status_code=he.status_code, detail=text)
+    note.__cause__ = he  # status_class reads an unverified refusal through the chain
+    return note
+
+
+# Busy-lease refusals are counted apart, so a burst of pool refusals cannot hide their
+# holder. The keys are bounded: the registered ops times the error codes, twice.
+_REFUSALS: defaultdict[tuple[str, str, bool], LogEvery] = defaultdict(lambda: LogEvery(5.0))
+
+
+def log_server_refusal(
+    logger: logging.Logger,
+    op_name: str,
+    namespace: str | None,
+    request_id: str,
+    error: LoomServerError,
+    elapsed_ms: int,
+) -> None:
+    """The WARNING line, on the transport's `logger`, of a 5xx refusal (OVERLOADED,
+    BACKEND_UNAVAILABLE and the like) by an op's handler, the idempotency store before it
+    or the read receipts after it, which otherwise leaves only its ledger row. A 4xx is the
+    caller's to fix and writes none: a line for each would flood the log. `since=` counts
+    the refusals of the op and code since the last line (`_REFUSALS`). A refusal a busy
+    lease raised also names the lease and, when the raiser read one, the process that held
+    it (host, pid and a random tag), which the reply never carries."""
+    if error.status_code < 500:
+        return
+    busy = _busy_lease(error)
+    since = _REFUSALS[op_name, error.code, busy is not None].count()
+    if since is None:
+        return
+    fields = f" since={since.total()}"
+    if reason := error.extra.get("reason"):
+        fields += f" reason={reason}"
+    if busy is not None:
+        fields += f" lease={busy.name} holder={busy.holder or '-'}"
+    logger.warning(
+        "op.refused %s ns=%s request_id=%s code=%s status=%d elapsed_ms=%d%s: %s",
+        op_name,
+        log_value(namespace or "-"),
+        request_id,
+        error.code,
+        error.status_code,
+        elapsed_ms,
+        log_value(fields),
+        log_value(error.message),
+    )
+
+
+def _busy_lease(error: BaseException) -> LeaseBusy | None:
+    """The LeaseBusy `error` was raised from, through its causes or the exception it was
+    raised while handling (a `raise ... from None` keeps that one too), or None."""
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, LeaseBusy):
+            return cause
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    return None
+
+
 def ledger_keeps_error_message(op_name: str) -> bool:
     """Whether the ledger row of a failed call of the op named `op_name` holds the
     message of its error beside the error's code and class. Not the row of a call the
@@ -354,8 +473,9 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     beside its identity (`ledger_identity`): its `memory_key` column, its run and its
     `args` map. A null field is one the call did not send.
 
-    The erasure of a user selects a row by its org and its `user_id` and clears its
-    `memory_key` and the identifier entries of its `args`
+    The erasure of a user selects a row by its org and the `user_id`, `subject`,
+    `impersonated_by` or `audience` that names the user and clears its `memory_key` and
+    the identifier entries of its `args`
     (`server.erasure.store.steps_memory.scrub_events_by_user`). So a row it cannot find
     is built from no argument. That is a row filed under no org (`_tenant`), and the row
     of a call that `failed` when `row_takes` refuses an identity field the call sent, as
@@ -432,7 +552,7 @@ def begin_request() -> RequestWork:
     from server.auth import fail_closed
     from server.core import pg, request_work, write_deadline
     from server.memory.app.blacklist_guard import begin_request_budget
-    from server.observability import cost_accumulator, degradations
+    from server.observability import cost_accumulator, degradations, inflight
 
     cost_accumulator.begin_op()
     degradations.begin()
@@ -440,28 +560,55 @@ def begin_request() -> RequestWork:
     begin_request_budget()
     pg.answer_request()
     write_deadline.clear()  # the gate draws the call's own
-    return request_work.begin()
+    bag = request_work.begin()
+    inflight.attach_work(bag)  # the call's in-flight age leaves out the waits it counts
+    return bag
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP `tools/call`, and the request-scoped state a
-    batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run, budget shape and source would otherwise ride
-    every later row. Each HTTP request runs in its own context."""
+    """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
+    over: it runs its entries in one task, so the previous entry's hint, traffic class,
+    consumer, runs, budget shape, source, read scope and request tag would otherwise ride
+    every later row, audit row and statement. Each HTTP request runs in its own context.
+
+    `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
+    charge and routing run clean; `mcp._dispatch_request` for each message it serves,
+    once those steps ran (for a batch entry, a second time); and a token refusal's row, in
+    a context of its own.
+    `mcp_call._call_tool` begins a `tools/call` once more because unit tests call it
+    directly and its gates read the work bag this binds. Between the dispatch's run and
+    that one, only the token, which this leaves bound, and the token's consumer, which
+    the call binds again, are set: `loom_activate` before its primer, any other tool
+    from its arguments."""
     from server.core import source_context
+    from server.core.ch import set_query_tag
+    from server.core.logging_config import request_id_var
+    from server.identity.domain.read_scope import clear_request_read_filters
     from server.observability.budget_shape import note_budget_shape
+    from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
-    from server.observability.run_context import set_ledger_run, set_session_run
+    from server.observability.run_context import (
+        set_claim_stamped,
+        set_ledger_run,
+        set_session_run,
+    )
     from server.observability.traffic_class import set_current_traffic_class
 
     begin_request()
     set_hint_context("")
     set_current_traffic_class("")
+    set_current_consumer("")
     # Both are bound again once the call is admitted.
     set_ledger_run("")
     set_session_run("")
+    set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
+    # The gate binds a call's own scope; a row filed with none takes the token's alone.
+    clear_request_read_filters()
+    # An entry that files a row tags its statements with its own id (`bind_request`).
+    request_id_var.set(None)
+    set_query_tag("")
 
 
 async def emit_budget_violation(

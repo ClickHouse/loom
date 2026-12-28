@@ -17,7 +17,7 @@ from loom import Agent, SyncAgent
 
 class _Server:
     """A scripted server: what each route was sent, and jobs that end in
-    `state` after `running` polls in `stage`. An upload answers `fmt` as its format
+    `state` after `running` polls in `waiting` at `stage`. An upload answers `fmt` as its format
     when given, an ingest names `ignored` in `ignored_args`, and knowledge.formats
     answers `max_media_seconds` for audio and video, or `formats_status` when not 200."""
 
@@ -30,12 +30,14 @@ class _Server:
         refused: int = 0,
         fmt: str = "",
         stage: str = "parse",
+        waiting: str = "processing",
         ignored: list[str] | None = None,
         max_media_seconds: float | None = 7_200,
         formats_status: int = 200,
     ):
         self.state, self.running, self.refused = state, running, refused
         self.fmt, self.stage, self.ignored = fmt, stage, ignored or []
+        self.waiting = waiting
         self.max_media_seconds, self.formats_status = max_media_seconds, formats_status
         self.requests: list[httpx.Request] = []
         monkeypatch.setattr(
@@ -63,7 +65,7 @@ class _Server:
         if op == "knowledge.ingest_status":
             polls = sum(r.url.path.endswith("ingest_status") for r in self.requests)
             running = polls <= self.running
-            state, stage = ("processing", self.stage) if running else (self.state, "")
+            state, stage = (self.waiting, self.stage) if running else (self.state, "")
             return httpx.Response(
                 200, json={"found": True, "state": state, "stage": stage, "revision": 2}
             )
@@ -229,15 +231,22 @@ async def test_wait_for_ingest_returns_the_status_once_the_job_ends(
     assert len(server.requests) == 4  # three polls while it ran, one that saw it end
 
 
+@pytest.mark.parametrize(
+    ("waiting", "stage", "where"),
+    [("processing", "transcribe", "processing (transcribe)"), ("pending", "", "pending")],
+    ids=["in-a-stage", "not-taken"],
+)
 async def test_wait_for_ingest_times_out_while_the_job_runs(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, waiting: str, stage: str, where: str
 ) -> None:
-    _Server(monkeypatch, running=10**6, stage="transcribe")
+    """Fails when the timeout does not name the job's state and its stage, or names a
+    stage the job did not report."""
+    _Server(monkeypatch, running=10**6, waiting=waiting, stage=stage)
     async with _agent() as a:
         with pytest.raises(TimeoutError) as raised:
             await a.knowledge.wait_for_ingest("job-1", timeout_s=0)
     assert str(raised.value) == (
-        "ingestion job-1 is still processing (transcribe) after 0s; it goes on on the server,"
+        f"ingestion job-1 is still {where} after 0s; it continues on the server,"
         " and knowledge.ingest_status follows it"
     )
 

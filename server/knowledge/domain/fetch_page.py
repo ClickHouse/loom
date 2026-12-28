@@ -20,10 +20,9 @@ from typing import Final
 
 from server.core import escaped_text
 
-# not a setting: room for what the sent reply adds to the answer a page is measured in
-# (the lean MCP rendering of the continuation, the coverage sentence, `ignored_args`)
-PAGE_MARGIN_CHARS: Final = 512
-# not a setting: the least text a page that a refusal's budget serves holds
+# not a setting: the floor of a page's room for its text, as the reply escapes it: below it
+# a page that does not end the span is refused (`document_reads._planned`), naming the
+# budget that leaves this much
 PAGE_MIN_CHARS: Final = 256
 # The digest characters a continuation names the text it read by.
 DIGEST_CHARS: Final = 32
@@ -135,7 +134,6 @@ def _finds(text: str, needle: str, start: int, end: int) -> list[int]:
 
 __all__ = [
     "DIGEST_CHARS",
-    "PAGE_MARGIN_CHARS",
     "PAGE_MIN_CHARS",
     "Page",
     "PageRequest",

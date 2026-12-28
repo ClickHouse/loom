@@ -19,6 +19,7 @@ import pytest
 from server.auth import scim, tenancy
 from server.auth.jwt import AuthInfo, AuthUnavailable, BotFlagsPending, KeyringUnavailable
 from server.core import cell, cell_router, errors
+from server.observability.metrics import auth_refusal_reason
 from server.operations.base import Role
 from server.settings import settings
 
@@ -88,7 +89,9 @@ def cell_pg(monkeypatch: pytest.MonkeyPatch) -> _PG:
     monkeypatch.setattr(cell, "_deployment_id", "dep-eu-1")
     monkeypatch.setattr(cell, "mode", lambda: fake.mode)
     monkeypatch.setattr(pg, "fetchval", fake.fetchval)
-    monkeypatch.setattr(pg, "execute", fake.execute)
+    # The cell's record of an org commits in a transaction of its own.
+    monkeypatch.setattr(pg, "fetchval_in_transaction", fake.fetchval)
+    monkeypatch.setattr(pg, "execute_in_transaction", fake.execute)
     return fake
 
 
@@ -543,6 +546,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
     "sso_unlink": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "sso_password_link": (_ACCOUNTS, "EmailInput", {"email": "a@example.com", "org": "beta"}),
     "bots_create": (_ACCOUNTS, "BotInput", {"name": "b", "org": "beta", "namespace_roles": []}),
+    "bots_list": (_ACCOUNTS, "BotsListInput", {"org": "beta"}),
     "revoke_subject": (
         _ACCOUNTS,
         "RevokeSubjectInput",
@@ -806,11 +810,12 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
     monkeypatch: pytest.MonkeyPatch, refused: bool
 ) -> None:
     """`bots.disable` and `bots.provision_agent` name a bot, not an org: the org its row
-    names is checked once the bot is read, before it is disabled or an agent's namespace
-    is made there. A bot of an org that refuses the caller is answered as no bot."""
+    names is checked once the bot is read, before it is disabled, the consents people gave
+    it there are revoked or an agent's namespace is made there. A bot of an org that
+    refuses the caller is answered as no bot."""
     from fastapi import HTTPException
 
-    from server.auth import agents, machines, revocation
+    from server.auth import agents, consent, machines, revocation
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
 
@@ -822,6 +827,8 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
     made = AsyncMock(return_value="fleet-a1")
     monkeypatch.setattr(agents, "ensure_namespace", made)
     monkeypatch.setattr(account_admin, "end_tokens", AsyncMock())
+    revoked = AsyncMock()
+    monkeypatch.setattr(consent, "revoke_bot", revoked)
     monkeypatch.setattr(revocation, "wait_out", AsyncMock())
     monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
     admin = _auth("ops", Role.PLATFORM_ADMIN)
@@ -844,6 +851,8 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
         }
     assert asked == ["beta", "beta"]
     assert saved.await_count == made.await_count == (0 if refused else 1)
+    # The consents revoked are the ones of the org just checked, and none of a refused one.
+    assert [c.args[:2] for c in revoked.await_args_list] == ([] if refused else [("beta", "fleet")])
 
 
 @pytest.mark.parametrize("active", [True, False])
@@ -1377,6 +1386,9 @@ _ORG_FREE_MODULES = {
     "server.identity.app.dashboard_routes": "the dashboard's pages and assets: no data",
     "fastapi.applications": "the API docs pages",
 }
+# The security canary's routes act in no org a request names: in security_canary_org, a
+# setting, and only where this cell takes that org's work.
+_CANARY = "a platform admin's; acts in security_canary_org where `security_canary.takes_org`"
 ROUTES: dict[str, str] = {
     "/.well-known/oauth-authorization-server GET": "discovery document: no data",
     "/assets WS": "the dashboard's static assets",
@@ -1388,7 +1400,12 @@ ROUTES: dict[str, str] = {
     "/oauth/agent-claim POST": "named",
     "/oauth/alias-confirm POST": "starts an IdP round trip for the alias its sealed ticket "
     "names, read from this cell's alias rows: a ticket of an org held elsewhere finds none",
-    "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
+    "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds "
+    "(`jit._provision_jit`), and a consent link's sign-in checks the link's org's cell first "
+    "(`delegation_page.link_refusal`)",
+    "/oauth/delegate GET": "named",
+    "/oauth/delegate POST": "named",
+    "/oauth/delegate/decide POST": "named",
     "/oauth/device GET": "the device page: no data",
     "/oauth/device POST": "device sign-in: the account is this cell's",
     "/oauth/device/approve POST": "approves a device code by its ticket and cookie: the account is this cell's",
@@ -1421,7 +1438,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
     "/v1/admin/bots.disable POST": "named",
-    "/v1/admin/bots.list POST": "every org",
+    "/v1/admin/bots.list POST": "named",
     "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "named",
@@ -1449,11 +1466,15 @@ ROUTES: dict[str, str] = {
     "/v1/admin/models/discard POST": "the cell's model configuration",
     "/v1/admin/models/validate POST": "the cell's model configuration",
     "/v1/admin/namespace.adopt POST": "named",
+    "/v1/admin/requests.alerts POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
     "/v1/admin/ratelimit.set POST": "named",
     "/v1/admin/revocations GET": "every org",
     "/v1/admin/revoke_subject POST": "named",
     "/v1/admin/schema.status GET": "the cell's schema",
+    "/v1/admin/security_canary.remove POST": _CANARY,
+    "/v1/admin/security_canary.results POST": _CANARY,
+    "/v1/admin/security_canary.run POST": _CANARY,
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
@@ -1472,7 +1493,9 @@ ROUTES: dict[str, str] = {
     "/v1/auth/agent-signup POST": "named",
     "/v1/auth/login POST": "password sign-in: the account is this cell's",
     "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
+    "/v1/auth/security-events POST": "named",
     "/v1/auth/self-signup POST": "named",
+    "/v1/compliance/pack POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
     "/v1/worker-connect/start POST": "token",
@@ -1522,12 +1545,22 @@ _SIGN_UP_ORG = (
     "the org is `self_signup_org`, a body naming another is refused by comparison, and "
     "the body model bounds the name"
 )
+_LINK_ORG = (
+    "the org is the one the consent link names, which this cell signs from a bot row it "
+    "holds (`delegation.consent_link`, and the token endpoint's `delegation_required` and "
+    "renewal links); a forged link is refused before its org is read"
+)
 _NAME_NOT_SENT = {
     "/oauth/agent-claim POST": "the form's namespace is refused past 64 characters, and "
     "the org is the one the claimed namespace's row holds",
+    "/oauth/delegate GET": _LINK_ORG,
+    "/oauth/delegate POST": _LINK_ORG,
+    "/oauth/delegate/decide POST": _LINK_ORG,
     "/v1/admin/bots.disable POST": _ROW_ORG,
     "/v1/admin/bots.provision_agent POST": _ROW_ORG,
     "/v1/auth/agent-signup POST": _SIGN_UP_ORG,
+    "/v1/auth/security-events POST": "the orgs are the ones the deployment configures for "
+    "the event's transmitter; the event names none",
     "/v1/auth/self-signup POST": _SIGN_UP_ORG,
     "/v1/connect/{kind}/callback GET": "the org is the one the pending connection's row "
     "holds, found by the state",
@@ -1536,9 +1569,14 @@ _NAME_NOT_SENT = {
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
     "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/oauth/delegate GET": "a consent link, before the person signs in",
+    "/oauth/delegate POST": "a person's password sign-in to the org of a consent link",
+    "/oauth/delegate/decide POST": "a person's answer by the page's single-use ticket, "
+    "signed in by the page with no token",
     "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
     "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
+    "/v1/auth/security-events POST": "a security event signed by a configured transmitter",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
 }
@@ -1551,6 +1589,7 @@ _ACTION_ON_EACH_ORG = (
 _SIGN_UP = "a sign-up, which lands in `self_signup_org`"
 _ORG_OPTIONAL = {
     "/v1/admin/audit.summary POST": "every org",
+    "/v1/admin/bots.list POST": "every org",
     "/v1/admin/budget.violations POST": "every org",
     "/v1/admin/consumers POST": "every org",
     "/v1/admin/events.tail POST": "every org",
@@ -1846,7 +1885,7 @@ def test_a_guard_refusal_of_the_row_answers_tenancy_refused_not_a_retry(
         raise errors.TenancyRefusedError("cell refuses a tenancy row")
 
     _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
-    monkeypatch.setattr(pg, "execute", _refused)
+    monkeypatch.setattr(pg, "execute_in_transaction", _refused)
     with pytest.raises(errors.TenancyRefusedError):
         asyncio.run(tenancy.ensure_held("new", _auth("new")))
     assert "new" not in tenancy._held
@@ -1922,12 +1961,25 @@ _DISCOVERY = (
     "a flag, not an org: whether search and listing show the source's copies to every "
     "reader their access lists admit; turning it on needs a namespace admin"
 )
-# Every op input field other than `org` that names an org, and how it is checked.
+_FORGE = (
+    "a kind of code host, not an org (the name only holds the letters): where the "
+    "repository's merged pull requests are read from, `forgejo`, `git` or '' for what the "
+    "remote's host says; `code.repo.add_branch` and `code.repo.update` also take null, "
+    "which keeps the stored value"
+)
+_ORG_READABLE = (
+    "a flag, not an org: whether every member of the entry's own org reads the index; a "
+    "platform admin's to turn on, and on `code.repo.update` to name "
+    "(repo_admin._require_reach_admin)"
+)
+# Every op input field other than `org` whose name holds `org`, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "instance.absorb.orgs": "a platform admin's; the source's orgs, which the absorb refuses "
+    "where this deployment holds one already (instance_absorb._target_checks)",
     "org.update.add_org_admin": "a subject, not an org: the field's name says what it adds",
     "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
     "usage.month.orgs": "a platform admin's (require_platform_admin); reads this cell's meter "
@@ -1936,6 +1988,12 @@ ORG_FIELDS = {
     "knowledge.source.update.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign.discover_org_wide": _DISCOVERY,
     "knowledge.source.worker_assign_preview.discover_org_wide": _DISCOVERY,
+    "code.repo.add.forge": _FORGE,
+    "code.repo.add_branch.forge": _FORGE,
+    "code.repo.update.forge": _FORGE,
+    "code.repo.add.org_readable": _ORG_READABLE,
+    "code.repo.add_branch.org_readable": _ORG_READABLE,
+    "code.repo.update.org_readable": _ORG_READABLE,
 }
 
 
@@ -2018,6 +2076,28 @@ def test_a_winner_elsewhere_is_remembered(cell_pg: _PG, monkeypatch: pytest.Monk
         with pytest.raises(errors.WrongCellError, match="us-1"):
             asyncio.run(tenancy.ensure_held("beta", _auth("beta")))
     assert len(calls) == 1
+
+
+def test_placed_elsewhere_reads_another_cells_placement_once(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    placed = {"beta": "us-1", "gamma": None, "delta": "eu-1"}
+
+    async def read(org: str) -> str | None:
+        asked.append(org)
+        return placed[org]
+
+    monkeypatch.setattr(tenancy, "_read_placement", read)
+    assert asyncio.run(tenancy.placed_elsewhere("held")) is False  # this cell holds it
+    for _ in range(2):  # a placement never changes: read once
+        assert asyncio.run(tenancy.placed_elsewhere("beta")) is True
+    for _ in range(2):  # no cell holds it, and one may place it at any time: read each call
+        assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False
+    assert asyncio.run(tenancy.placed_elsewhere("delta")) is False
+    assert asked == ["beta", "gamma", "gamma", "delta"]
+    monkeypatch.setattr(settings, "cell", "")
+    assert asyncio.run(tenancy.placed_elsewhere("gamma")) is False and len(asked) == 4
 
 
 def test_this_cells_name_under_another_deployment_answers_503(
@@ -2121,7 +2201,7 @@ def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
     assert asyncio.run(tenancy.held_orgs()) == ["held"]
     cell_pg.held.add("recorded-since")
     assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
-    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    assert statements == [(tenancy._HELD, ())] * 2
     failing = True
     with pytest.raises(RuntimeError):
         asyncio.run(tenancy.held_orgs())
@@ -2182,7 +2262,7 @@ _FLAGS_PENDING = BotFlagsPending(frozenset({"read_only"}))
             "KeyringUnavailable",
         ),
         (
-            AuthUnavailable("provisioning cannot be checked yet", reason="provisioning"),
+            AuthUnavailable("provisioning cannot be checked yet"),
             "5",
             None,
             "AuthUnavailable",
@@ -2225,6 +2305,45 @@ async def test_the_middleware_answers_503_while_it_cannot_judge_the_token(
     assert shown in detail["message"]
     if reason is None:  # the error's kind reaches the caller; its text only the log
         assert str(error) not in detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_the_middleware_counts_its_refusal_on_a_scim_route_under_scim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the middleware's 503 on a SCIM route is counted under `http`, apart from
+    the refusals the SCIM routes count themselves, or answered in Loom's envelope."""
+    from server.transport import tenancy_gate
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+
+    def _unavailable(_t: str, *, secret: str | None = None) -> None:
+        raise AuthUnavailable("the revocation list is not loaded")
+
+    monkeypatch.setattr("server.auth.jwt.verify_token", _unavailable)
+    counted: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        "server.observability.metrics.record_auth_refusal",
+        lambda e, *, transport, surface: counted.append(
+            (auth_refusal_reason(e), transport, surface)
+        ),
+    )
+    shapes = []
+    for path in ("/scim/v2/Groups", "/v1/me/sharing-summary"):
+        app, send = AsyncMock(), AsyncMock()
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": [(b"authorization", b"Bearer x")],
+        }
+        await tenancy_gate.TenancyMiddleware(app)(scope, AsyncMock(), send)
+        app.assert_not_awaited()
+        start, body = send.await_args_list[0].args[0], send.await_args_list[1].args[0]
+        assert start["status"] == 503
+        shapes.append(sorted(json.loads(body["body"])))
+    assert shapes == [["detail", "schemas", "status"], ["detail"]]
+    assert counted == [("unavailable", "scim", "other"), ("unavailable", "http", "other")]
 
 
 def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
@@ -2274,6 +2393,67 @@ def test_an_mcp_batch_keeps_its_answers_when_one_entry_names_another_cells_org(
     assert frames[1]["result"]["isError"] is True
     assert frames[1]["result"]["structuredContent"]["code"] == "WRONG_CELL"
     assert "error" not in frames[2]
+
+
+@pytest.mark.parametrize("namespace", [None, "ns"])
+def test_an_mcp_batch_keeps_its_answers_when_the_cell_cannot_tell_for_one_entry(
+    monkeypatch: pytest.MonkeyPatch, namespace: str | None
+) -> None:
+    """Through the endpoint of an app that answers a raised error as the server's does.
+    Fails when the cell's 503 for the org of a call, met at the namespace screen when the
+    call names a namespace and at the cell check when it names none, is raised out of the
+    batch: the HTTP request then answers 503 and the entry before it loses its answer."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import mint_token
+    from server.transport import mcp as mcp_mod
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    monkeypatch.setattr(settings, "oauth_enabled", False)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+
+    async def _unread(org: Any, auth: Any) -> None:
+        raise errors.BackendUnavailableError(
+            f"this cell cannot tell whether it holds org {org!r}", operation="tenancy"
+        )
+
+    monkeypatch.setattr(tenancy, "ensure_held", _unread)
+    app = FastAPI()
+    errors.register_exception_handler(app)
+    mcp_mod.attach(app)
+    client = TestClient(app, raise_server_exceptions=False)
+    token = mint_token(
+        subject="alice@beta", org="beta", namespaces=["ns"], roles=["writer"], ttl_seconds=300
+    )
+    arguments = {"memory_key": "k", "value": "v"}
+    if namespace is not None:
+        arguments["namespace"] = namespace
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "loom_memory_set", "arguments": arguments},
+        },
+    ]
+    r = client.post("/mcp", json=batch, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    frames = {f["id"]: f for f in r.json()}
+    assert set(frames) == {1, 2}
+    assert "result" in frames[1] and "error" not in frames[1]
+    assert "result" not in frames[2], frames[2]
+    error = frames[2]["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("memory.set did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.set")
+    assert (data["retryable"], data["retry_after_s"]) == (True, 1)
 
 
 def test_an_mcp_call_without_a_namespace_from_another_cells_org_answers_wrong_cell(
@@ -2375,28 +2555,57 @@ def test_an_mcp_call_for_a_token_org_past_the_limit_is_the_callers_error(
     assert ledgered == ["VALIDATION_FAILED:False"]
 
 
-def test_a_503_from_the_mcp_pre_check_is_ledgered_and_raised(
+def test_a_503_from_the_mcp_pre_check_is_ledgered_and_answered_as_a_gates(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cell that cannot tell whether it holds the caller's org raises out of
+    the call: the HTTP request then answers 503 with no JSON-RPC frame. The call answers
+    the error a gate's 503 gets, which names the code, the status and the op, and its row
+    counts against the server."""
+    from server.transport import mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    cell_pg.down = True
+    rows = _pre_check_rows(monkeypatch)
+    params = {"name": "loom_memory_set", "arguments": {"memory_key": "k", "value": "v"}}
+    answer = asyncio.run(mcp_call._call_tool(7, params, auth=_auth("beta")))
+    assert "result" not in answer, answer
+    error = answer["error"]
+    assert (answer["id"], error["code"]) == (7, TOOL_EXEC_FAILED)
+    assert error["message"].startswith("memory.set did not run. BACKEND_UNAVAILABLE")
+    assert "cannot tell whether it holds org" in error["message"]
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == ("BACKEND_UNAVAILABLE", 503, "memory.set")
+    assert data["retry_after_s"] == 1
+    assert rows == [("BACKEND_UNAVAILABLE", "beta", True)]
+
+
+def test_a_refusal_the_mcp_pre_check_names_no_arm_for_is_a_tool_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A 4xx no earlier arm names, as the router's refusals the placement call maps to
+    errors of their own, is a tool error counted as the caller's: it has no failure body,
+    which the error a gate's 503 gets is built from."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_call
 
     monkeypatch.setattr(settings, "cell", "eu-1")
-    ledgered: list[str] = []
 
-    async def _down(org: Any, auth: Any) -> None:
-        raise errors.BackendUnavailableError("router down", operation="placement")
+    async def _full(org: Any, auth: Any) -> None:
+        raise errors.CellFullError("cell eu-1 takes no new org")
 
-    monkeypatch.setattr(tenancy, "ensure_held", _down)
+    monkeypatch.setattr(tenancy, "ensure_held", _full)
+    rows: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(
         mcp_call,
         "emit_token_refusal",
-        lambda *_a, **k: ledgered.append(f"{k['error_code']}:{k.get('server_fault')}"),
+        lambda *_a, **k: rows.append((k["error_code"], k["org"], k["server_fault"])),
     )
     op = OPERATIONS_BY_NAME["memory.set"]
-    with pytest.raises(errors.BackendUnavailableError):
-        asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth("beta")))
-    assert ledgered == ["BACKEND_UNAVAILABLE:True"]
+    answer = asyncio.run(mcp_call._another_cells_org(1, op, {"memory_key": "k"}, _auth("beta")))
+    assert answer is not None and answer["result"]["isError"] is True
+    assert answer["result"]["structuredContent"]["code"] == "CELL_FULL"
+    assert rows == [("CELL_FULL", "beta", False)]
 
 
 @pytest.mark.asyncio
@@ -2559,15 +2768,17 @@ def test_the_mcp_pre_check_of_a_sign_up_org_configured_here_is_a_503(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sign-up org is checked with no principal, as the middleware checks it: one this
-    cell is configured for and has not placed yet answers the retryable 503, counted
-    against the server, not WRONG_CELL."""
+    cell is configured for and has not placed yet answers the retryable 503, as the error
+    a gate's 503 gets, counted against the server, not WRONG_CELL."""
     rows = _pre_check_rows(monkeypatch)
     monkeypatch.setattr(settings, "self_signup_org", "sign-up")
     monkeypatch.setattr(cell, "mine", lambda: {"configured_orgs": ["sign-up"]})
-    with pytest.raises(errors.BackendUnavailableError) as raised:
-        _pre_check(_auth("*"), {"memory_key": "k"})
-    assert "not placed yet" in str(raised.value)
-    assert rows == [(raised.value.code, "sign-up", True)]
+    answer = _pre_check(_auth("*"), {"memory_key": "k"})
+    assert answer is not None and "result" not in answer, answer
+    error = answer["error"]
+    assert "not placed yet" in error["message"]
+    assert (error["data"]["code"], error["data"]["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert rows == [("BACKEND_UNAVAILABLE", "sign-up", True)]
 
 
 def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
@@ -2662,21 +2873,23 @@ def test_the_mcp_pre_check_refuses_a_tracker_call_with_the_role_refusal(
     assert rows == [("AUTH_INSUFFICIENT", "placed-elsewhere", False)]
 
 
-def test_the_mcp_pre_check_raises_the_acted_for_checks_503(
+def test_the_mcp_pre_check_answers_the_acted_for_checks_503(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A SCIM read that fails is the server's: raised as a 503 and counted against it,
-    never answered with the cell check's WRONG_CELL."""
+    """A SCIM read that fails is the server's: answered as the error a gate's 503 gets and
+    counted against it, never answered with the cell check's WRONG_CELL."""
 
     def _down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise ConnectionError("clickhouse is down")
 
     _scim_users(monkeypatch, _down)
     rows = _pre_check_rows(monkeypatch)
-    with pytest.raises(errors.BackendUnavailableError) as raised:
-        _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
-    assert "us-1" not in str(raised.value)
-    assert rows == [(raised.value.code, "placed-elsewhere", True)]
+    answer = _pre_check(_person("placed-elsewhere"), {"memory_key": "k"})
+    assert answer is not None and "result" not in answer, answer
+    data = answer["error"]["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert "us-1" not in str(answer)
+    assert rows == [("BACKEND_UNAVAILABLE", "placed-elsewhere", True)]
 
 
 @pytest.mark.asyncio

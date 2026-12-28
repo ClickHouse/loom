@@ -85,7 +85,7 @@ async def test_an_example_nothing_answers_flags_the_card_until_it_is_fixed(
     assert [r["outcome"] for r in card["probe"]["examples"]] == ["ok", "no_hit"]
     assert [e["query"] for e in card["examples"]] == [FOUND, NOTHING]
     assert card["missing_fields"] == []  # no complete listing was read
-    assert ("card_probe_failing", "1 of 2 examples found nothing") in await _contract(org)
+    assert ("card_probe_failing", "1 of 2 examples failed") in await _contract(org)
 
     await _update(served, admin, org, ns, [{"query": FOUND}])
     card = await _probed(served, viewer, org, ns, failing=False)
@@ -132,6 +132,17 @@ async def test_a_field_the_last_complete_listing_lacked_flags_the_card(
     await catalog_probe.record_fields(src, read=4)  # the next complete listing
     card = await _probed(served, viewer, org, ns, failing=False)
     assert card["missing_fields"] == []
+
+
+def _verdicts(card: dict[str, Any]) -> list[tuple[str, str]]:
+    """Each example's outcome and reason, without the card's place among the catalogue
+    hits, which the embedder decides."""
+    return [(e["outcome"], e["reason"]) for e in card["probe"]["examples"]]
+
+
+def _place(rank: Any) -> bool:
+    """Whether `rank` is a place a card shows: none, or a place from 0."""
+    return rank is None or (isinstance(rank, int) and rank >= 0)
 
 
 async def _search(client: Any, bearer: str, org: str, ns: str, query: str, tag: str) -> Any:
@@ -192,11 +203,13 @@ async def test_a_mirrored_sources_private_copy_answers_no_example_and_is_named_n
 
     await _update(served, admin, org, ns, [{"query": PRIVATE}], name="mirrored")
     card = await _probed(served, viewer, org, ns, failing=True)
-    assert card["probe"]["examples"] == [{"example": 0, "outcome": "no_hit", "reason": ""}]
-    assert set(card["probe"]) == {"ran_at", "failing", "examples"}  # no count of anything
+    assert _verdicts(card) == [("no_hit", "min_hits")]
+    # No count of anything: an outcome, a reason and a place for each example, and Hit@1.
+    assert set(card["probe"]) == {"ran_at", "failing", "examples", "hit_at_1"}
+    assert all(_place(e["card_rank"]) for e in card["probe"]["examples"])
     assert card["missing_fields"] == []  # a mirrored source's fields are not read
     incidents = [r for r in await _contract(org) if r[0] == "card_probe_failing"]
-    assert incidents == [("card_probe_failing", "1 of 1 examples found nothing")]
+    assert incidents == [("card_probe_failing", "1 of 1 examples failed")]
     shown = json.dumps([card, incidents])
     for private in (copy.content, copy.row["title"], copy.public_uri, copy.mirror):
         assert private not in shown, private
@@ -206,7 +219,7 @@ async def test_a_mirrored_sources_private_copy_answers_no_example_and_is_named_n
     assert src is not None
     catalog_probe.start(src)  # the run the catalogue leg makes a day later
     card = await _probed(served, viewer, org, ns, failing=False)
-    assert card["probe"]["examples"] == [{"example": 0, "outcome": "ok", "reason": ""}]
+    assert _verdicts(card) == [("ok", "")]
 
 
 async def _call(client: Any, bearer: str, op: str, body: dict[str, Any]) -> Any:
@@ -234,7 +247,8 @@ async def test_a_collection_runs_no_example_until_it_admits_everyone(
 
     await _update(served, owner, org, ns, [{"query": FOUND}, {"query": NOTHING}])
     card = await _probed(served, owner, org, ns, failing=False)
-    refused = {"example": 0, "outcome": "unknown", "reason": "PermissionError"}
+    # Refused at the gate, before any routing read: no place either.
+    refused = {"example": 0, "outcome": "unknown", "reason": "PermissionError", "card_rank": None}
     assert card["probe"]["examples"] == [refused, {**refused, "example": 1}]
     assert all(reason != "card_probe_failing" for reason, _ in await _contract(org))
 

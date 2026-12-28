@@ -5,11 +5,14 @@ The server is an `httpx.MockTransport` that records each body and answers what t
 server's own builders make of an index row (`unit_from_symbol`, `outline_entry`, the
 output models), so a field the server names otherwise fails here. These fail when a
 line loses a definition's name, when a lookup asks for a block it does not print, when
-an ambiguous name or an empty answer exits 0, and when a refusal exits 0.
+an ambiguous name or an empty answer exits 0, when a refusal exits 0, when a lookup in a
+checkout reads another repository without saying so, and when it is silent about a file
+whose lines moved.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -17,14 +20,22 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_lookup
+from loom import _checkout, cli, cli_lookup
 
 from server.cli.login import SDK_COMMANDS
 from server.code.api.models_navigation import CodeOutlineOutput
-from server.code.api.models_symbol import CodeCallersOutput, CodeEdgeWire, CodeSymbolOutput
+from server.code.api.models_repos import CodeRepoDocuments, CodeRepoSummary
+from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.api.models_symbol import (
+    CodeCallersOutput,
+    CodeEdgeWire,
+    CodeSymbolOutput,
+    RegistrationWire,
+)
 from server.code.app.symbol.outline import outline_entry
 from server.code.app.symbol.resolve import _parse_location
 from server.code.domain.units import unit_from_symbol
+from tests.unit.git_repo import git
 from tests.unit.test_cli_curator import _wired
 
 NS = "code-api"
@@ -72,16 +83,19 @@ def _outline(path: str, rows: list[dict[str, Any]], **fields: Any) -> dict[str, 
 
 
 class _Server:
-    """Answers every call with `reply` (a body, or a `(status, body)` pair) and records
-    the op and body of each."""
+    """Answers `code.repos` with `repos` and every other call with `reply` (each a body, or
+    a `(status, body)` pair), and records the op and body of each."""
 
     def __init__(self, reply: Any) -> None:
         self.reply = reply
+        self.repos: Any = {"repos": []}
         self.sent: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.sent.append((request.url.path.removeprefix("/v1/"), json.loads(request.content)))
-        status, answer = self.reply if isinstance(self.reply, tuple) else (200, self.reply)
+        op = request.url.path.removeprefix("/v1/")
+        self.sent.append((op, json.loads(request.content)))
+        reply = self.repos if op == "code.repos" else self.reply
+        status, answer = reply if isinstance(reply, tuple) else (200, reply)
         return httpx.Response(status, json=answer)
 
 
@@ -114,7 +128,10 @@ def test_def_prints_one_definition_a_line_and_asks_for_no_source(wired, capsys) 
         NS,
         "parse",
     )
-    assert not any(body[k] for k in cli_lookup._PLACES_ONLY)
+    assert not any(
+        body[k]
+        for k in ("include_body", "include_history", "include_examples", "include_lessons", "lead")
+    )
 
 
 def test_def_of_an_ambiguous_name_prints_each_and_exits_3(wired, capsys) -> None:
@@ -325,7 +342,8 @@ def test_several_definitions_with_no_recorded_caller_exit_4(wired, capsys) -> No
     ],
 )
 def test_a_path_and_line_is_what_the_server_reads_as_one(target: str) -> None:
-    assert cli_lookup._at_line(target) == bool(_parse_location(target))
+    path, _ = _parse_location(target) or ("", 0)
+    assert cli_lookup._file_at_line(target) == path
 
 
 def test_a_path_with_backslashes_is_a_path_and_line(wired, capsys) -> None:
@@ -408,3 +426,520 @@ def test_no_session_and_no_org_exits_2(monkeypatch, tmp_path, capsys) -> None:
     code = cli.main(["lookup", "def", "parse"])
     printed = capsys.readouterr()
     assert (code, printed.out) == (2, "") and "not signed in" in printed.err
+
+
+# ---- in a checkout ------------------------------------------------------------------
+
+DEFAULT = (
+    "answered from the server's default repository: this checkout's is not indexed here, or "
+    "could not be read. Name one with --namespace\n"
+)
+CALLED = _edges([_edge("src/main.py", 12, "main")], ["Parser::parse"])
+
+
+def _row(head: str = "", key: str = "github.com/acme/api", **fields: Any) -> dict[str, Any]:
+    named = {"org": "code-org", "namespace": NS, "primary_namespace": NS, **fields}
+    docs = CodeRepoDocuments(repo_id=hashlib.sha256(key.encode()).hexdigest()[:10])
+    row = CodeRepoSummary(
+        repo="acme/api", repo_key=key, branch="main", git_head=head, documents=docs, **named
+    )
+    return row.model_dump(mode="json")
+
+
+@pytest.fixture
+def checkout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The root of a checkout of acme/api, with the current directory its `src`."""
+    root = tmp_path / "work"
+    git(tmp_path, "init", "-b", "main", str(root))
+    (root / "src").mkdir()
+    for name in ("parser.py", "main.py", "table.py"):
+        (root / "src" / name).write_text("one\n")
+    git(root, "add", ".")
+    git(root, "commit", "-m", "first")
+    git(root, "remote", "add", "origin", "https://ci:made-up@github.com/Acme/Api.git")
+    monkeypatch.chdir(root / "src")
+    return root
+
+
+def _head(root: Path) -> str:
+    return git(root, "rev-parse", "HEAD").strip()
+
+
+def _here(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(["lookup", *argv])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_a_checkout_reads_the_repository_its_origin_names(wired, capsys, checkout) -> None:
+    server = wired(_symbols(PARSE))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    line = "src/parser.py:40  Parser::parse(self, text)\n"
+    assert _here(capsys, "def", "parse") == (0, line, "")
+    (listed, asked), (op, body) = server.sent
+    assert (listed, asked["repo"]) == ("code.repos", "github.com/acme/api")
+    assert (op, body["org"], body["namespace"]) == ("code.symbol", "code-org", NS)
+
+
+@pytest.mark.parametrize(
+    "repos",
+    [
+        {"repos": []},
+        {"repos": [_row(key="git.example/acme/api")]},
+        {"repos": [_row(), _row(namespace="code-b", primary_namespace="code-b")]},
+        (403, {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no code namespace"}}),
+    ],
+)
+def test_the_default_repository_answers_a_checkout_not_indexed_and_says_so(
+    wired, capsys, checkout, repos
+) -> None:
+    server = wired(_edges([], ["Parser::parse"]))
+    server.repos = repos
+    none = "no caller recorded in the index\n"
+    # A path is one of the default repository: a file of this checkout does not resolve it.
+    assert _here(capsys, "callers", "parser.py:4") == (4, "", DEFAULT + none)
+    body = server.sent[-1][1]
+    assert "namespace" not in body and body["name"] == "parser.py:4"
+    # The answer names no repository, so a script that reads it is told too.
+    code, out, err = _here(capsys, "callers", "parse", "--json")
+    assert (code, json.loads(out), err) == (4, server.reply, DEFAULT)
+    server.reply = (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "not found"}})
+    refusal = "loom lookup: [RESOURCE_NOT_FOUND] not found\n"
+    assert _here(capsys, "callers", "nope") == (4, "", DEFAULT + refusal)
+
+
+def test_a_server_with_no_default_prints_its_refusal_alone(wired, capsys, checkout) -> None:
+    wired((422, {"detail": {"code": "NO_CODE_NAMESPACE", "message": "no code namespace given"}}))
+    code, out, err = _here(capsys, "def", "parse")
+    assert (code, out) == (1, "") and err.startswith("loom lookup: ") and DEFAULT not in err
+
+
+def test_a_namespace_or_no_checkout_sends_the_target_as_typed(
+    wired, capsys, checkout, monkeypatch
+) -> None:
+    server = wired(_outline("parser.py", [PARSER]))
+    (checkout / "src" / "parser.py").write_text("two\n")
+    assert _run(capsys, "outline", "parser.py")[2] == ""
+    git(checkout, "remote", "remove", "origin")
+    assert _here(capsys, "outline", "parser.py")[2] == ""
+    monkeypatch.chdir(checkout.parent)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(checkout.parent))
+    assert _here(capsys, "outline", "parser.py")[2] == ""
+    sent = [(op, body.get("namespace"), body["path"]) for op, body in server.sent]
+    assert sent == [("code.outline", ns, "parser.py") for ns in (NS, None, None)]
+
+
+def test_a_path_is_read_from_the_current_directory(wired, capsys, checkout) -> None:
+    server = wired(_outline("src/parser.py", [PARSER]))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    line = "src/parser.py:10  class  Parser\n"
+    assert _here(capsys, "outline", "parser.py") == (0, line, "")
+    assert server.sent[-1][1]["path"] == "src/parser.py"
+    server.reply = _symbols(PARSE)
+    # A path that names no file from here is one from the root already.
+    for typed in ("parser.py:44", "src/parser.py:44", str(checkout / "src" / "parser.py") + ":44"):
+        assert _here(capsys, "def", typed)[0] == 0
+        assert server.sent[-1][1]["name"] == "src/parser.py:44"
+
+
+def test_an_outline_of_a_path_outside_the_checkout_exits_2(wired, capsys, checkout) -> None:
+    server = wired({})
+    server.repos = {"repos": [_row(_head(checkout))]}
+    line = (
+        "loom lookup: ../../x.py is outside this checkout; name its repository with --namespace\n"
+    )
+    assert _here(capsys, "outline", "../../x.py") == (2, "", line)
+    assert [op for op, _ in server.sent] == ["code.repos"]
+
+
+def test_callers_lists_where_a_function_is_registered(wired, capsys) -> None:
+    text = "registered in `commands` (field `run` of `struct cmd`) at `src/table.c:{}`"
+    found = [
+        RegistrationWire(
+            text=text.format(n), role="table", key="cmd.run", path="src/table.c", line=n
+        )
+        for n in (4, 9)
+    ]
+    listed = [f"  {r.text}" for r in found]
+    server = wired(_edges([], ["run"], registrations=found, registrations_more=3))
+    code, out, err = _run(capsys, "callers", "run")
+    assert (code, out) == (4, "")
+    assert err.splitlines() == [
+        "no direct call recorded; the function is registered, so it can be called indirectly:",
+        *listed,
+        "  and 3 more",
+    ]
+    server.reply = _edges([_edge("src/a.c", 5, "main", "run")], ["run"], registrations=found)
+    code, out, err = _run(capsys, "callers", "run")
+    assert (code, out) == (0, "src/a.c:5  main\n")
+    assert err.splitlines() == ["also registered, so it can be called indirectly:", *listed]
+
+
+def test_a_checkout_names_the_files_whose_lines_moved(wired, capsys, checkout) -> None:
+    head = _head(checkout)
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(head)]}
+    line = "src/main.py:12  main\n"
+    assert _here(capsys, "callers", "parse") == (0, line, "")
+    (checkout / "src" / "main.py").write_text("two\n")
+    moved = (
+        f"the lines for src/main.py are from the indexed commit {head[:10]}; this checkout has "
+        "another version\n"
+    )
+    assert _here(capsys, "callers", "parse") == (0, line, moved)
+    # A changed file the list does not name; one without calls is not among them.
+    (checkout / "src" / "table.py").write_text("two\n")
+    (checkout / "README.md").write_text("two\n")
+    unread = (
+        "calls in 1 file changed since the indexed commit may be missing or listed at an old "
+        "line: src/table.py\n"
+    )
+    assert _here(capsys, "callers", "parse") == (0, line, moved + unread)
+    # The bytes of --json are the server's answer; what the checkout says is beside them.
+    answer = json.dumps(CALLED, indent=2) + "\n"
+    assert _here(capsys, "callers", "parse", "--json") == (0, answer, moved + unread)
+    # The other lookups name the files they print alone.
+    server.reply = _symbols(PARSE)
+    assert _here(capsys, "def", "parse")[2] == ""
+
+
+def test_a_checkout_names_the_changed_file_of_the_line_typed(wired, capsys, checkout) -> None:
+    head = _head(checkout)
+    (checkout / "src" / "parser.py").write_text("two\n")
+    server = wired(_symbols())
+    server.repos = {"repos": [_row(head)]}
+    moved = (
+        f"the lines for src/parser.py are from the indexed commit {head[:10]}; this checkout "
+        "has another version\n"
+    )
+    none = "no definition at that line in the index\n"
+    # `./src/parser.py` is no file from `src`: the server reads it from the root.
+    for typed in ("parser.py:44", "./src/parser.py:44"):
+        assert _here(capsys, "def", typed) == (4, "", moved + none)
+    # The callers of the function the indexed commit has at that line.
+    server.reply = CALLED
+    assert _here(capsys, "callers", "parser.py:44") == (0, "src/main.py:12  main\n", moved)
+    server.reply = (404, {"detail": {"code": "RESOURCE_NOT_FOUND", "message": "not found"}})
+    refusal = "loom lookup: [RESOURCE_NOT_FOUND] not found\n"
+    assert _here(capsys, "callers", "parser.py:44") == (4, "", moved + refusal)
+    # The comparison lists no file git does not track: the line about calls names it.
+    (checkout / "src" / "parser.py").write_text("one\n")
+    (checkout / "src" / "new.py").write_text("one\n")
+    unread = (
+        "calls in 1 file changed since the indexed commit may be missing or listed at an old "
+        "line: src/new.py\n"
+    )
+    assert _here(capsys, "callers", "new.py:3") == (4, "", unread + refusal)
+
+
+@pytest.mark.parametrize("options", [(), ("--json",)])
+def test_the_answer_is_printed_before_git_compares_the_checkout(
+    wired, capsys, checkout, monkeypatch, options
+) -> None:
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(_head(checkout))]}
+    printed: list[str] = []
+
+    def differing(*_: object) -> list[str]:
+        printed.append(capsys.readouterr().out)
+        return []
+
+    monkeypatch.setattr(_checkout, "differing", differing)
+    assert _here(capsys, "callers", "parse", *options) == (0, "", "")
+    answer = json.dumps(CALLED, indent=2) if options else "src/main.py:12  main"
+    assert printed == [answer + "\n"]
+
+
+def test_callers_with_no_line_name_the_changed_source_files(wired, capsys, checkout) -> None:
+    server = wired(_edges([], ["Parser::parse"]))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    for n in range(8):
+        (checkout / f"new{n}.py").write_text("one\n")
+    unread = (
+        "calls in 8 files changed since the indexed commit may be missing or listed at an old "
+        "line: new0.py, new1.py, new2.py, new3.py, new4.py, new5.py and 2 more\n"
+    )
+    none = "no caller recorded in the index\n"
+    assert _here(capsys, "callers", "parse") == (4, "", unread + none)
+    # An ambiguous name is not walked: there is no list a call could be missing from.
+    server.reply = _edges([], [], ambiguous=True, candidates=["A::parse", "B::parse"])
+    assert "changed since" not in _here(capsys, "callers", "parse")[2]
+
+
+@pytest.mark.parametrize("head", ["", "f" * 40, "--output=x"])
+def test_a_commit_the_checkout_lacks_is_not_compared(wired, capsys, checkout, head) -> None:
+    (checkout / "src" / "main.py").write_text("two\n")
+    server = wired(CALLED)
+    server.repos = {"repos": [_row(head)]}
+    assert _here(capsys, "callers", "parse") == (0, "src/main.py:12  main\n", "")
+    assert not (checkout / "x").exists()
+
+
+def _search(*paths: str, **fields: Any) -> dict[str, Any]:
+    fields.setdefault("as_of", {"commit": "a" * 40, "status": "fresh", "stale": False})
+    hits = [unit_from_symbol({**PARSE, "path": p}) for p in paths]
+    return CodeSearchOutput(results=hits, route="hybrid", trace_run_id="run", **fields).model_dump(
+        mode="json"
+    )
+
+
+def test_paths_prints_only_ranked_names_and_keeps_the_whole_answer_as_json(wired, capsys):
+    answer = _search("src/z [1].py", "src/a.py", note="More hits with bodies=auto.")
+    server = wired(answer)
+    question = "where do we parse tokens?"
+    assert _run(capsys, "paths", question) == (0, "src/z [1].py\nsrc/a.py\n", "")
+    ((op, body),) = server.sent
+    request = CodeSearchInput.model_validate(body)
+    assert (op, request.namespace, request.query) == ("code.search", NS, question)
+    assert (request.bodies, request.top_k) == ("paths", 8)
+    assert not request.include_lessons and not request.annotate
+    assert not {"llm_legs", "rerank", "embedding_model", "vector_model"} & body.keys()
+    code, out, err = _run(capsys, "paths", question, "--json")
+    assert code == 0 and not err and json.loads(out) == answer
+
+
+@pytest.mark.parametrize("reason", ["empty", "abstain", "risk"])
+def test_paths_no_answer_prints_no_paths_and_exits_four(wired, capsys, reason):
+    answer = _search()
+    if reason == "abstain":
+        answer = _search("src/a.py", abstain=True, abstain_reason="weak\x1b[2J\nanswer")
+    if reason == "risk":
+        answer = _search("src/a.py", retrieval_risk="abstain")
+    wired(answer)
+    code, out, err = _run(capsys, "paths", "what calls parse?")
+    assert code == 4 and not out and err and "\x1b" not in err
+    assert len(err.splitlines()) == 1
+    code, out, err = _run(capsys, "paths", "what calls parse?", "--json")
+    assert code == 4 and json.loads(out) == answer and not err
+
+
+def test_paths_warns_of_weak_partial_and_stale_evidence(wired, capsys):
+    wired(
+        _search(
+            "src/a.py",
+            retrieval_risk="high",
+            partial=True,
+            partial_reason="deadline\x1b",
+            as_of={"status": "behind", "commit": "b" * 40},
+            note="coverage\nwarning",
+        )
+    )
+    code, out, err = _run(capsys, "paths", "what calls parse?")
+    assert code == 0 and out == "src/a.py\n"
+    assert all(word in err for word in ("high", "partial", "deadline", "behind", "coverage"))
+    assert "\x1b" not in err and "coverage\n" not in err
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../outside", "src/../bad", "/absolute", r"C:\bad", "a\nb", "a\x1b[2J", "a\u202eb", "-flag"],
+)
+def test_paths_rejects_the_whole_list_before_printing_an_unsafe_path(wired, capsys, path):
+    wired(_search("src/a.py", path))
+    code, out, err = _run(capsys, "paths", "parser")
+    assert code == 1 and not out and err and path not in err
+
+
+def test_paths_refuses_results_from_another_repository_even_with_json(wired, capsys):
+    answer = _search("src/parser.py")
+    answer["results"][0]["namespace"] = "code-other"
+    wired(answer)
+    code, out, err = _run(capsys, "paths", "parser", "--json")
+    assert code == 1 and not out and err
+
+
+def test_paths_requires_one_indexed_checkout_or_a_namespace(wired, capsys, checkout):
+    server = wired(_search("other.py"))
+    code, out, err = _here(capsys, "paths", "what calls parse?")
+    assert code and not out and "--namespace" in err
+    assert [op for op, _ in server.sent] == ["code.repos"]
+
+
+def test_paths_preserves_the_query_and_compares_the_search_revision(wired, capsys, checkout):
+    commit = _head(checkout)
+    (checkout / "src/parser.py").write_text("changed\n")
+    server = wired(_search("src/parser.py", as_of={"status": "fresh", "commit": commit}))
+    server.repos = {"repos": [_row("f" * 40)]}
+    code, out, err = _here(capsys, "paths", "parser.py:1")
+    assert code == 0 and out == "src/parser.py\n" and commit[:10] in err
+    op, body = server.sent[-1]
+    assert (op, body["namespace"], body["org"], body["query"]) == (
+        "code.search",
+        NS,
+        "code-org",
+        "parser.py:1",
+    )
+
+
+def test_paths_rejects_a_checkout_link_to_another_tree(wired, capsys, checkout):
+    (checkout / "src/link").symlink_to(checkout.parent, target_is_directory=True)
+    server = wired(_search("src/link/outside.py"))
+    server.repos = {"repos": [_row(_head(checkout))]}
+    code, out, err = _here(capsys, "paths", "parser")
+    assert code == 1 and not out and err
+
+
+@pytest.mark.parametrize("namespace", ["-", " - ", " "])
+def test_paths_refuses_the_default_namespace_before_search(wired, capsys, namespace):
+    server = wired(_search("other.py"))
+    code, out, err = _here(capsys, "paths", "parser", "--org", "acme", "--namespace", namespace)
+    assert code == 2 and not out and "--namespace" in err
+    assert not server.sent
+
+
+def test_paths_warns_of_a_failing_tier_even_when_the_head_is_fresh(wired, capsys):
+    state = {"status": "fresh", "commit": "a" * 40, "failing_tiers": [{"tier": "fetch"}]}
+    wired(_search("src/a.py", as_of=state))
+    code, out, err = _run(capsys, "paths", "parser")
+    assert code == 0 and out == "src/a.py\n" and "tier" in err and "--json" in err
+
+
+def _preview_answer(*paths: str, **fields: Any) -> dict[str, Any]:
+    answer = _search(*paths, **fields)
+    for row in answer["results"]:
+        row.update(
+            granularity="preview",
+            body="40\tdef parse(text):\r\n42\t    return text",
+            elided=False,
+            next="code.read expected_commit=" + "b" * 40,
+        )
+    return answer
+
+
+def test_preview_asks_once_for_verified_lines_in_rank_order_and_keeps_json(wired, capsys):
+    answer = _preview_answer("src/z.py", "src/a.py")
+    server = wired(answer)
+    question = "where do we parse tokens?"
+    code, out, err = _run(capsys, "preview", question)
+    assert code == 0 and not err
+    assert out == (
+        "src/z.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        "src/a.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        f"code.read expected_commit={'b' * 40}\n"
+    )
+    ((op, body),) = server.sent
+    request = CodeSearchInput.model_validate(body)
+    assert (op, request.namespace, request.query) == ("code.search", NS, question)
+    assert (request.bodies, request.top_k) == ("preview", 8)
+    assert not request.include_lessons and not request.annotate
+    assert request.rerank == request.llm_legs == "none"
+    code, out, err = _run(capsys, "preview", question, "--json")
+    assert code == 0 and not err and json.loads(out) == answer
+
+
+def test_preview_keeps_file_pins_locations_warnings_and_escapes_terminal_text(wired, capsys):
+    answer = _preview_answer(
+        "a.py",
+        "b.py",
+        "c.py",
+        note='Preview omits results. Use bodies="auto" to page the ranking.',
+        retrieval_risk="high",
+        partial=True,
+        partial_reason="deadline",
+        as_of={"status": "behind", "commit": "d" * 40},
+    )
+    a, b, c = answer["results"]
+    a["body"] = "40\t\tpass\x1b[2J\u2028\u202e\n41\t\n"
+    b.update(granularity="card", body="", elided=True, next="code.read")
+    c["next"] = "code.read expected_commit=" + "c" * 40
+    wired(answer)
+    code, out, err = _run(capsys, "preview", "parser")
+    assert code == 0
+    assert out == (
+        f"a.py\nlines 40-60\n40  \\tpass\\x1b[2J\\u2028\\u202e\n41  \n{a['next']}\n"
+        "b.py\nlines 40-60\n[location only] code.read\n"
+        f"c.py\nlines 40-60\n40  def parse(text):\n42      return text\n{c['next']}\n"
+    )
+    assert all(s in err for s in ("high", "partial", "deadline", "behind", answer["note"]))
+
+
+@pytest.mark.parametrize("reason", ["empty", "abstain", "risk"])
+def test_preview_does_not_quote_an_abstention(wired, capsys, reason):
+    answer = _preview_answer()
+    if reason == "abstain":
+        answer = _preview_answer("src/a.py", abstain=True, abstain_reason="weak\x1b[2J\nanswer")
+    if reason == "risk":
+        answer = _preview_answer("src/a.py", retrieval_risk="abstain")
+    wired(answer)
+    code, out, err = _run(capsys, "preview", "parser")
+    assert code == 4 and not out and err and "\x1b" not in err
+    code, out, err = _run(capsys, "preview", "parser", "--json")
+    assert code == 4 and json.loads(out) == answer and not err
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"namespace": "code-other"},
+        {"path": "../outside.py"},
+        {"path": "a.py"},
+        {"path": "a\x1b.py"},
+        {"start_line": True},
+        {"start_line": 0},
+        {"end_line": 39},
+        {"end_line": 2**32},
+        {"next": "code.read"},
+        {"next": "code.read expected_commit=" + "a" * 39},
+        {"next": "code.read expected_commit=" + "a" * 40 + " --extra"},
+        {"granularity": "unit"},
+        {"elided": True},
+        {"body": "40\tfirst\nunquoted"},
+        {"body": "40\ta\n40\tb"},
+        {"body": "40\ta\n43\tb"},
+        {"body": "40\t" + "x" * 145},
+    ],
+)
+def test_preview_rejects_bad_rows_before_printing_any_result(wired, capsys, invalid):
+    answer = _preview_answer("a.py", "b.py")
+    answer["results"][1].update(invalid)
+    wired(answer)
+    for args in ([], ["--json"]):
+        code, out, err = _run(capsys, "preview", "parser", *args)
+        assert code == 1 and not out and err
+
+
+def test_preview_rejects_too_many_files_and_fanout(wired, capsys):
+    server = wired(_preview_answer("a.py", "b.py", "c.py", "d.py"))
+    assert _run(capsys, "preview", "parser")[:2] == (1, "")
+    server.reply = _preview_answer("a.py")
+    server.reply["fanout"] = {"code-other": {}}
+    assert _run(capsys, "preview", "parser")[:2] == (1, "")
+
+
+def test_preview_in_a_checkout_checks_quoted_files_at_their_own_revisions(wired, capsys, checkout):
+    pin = _head(checkout)
+    (checkout / "src/parser.py").write_text("two\n")
+    git(checkout, "commit", "-am", "edit parser")
+    head = _head(checkout)
+    (checkout / "src/main.py").write_text("two\n")
+    answer = _preview_answer(
+        "src/parser.py", "src/main.py", as_of={"status": "fresh", "commit": head}
+    )
+    answer["results"][0]["next"] = f"code.read expected_commit={pin}"
+    answer["results"][1].update(granularity="card", elided=True, body="", next="code.read")
+    server = wired(answer)
+    server.repos = {"repos": [_row("f" * 40)]}
+    code, out, err = _here(capsys, "preview", "parser.py:1")
+    assert code == 0 and "[location only]" in out
+    assert f"src/parser.py are from the indexed commit {pin[:10]}" in err
+    assert f"src/main.py are from the indexed commit {head[:10]}" in err
+    (_, _), (op, body) = server.sent
+    assert (op, body["namespace"], body["org"], body["query"]) == (
+        "code.search",
+        NS,
+        "code-org",
+        "parser.py:1",
+    )
+
+
+def test_preview_never_uses_the_default_repository_or_follows_an_outside_link(
+    wired, capsys, checkout
+):
+    server = wired(_preview_answer("src/link/outside.py"))
+    assert _here(capsys, "preview", "parser", "--namespace", "-")[0] == 2
+    assert not server.sent
+    assert _here(capsys, "preview", "parser")[0] == 2
+    assert [op for op, _ in server.sent] == ["code.repos"]
+    (checkout / "src/link").symlink_to(checkout.parent, target_is_directory=True)
+    server.repos = {"repos": [_row(_head(checkout))]}
+    assert _here(capsys, "preview", "parser")[:2] == (1, "")

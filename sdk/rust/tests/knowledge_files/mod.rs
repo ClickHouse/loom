@@ -112,7 +112,20 @@ fn assert_upload(output: &KnowledgeUploadOutput, expected: &Value) {
 }
 
 fn assert_status(output: &KnowledgeIngestStatusOutput, expected: &Value) {
-    assert_eq!(serde_json::to_value(output).unwrap(), *expected);
+    // The service omits an absent audience. Serde writes the decoded None as null.
+    let mut expected = expected.clone();
+    if expected.get("audience").is_none() {
+        expected["audience"] = Value::Null;
+    }
+    assert_eq!(serde_json::to_value(output).unwrap(), expected);
+}
+
+#[test]
+fn ingest_status_preserves_an_explicit_audience() {
+    let mut response = status("job", "ready");
+    response["audience"] = json!("group:g");
+    let output = serde_json::from_value(response.clone()).unwrap();
+    assert_status(&output, &response);
 }
 
 fn query(request: &Request) -> (String, HashMap<String, String>) {

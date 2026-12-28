@@ -14,18 +14,21 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.core import audit_label, label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
-from server.core.nesting import nests_past
+from server.core.label_scope import HEAD_COLUMNS
+from server.core.nesting import nests_past, repeats_a_path
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 
 # A memory's key: (org, namespace, agent, user_id, session_id, memory_key).
 IdentityKey = tuple[str, str, str, str, str, str]
@@ -42,13 +45,21 @@ LIVE_HEADS_IDS_MAX = 1000
 
 
 class IdHead(NamedTuple):
-    """The newest row of one key that carries a memory id (`live_heads`)."""
+    """The newest row of one key that carries a memory id (`live_heads`), with the label
+    columns a read tests it by (`label_scope.admits`), its writer, which a write's
+    own-writer clause tests, and its content hash, which names the version an open
+    publication request admits (`label_scope.row_version`)."""
 
     namespace: str
     memory_id: str
     tombstoned_at: datetime | None
     status: str
     redacted: bool
+    reach_removed: tuple[str, ...] = ()
+    label_set_id: int = 0
+    actor: str = ""
+    input_namespaces: tuple[str, ...] = ()
+    content_sha256: str = ""
 
 
 def row_field(row: Any, name: str) -> Any:
@@ -86,6 +97,12 @@ class Identity(BaseModel):
     session_id: str = "-"
 
 
+def identity_of(row: Any) -> Identity:
+    """The identity tuple of `row`, an object with the five fields as attributes: a
+    `MemoryRow`, or a write's input."""
+    return Identity(**{field: getattr(row, field) for field in Identity.model_fields})
+
+
 class MemoryRow(BaseModel):
     """One row of loom.memory in its read shape.
 
@@ -108,6 +125,9 @@ class MemoryRow(BaseModel):
     confidence: float
     version: int
     pinned: bool
+    # Who pinned it: `agent`, or '' for a person and for a pin of a build that did not
+    # record it.
+    pinned_by: str = ""
     created_at: datetime
     # Last write to this memory_key; preserved-across-updates created_at is
     # distinct. Falls back to created_at for a row without the column
@@ -175,6 +195,10 @@ class MemoryRow(BaseModel):
     # against the current hash — see server/memory/domain/trust.py.
     verified_by: str = ""
     verified_at: datetime | None = None
+    # Who `verified_by` was speaking for: `agent`, or '' as `pinned_by`.
+    verified_via: str = ""
+    # When somebody last said the text the row holds is still true; None: nobody did.
+    confirmed_at: datetime | None = None
     # Sensitivity tier: '' | low | medium | high.
     sensitivity: str = ""
     verified_sha256: str = ""
@@ -195,6 +219,12 @@ class MemoryRow(BaseModel):
     # "<scoped idempotency key>.<body hash>" on the version a keyed update wrote; the
     # builder never carries it to the next version.
     client_op_id: str = ""
+    # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`): the one
+    # memory.set or memory.pin computed, else carried from the version a write replaces.
+    input_namespaces: list[str] = Field(default_factory=list)
+    label_set_id: int = 0
+    reach_removed: list[str] = Field(default_factory=list)
+    derived_from_run: str = ""
     # Write-time lock. '' = unlocked; a past lock_until means
     # the lock lapsed. Read through
     # server/memory/domain/lock.effective_mode, never the raw column.
@@ -207,6 +237,8 @@ class MemoryRow(BaseModel):
     # '' / 'tombstone' | 'demote' | 'anonymize'. Applied by the expiry sweep.
     on_expire: str = ""
     expire_reason: str = ""
+    # From receipt of a tool observation. A scheduled demotion never sets a TTL.
+    capture_demote_days: int | None = None
     # Code-native facets: file paths the fact references + code concepts
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
@@ -260,6 +292,17 @@ class MemoryRow(BaseModel):
         return cls(**data)
 
 
+def served_now(
+    row: MemoryRow | Mapping[str, Any], statuses: Collection[str] = SERVED_STATUSES
+) -> bool:
+    """Whether reads serve `row` now, a stored row or a version about to be written: not
+    deleted, a served status (one of `statuses`), not ended."""
+    deleted = row_field(row, "tombstoned_at") is not None
+    if deleted or row_field(row, "status") not in statuses:
+        return False
+    return not past_end(row_field(row, "expires_at"), row_field(row, "valid_to"))
+
+
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
     if row is None:
         return None
@@ -281,10 +324,20 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             # without the column hashes the same state.
             "client_op_id",
             # Added after the hashes a delete stores for its recovery: a build without
-            # the column hashes the same state.
+            # the columns hashes the same state.
             "evidence_class",
+            "pinned_by",
+            "verified_via",
+            "confirmed_at",
+            "capture_demote_days",
+            # The row's label, which a build without the columns hashes as the same state.
+            *HEAD_COLUMNS,
         }
     )
+    # Preserve hashes made before the timer existed. A live timer is part
+    # of the head even when a concurrent clear drew the same version.
+    if row.capture_demote_days is not None:
+        state["capture_demote_days"] = row.capture_demote_days
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
@@ -333,7 +386,9 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "tombstoned_at",
     "created_at",
     "expires_at",
+    "capture_demote_days",
     "pinned",
+    "pinned_by",
     "run_id",
     "entities",
     "memory_id",
@@ -368,6 +423,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "verified_by",
     "verified_at",
     "verified_sha256",
+    "verified_via",
+    "confirmed_at",
     "grounding",
     "evidence",
     # Sensitivity tier: '' | low | medium | high.
@@ -387,6 +444,8 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     # "<scoped idempotency key>.<body hash>" on the version a keyed memory.update or
     # memory.update_by_id wrote, '' on every other: never carried to a later version.
     "client_op_id",
+    # The row's label, carried to every later version (`label_scope.HEAD_COLUMNS`).
+    *HEAD_COLUMNS,
 )
 
 
@@ -396,8 +455,10 @@ _NON_NULLABLE_STRING_COLS = frozenset(
     {
         "grounding",
         "evidence",
+        "pinned_by",
         "verified_by",
         "verified_sha256",
+        "verified_via",
         "source_trace",
         "sensitivity",
         "redaction_reason",
@@ -415,6 +476,7 @@ _NON_NULLABLE_STRING_COLS = frozenset(
         "expire_reason",
         "capture_origin",
         "capture_sha256",
+        "derived_from_run",
     }
 )
 
@@ -435,6 +497,14 @@ def uuid_or_none(value: Any) -> str | None:
     if not text or text == ZERO_UUID:
         return None
     return text
+
+
+def as_uuid(value: str) -> uuid.UUID | None:
+    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
 
 
 def serialize_value(value: Any) -> str:
@@ -483,6 +553,14 @@ def _carried_json(row: Any, rendered: str) -> str:
     return text if deep and text.lstrip().startswith("{") else rendered
 
 
+def json_column(value: Any, text: str) -> str:
+    """The `value_json` of a row that stores `value`, whose stored text is `text`: the text
+    of an object, and `{}` for any other value and for an object the column refuses or
+    renders with a value missing (`repeats_a_path`). Reads serve a row whose column is `{}`
+    from its text."""
+    return text if isinstance(value, dict) and not repeats_a_path(value) else "{}"
+
+
 def written_now() -> datetime:
     """`updated_at` for a version a caller meant to write:
     update, lock/unlock, tombstone, restore, apply label/demote. The builder
@@ -525,8 +603,18 @@ def build_memory_version_row(
             val = 1 if val else 0
         elif col == "requires_review":
             val = int(bool(val) or getattr(existing, "status", "") in {"proposed"})
-        elif col in ("tags", "entities", "conflict_with", "files", "concepts"):
+        elif col in (
+            "tags",
+            "entities",
+            "conflict_with",
+            "files",
+            "concepts",
+            "input_namespaces",
+            "reach_removed",
+        ):
             val = list(val or [])
+        elif col == "label_set_id":
+            val = int(val or 0)
         elif col == "client_op_id":
             # Only the keyed write's own version names its key, so a resend of that key
             # answers that version and no later one.
@@ -540,9 +628,28 @@ def build_memory_version_row(
             # would fail the whole tombstone / restore / touch.
             val = ""
         row[col] = val
+    # A mark goes with the hold it describes, and a confirmation with the text it was of.
+    if not row["pinned"]:
+        row["pinned_by"] = ""
+    if not row["verified_by"]:
+        row["verified_via"] = ""
+    if "confirmed_at" not in overrides and row["content_sha256"] != existing.content_sha256:
+        row["confirmed_at"] = None
+    # The schedule is for the captured value. An explicit expiry or its removal
+    # replaces it. Tagging the observation ready for extraction keeps it.
+    if "capture_demote_days" not in overrides and (
+        row["content_sha256"] != existing.content_sha256
+        or row["tombstoned_at"] is not None
+        or "expires_at" in overrides
+        or row["pinned"]
+        or row["verified_by"]
+    ):
+        row["capture_demote_days"] = None
     for k in overrides:
         if k not in MEMORY_PERSISTED_COLS:
             row[k] = overrides[k]
+    # The request's audit rows name a labelled row it rewrites only to its readers.
+    audit_label.note(row)
     return row
 
 
@@ -580,15 +687,21 @@ REVISION_RESETS: dict[str, Any] = {
 # when stay visible, namespace.validate reports it, memory.verify re-binds
 # it). Readers bind trust to the content hash through verification_state,
 # never to verified_by alone.
-_ATTESTATION_RESETS: dict[str, Any] = {
+ATTESTATION_RESETS: Final[dict[str, Any]] = {
     "verified_by": "",
     "verified_at": None,
     "verified_sha256": "",
+    "verified_via": "",
+    "confirmed_at": None,
 }
 
 
 def build_revision_row(
-    existing: MemoryRow, new: Mapping[str, Any], *, capture_origin: str | None = None
+    existing: MemoryRow,
+    new: Mapping[str, Any],
+    *,
+    capture_origin: str | None = None,
+    clear_expiry: bool = False,
 ) -> dict[str, Any]:
     """The version row of a revision: `new` (the columns the write sets) over
     the live row `existing`, through `build_memory_version_row`, with
@@ -603,6 +716,10 @@ def build_revision_row(
         if c not in new
     }
     overrides.update(new)
+    # Point and bulk writes supply the resolved deadline even when neither
+    # version has one. Only an explicit clear cancels the observation timer.
+    if not clear_expiry and existing.expires_at is None and overrides.get("expires_at") is None:
+        overrides.pop("expires_at", None)
     content_sha256 = str(overrides.get("content_sha256") or existing.content_sha256 or "")
     if capture_origin is None and content_sha256 == existing.content_sha256:
         capture_origin = existing.capture_origin
@@ -624,7 +741,7 @@ def capture_columns(origin: str, content_sha256: str) -> dict[str, str]:
 # write that omits one is refused by `check_memory_rows`.
 FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     **REVISION_RESETS,
-    **_ATTESTATION_RESETS,
+    **ATTESTATION_RESETS,
     "cross_promoted_from_memory_id": None,
     "cross_promoted_from_namespace": "",
     "evidence_count": 1,
@@ -635,7 +752,9 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "source_trace": "",
     "tombstoned_at": None,
     "expires_at": None,
+    "capture_demote_days": None,
     "pinned": 0,
+    "pinned_by": "",
     "requires_review": 0,
     "run_id": "-",
     "entities": [],
@@ -654,6 +773,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "on_expire": "",
     "expire_reason": "",
     "client_op_id": "",
+    **label_scope.head_defaults(),
 }
 
 
@@ -741,6 +861,10 @@ EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     "verified": 0,
     "files": [],
     "concepts": [],
+    # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`), which a
+    # read of this row without its head applies.
+    "label_set_id": 0,
+    "reach_removed": [],
 }
 
 
@@ -783,6 +907,25 @@ def build_embedding_row(**overrides: Any) -> dict[str, Any]:
 ROW_SIGNALS = ("concepts", "temporal_anchor", "temporal_confidence", "mentioned_at")
 
 
+# The columns of a memory version row that decide its search copy's `verified`.
+ATTESTATION_COLUMNS: Final = ("verified_by", "verified_sha256", "content_sha256")
+
+
+def attested_flag(memory_row: Mapping[str, Any]) -> int:
+    """The search copy's `verified` for `memory_row`: 1 when the row's attestation binds
+    its stored content hash (`sql.attested_sql`), which a search reads from the vector
+    row. The hash is read as text (`hash_text`): a raw ClickHouse read pads it."""
+    from server.memory.domain.trust import attests
+
+    return int(
+        attests(
+            memory_row.get("verified_by"),
+            memory_row.get("verified_sha256"),
+            hash_text(memory_row.get("content_sha256")),
+        )
+    )
+
+
 def search_document_row(
     memory_row: Mapping[str, Any],
     *,
@@ -797,7 +940,6 @@ def search_document_row(
     document. Every persisted column is filled, so a later version cannot resurrect a
     default over a real value, and its version is the memory row's, so a newer write's
     retire or fence outranks it even when it lands late."""
-    from server.memory.domain.trust import attests
 
     dim = len(embedding)
     return build_embedding_row(
@@ -837,13 +979,9 @@ def search_document_row(
         content_sha256=str(memory_row.get("content_sha256") or ""),
         version=int(memory_row["version"]),
         # A revision of unchanged content keeps its attestation; the mirror says so.
-        verified=int(
-            attests(
-                memory_row.get("verified_by"),
-                memory_row.get("verified_sha256"),
-                memory_row.get("content_sha256"),
-            )
-        ),
+        verified=attested_flag(memory_row),
+        # The memory row's label set and removals, which a read of the document alone applies.
+        **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
     )
 
 
@@ -915,6 +1053,8 @@ ENTITY_SUMMARY_PERSISTED_COLS: dict[str, Any] = {
     "created_at": None,
     "tombstoned_at": None,
     "version": 0,
+    "label_set_id": 0,
+    "reach_removed": [],
 }
 
 
@@ -1075,6 +1215,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         confidence=float(row["confidence"]),
         version=int(row["version"]),
         pinned=bool(row["pinned"]),
+        pinned_by=row.get("pinned_by", "") or "",
         created_at=row["created_at"],
         # memory_embeddings rows and narrow projections carry no updated_at.
         updated_at=row.get("updated_at") or row["created_at"],
@@ -1118,6 +1259,8 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         verified_by=row.get("verified_by", "") or "",
         verified_at=row.get("verified_at"),
         verified_sha256=row.get("verified_sha256", "") or "",
+        verified_via=row.get("verified_via", "") or "",
+        confirmed_at=row.get("confirmed_at"),
         grounding=row.get("grounding", "") or "",
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",
@@ -1131,8 +1274,13 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         locked_by=row.get("locked_by", "") or "",
         locked_at=row.get("locked_at"),
         on_expire=row.get("on_expire", "") or "",
+        capture_demote_days=row.get("capture_demote_days"),
         expire_reason=row.get("expire_reason", "") or "",
         client_op_id=row.get("client_op_id", "") or "",
+        input_namespaces=[str(x) for x in (row.get("input_namespaces") or [])],
+        label_set_id=int(row.get("label_set_id") or 0),
+        reach_removed=[str(x) for x in (row.get("reach_removed") or [])],
+        derived_from_run=row.get("derived_from_run", "") or "",
     )
 
 
@@ -1202,10 +1350,12 @@ def reemit_version(row: dict[str, Any]) -> int:
 # A version row carries any column of the live table these builders do not
 # write (server/core/rmt_carry.py). Keys are the tables' ORDER BY.
 _KEY_PREFIX = ("org", "namespace", "agent", "user_id")
+# Also the key the embedding stub read groups and binds by.
+EMBEDDING_KEY_COLUMNS = (*_KEY_PREFIX, "session_id", "scope", "embedding_model", "memory_key")
 register("loom.memory", key=IDENTITY_COLUMNS, columns=MEMORY_PERSISTED_COLS)
 register(
     "loom.memory_embeddings",
-    key=(*_KEY_PREFIX, "session_id", "scope", "embedding_model", "memory_key"),
+    key=EMBEDDING_KEY_COLUMNS,
     columns=EMBEDDING_PERSISTED_COLS,
 )
 register(

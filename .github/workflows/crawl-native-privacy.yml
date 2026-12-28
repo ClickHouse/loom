@@ -69,11 +69,13 @@ jobs:
           uv sync --locked --python 3.12 --extra dev --extra code
           npm --prefix frontend ci
           npm --prefix frontend run build
-      - name: Configure the test signer
+      - name: Configure the test signer and sealing root
         run: |
           crawl_signer_material="$(openssl rand -hex 32)"
-          printf '::add-mask::%s\n' "$crawl_signer_material"
+          crawl_sealing_root="$(openssl rand -hex 32)"
+          printf '::add-mask::%s\n' "$crawl_signer_material" "$crawl_sealing_root"
           printf 'LOOM_JWT_SECRET=%s\n' "$crawl_signer_material" >> "$GITHUB_ENV"
+          printf 'LOOM_SEALING_SECRET=%s\n' "$crawl_sealing_root" >> "$GITHUB_ENV"
       - name: Start the owned backend
         id: clickhouse
         run: |

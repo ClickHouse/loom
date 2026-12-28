@@ -71,7 +71,7 @@ def _chunk(uri: str, *, at: int = 0, line: int | None = 1, **over: Any) -> Chunk
 async def _search(
     monkeypatch: pytest.MonkeyPatch,
     rows: list[PageDocument],
-    chunks: list[ChunkHit],
+    chunks: list[ChunkHit] | None,
     *,
     lifecycles: LifecycleMap | None = None,
     reranker: str = "",
@@ -81,7 +81,8 @@ async def _search(
     document_fields: bool = True,
     **fields: Any,
 ) -> KnowledgeSearchOutput:
-    """`knowledge.search` over `chunks` as the legs ranked them, with `rows` as the live
+    """`knowledge.search` over `chunks` as the legs ranked them, or with `chunks` None
+    over the search's own passes, whose legs the test fakes, with `rows` as the live
     documents, `lifecycles` as the lifecycle read and `reranker` as the deployment's;
     `resolved_rewrite` is the rewrite leg an earlier page resolved
     (`SearchRequest.rewrite`), `selected` the sources a source filter selected
@@ -90,8 +91,10 @@ async def _search(
     embedder = SimpleNamespace(model_name="fake", embed=AsyncMock(return_value=[1.0]))
     monkeypatch.setattr(app, "get_embedder", lambda: embedder)
     monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: reranker)
-    monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
-    monkeypatch.setattr(app, "_search_private_first", AsyncMock(return_value=[("team", chunks)]))
+    if chunks is not None:
+        monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
+        ranked = AsyncMock(return_value=[("team", chunks)])
+        monkeypatch.setattr(app, "_search_private_first", ranked)
     monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
 
     async def page_documents(org: str, addresses: list[tuple[str, str]]) -> list[PageDocument]:
@@ -230,12 +233,12 @@ async def test_ranked_by_says_what_ordered_the_hit(monkeypatch: pytest.MonkeyPat
     out = await _search(monkeypatch, rows, chunks)
     assert [h.ranked_by for h in out.results] == ["fusion"] * 3
 
-    def scored_reversed(**kw: Any) -> list[Any]:
+    def scored_reversed(**kw: Any) -> rerank.RerankOutcome:
         for i, c in enumerate(kw["candidates"]):
             c.rank_score = i / 10
-        return kw["candidates"][::-1]
+        return rerank.RerankOutcome(kw["candidates"][::-1], "applied")
 
-    monkeypatch.setattr(rerank, "rerank", AsyncMock(side_effect=scored_reversed))
+    monkeypatch.setattr(rerank, "rerank_outcome", AsyncMock(side_effect=scored_reversed))
     monkeypatch.setattr(app, "_rerank_pool", lambda _endpoint: 2)
     out = await _search(monkeypatch, rows, chunks, reranker="fake")
     assert out.reranked_by == "fake"
@@ -248,6 +251,28 @@ async def test_ranked_by_says_what_ordered_the_hit(monkeypatch: pytest.MonkeyPat
     dated = [_chunk(f"docs/{n}.md", matched=()) for n in range(3)]
     out = await _search(monkeypatch, rows, dated, order="recent", query="")
     assert [h.ranked_by for h in out.results] == [None] * 3
+
+
+async def test_a_skipped_rerank_ranks_every_hit_by_fusion_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rerank that kept the fused order names its reranker on a hit or in
+    `reranked_by`, or the leg the coverage reads leaves out the skip and its sentence."""
+    from server.core.read_envelope import RerankLeg
+    from server.memory.app import rerank
+
+    async def timed_out(**kw: Any) -> rerank.RerankOutcome:
+        return rerank.RerankOutcome(kw["candidates"], "skipped", "timeout")
+
+    monkeypatch.setattr(rerank, "rerank_outcome", timed_out)
+    rows = [_row(f"docs/{n}.md", {}) for n in range(3)]
+    chunks = [_chunk(f"docs/{n}.md", score=0.9 - n / 10) for n in range(3)]
+    out = await _search(monkeypatch, rows, chunks, reranker="fake")
+    assert out.reranked_by == ""
+    assert [(h.ranked_by, h.rerank_score) for h in out.results] == [("fusion", None)] * 3
+    assert out._rerank == RerankLeg(
+        endpoint="fake", state="skipped", reason="timeout", words="Rerank skipped: timed out."
+    )
 
 
 async def test_a_literal_request_leads_every_hit_s_match_list(

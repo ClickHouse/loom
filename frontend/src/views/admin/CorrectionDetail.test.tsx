@@ -169,7 +169,7 @@ describe("One correction", () => {
     expect(links()).toContainEqual(["run-7", "/runs", { run: "run-7", namespace: "team" }]);
     expect(factLabels()).toEqual([
       "Id",
-      "State",
+      "Investigation",
       "Reason",
       "Cancelled by",
       "Opened by",
@@ -206,7 +206,10 @@ describe("One correction", () => {
     expect(fact("Reason")).toHaveTextContent("The plan is ready for review.");
     expect(fact("Cancelled by")).toBeNull();
     expect(fact("Decided by")).toHaveTextContent("lead@example.com");
-    expect(factLabels().slice(0, 5)).toEqual(["Id", "State", "Result", "Reason", "Opened by"]);
+    expect(factLabels().slice(0, 5)).toEqual(["Id", "Investigation", "Proposed changes", "Reason", "Opened by"]);
+    expect(fact("Investigation")).toHaveTextContent("Closed");
+    expect(fact("Proposed changes")).toHaveTextContent("Rejected");
+    expect(fact("Result")).toBeNull();
     cleanup();
 
     // A canceller the server names with no person.
@@ -375,7 +378,26 @@ describe("One correction", () => {
     );
     expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
     // The plan's state and count.
-    expect(screen.getByText("Partly published, 1 of 3 published")).toBeInTheDocument();
+    expect(fact("Proposed changes")).toHaveTextContent("Partly published");
+    expect(screen.getByText("1 of 3 changes published")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["partly_applied", 2, "All changes published. Report resolution pending."],
+    ["rejected", 1, "Rejected. Published 1 of 2 changes."],
+    ["stale", 1, "Stale. Published 1 of 2 changes."],
+  ] as const)("keeps the publication count in a %s decision", async (plan_state, applied_items, expected) => {
+    await open(
+      correction({
+        state: "closed",
+        result: "awaiting_review",
+        plan_state,
+        plan_items: 2,
+        applied_items,
+      }),
+    );
+    expect(fact("Proposed changes")).toHaveTextContent(expected);
+    expect(screen.queryByText(/Partly published, 2 of 2/)).toBeNull();
   });
 
   // Fails if a Cancel pressed on a correction that closed with a plan since the page read it
@@ -402,6 +424,8 @@ describe("One correction", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The correction as it is now, with no Cancel, which would reject its plan.
     expect(await screen.findByText("Awaiting review, 0 of 2 published")).toBeInTheDocument();
+    expect(fact("Investigation")).toHaveTextContent("Closed");
+    expect(fact("Proposed changes")).toHaveTextContent("Awaiting review");
     expect(screen.queryByRole("button", { name: /Cancel/ })).toBeNull();
     expect(fetchMock.mock.calls.map(([url]) => String(url).split("/v1/")[1])).toEqual([
       "knowledge.corrections.get",

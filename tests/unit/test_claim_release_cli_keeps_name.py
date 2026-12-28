@@ -21,6 +21,9 @@ import server.identity.app.claim_release as cr
 from server.cli.access import _cmd_claim_release
 from server.settings import settings
 
+# A grant's expiry and reason, as the release reads each live grant.
+_UNENDED = {"expires_at": None, "reason": ""}
+
 pytestmark = pytest.mark.usefixtures("stub_model_command")
 
 _ROW: dict[str, Any] = {
@@ -61,8 +64,18 @@ class _FakeCH:
         if "sso_links" in sql or "machine_identities" in sql:
             return []  # no SSO links or bots to drop
         return [
-            {"subject": "alice@acme.test", "role": "admin", "granted_by": "alice@acme.test"},
-            {"subject": "bob@acme.test", "role": "writer", "granted_by": "alice@acme.test"},
+            {
+                "subject": "alice@acme.test",
+                "role": "admin",
+                "granted_by": "alice@acme.test",
+                **_UNENDED,
+            },
+            {
+                "subject": "bob@acme.test",
+                "role": "writer",
+                "granted_by": "alice@acme.test",
+                **_UNENDED,
+            },
         ]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:

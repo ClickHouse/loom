@@ -427,7 +427,7 @@ async def test_a_parse_that_failed_is_kept_and_one_that_could_not_run_is_not(
         await po.parse_symbols(ORG, NS, "src/m.py", PY_SHORT.encode(), time.monotonic() + 5)
         for _ in range(3)
     ]
-    assert reads == [None, ((), True), ((), True)]
+    assert [r and (r.symbols, r.degraded) for r in reads] == [None, ((), True), ((), True)]
     assert calls == ["src/m.py", "src/m.py"]
 
 

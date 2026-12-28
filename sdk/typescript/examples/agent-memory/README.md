@@ -6,7 +6,9 @@ An agent that remembers what a user said, recalls it by meaning, answers with ci
 LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme node index.mjs
 ```
 
-The script registers a throwaway namespace (`ts-example-*`) so it can be run against any deployment you hold a writer token for; an operator registers real namespaces. It deletes the three memories it wrote before it exits.
+The script registers a throwaway namespace (`ts-example-*`), with no owner, unless `LOOM_NAMESPACE` names one, so it can be run against any deployment you hold a writer token for; an operator registers real namespaces. It deletes the three memories it wrote before it exits.
+
+It declares what the user said as content from outside Loom (`labels: []`). A bot token whose earlier run read another namespace, such as an earlier run's throwaway one, is refused that declaration, with the namespace named: run each new namespace on a newly minted token, or set `LOOM_NAMESPACE` to the namespace the refusal names.
 
 ## What it shows
 

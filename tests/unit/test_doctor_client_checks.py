@@ -67,8 +67,8 @@ def _http(
         200,
         {
             "rows": [
-                {"namespace": "coding", "role": "writer"},
-                {"namespace": "docs", "role": "viewer"},
+                {"namespace": "coding", "role": "writer", "status": "active"},
+                {"namespace": "docs", "role": "viewer", "status": "active"},
             ]
         },
     ),
@@ -243,6 +243,65 @@ def test_healthy_client_passes_every_line(tmp_path: Path) -> None:
     assert not [n for n in g if n.startswith("client:claude-code") or n.startswith("client:codex")]
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_doctor_prints_names_without_quoting_nested_claims(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, as_json: bool
+) -> None:
+    from server.cli import doctor
+
+    nested = {"private": "unrelated-claim"}
+    token = _jwt(sub=nested, org="acme", namespaces=[nested, "coding"], extra=nested)
+    get_json, post_json, seen = _http()
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_: [("python", "PASS", "3.12")])
+    monkeypatch.setattr(doctor, "_doctor_problems", list)
+    monkeypatch.setattr(
+        doctor,
+        "_client_checks",
+        lambda args: dc.client_checks(
+            args,
+            get_json=get_json,
+            post_json=post_json,
+            home=tmp_path,
+            env={"LOOM_API_KEY": token},
+            tmp=tmp_path,
+            now=NOW,
+        ),
+    )
+    doctor._cmd_doctor(_args(json=as_json))
+    out = capsys.readouterr().out
+    assert token not in out and "unrelated-claim" not in out
+    assert seen["post"][2] == {"org": "acme", "namespace": "coding"}
+    assert "client:namespace" in out and "'coding' as writer" in out
+
+
+@pytest.mark.parametrize(
+    ("claims", "shown"),
+    [
+        ({}, "[]"),
+        ({"namespaces": []}, "[]"),
+        ({"namespaces": ["*"]}, "['*']"),
+        ({"namespaces": {}}, "[(name not shown)]"),
+        ({"namespaces": None}, "[(name not shown)]"),
+        ({"namespaces": False}, "[(name not shown)]"),
+    ],
+)
+def test_token_line_shows_a_wildcard_only_when_stated(claims: dict[str, Any], shown: str) -> None:
+    check = dc.token_check(
+        "t", "LOOM_API_KEY", {"sub": "bob", **claims}, NOW, _client.DEFAULT_BASE_URL, agent=False
+    )
+    assert check[2].endswith(f"namespaces {shown}")
+
+
+def test_token_line_keeps_the_subject_and_org_on_one_line() -> None:
+    claims = {"sub": "team\nmember", "org": "acme\rbranch", "namespaces": ["coding"]}
+    check = dc.token_check("t", "LOOM_API_KEY", claims, NOW, _client.DEFAULT_BASE_URL, agent=False)
+    assert check == (
+        "client:token",
+        "PASS",
+        r"user team\nmember @ acme\rbranch from LOOM_API_KEY; namespaces ['coding']",
+    )
+
+
 # ---- each way the first hour goes silent ----
 
 # The auth line after a failed server line, whether the address gave no answer or a redirect.
@@ -362,7 +421,7 @@ def test_an_agents_bad_token_gets_the_same_fix_as_a_rejected_one(
 
 def test_viewer_on_the_write_namespace_fails_with_the_writer_fix(tmp_path: Path) -> None:
     get_json, post_json, _ = _http(
-        mine=(200, {"rows": [{"namespace": "coding", "role": "viewer"}]})
+        mine=(200, {"rows": [{"namespace": "coding", "role": "viewer", "status": "active"}]})
     )
     checks = dc.client_checks(
         _args(),
@@ -377,8 +436,75 @@ def test_viewer_on_the_write_namespace_fails_with_the_writer_fix(tmp_path: Path)
     assert _grades(checks)["client:namespace"] == "FAIL" and "needs writer" in d
 
 
-def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path) -> None:
-    get_json, post_json, _ = _http(mine=(200, {"rows": [{"namespace": "docs", "role": "admin"}]}))
+@pytest.mark.parametrize(
+    ("extra", "role", "status", "effective", "read", "grade"),
+    [
+        ({}, "jwt", "active", "viewer", True, "FAIL"),
+        ({}, "jwt", "active", "writer", True, "PASS"),
+        ({}, "jwt", "active", "admin", True, "PASS"),
+        ({}, "jwt", "active", None, False, "FAIL"),
+        ({"creator": "carol"}, "admin", "active", "viewer", True, "FAIL"),
+        ({"creator": "carol"}, "admin", "active", None, True, "FAIL"),
+        ({"ns_roles": {"coding": "writer"}}, "admin", "active", "writer", False, "FAIL"),
+        ({"ns_roles": {"coding": "writer"}}, "admin", "active", "writer", True, "PASS"),
+        ({}, "admin", "pending", None, True, "FAIL"),
+    ],
+)
+def test_hooks_need_this_tokens_write_role(
+    tmp_path: Path,
+    extra: dict[str, Any],
+    role: str,
+    status: str,
+    effective: str | None,
+    read: bool,
+    grade: str,
+) -> None:
+    row = {"namespace": "coding", "role": role, "status": status, "token_role": effective}
+    get_json, post_json, _ = _http(mine=(200, {"token_roles_read": read, "rows": [row]}))
+    token = _jwt(
+        sub="bob", org="acme", namespaces=["coding"], roles=["writer"], exp=NOW + 86400, **extra
+    )
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_API_KEY": token},
+        tmp=tmp_path,
+        now=NOW,
+    )
+    assert _grades(checks)["client:auth"] == "PASS"
+    assert _grades(checks)["client:namespace"] == grade
+    if grade == "PASS":
+        assert f"as {effective}" in _detail(checks, "client:namespace")
+    elif effective == "viewer":
+        assert "needs writer" in _detail(checks, "client:namespace")
+    elif not read:
+        assert "could not confirm" in _detail(checks, "client:namespace")
+        assert _grades(checks)["client:reads"] == "WARN"
+        assert "could not confirm" in _detail(checks, "client:reads")
+        assert "reads 0" not in _detail(checks, "client:reads")
+    else:
+        assert "no active grant" in _detail(checks, "client:namespace")
+        assert _grades(checks)["client:reads"] == "PASS"
+        assert "coding" not in _detail(checks, "client:reads")
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_no_grant_on_the_write_namespace_suggests_only_writable_memory(
+    tmp_path: Path, read: bool
+) -> None:
+    rows = [
+        {"namespace": "docs", "role": "admin", "status": "active"},
+        {"namespace": "manual", "role": "viewer", "status": "active"},
+        {"namespace": "waiting", "role": "writer", "status": "pending"},
+        {"namespace": "limited", "role": "jwt", "token_role": None, "status": "active"},
+        *[
+            {"namespace": kind, "role": "writer", "status": "active", "kind": kind}
+            for kind in ("tracker", "qa", "bench", "code", "collection")
+        ],
+    ]
+    get_json, post_json, _ = _http(mine=(200, {"rows": rows, "token_roles_read": read}))
     env = {"LOOM_API_KEY": TOKEN, "LOOM_NAMESPACE": "team-x"}
     checks = dc.client_checks(
         _args(),
@@ -391,6 +517,11 @@ def test_no_grant_on_the_write_namespace_names_the_ones_you_have(tmp_path: Path)
     )
     d = _detail(checks, "client:namespace")
     assert _grades(checks)["client:namespace"] == "FAIL" and "'team-x'" in d and "docs" in d
+    assert all(
+        n not in d
+        for n in ("manual", "waiting", "limited", "tracker", "qa", "bench", "code", "collection")
+    )
+    assert _grades(checks)["client:reads"] == ("PASS" if read else "WARN")
 
 
 def test_token_lines_expired_soon_and_missing() -> None:
@@ -538,6 +669,13 @@ def test_session_search_gaps_are_warn_lines_naming_the_operator() -> None:
         ("client:session_search", "WARN", GAP_EXTRACTION_OFF),
         ("client:session_search", "WARN", GAP_NO_EMBEDDER),
     ]
+    # `fake_embedding` is true for the fake and for an embedder without its key or the
+    # fastembed package, each with its own fix: the line points at the doctor, which names it.
+    assert "LOOM_EMBEDDING_MODEL" not in GAP_NO_EMBEDDER
+    assert GAP_NO_EMBEDDER.startswith("unavailable: session search by meaning — ")
+    assert GAP_NO_EMBEDDER.endswith(
+        "the Loom operator fixes the embedder problem `loom doctor` names"
+    )
 
 
 _AUDIT_WARN = {
@@ -1474,6 +1612,7 @@ _EVERY_CLIENT_LINE = {
     "client:codex:mcp",
     "client:codex:mcp-token",
     "client:flush",
+    "client:session-state",
 }
 
 
@@ -1565,6 +1704,185 @@ def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> Non
     (tmp_path / f"loom-record-Stop-{now_ms - 2_000_000}-1.json").unlink()
     name, grade, detail = dc.flush_check(tmp_path, NOW)
     assert grade == "PASS" and "1 in flight" in detail
+
+
+def _delete_fix(entry: Path) -> str:
+    """The fix the doctor gives for a damaged session state entry: the delete, and what it
+    costs, since a session with no alias reads unflagged."""
+    return (
+        f"Fix: delete {dc.tilde(entry)} only once no session it serves will be resumed or "
+        "forked again, since such a session then starts unflagged and its hooks may send "
+        "per-item content it saw."
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_that_is_not_private_fails_naming_what_it_needs(tmp_path: Path) -> None:
+    """Fails when a state directory the plugins' session rule cannot keep private passes,
+    or its line does not say what that costs and what the directory needs."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    name, grade, detail = dc.session_state_check(tmp_path)
+    assert (name, grade) == ("client:session-state", "PASS") and "not made yet" in detail
+    (state / "aliases").mkdir(parents=True)
+    for directory in (state, state / "aliases"):
+        directory.chmod(0o700)
+    assert dc.session_state_check(tmp_path)[1:] == ("PASS", f"{dc.tilde(state)} is private to you")
+    (state / "aliases").chmod(0o755)
+    _name, grade, detail = dc.session_state_check(tmp_path)
+    assert grade == "FAIL"
+    assert detail.startswith(f"{dc.tilde(state / 'aliases')} has mode 755: ")
+    assert "no primer, recall or capture" in detail and "(`chmod 700`)" in detail
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_names_the_first_root_entry_the_hooks_read_as_damaged(
+    tmp_path: Path,
+) -> None:
+    """Fails when a session root's directory, `state` or `root.json` that the hooks read as
+    damaged passes, or the line names another entry than the first such one."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
+    root.mkdir(parents=True)
+    for directory in (tmp_path / ".loom" / "session-protection", state, root):
+        directory.chmod(0o700)
+    for file, text in (
+        ("state", "0\n"),
+        ("root.json", json.dumps({"version": 1, "id": root.name})),
+    ):
+        (root / file).write_text(text)
+        (root / file).chmod(0o600)
+    # Not a root's name: the hooks never read it.
+    (state / "notes").mkdir(mode=0o755)
+    assert dc.session_state_check(tmp_path)[1] == "PASS"
+    (root / "root.json").chmod(0o644)
+    (root / "state").chmod(0o640)
+    _name, grade, detail = dc.session_state_check(tmp_path)
+    assert grade == "FAIL" and detail.startswith(f"{dc.tilde(root / 'state')} has mode 640: ")
+    assert "(`chmod 600`)" in detail
+    (root / "state").chmod(0o600)
+    assert dc.session_state_check(tmp_path)[2].startswith(
+        f"{dc.tilde(root / 'root.json')} has mode 644"
+    )
+    root.chmod(0o750)
+    assert dc.session_state_check(tmp_path)[2].startswith(f"{dc.tilde(root)} has mode 750")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> None:
+    """Fails when an alias or a `root.json` whose content the hooks read as damaged, or a
+    root missing its `state` or `root.json`, passes, or the line does not name it and what
+    to delete."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    aliases = state / "aliases"
+    root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
+    aliases.mkdir(parents=True)
+    root.mkdir()
+    for directory in (tmp_path / ".loom" / "session-protection", state, aliases, root):
+        directory.chmod(0o700)
+
+    def private(file: Path, text: str) -> None:
+        file.write_text(text)
+        file.chmod(0o600)
+
+    manifest = root / "root.json"
+    private(root / "state", "0\n")
+    private(manifest, json.dumps({"version": 1, "id": root.name}))
+    key = "a" * 64
+    alias = aliases / f"{key}.json"
+    private(alias, json.dumps({"version": 1, "identity": key, "root": root.name}))
+    assert dc.session_state_check(tmp_path)[1] == "PASS"
+    # Left empty by a start stopped between its create and its write.
+    for text in ("", json.dumps({"version": 1, "identity": "b" * 64, "root": root.name})):
+        private(alias, text)
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL"
+        assert detail.startswith(f"{dc.tilde(alias)} is not an alias the hooks can read: ")
+        assert detail.endswith(_delete_fix(alias))
+    gone = "1" * 8 + "-1111-4111-8111-" + "1" * 12
+    private(alias, json.dumps({"version": 1, "identity": key, "root": gone}))
+    assert dc.session_state_check(tmp_path)[2].startswith(
+        f"{dc.tilde(alias)} names a root that is not there"
+    )
+    alias.unlink()
+    for text in (
+        "{}",
+        json.dumps({"version": True, "id": root.name}),
+        json.dumps({"version": 1, "id": gone}),
+    ):
+        private(manifest, text)
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL"
+        assert detail.startswith(f"{dc.tilde(manifest)} is not a root record the hooks can read: ")
+        assert detail.endswith(_delete_fix(root))
+    # Left out by a start stopped between making the root and its files.
+    for file in (manifest, root / "state"):
+        file.unlink()
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL" and detail.startswith(f"{dc.tilde(file)} cannot be read (")
+        assert detail.endswith(_delete_fix(root))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_names_an_entry_of_the_wrong_type_to_delete(tmp_path: Path) -> None:
+    """Fails when an entry the hooks read as damaged for its type passes, or its line gives
+    the mode fix, which cannot repair it, instead of what to delete: the entry, or for a
+    root's `state` or `root.json`, the root."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    aliases = state / "aliases"
+    root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
+    root.mkdir(parents=True)
+    aliases.mkdir()
+    for directory in (tmp_path / ".loom" / "session-protection", state, aliases, root):
+        directory.chmod(0o700)
+    (root / "root.json").write_text(json.dumps({"version": 1, "id": root.name}))
+    (root / "root.json").chmod(0o600)
+    (root / "state").mkdir(mode=0o700)
+
+    def fix() -> str:
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL" and "chmod" not in detail
+        return detail
+
+    assert fix().startswith(f"{dc.tilde(root / 'state')} is not a regular file: ")
+    assert fix().endswith(_delete_fix(root))
+    (root / "state").rmdir()
+    (root / "state").write_text("0\n")
+    (root / "state").chmod(0o600)
+    alias = aliases / f"{'a' * 64}.json"
+    alias.symlink_to(root / "root.json")
+    assert fix().startswith(f"{dc.tilde(alias)} is not a regular file: ")
+    assert fix().endswith(_delete_fix(alias))
+    alias.unlink()
+    aliases.rmdir()
+    aliases.write_text("")
+    assert fix().startswith(f"{dc.tilde(aliases)} is not a directory: ")
+    assert fix().endswith(_delete_fix(aliases))
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="no session state on Windows; root writes in any directory",
+)
+def test_session_state_not_made_yet_fails_where_its_parent_cannot_take_it(tmp_path: Path) -> None:
+    """Fails when a state directory that is not made yet passes although the nearest
+    directory that is cannot take the ones the first session makes."""
+    loom = tmp_path / ".loom"
+    loom.mkdir()
+    loom.chmod(0o500)
+    try:
+        _name, grade, detail = dc.session_state_check(tmp_path)
+    finally:
+        loom.chmod(0o700)
+    state = loom / "session-protection" / "v1"
+    assert grade == "FAIL"
+    assert detail.startswith(
+        f"{dc.tilde(state)} cannot be made: {dc.tilde(loom)} is not a directory you can write in"
+    )
+    assert "no primer, recall or capture" in detail
+    (loom / "session-protection").write_text("")
+    assert dc.session_state_check(tmp_path)[1] == "FAIL"
+    (loom / "session-protection").unlink()
+    assert dc.session_state_check(tmp_path)[1] == "PASS"
 
 
 # ---- the doctor carries the lines ----
@@ -1695,7 +2013,10 @@ def test_now_defaults_to_wall_clock_and_tmp_to_tmpdir(tmp_path: Path) -> None:
 # ---- what the token reads, in the Setup page's words ----
 
 
-def test_reads_line_groups_repositories_and_names_the_restricted_ones_excluded() -> None:
+@pytest.mark.parametrize("namespaces", [None, 7, {"code-private": True}, ["coding", 7]])
+def test_reads_line_groups_repositories_and_names_the_restricted_ones_excluded(
+    namespaces: object,
+) -> None:
     rows = [
         {"namespace": "coding", "role": "writer", "kind": "memory"},
         {"namespace": "code-ch", "role": "viewer", "kind": "code"},
@@ -1731,9 +2052,10 @@ def test_reads_line_groups_repositories_and_names_the_restricted_ones_excluded()
         assert op == "code.repos" and body == {"org": "acme", "consumer": "loom-doctor"}
         return 200, repos
 
-    name, grade, detail = dc.reads_check(
-        "https://loom.test", TOKEN, {"org": "acme"}, rows, post_json, True
-    )
+    claims: dict[str, Any] = {"org": "acme"}
+    if namespaces is not None:
+        claims["namespaces"] = namespaces
+    name, grade, detail = dc.reads_check("https://loom.test", TOKEN, claims, rows, post_json, True)
     assert (name, grade) == ("client:reads", "PASS")
     assert "1 namespace(s): coding" in detail
     assert "repositories: org/ch (2 branches)" in detail
@@ -1749,7 +2071,7 @@ def test_reads_line_asks_code_repos_only_when_a_repository_row_exists() -> None:
         "https://loom.test",
         TOKEN,
         {"org": "acme"},
-        [{"namespace": "coding", "role": "writer"}],
+        [{"namespace": "coding", "role": "writer", "status": "active"}],
         post_json,
         True,
     )
@@ -1919,3 +2241,111 @@ def test_a_fix_names_the_entry_it_replaces_as_one_word(tmp_path: Path) -> None:
         "codex",
         "--name=-staging",
     ]
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_doctor_checks_the_tools_with_the_registered_reader_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+) -> None:
+    reader = _jwt(sub="reader", org="acme", namespaces=["support"], ns_roles={"support": "viewer"})
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact&connect=notes"
+    served = ["loom_memory_get", "loom_search"]
+
+    def probe(address, body, token, timeout):
+        assert address == url and token == reader and body["method"] == "tools/list"
+        return 200, {"result": {"tools": [{"name": name} for name in served]}}
+
+    monkeypatch.setattr(dc, "mcp_post", probe)
+
+    def post(base, op, body, token, timeout):
+        assert op == "namespace.list_mine" and token == reader
+        return 200, {
+            "token_roles_read": True,
+            "rows": [
+                {
+                    "namespace": "support",
+                    "token_role": "viewer",
+                    "kind": "memory",
+                    "status": "active",
+                }
+            ],
+        }
+
+    def run():
+        if client == "codex":
+            return dc.codex_checks(
+                tmp_path, "https://loom.test", env={"READER": reader}, post_json=post
+            )
+        return dc.claude_code_checks(tmp_path, "https://loom.test", env={}, post_json=post)
+
+    if client == "codex":
+        (tmp_path / ".codex").mkdir()
+        (tmp_path / ".codex" / "config.toml").write_text(
+            '[mcp_servers.old]\nurl = "https://loom.test/mcp?toolset=coding"\n'
+            f'[mcp_servers.loom]\nurl = "{url}"\nbearer_token_env_var = "READER"\n'
+        )
+    else:
+        (tmp_path / ".claude").mkdir()
+        entry = {"url": url, "headers": {"Authorization": "Bearer " + reader}}
+        old = {"url": "https://loom.test/mcp?toolset=coding"}
+        (tmp_path / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"old": old, "loom": entry}})
+        )
+    checks = run()
+    name = f"client:{client}:tools"
+    assert _grades(checks)[name] == "PASS" and "read only" in _detail(checks, name)
+    assert _grades(checks)[f"client:{client}:plugin"] == "PASS"
+    assert _grades(checks)[f"client:{client}:registrations"] == "WARN"
+    served.append("loom_op")
+    assert _grades(run())[name] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"namespaces": ["*"], "roles": ["viewer"]},
+        {"namespaces": ["team"], "ns_roles": {"team": "writer"}},
+        {"namespaces": ["team", "secret"], "roles": ["viewer"]},
+    ],
+)
+def test_guided_reader_rejects_a_broader_credential(monkeypatch, claims):
+    from server.operations.agent_connection import LOOKUP
+
+    def probe(*args):
+        return 200, {"result": {"tools": [{"name": t} for t in LOOKUP]}}
+
+    monkeypatch.setattr(dc, "mcp_post", probe)
+    check = dc._check_listing("n", "https://loom.test", "toolset=recall", _jwt(**claims), LOOKUP)
+    assert check[1] == "FAIL"
+
+
+def test_guided_code_limit_fix_preserves_the_registration() -> None:
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact"
+    assert dc.connection_tools(url) is None
+    assert dc.codex_limits_check([("team", {"url": url + "&connect=notes"})]) == []
+    checks = dc.codex_limits_check([("team", {"url": url + "&connect=project"})])
+    fix = _detail(checks, "client:codex:mcp-limits")
+    assert "loom install" not in fix
+    assert "[mcp_servers.team.tools.loom_code_read]" in fix
+    assert "loom_op" not in fix
+
+
+def test_guided_project_checks_current_membership_and_kind() -> None:
+    claims = {
+        "namespaces": ["team", "code-demo"],
+        "ns_roles": {"team": "writer", "code-demo": "viewer"},
+    }
+    team = {"namespace": "team", "kind": "memory", "status": "active", "token_role": "writer"}
+    code = {"namespace": "code-demo", "kind": "code", "status": "active", "token_role": "viewer"}
+
+    def problem(rows: list[dict[str, str]], read: bool = True) -> str:
+        failure = dc._grant_problem("entry", claims, {"rows": rows, "token_roles_read": read})
+        return failure[1] if failure else "PASS"
+
+    assert problem([code, team]) == "PASS"
+    assert problem([team, code], False) == "WARN"
+    assert problem([team]) == "FAIL"
+    assert problem([team, {**code, "kind": "tracker"}]) == "FAIL"
+    assert problem([{**team, "token_role": "viewer"}, code]) == "FAIL"

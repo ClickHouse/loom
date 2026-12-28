@@ -118,9 +118,9 @@ WHERE location != ''
 GROUP BY org
 """
 
-# The tables whose rows each org keeps in Postgres: its memory heads and journal, and its
-# document heads.
-_HELD_PG_TABLES = ("memory_current", "memory_journal", "knowledge_heads")
+# The tables whose rows each org keeps in Postgres: its memory heads and journal, its
+# document heads, and its published documents' text, kept for the restore horizon.
+_HELD_PG_TABLES = ("memory_current", "memory_journal", "knowledge_heads", "knowledge_published")
 
 _PG_COLUMNS_SQL = """
 SELECT c.relname AS name, array_agg(quote_ident(a.attname) ORDER BY a.attnum) AS columns

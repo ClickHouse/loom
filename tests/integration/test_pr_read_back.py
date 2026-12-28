@@ -1,13 +1,12 @@
 """Read-back end to end against a live ClickHouse, in this process: a repository whose
 maintainers turned read-back on queues a merged PR's description, and a pass of the
 read-back worker (`server.code.workers.pr_decisions.run_pass`) writes the decision it
-states as an undecided decision on the trunk, citing the PR. `memory.for_file` serves it
-labelled undecided, the review brief's rationale leaves it out until a person decides
-it, and the listing counts it for review. The same description queued again is not read
-again; an edit drops or flags the decision, also one that cuts the description below the
-minimum, or leaves it deleted when a person deleted it; a description that is only the Loom
-block is skipped unread; read-back off queues nothing. The model is scripted
-(`test_pr_decision_extract._Model`).
+states as an undecided decision on the trunk, citing the PR. `memory.for_file` and the
+review brief's rationale leave it out until a person decides it, and the listing counts it
+for review. The same description queued again is not read again; an edit drops or flags the
+decision, also one that cuts the description below the minimum, or leaves it deleted when a
+person deleted it; a description that is only the Loom block is skipped unread; read-back
+off queues nothing. The model is scripted (`test_pr_decision_extract._Model`).
 
 Skips without LOOM_CH_HOST (house rule).
 """
@@ -229,33 +228,21 @@ async def test_enabled_repository_yields_one_undecided_trunk_decision(world: Wor
     ]
 
 
-async def test_for_file_labels_it_undecided_and_the_brief_leaves_it_out_until_pinned(
-    world: World,
-) -> None:
-    """Fails when `memory.for_file` serves the row without its undecided label, the review
-    brief's rationale read (`decisions_for_paths`) lists it before a person decides it or
-    leaves it out after, or an unverified author's row reads like a member's."""
+async def test_for_file_and_the_brief_leave_it_out_until_pinned(world: World) -> None:
+    """Fails when `memory.for_file` or the review brief's rationale read
+    (`decisions_for_paths`) serves the row before a person decides it, or leaves it out
+    after."""
     from server.memory.app.code_plane_reads import decisions_for_paths
-    from server.memory.domain.served_label import UNVERIFIED_PR_PART
 
     key = _key(_candidate())
     await _queue_and_read(world, _pr())
-    rendered = await _for_file(world)
-    assert f"\n- {key}: (undecided) how writes to the store retry." in rendered
-    assert UNVERIFIED_PR_PART not in rendered
+    assert await _for_file(world) == ""
     before = await decisions_for_paths(ORG, world.trunk, [PATH], limit=10)
     assert [r["memory_key"] for r in before.served] == []
     await _pin(world, key)
+    assert f"\n- {key} [decision] (pinned): " in await _for_file(world)
     after = await decisions_for_paths(ORG, world.trunk, [PATH], limit=10)
     assert [r["memory_key"] for r in after.served] == [key]
-
-    world.model.reply = [_dead_letters()]
-    await _queue_and_read(world, _pr(42, DEAD_BODY + NOTES, author_association="CONTRIBUTOR"))
-    rendered = await _for_file(world)
-    dead = _key(_dead_letters())
-
-    assert f"\n- {dead}: (undecided, from an unverified PR author) " in rendered
-    assert UNVERIFIED_PR_PART in rendered
 
 
 async def _for_file(w: World) -> str:
@@ -297,11 +284,11 @@ async def test_an_edge_write_failing_once_is_repaired_on_the_retry(
     real = decision_lineage.record_mined
     calls: list[int] = []
 
-    async def fail_once(org: str, mined: Any) -> Any:
+    async def fail_once(org: str, mined: Any, **kw: Any) -> Any:
         calls.append(len(mined))
         if len(calls) == 1:
             raise TimeoutError("edge write timed out")
-        return await real(org, mined)
+        return await real(org, mined, **kw)
 
     async def edges() -> list[Any]:
         found = await decision_sources.edges_of_decisions(

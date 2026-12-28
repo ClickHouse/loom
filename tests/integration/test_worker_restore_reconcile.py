@@ -268,7 +268,9 @@ async def test_a_cleanup_with_one_store_runs_beside_an_assignment_and_leaves_it(
         stored = registry_rows(ch_client, org, HOME, "*")
         assert len(stored) == 1
         for apply in (False, True):
-            await cli_restore._restore_private_sources(get_client(), apply=apply, restored=None)
+            await cli_restore._restore_private_sources(
+                get_client(), apply=apply, restored=None, revoke=True
+            )
             assert registry_rows(ch_client, org, HOME, "*") == stored
 
         # A registration beside it refuses the cleanup, which names `loom reconcile`.
@@ -277,7 +279,9 @@ async def test_a_cleanup_with_one_store_runs_beside_an_assignment_and_leaves_it(
             [_source(org, "handbook", owner="owner", connection=str(uuid4()))],
         )
         with pytest.raises(RestoreRefused, match="run loom reconcile"):
-            await cli_restore._restore_private_sources(get_client(), apply=True, restored=None)
+            await cli_restore._restore_private_sources(
+                get_client(), apply=True, restored=None, revoke=True
+            )
     finally:
         remove_worker_sources(ch_client, [org])
 
@@ -458,7 +462,9 @@ async def test_a_link_in_flight_is_an_account_row_to_each_restore_step(
 
         # With one store the step reads the registry alone, which holds no row for a link.
         for apply in (False, True):
-            await cli_restore._restore_private_sources(get_client(), apply=apply, restored=None)
+            await cli_restore._restore_private_sources(
+                get_client(), apply=apply, restored=None, revoke=True
+            )
             assert await _worker_rows(conn, org) == left
     finally:
         remove_worker_sources(ch_client, [org])

@@ -5,6 +5,7 @@ the hits, the exit codes, and escaping on a terminal."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,9 @@ from typing import Any
 import pytest
 from loom import cli_docs_search
 
+from server.auth import fanout
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeSearchInput
+from server.knowledge.app import knowledge_search
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
 SEARCH = "knowledge.search"
@@ -76,6 +79,8 @@ def test_search_sends_each_flag_as_the_operations_field(
         capsys,
         _answer(_hit()),
         "token validation",
+        "--rerank",
+        "none",
         *flags,
         "--until",
         "2026-12-31T12:00:00+01:00",
@@ -95,6 +100,7 @@ def test_search_sends_each_flag_as_the_operations_field(
         "contains": "ERR_42",
         "cursor": "c1",
         "machine_authored": "exclude",
+        "rerank": "none",
     }
     # A day given as the end of a range is that day's last second.
     server, _ = _search(wired, capsys, _answer(_hit()), "q", "--until", "2026-12-31")
@@ -230,6 +236,117 @@ def test_a_token_the_operation_does_not_take_is_a_usage_error(
     assert refused.value.code == 2
     assert "brute_forse" in capsys.readouterr().err
     assert server.sent(SEARCH) == []
+
+
+def _search_in(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str, *args: str
+) -> tuple[ScriptedServer, tuple[int, str, str]]:
+    """`loom docs search q` with `args` and `--namespace namespace`, its only one."""
+    server = wired(ScriptedServer(knowledge_search=[_answer(_hit())]))
+    return server, docs(capsys, "search", "q", *args, "--namespace", namespace)
+
+
+def test_a_namespace_list_is_the_namespace_and_the_namespaces(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--namespace a,b` is sent as the one name `a,b`, or the names after the
+    first are not the op's `namespaces`, in their order."""
+    server, (code, _, err) = _search_in(wired, capsys, "docs,docs-internal,team")
+    assert (code, err) == (0, "")
+    assert _sent(server) == {
+        "org": "acme",
+        "namespace": "docs",
+        "query": "q",
+        "namespaces": ["docs-internal", "team"],
+    }
+    searched = KnowledgeSearchInput.model_validate(server.sent(SEARCH)[0])
+    assert (searched.namespace, searched.namespaces) == ("docs", ["docs-internal", "team"])
+
+
+@pytest.mark.parametrize(
+    ("namespace", "sent"),
+    [
+        (" docs , docs-internal ", {"namespace": "docs", "namespaces": ["docs-internal"]}),
+        ("docs,,docs-internal,", {"namespace": "docs", "namespaces": ["docs-internal"]}),
+        # A repeat is read once, as the op reads it: the first is not sent again.
+        (
+            "docs,docs-internal,docs,docs-internal",
+            {"namespace": "docs", "namespaces": ["docs-internal"]},
+        ),
+        # A list that leaves one name, its empty items and repeats left out, sends that name
+        # as `namespaces`, which keeps the search to it.
+        ("docs,", {"namespace": "docs", "namespaces": ["docs"]}),
+        (" , docs", {"namespace": "docs", "namespaces": ["docs"]}),
+        ("docs,docs", {"namespace": "docs", "namespaces": ["docs"]}),
+    ],
+)
+def test_a_namespace_lists_names_are_stripped_and_an_empty_one_or_a_repeat_left_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str, sent: dict[str, Any]
+) -> None:
+    server, (code, _, err) = _search_in(wired, capsys, namespace)
+    assert (code, err) == (0, "")
+    assert _sent(server) == {"org": "acme", "query": "q", **sent}
+
+
+def test_a_namespace_list_of_one_name_keeps_the_search_to_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `--namespace docs,` sends no `namespaces`: the server then fans out over
+    every namespace the caller reads instead of the one name typed."""
+    server, (code, _, err) = _search_in(wired, capsys, "docs,")
+    assert (code, err) == (0, "")
+    searched = KnowledgeSearchInput.model_validate(server.sent(SEARCH)[0])
+
+    async def fanned_out(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a named list fans out")
+
+    monkeypatch.setattr(fanout, "fanout_to_search", fanned_out)
+    (read, skipped), _ = asyncio.run(knowledge_search._search_scope(searched))
+    assert (read, skipped) == (["docs"], [])
+
+
+@pytest.mark.parametrize("namespace", [",", " , ,"])
+def test_a_namespace_list_of_no_name_is_refused_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str
+) -> None:
+    server, refused = _search_in(wired, capsys, namespace)
+    assert refused == (2, "", "loom docs search: --namespace lists no namespace\n")
+    assert server.sent(SEARCH) == []
+
+
+@pytest.mark.parametrize("namespace", ["docs,docs-internal", "docs,"])
+def test_a_namespace_list_beside_a_namespaces_token_is_refused_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str
+) -> None:
+    """Fails when the names of a `--namespace` list and a `namespaces=` token are joined or
+    one replaces the other: the field is given once, a list of one name included."""
+    server, (code, out, err) = _search_in(wired, capsys, namespace, "namespaces=team")
+    assert (code, out) == (2, "")
+    assert err == "loom docs search: namespaces is set by a flag and by a field; give it once\n"
+    assert server.sent(SEARCH) == []
+
+
+@pytest.mark.parametrize("namespace", ["team", " team "])
+def test_a_single_namespace_is_sent_as_typed(
+    wired: Wire, capsys: pytest.CaptureFixture[str], namespace: str
+) -> None:
+    """Fails when a `--namespace` with no comma is changed or sends `namespaces`."""
+    server, (code, _, err) = _search_in(wired, capsys, namespace)
+    assert (code, err) == (0, "")
+    assert _sent(server) == {"org": "acme", "namespace": namespace, "query": "q"}
+
+
+def test_a_namespaces_token_beside_a_single_namespace_is_sent(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server, (code, _, err) = _search_in(wired, capsys, "team", "namespaces=zeta")
+    assert (code, err) == (0, "")
+    assert _sent(server) == {
+        "org": "acme",
+        "namespace": "team",
+        "query": "q",
+        "namespaces": ["zeta"],
+    }
 
 
 def test_the_bodies_pass_the_operations_input_models(
@@ -441,6 +558,33 @@ def test_a_hit_of_an_earlier_build_prints_no_none(
     assert out == "a.md\t\t\n  score 0.0000  similarity 0.500\n    text\n"
 
 
+def test_the_rank_line_prints_a_skipped_rerank_as_the_server_words_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line rewords the server's sentence for a reranker it skipped, drops
+    it, or reads a skip into an answer whose reranker ordered the hits."""
+
+    def line(**fields: Any) -> str:
+        _, (code, out, _) = _search(wired, capsys, _answer(_hit(), **fields), "q")
+        assert code == 0
+        return out.partition("\n\n")[2]
+
+    def skipped(words: str) -> dict[str, Any]:
+        rerank = {"endpoint": "fixture", "state": "skipped", "reason": "timeout", "words": words}
+        leg = {"leg": "knowledge", "state": "complete", "rerank": rerank}
+        return {"coverage": {"complete": True, "summary": "", "legs": [leg]}}
+
+    assert line(lexical_methods=["postings"], **skipped("Rerank skipped: timed out.")) == (
+        "ranked by: lexical search postings; Rerank skipped: timed out.\n"
+    )
+    assert line(**skipped("Rerank skipped: a reason this build has no words for.")) == (
+        "ranked by: Rerank skipped: a reason this build has no words for.\n"
+    )
+    applied = {"leg": "knowledge", "rerank": {"endpoint": "fixture", "state": "applied"}}
+    coverage = {"complete": True, "summary": "", "legs": [applied]}
+    assert line(reranked_by="fixture", coverage=coverage) == "ranked by: reranked by fixture\n"
+
+
 def test_the_rank_line_names_the_index_and_the_scan(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -524,6 +668,37 @@ def test_explain_adds_each_hits_scores(wired: Wire, capsys: pytest.CaptureFixtur
     assert "score" not in without
     # The flag changes what is printed, never what is asked.
     assert _sent(plain) == _sent(explained)
+
+
+def test_a_table_answer_prints_the_hits_it_holds(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`format=table` sends the hits as `columns`, `rows` and `constants`: fails when the
+    command prints no passage, or exits as if none matched, for hits a table holds, or
+    when `fields` and `snippet_chars` do not reach the request."""
+    from server.transport.reply_shaping import tabulate_items
+
+    hits = [
+        _hit("docs/adr/0001.md", "Tokens are validated.", title="Token validation", revision=3),
+        _hit("runbooks/rollback.md", "Roll back.", locator={"line_start": 4, "line_end": 9}),
+    ]
+    _, objects = _search(wired, capsys, _answer(*hits), "q")
+    table = tabulate_items(_answer(*hits), ["results"])
+    assert "results" not in table and "locator.line_start" in table["columns"]
+    tokens = ("format=table", "fields=title", "fields=content", "snippet_chars=300")
+    server, tabled = _search(wired, capsys, table, "q", *tokens)
+    assert tabled == objects and tabled[0] == 0
+    sent = _sent(server)
+    assert (sent["format"], sent["fields"], sent["snippet_chars"]) == (
+        "table",
+        ["title", "content"],
+        300,
+    )
+    # `--json` prints the answer as it came, and a table of hits is a match.
+    _, (code, out, _) = _search(wired, capsys, table, "q", "format=table", "--json")
+    assert code == 0 and json.loads(out)["rows"] == table["rows"]
+    _, result = _search(wired, capsys, _answer(), "q", "format=table")
+    assert result == (1, "", "")
 
 
 def test_a_page_ordered_by_date_names_its_cursor(

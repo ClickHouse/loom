@@ -7,8 +7,9 @@ import asyncio
 import contextvars
 import functools
 import sys
-from collections.abc import Callable, Coroutine, Iterator
-from contextlib import contextmanager
+import threading
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 import anyio
@@ -46,6 +47,25 @@ async def in_thread[T](fn: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
     every task leaves it running too."""
     call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
     return await _waited(asyncio.get_running_loop().run_in_executor(None, call))
+
+
+@asynccontextmanager
+async def stopped_at_exit(step: asyncio.Future[Any], stop: threading.Event) -> AsyncIterator[None]:
+    """However the block ends, `stop` turns true and the thread step `step` is waited for,
+    shielded, so what the caller holds (a lease, a claim) is held until the thread is done.
+    `step` is a task over `in_thread`, whose wait outlasts a cancel, so a cancelled step's
+    thread is done too.
+    The step's error is retrieved, since a block cut off (a lease or claim lost) leaves it
+    no caller; a step a loop's shutdown cancelled has none to retrieve."""
+    try:
+        yield
+    finally:
+        stop.set()
+        if not step.done():
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({step})
+        if not step.cancelled():
+            step.exception()
 
 
 async def _waited[T](step: asyncio.Future[T]) -> T:

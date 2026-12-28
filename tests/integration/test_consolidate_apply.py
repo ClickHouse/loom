@@ -141,11 +141,11 @@ def _as_read(rows: dict[str, dict[str, Any]], keys: Any) -> dict[str, tuple[str,
 
 
 async def _runs(call: Call, namespace: str, *, count: int) -> list[dict[str, Any]]:
-    """The namespace's consolidation runs once `count` are there: the ledger's insert is
-    not waited for by the write."""
+    """The namespace's consolidation runs, of every agent, once `count` are there: the
+    ledger's insert is not waited for by the write."""
 
     async def _rows() -> list[dict[str, Any]] | None:
-        out = await _ok(call, "consolidations.list", namespace, {"limit": 500})
+        out = await _ok(call, "consolidations.list", namespace, {"agent": "*", "limit": 500})
         return out["rows"] if len(out["rows"]) >= count else None
 
     rows: list[dict[str, Any]] = await eventually(_rows, max_wait=30, description="the runs")
@@ -206,7 +206,7 @@ async def test_a_member_edited_after_the_preview_skips_the_cluster_as_changed(
     )
     after = await _live(call, namespace)
     assert _as_read(after, after) == _as_read(edited, edited) and len(after) == 6
-    assert (await _ok(call, "consolidations.list", namespace, {}))["rows"] == []
+    assert (await _ok(call, "consolidations.list", namespace, {"agent": "*"}))["rows"] == []
 
 
 @pytest.mark.parametrize("held", ["pinned", "locked"])
@@ -233,7 +233,7 @@ async def test_a_member_pinned_after_the_preview_skips_the_cluster_and_writes_no
     )
     after = await _live(call, namespace)
     assert _as_read(after, after) == _as_read(held_rows, held_rows) and len(after) == 6
-    assert (await _ok(call, "consolidations.list", namespace, {}))["rows"] == []
+    assert (await _ok(call, "consolidations.list", namespace, {"agent": "*"}))["rows"] == []
 
 
 async def test_a_hash_from_another_namespace_or_agent_applies_nothing(
@@ -260,7 +260,8 @@ async def test_a_hash_from_another_namespace_or_agent_applies_nothing(
     for ns in (namespace, other):
         after = await _live(call, ns)
         assert _as_read(after, after) == _as_read(before[ns], before[ns]), ns
-        assert (await _ok(call, "consolidations.list", ns, {}))["rows"] == []
+        # Every agent's runs: the apply under `other` records none either.
+        assert (await _ok(call, "consolidations.list", ns, {"agent": "*"}))["rows"] == []
 
 
 async def test_a_replay_of_an_applied_request_writes_nothing_and_says_already_applied(
@@ -280,7 +281,7 @@ async def test_a_replay_of_an_applied_request_writes_nothing_and_says_already_ap
     assert [(a["status"], a["retired_keys"]) for a in again] == [("already_applied", [])]
     after = await _live(call, namespace)
     assert _as_read(after, after) == _as_read(applied, applied)
-    assert len((await _ok(call, "consolidations.list", namespace, {}))["rows"]) == 1
+    assert len((await _ok(call, "consolidations.list", namespace, {"agent": "*"}))["rows"]) == 1
 
 
 async def test_two_applies_of_one_cluster_at_once_write_one_canonical_row(

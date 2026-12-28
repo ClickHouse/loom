@@ -1,17 +1,20 @@
 """Served reads: which keys an agent read returned to the agent.
 
 `recall_count` holds only the recall credit (`recall_credit.py`), which a credited
-`memory.search` writes and the rank reads. Every agent read that recalls memory, credited
-or not, also writes one row per key it returned to `loom.memory_served_daily`, in the
-background (`store.served`). No retrieval ranks on it; it answers "has an agent been shown
-this?" for the inspector and `memory.health`, and `namespace.worklist` orders the rows
-that wait for a decision by it.
+`memory.search` writes. Every agent read that recalls memory, credited or not, also writes
+one row per key it returned to `loom.memory_served_daily`, in the background
+(`store.served`). No retrieval ranks on either; the served row answers "has an agent been
+shown this?" for the inspector and `memory.health`, and `namespace.worklist` orders the
+rows that wait for a decision by it.
 
 The row is written by the op, over what its answer carries, so a hit the op trims (a
 transcript row a context pack drops, an item past a section budget) is never counted. The
 op's handler is wrapped where the op is declared; a handler another op calls directly
 records nothing of its own. Not written: a `memory.search` sent with `auto_touch: false`
-or a `memory.ask` with `reinforce: false` (evaluation reads), a key lookup (`memory.get`,
+or a `memory.ask` with `reinforce: false` (evaluation reads), a `search.query` through the
+assistant toolset, a call that continues a cut answer (it names a position earlier pages
+served, `read_envelope.continues`, or it is a `memory.search` page of the hits a reply
+budget cut: the first page wrote every key of the answer), a key lookup (`memory.get`,
 `memory.bulk_get`, `memory.list`: the agent names the key it reads), a read by the
 dashboard or the assistant (a person inspecting), and a measurement read (a bench label,
 or the `*` / `-` agent with no named consumer behind it, as
@@ -23,17 +26,21 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from datetime import date, timedelta
 from typing import Any, Protocol
 
 from server.core.datetimes import naive_utc_now
+from server.core.read_envelope import continues
 from server.identity.app.request_scope import request_scope
 from server.memory.app import after_write, recall_credit
 from server.memory.domain.context_layout import STACK_ROW_LAYERS
 from server.memory.domain.search_types import hit_row
 from server.memory.store import served
 from server.observability import degradations
+from server.observability.assistant_call import assistant_call
 from server.observability.consumer import INSPECTOR_CONSUMERS
 
 log = logging.getLogger(__name__)
@@ -103,6 +110,39 @@ def reader(input: Any) -> str:
     return recall_credit.current_named_consumer() or agent
 
 
+# A pack embedded in another reply needs the enclosing text to fit as well.
+_PackCheck = Callable[[str, Callable[[], None]], None]
+_pack_check: ContextVar[_PackCheck | None] = ContextVar("pack_check", default=None)
+
+
+def embedding_pack() -> bool:
+    """The enclosing reply takes the complete rendered pack or omits it."""
+    return _pack_check.get() is not None
+
+
+@contextmanager
+def embedded_pack(check: Callable[[str], None]) -> Iterator[Callable[[], None]]:
+    """Check the rendered text before committing receipts. Record the read only
+    when the outer reply includes it, with the scope and consumer of the pack."""
+    pending: list[Callable[[], None]] = []
+
+    def hold(rendered: str, record: Callable[[], None]) -> None:
+        check(rendered)
+        context = copy_context()
+        pending.append(lambda: context.run(record))
+
+    def release() -> None:
+        for record in pending:
+            record()
+
+    token = _pack_check.set(hold)
+    try:
+        yield release
+    finally:
+        _pack_check.reset(token)
+        pending.clear()
+
+
 def records_served[I: _AgentRead, O](
     keys_of: Callable[[I, O], Keys],
 ) -> Callable[[Callable[[I], Awaitable[O]]], Callable[[I], Awaitable[O]]]:
@@ -114,14 +154,25 @@ def records_served[I: _AgentRead, O](
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             out = await handle.__wrapped__(input)
-            try:
-                keys = keys_of(input, out)
-                if keys:
-                    agent = reader(input)
-                    if agent:
-                        schedule_served(input.org, agent, keys)
-            except Exception as e:  # noqa: BLE001 — a served row must not fail the read
-                log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
+            if continues(input):
+                # A later page of a cut answer: the first page wrote every key of it.
+                return out
+
+            def record() -> None:
+                try:
+                    keys = keys_of(input, out)
+                    if keys:
+                        agent = reader(input)
+                        if agent:
+                            schedule_served(input.org, agent, keys)
+                except Exception as e:  # noqa: BLE001 — a served row must not fail the read
+                    log.warning("served keys of %s failed (non-fatal): %s", handler.__name__, e)
+
+            hold = _pack_check.get() if keys_of is rendered_rows else None
+            if hold is None:
+                record()
+            else:
+                hold(getattr(out, "rendered", ""), record)
             return out
 
         return handle
@@ -134,12 +185,24 @@ def _hit_keys(hits: Iterable[Any], namespace: str) -> Keys:
     return [hit_row(h, namespace) for h in hits]
 
 
+def served_hits(out: Any) -> list[Any]:
+    """The hits a memory search's answer carries: its results, then those of the namespaces
+    the caller took up and the caller's own private notes, which `memory.ask` answers
+    neither of."""
+    return [
+        *out.results,
+        *getattr(out, "taken_up_results", ()),
+        *getattr(out, "private_results", ()),
+    ]
+
+
 def search_keys(input: Any, out: Any) -> Keys:
-    """memory.search: the hits served, the taken-up ones with them, unless the caller
-    asked for no usage."""
-    if not input.auto_touch:
+    """memory.search: the hits served (`served_hits`), unless the caller asked for no usage
+    or the answer is a page of the hits a reply budget cut from an earlier one
+    (`_reply_cut`), whose call wrote every key of its answer."""
+    if not input.auto_touch or getattr(out, "_reply_cut", False):
         return []
-    return _hit_keys([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
+    return _hit_keys(served_hits(out), input.namespace)
 
 
 def ask_keys(input: Any, out: Any) -> Keys:
@@ -151,7 +214,10 @@ def ask_keys(input: Any, out: Any) -> Keys:
 
 
 def procedure_keys(input: Any, out: Any) -> Keys:
-    """procedure.match: the procedures matched."""
+    """procedure.match: the procedures matched; none on a page of a cut answer, whose
+    call wrote every key of it."""
+    if getattr(input, "page", ""):
+        return []
     return [(str(m.namespace or input.namespace), str(m.memory_key)) for m in out.matches]
 
 
@@ -178,13 +244,17 @@ def stack_keys(input: Any, out: Any) -> Keys:
 
 
 def search_query_keys(input: Any, out: Any) -> Keys:
-    """search.query: the memory section's hits it kept."""
+    """search.query: the memory section's hits it kept and the caller's private notes beside
+    them, unless the call came through the assistant toolset, whose memory section records
+    no usage (`fanout._memory_input`). The hits are the search's models, as many as the
+    section holds (`read_receipts.search_query_items`): a dumped row has lost the namespace
+    its row is stored in."""
+    if assistant_call():
+        return []
     memory = out.memory or {}
-    return [
-        hit_row(h, input.namespace)
-        for h in memory.get("results") or []
-        if isinstance(h, dict) and h.get("memory_key")
-    ]
+    rows, notes = memory.get("results") or [], memory.get("private_results") or []
+    hits = [*out._memory_hits[: len(rows)], *out._private_hits[: len(notes)]]
+    return [hit_row(h, input.namespace) for h in hits if h.memory_key]
 
 
 # The window of the served figure a summary answers: today and the six days before it,

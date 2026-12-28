@@ -159,9 +159,13 @@ class World:
             result = {"tools": LISTING["tools"]}
         else:
             self.mcp_calls.append(message["params"])
-            result = {"content": [], "structuredContent": self.loom_result}
+            result = {"content": [], "structuredContent": self.served(message["params"])}
         answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         return httpx.Response(200, json=answer, headers={"mcp-session-id": "sid-1"})
+
+    def served(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The structured answer to one `tools/call`: `loom_result`, whatever was called."""
+        return self.loom_result
 
 
 class _Result:
@@ -1021,6 +1025,21 @@ def test_a_rows_definitions_basis_comes_from_its_own_counts(records: Done) -> No
         # A failed count leaves its own row estimated, not the rows counted after it.
         assert [rs.token_parts(t, MODEL, counts, spec)[1] for t in (a0, a5)] == [False, True]
     assert rs.token_parts(a5, MODEL, DefinitionCounts(), spec)[1] is False
+
+
+def test_a_rows_hop_class_is_its_items(records: Done) -> None:
+    items = {it.id: it for it in rs.load_items(records.inputs / "items.jsonl")}
+    cohort = load_plan(records.out / RUN_FILES["plan"]).cohort("framework_agent")
+    setup = rs.arm_setup(rs.load_cohorts(records.inputs / "cohorts.json")["framework_agent"], "a0")
+    record = dataclasses.replace(records.trial("framework_agent", "a0"), calls=())
+    result = LoopResult(ANSWER, [], [], 1, False, 0, [])
+
+    def hop(item_id: str) -> str:
+        trial = rs.Trial(items[item_id], record, result, setup)
+        return rs.build_row(trial, cohort, [], parts={}, exact_definitions=False, label="").hop
+
+    # The linked multi-hop failure rate reads the linked item's row alone.
+    assert (hop("rs-f07"), hop("rs-f01")) == ("linked_multi", "single")
 
 
 # ---------------------------------------------------------------- the records

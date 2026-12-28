@@ -26,7 +26,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_gates
 from server.knowledge.app import sources as app
-from server.knowledge.domain import kinds
+from server.knowledge.domain import access_list, kinds, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import (
     BACKFILL_GATED_ABOVE,
@@ -105,6 +105,15 @@ def test_the_gate_names_the_highest_migration_a_call_s_shapes_need() -> None:
     assert source_gates.gate_of("gdrive", folder, {}, {}) == 0
     assert source_gates.gate_of("gdrive", recursive, {}, {}) == source_gates.ITEMS_MIGRATION
     assert source_gates.gate_of("recording", [], {}, {}) == 0
+    # A recording config with a content option off its default waits for the build that
+    # reads it; the defaults stored as an id list wait for nothing.
+    ids = {"provider": "zoom", "ids": ["123456789"]}
+    assert source_gates.gate_of("recording", [], {}, ids) == 0
+    for option in ({"transcripts": "cloud"}, {"summaries": True}):
+        assert (
+            source_gates.gate_of("recording", [], {}, ids | option)
+            == recording_scope.RECORDING_CONTENT_MIGRATION
+        )
     assert source_gates.gate_of("slack", [], {}, {}) == SLACK_SOURCE_MIGRATION
     assert source_gates.gate_of("gdrive", folder, ON, {}) == KIND_OPTIONS_MIGRATION
     assert source_gates.gate_of("slack", [], ON, {}) == KIND_OPTIONS_MIGRATION
@@ -113,6 +122,10 @@ def test_the_gate_names_the_highest_migration_a_call_s_shapes_need() -> None:
     assert source_gates.gate_of("slack", [], {}, wide) == SLACK_BACKFILL_MIGRATION
     known = {"backfill_days": BACKFILL_GATED_ABOVE}
     assert source_gates.gate_of("slack", [], {}, known) == SLACK_SOURCE_MIGRATION
+    # Per-item access on a shared add: an older build would store it for every reader.
+    mirrored = source_gates.gate_of("gdrive", folder, {}, {}, access=domain.MIRRORED_ACCESS)
+    assert mirrored == access_list.LIST_ORIGIN_MIGRATION
+    assert source_gates.gate_of("gdrive", folder, {}, {}, access=domain.NAMESPACE_ACCESS) == 0
 
 
 def test_an_option_s_own_gate_fires_when_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:

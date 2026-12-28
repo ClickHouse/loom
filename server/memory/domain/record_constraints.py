@@ -18,7 +18,7 @@ import functools
 import json
 from typing import Any
 
-from server.core.caller_regex import compile_caller_regex
+from server.core.caller_regex import PatternTooLargeError, compile_caller_regex
 from server.core.errors import ValidationError
 
 # Keys a constraints object may carry, by field type.
@@ -27,6 +27,11 @@ NUMBER_KEYS = ("min_value", "max_value")
 KEYS = STRING_KEYS + NUMBER_KEYS
 
 _MAX_PATTERN_LEN = 256
+# The memory RE2 may keep for a pattern a schema declares, its DFA cache included. RE2
+# stops building a program that passes it, so a declaration of many patterns costs the
+# process that checks it this much work for each and no more.
+# not a setting: a bound on the work one declaration costs
+DECLARED_PATTERN_MAX_MEM = 1 << 20
 
 
 def from_field(field: Any) -> dict[str, Any]:
@@ -45,14 +50,23 @@ def from_field(field: Any) -> dict[str, Any]:
 
 @functools.lru_cache(maxsize=256)
 def _compiled(pattern: str) -> Any:
-    """A schema's pattern compiled once, with RE2: a writer chooses it, and it runs on
-    every record write, so it must not backtrack."""
+    """The pattern a record's value is searched with, compiled once with RE2: it runs on
+    every write of the field, so it must not backtrack. Only `violation` fills this, with
+    the pattern of a schema in force: an active record schema, which a namespace admin
+    registered or approved, or the profile schema an admin set. `validate_shape` compiles
+    apart from it, so a schema that is only declared, a writer's proposal included, leaves
+    no entry."""
     return compile_caller_regex(pattern)
 
 
-def validate_shape(field_name: str, field_type: str, constraints: dict[str, Any]) -> str | None:
+def validate_shape(
+    field_name: str, field_type: str, constraints: dict[str, Any], *, stored: bool = False
+) -> str | None:
     """A reason the declaration is invalid, or None. Type-checks each key
-    against the field type, compiles the pattern, and orders the bounds."""
+    against the field type, compiles the pattern, and orders the bounds. The compiled
+    pattern is dropped: `_compiled` says what is kept. A declared pattern compiles within
+    `DECLARED_PATTERN_MAX_MEM`; `stored` is a schema read back from the store, whose
+    patterns compile under RE2's own bound, as `_compiled` builds them for a write."""
     if not constraints:
         return None
     unknown = sorted(set(constraints) - set(KEYS))
@@ -73,8 +87,13 @@ def validate_shape(field_name: str, field_type: str, constraints: dict[str, Any]
         if len(pattern) > _MAX_PATTERN_LEN:
             return f"field {field_name!r}: pattern longer than {_MAX_PATTERN_LEN} chars"
         try:
-            _compiled(pattern)
+            compile_caller_regex(pattern, max_mem=None if stored else DECLARED_PATTERN_MAX_MEM)
         except ValidationError as exc:
+            if not stored and isinstance(exc, PatternTooLargeError):
+                return (
+                    f"field {field_name!r}: pattern compiles past RE2's memory bound of "
+                    f"{DECLARED_PATTERN_MAX_MEM >> 20} MiB; shorten it or a counted repeat in it"
+                )
             return f"field {field_name!r}: pattern does not compile ({exc.message})"
     for key in ("min_length", "max_length"):
         v = constraints.get(key)

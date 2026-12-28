@@ -18,6 +18,7 @@ import pytest
 from server.code.app.repo_scope import Repository
 from server.code.domain.index import repo_documents
 from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import (
     code_readers,
@@ -36,6 +37,7 @@ from server.knowledge.domain import document_links as document_links_rules
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_review import ProtectedPrefix, ReviewRules
 from server.knowledge.domain.drafts import OpenRow
+from server.knowledge.domain.text_owner import FIELD_NAMED_PATH
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.document_marks import StaleKey
@@ -60,6 +62,7 @@ def _row(uri: str, namespace: str = NS) -> dict[str, Any]:
         "namespace": namespace,
         "source_uri": uri,
         "title": uri,
+        "source_class": "asserted",
         "description": "",
         "tags": [],
         "ingested_at": AT,
@@ -793,8 +796,9 @@ async def test_new_row_fields_ride_without_fields_naming_them(world: World) -> N
     world.marked = {(NS, URI): [_mark()]}
     out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
     marked, plain = (r.model_dump(mode="json") for r in out.rows)
-    assert set(marked) == {"namespace", "source_uri", "title", "text_owner", "marks"}
-    assert set(plain) == {"namespace", "source_uri", "title", "text_owner"}
+    always = {"namespace", "source_uri", "title", "source_class", "text_owner"}
+    assert set(marked) == always | {"marks"}
+    assert set(plain) == always
     assert marked["marks"][0]["state"] == "changed" and marked["text_owner"]["kind"] == "loom"
     assert [c.repo for c in out.checked] == ["r1"]
 
@@ -822,6 +826,27 @@ async def test_mark_notes_on_a_protected_row_are_worded_for_the_callers_verdict(
     out = await document_reads.handle_knowledge_list(_input())
     assert [r.protected for r in out.rows] == [True, True]
     assert all(r.marks and r.marks[0].note.endswith(fix) for r in out.rows)
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_mark_notes_on_a_repository_document_that_names_no_class_name_the_field_over_mcp(
+    world: World, stored: str
+) -> None:
+    """Fails when the marks of a listed repository document that stores no class, or one
+    Loom does not know, name its path over MCP: the row names `imported`, so its notes
+    name the file by `text_owner.repo_path`, which the reply fences."""
+    path = "docs/guide.md"
+    uri = repo_documents.address("r1", path)
+    world.rows = [_row(uri) | {"source_class": stored, "tags": [repo_documents.KIND_TAG]}]
+    world.marked = {(NS, uri): [_mark()]}
+    with bind_budget(ReplyBudget(fences_copied_text=True)):
+        out = await document_reads.handle_knowledge_list(_input())
+    (row,) = out.rows
+    assert row.source_class == "imported"
+    assert row.text_owner is not None and row.text_owner.repo_path == path
+    assert row.marks is not None
+    (noted,) = row.marks
+    assert FIELD_NAMED_PATH in noted.note and path not in noted.note
 
 
 async def test_a_copy_reads_its_marks_at_the_address_it_is_stored_at(

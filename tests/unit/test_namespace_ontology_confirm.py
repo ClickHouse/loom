@@ -407,7 +407,6 @@ def test_the_audit_subject_records_no_note_text() -> None:
         "seen_commits": [SHA[:12]],
         "commits": [SHA],
         "cleared": 1,
-        "note_sha256": "16de7f8e21edd3b4847d1d75f1e10b09280f1757f0cf93a477faab9c6ee0ba10",
         "note_chars": len("secret reason"),
     }
     assert "secret reason" not in str(subject)

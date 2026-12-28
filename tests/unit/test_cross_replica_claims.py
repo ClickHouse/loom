@@ -278,6 +278,7 @@ def test_a_key_running_on_one_replica_is_in_progress_on_the_next(cluster: FakeCl
                 subject="s",
                 row_namespace="",
                 handler_checks={},
+                touched_labelled=False,
             )
             await request_tail.settle(tail_a)  # the answer starts: the claim is released
         replay = await on_b()

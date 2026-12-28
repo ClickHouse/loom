@@ -248,6 +248,7 @@ async def test_a_retrys_rows_carry_no_rerank_position_into_the_gates(
     ctx = SimpleNamespace(
         input=MemorySearchInput(org="o", namespace="n", query="q", recipe="quality", top_k=5),
         final_hits=[parent],
+        type_scope=None,
         chronological_intent=None,
         llm_free=False,
         search_budget=budget,
@@ -308,6 +309,7 @@ async def test_a_retry_row_does_not_unseat_a_keys_newest_row(
     ctx = SimpleNamespace(
         input=MemorySearchInput(org="o", namespace="n", query="q", recipe="quality", top_k=3),
         final_hits=block,
+        type_scope=None,
         chronological_intent=None,
         llm_free=False,
         search_budget=budget,
@@ -553,9 +555,7 @@ def stalled(monkeypatch: pytest.MonkeyPatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 0.05)
-    monkeypatch.setattr(
-        type(settings), "rerank_endpoint_map", lambda self: {"ops": "https://rerank.example"}
-    )
+    monkeypatch.setattr(settings, "rerank_endpoints_json", '{"ops": "https://rerank.example"}')
     monkeypatch.setenv("COHERE_API_KEY", "key")
     monkeypatch.setattr(rerank_mod, "_post", _never)
     monkeypatch.setattr(
@@ -598,10 +598,10 @@ async def test_a_stalled_reranker_keeps_the_input_order_within_its_timeout(
     assert degradations.current() == [f"{label}: input_order_kept (TimeoutError)"]
     assert _failing() == {label: True}
 
-    async def _answers(url: str, body: Any, headers: Any) -> httpx.Response:
-        return httpx.Response(
-            200, json={"ranked": [], "results": []}, request=httpx.Request("POST", url)
-        )
+    async def _answers(url: str, body: Any, headers: Any, read_s: Any = None) -> httpx.Response:
+        ranked = [{"memory_key": "user_editor", "namespace": "n"}]
+        payload = {"ranked": ranked, "results": [{"index": 1}]}
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(rerank_mod, "_post", _answers)
     await ranking._run_external_rerank(ctx)
@@ -660,7 +660,7 @@ async def test_a_slow_identity_check_is_not_cut_as_the_rerankers_failure(
             await asyncio.sleep(0.15)
         return None
 
-    async def _answers(url: str, body: Any, headers: Any) -> httpx.Response:
+    async def _answers(url: str, body: Any, headers: Any, read_s: Any = None) -> httpx.Response:
         ranked = [{"memory_key": "user_editor", "namespace": "n", "rank_score": 0.9}]
         payload = {"ranked": ranked, "results": [{"index": 1}, {"index": 0}]}
         return httpx.Response(200, json=payload, request=httpx.Request("POST", url))

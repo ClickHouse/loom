@@ -11,6 +11,7 @@ import asyncio
 import functools
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.identity.api.models_namespace_catalog import (
     NamespaceSummaryInput,
@@ -54,17 +55,19 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
     params = {"org": input.org, "ns": input.namespace}
 
     async def _types() -> list[dict[str, Any]]:
+        counted: dict[str, Any] = {"org": input.org}
+        names = await label_scope.where(counted, org=input.org, targets=[input.namespace])
         return await ch.query_all(
-            """
+            f"""
             SELECT memory_type, count() AS n
             FROM loom.memory FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
+            WHERE org = {{org:String}}
+              AND {names}
               AND tombstoned_at IS NULL
             GROUP BY memory_type
             ORDER BY n DESC
             """,
-            params=params,
+            params=counted,
         )
 
     async def _entities() -> list[dict[str, Any]]:
@@ -96,6 +99,8 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
             WHERE org = {org:String}
               AND namespace = {ns:String}
               AND ts >= now() - INTERVAL {win:UInt32} SECOND
+              -- a worker's row names the agent whose memory it worked on, maybe long after
+              AND kind != 'worker'
               -- the dashboard's and the assistant's reads inspect the namespace, not use it;
               -- a change to a memory from the dashboard (a set, a delete, a pin) uses it
               AND (operation IN {memory_changes:Array(String)}

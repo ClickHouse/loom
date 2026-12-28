@@ -96,8 +96,7 @@ async def _erase(user: str, *, documents: bool = False) -> None:
 async def _focused() -> list[list[list[str]]]:
     """The documents of each focus item the reconcile has not served yet."""
     from server.code.app import memory_links as code
-    from server.knowledge.app.anchor_reconcile import FOCUS_PREFIX
-    from server.knowledge.domain.anchor_check import CURSOR_NS
+    from server.knowledge.domain.anchor_check import CURSOR_NS, FOCUS_PREFIX
 
     items = await code.worker_cursors(f"{FOCUS_PREFIX}{ORG}/d/", namespace=CURSOR_NS)
     return [json.loads(v)["docs"] for v in items.values()]

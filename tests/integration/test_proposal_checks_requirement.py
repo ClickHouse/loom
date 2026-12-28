@@ -25,6 +25,7 @@ from server.auth.jwt import mint_token
 from tests.integration._eventually import wait_until
 from tests.integration._resources import (
     decided_nothing_for_a_writer,
+    from_outside,
     require_independent_review,
     unique_org,
 )
@@ -84,7 +85,9 @@ class _Queue:
 
     def post(self, op: str, body: dict[str, Any], who: str) -> httpx.Response:
         headers = {"Authorization": f"Bearer {self.tokens[who]}"}
-        return self.http.post(f"/v1/{op}", json={**self.scope, **body}, headers=headers)
+        # Each token reads NS alone, and what a test writes is from outside Loom.
+        sent = {**self.scope, **from_outside(op, body)}
+        return self.http.post(f"/v1/{op}", json=sent, headers=headers)
 
     def call(self, op: str, body: dict[str, Any], who: str) -> dict[str, Any]:
         r = self.post(op, body, who)

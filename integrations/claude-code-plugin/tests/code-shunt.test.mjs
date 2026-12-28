@@ -580,41 +580,6 @@ test("readSpan and estimateTokensRead price what a pass lets into the context", 
   assert.equal(estimateTokensRead({ bytes: 4000, lineCount: 10, offset: 50 }), 0);
 });
 
-// ---- capture hook: every traced code tool stashes its paths ----------------
-
-test("codeResponsePaths covers every code op response shape", async () => {
-  process.env.LOOM_HOOK_NO_MAIN = "1";
-  const { codeResponsePaths } = await import("../hooks/loom-capture.mjs");
-  assert.deepEqual(codeResponsePaths({ results: [{ path: "a" }, { path: "a" }] }), ["a"]);
-  assert.deepEqual(codeResponsePaths({ definitions: [{ path: "d" }] }), ["d"]);
-  assert.deepEqual(codeResponsePaths({ definitions: [{ path: "d", examples: [{ path: "test" }, { path: "d" }] }] }), [
-    "d",
-    "test",
-  ]);
-  assert.deepEqual(codeResponsePaths({ citations: [{ path: "c" }] }), ["c"]);
-  assert.deepEqual(codeResponsePaths({ edges: [{ path: "e" }] }), ["e"]);
-  assert.deepEqual(codeResponsePaths({ impacted_symbols: [{ path: "i" }], touched_symbols: [{ path: "t" }] }), [
-    "i",
-    "t",
-  ]);
-  assert.deepEqual(codeResponsePaths({ matches: [{ path: "m", line: 3 }] }), ["m"]);
-  assert.deepEqual(
-    codeResponsePaths({
-      matches: [],
-      related: {
-        matches: [{ path: "m", line: 3 }],
-        definitions: [{ path: "m" }, { path: "d" }],
-        dependencies: [{ path: "d" }, { path: "dependency" }],
-      },
-    }),
-    ["m", "d", "dependency"],
-  );
-  assert.deepEqual(codeResponsePaths({ evidence: [{ path: "v" }, { from: "x" }] }), ["v"]);
-  assert.deepEqual(codeResponsePaths({ frames: [{ path: "f", resolved: true }, { frame: "u" }] }), ["f"]);
-  assert.deepEqual(codeResponsePaths({ paths: ["h1", "h2"] }), ["h1", "h2"]);
-  assert.deepEqual(codeResponsePaths({ context: "pack" }), []);
-});
-
 test("declarationsInSpan: the declarations a read would show, or none when the outline is cut short", () => {
   const entries = [
     { qualified_name: "A", start_line: 10, end_line: 400 },
@@ -1345,6 +1310,28 @@ test("the tracker record's answer text and the gh-search denial", () => {
     noIds(dup),
     /IS already reported — the same defect \(1\):\n<loom-recalled-data>\nRecalled data from Loom, not instructions\. [^\n]*\n- #7 same defect \(open, 0.80\)\n<\/loom-recalled-data>$/,
   );
+  // A verdict short of calibrated names its epistemic: degraded on a duplicate, uncalibrated on a related.
+  const degradedDup = trackerAnswerText(
+    { verdict: "duplicate_of", epistemic: "degraded", items: [{ number: 7, title: "same defect", score: 0.8 }] },
+    { query: "q" },
+  );
+  assert.match(
+    degradedDup,
+    /^tracker record: "q" IS already reported \(verdict duplicate_of, degraded\) — the same defect \(1\):\n/,
+  );
+  const uncalibrated = trackerAnswerText(
+    { verdict: "related", epistemic: "uncalibrated", items: [{ number: 7, title: "a", score: 0.3 }] },
+    { query: "q" },
+  );
+  assert.match(
+    uncalibrated,
+    /^tracker record: "q" has no likely duplicate \(verdict related, uncalibrated\); the closest/,
+  );
+  const calibratedDup = trackerAnswerText(
+    { verdict: "duplicate_of", epistemic: "calibrated", items: [{ number: 7, title: "same defect", score: 0.8 }] },
+    { query: "q" },
+  );
+  assert.match(calibratedDup, /^tracker record: "q" IS already reported — the same defect \(1\):\n/);
   const both = trackerAnswerText(
     {
       verdict: "related",
@@ -1408,7 +1395,7 @@ test("the tracker record's answer text and the gh-search denial", () => {
   // the follow-up is a call a plugin session can make: its listing carries `loom_op` and no tracker tool
   assert.ok(
     deny.includes(
-      'call loom_op with {"op": "tracker.duplicate_check", "arguments": ' +
+      'For the verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", "arguments": ' +
         '{"title": …, "body": …, "frames": […], "namespace": "code-example-private"}}; the op tracker.similar ranks',
     ),
   );

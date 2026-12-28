@@ -264,6 +264,12 @@ SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_PENDING} LIMIT $
         LATERAL (SELECT j.created_at FROM loom.jobs j WHERE {_PENDING} AND j.org = walk.org
                  ORDER BY j.lease_until LIMIT 1) head) AS oldest
 """
+# Of the orgs $3, those holding a kind's ($1) ready or running job enqueued before $2: one
+# probe of `jobs_due` an org.
+_OPEN_BEFORE = (
+    "SELECT o AS org FROM unnest($3::text[]) AS o WHERE EXISTS (SELECT 1 FROM loom.jobs j "
+    f"WHERE {_PENDING} AND j.org = o AND j.created_at < $2)"
+)
 # A job and its index rows, the VALUES clause's end left to `_INSERT` and `_INSERT_HELD`.
 _INSERT_TEMPLATE = """
 WITH job AS (
@@ -440,11 +446,12 @@ _LEFT_S = (
 # that run's lease, and a running job's row holds its serial key. A kind's own delete of its
 # jobs (`server/memory/store/pg_delete_checks.py`) binds $2 the same way.
 QUIET = f"coalesce({_LEFT_S} + $2::float8, 0) <= 0"
+_UNFENCED = org_registry.pg_unfenced_sql("j.org")
 # The jobs `sweep` deletes: a kind's ($1) jobs in states $3 finished more than $4 seconds
 # ago, from a retention sweep's cursor ($5), once quiet. Its due age reads the same rows.
 _FINISHED_DUE = f"""j.kind = $1 AND j.state = ANY($3::text[])
   AND j.finished_at < now() - make_interval(secs => $4) AND {QUIET}
-  AND j.finished_at >= coalesce($5::timestamptz, '-infinity')"""
+  AND j.finished_at >= coalesce($5::timestamptz, '-infinity') AND {_UNFENCED}"""
 # The sweeps are leader-only (`LEADER_WRITES`): each is fenced by the workers election's
 # term, its last two arguments.
 _SWEEP_FINISHED = f"""
@@ -466,7 +473,7 @@ _SWEEP_EXPIRED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
       AND (j.payload->>'expires_at')::timestamptz < now() - make_interval(secs => $3)
-      AND {QUIET} AND {election_fence.fence(5, 6)}
+      AND {QUIET} AND {_UNFENCED} AND {election_fence.fence(5, 6)}
     ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING 1)
 SELECT count(*) FROM gone
 """
@@ -474,7 +481,7 @@ _SWEEP_ENQUEUED = f"""
 WITH gone AS (DELETE FROM loom.jobs WHERE ctid IN (
     SELECT ctid FROM loom.jobs j WHERE j.kind = $1
       AND j.created_at < now() - make_interval(secs => $3) AND {QUIET}
-      AND j.created_at >= coalesce($5::timestamptz, '-infinity')
+      AND j.created_at >= coalesce($5::timestamptz, '-infinity') AND {_UNFENCED}
       AND {election_fence.fence(6, 7)}
     ORDER BY j.created_at LIMIT $4 FOR UPDATE SKIP LOCKED) RETURNING created_at)
 SELECT count(*), max(created_at) FROM gone
@@ -530,7 +537,7 @@ SELECT count(*) FROM gone
 _ENQUEUED_CANDIDATES = f"""
 SELECT j.org, j.id, j.created_at, coalesce((j.payload->>'received')::bigint, 0) AS received
 FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs => $3)
-  AND j.created_at >= coalesce($4::timestamptz, '-infinity') AND {QUIET}
+  AND j.created_at >= coalesce($4::timestamptz, '-infinity') AND {QUIET} AND {_UNFENCED}
 ORDER BY j.created_at, j.id LIMIT $5
 """
 # The candidates still of the kind, past the retention and quiet, with their payloads: an
@@ -550,7 +557,8 @@ SELECT org, id, created_at, received, payload FROM gone
 _ENQUEUED_AGE = (
     "SELECT extract(epoch FROM now() - j.created_at - make_interval(secs => $2)) "
     "FROM loom.jobs j WHERE j.kind = $1 AND j.created_at < now() - make_interval(secs => $2) "
-    "AND j.created_at >= coalesce($3::timestamptz, '-infinity') ORDER BY j.created_at LIMIT 1"
+    f"AND j.created_at >= coalesce($3::timestamptz, '-infinity') AND {_UNFENCED} "
+    "ORDER BY j.created_at LIMIT 1"
 )
 # The jobs a namespace erasure reaches, locked in id order, with whether it deletes each
 # (`dropped`) and its lease left: the namespace's own jobs are dropped, and the jobs of
@@ -722,6 +730,19 @@ WITH locked AS (
     WHERE j.org = $1 AND j.id = locked.id AND j.state IN ('ready', 'running')
 )
 SELECT id, live, left_s FROM locked
+"""
+# The jobs of kind $2 naming one of the threads $4 of namespace $3 whose runs may still
+# send, as `_FENCE_THREAD` finds them, each with its lease left, locked in id order and
+# left as they are: a claim skips a locked job, so a run that starts once the caller
+# commits reads what it committed.
+_THREAD_LEASES = f"""
+SELECT {_LEFT_S} AS left_s FROM loom.jobs j
+WHERE j.org = $1 AND j.kind = $2 AND j.namespace = $3
+  AND (j.payload->>'thread_id') COLLATE "C" = ANY($4::text[])
+  AND (j.state IN ('ready', 'running')
+       OR (j.state IN ('cancelled', 'failed')
+           AND j.lease_until > now() - make_interval(secs => $5)))
+ORDER BY j.id FOR UPDATE OF j
 """
 _DELETE_IDS = (
     "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = $2 "
@@ -1553,6 +1574,15 @@ async def backlog(kind: str, cap: int) -> tuple[int, float | None]:
     return int(row["pending"]), None if oldest is None else float(oldest)
 
 
+async def open_before(kind: str, at: datetime, orgs: Collection[str]) -> set[str]:
+    """Of `orgs`, those holding a ready or running job of `kind` enqueued before `at`
+    (Postgres's clock, which stamps `created_at`); no statement for no org."""
+    if not orgs:
+        return set()
+    rows = await pg.fetch(_OPEN_BEFORE, kind, at, sorted(orgs))
+    return {r["org"] for r in rows}
+
+
 async def cancel(org: str, job_id: UUID) -> bool:
     """Cancel a ready or running job, raising its token so its run writes nothing more;
     False when it had ended or is gone."""
@@ -1813,6 +1843,21 @@ async def fence_thread(conn: Any, org: str, kind: str, namespace: str, thread_id
         kept=[],
         leases=[float(r["left_s"]) for r in rows if r["left_s"] is not None],
     )
+
+
+async def thread_leases(
+    conn: Any, org: str, kind: str, namespace: str, thread_ids: Sequence[str]
+) -> list[float]:
+    """In `conn`'s transaction, which changed the heads of `thread_ids`, the leases under
+    which a run of a job of `kind` naming one of them may still send what it read before
+    that change. The jobs stay as they are and are locked until the commit, so a run that
+    starts later reads the change. One range of `jobs_by_thread` per thread."""
+    if not thread_ids:
+        return []
+    rows = await conn.fetch(
+        _THREAD_LEASES, org, kind, namespace, list(thread_ids), pg.insert_bound_s()
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 
 
 async def delete_ids(org: str, kind: str, ids: Sequence[UUID]) -> int:

@@ -1,4 +1,10 @@
-"""Checked source metadata, discovery and exact-identity read statements."""
+"""Checked source metadata, discovery and exact-identity read statements, the item
+link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
+and a source's board state, the decisions holding a lineage link to a purged one, the
+reads of field-class masking, the one-column card reads, the decision mining worker's
+reads and budget, and the reads of an upstream tenant's registrations: the org's sources
+of a kind that hold their own credential, and the count of the items two sources' copies
+share."""
 
 from __future__ import annotations
 
@@ -8,16 +14,37 @@ from datetime import date, datetime
 from typing import Any
 from unittest.mock import patch
 
+from server.auth.context import collections_where
 from server.core import pg
+from server.core.label_scope import LabelScope
+from server.core.principals import COLLECTION_PREFIX
 from server.erasure.store import census
+from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.app.item_links_read import LinkScope, StrongOnly, authority_terms
 from server.knowledge.app.search import HybridSearchQuery, _common_where
+from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LinkPosition, OwnedKey
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
+    catalog,
+    decision_mining,
+    discussion_turns,
+    document_facets,
+    documents,
+    facet_query,
+    field_classes,
+    group_members,
+    item_links,
+    mining_spend,
     slack_removals,
     source_access,
+    source_boards,
     source_candidates,
     source_documents,
+    source_passes,
     sources,
 )
 from tests.analyzer.cases._common import MODEL, NS, ORG, SMALL_VEC, rows_by_substring
@@ -35,9 +62,45 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.active_sources(ORG, [NS], ch=ch)
     await source_access.listings(ORG, [(_MIRROR, _SOURCE)], ch=ch)
     await source_access.metadata(ORG, [(_MIRROR, _URI)], ch=ch)
-    await source_access.group_members(ORG, [(_MIRROR, _SOURCE, "group")], ch=ch)
+    await source_access.group_members(
+        ORG, [(_MIRROR, _SOURCE, "group"), (_MIRROR, _SOURCE, "")], frozenset({"a@b.c"}), ch=ch
+    )
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
+    # The sources that map a bot's identity labels: by label alone, as the bots listing
+    # reads them, and with each whole mapping, as a reader takes it.
+    scope, scope_params = collections_where([COLLECTION_PREFIX + "research"])
+    for with_principals in (False, True):
+        await sources.reads_as_rows(
+            ORG,
+            ["support"],
+            hidden=[NS],
+            scope=scope,
+            scope_params=scope_params,
+            limit=1001,
+            with_principals=with_principals,
+            ch=ch,
+        )
+
+
+async def _field_classes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await field_classes.declarations(ORG, ch=ch)
+    await field_classes.item_values(ORG, [(NS, _URI)], [(NS, "customer")], limit=1001, ch=ch)
+
+
+async def _card_columns(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A source card's grade, and whether its source's documents are produced from Loom
+    reads, which a put of a table or push source reads."""
+    await catalog.card_authority(ORG, NS, "notes", _SOURCE, ch=ch)
+    await catalog.card_derived(ORG, NS, "notes", _SOURCE, ch=ch)
+
+
+async def _identity_groups(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """An identity turn's statements on a source's memberships: whether it holds its
+    over-cap row, the groups a whole turn retires, and the readers past the cap."""
+    await group_members.holds_cap(ORG, _MIRROR, _SOURCE, ch=ch)
+    await group_members.older_than(ORG, _MIRROR, _SOURCE, _DATED, limit=1000, ch=ch)
+    await group_members.over_cap_members(ORG, _MIRROR, _SOURCE, cap=2000, bound=20_001, ch=ch)
 
 
 async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -59,7 +122,7 @@ async def _candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
         tags_every=c["filtered"],
         dated=DateRange(_DATED, _DATED) if c["filtered"] else None,
     )
-    where, params = _common_where(query)
+    where, params = await _common_where(query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(source_tags=["source-id:" + _SOURCE], toks=query.tokens, keys=query.keys)
     coarse = ["owner:reader"] if c["coarse"] else None
@@ -143,9 +206,176 @@ async def _slack_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         await slack_removals.retention_removed_days(ORG, NS, "eng-slack", after=after, ch=ch)
 
 
+async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # A walk's end read: live now or as of a time, holding then or not, by relation or
+    # direction, from a key's start and past a position, under the authority rule every
+    # read sends (the decision relations' term, then the downgrade rule).
+    at = _DATED if c["as_of"] else None
+    scope = LinkScope(
+        ORG,
+        (NS,),
+        0,
+        ReadPlan(ORG),
+        (),
+        LabelScope(targets=(NS,)),
+        StrongOnly(frozenset({(NS, "extractor:a")})),
+    )
+    terms = authority_terms(scope, "strong")
+    await item_links.end_rows(
+        ORG,
+        [1, 2],
+        [NS],
+        pairs=[("cites", "out")] if c["pairs"] else [],
+        direction="out",
+        terms=terms,
+        after={2: LinkPosition(0, 0, "cites", 1, 3)},
+        per_end=11,
+        at=at,
+        valid_at=at,
+        ch=ch,
+    )
+    await item_links.alias_rows(ORG, [1], [NS], ch=ch)
+    await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
+    # a decision's lineage erase deletes every version of the keys its set no longer keeps
+    decision = decision_address(NS, "decision:" + "a" * 32)
+    await item_links.delete_owned_keys(
+        ORG, NS, decision, [OwnedKey(LINEAGE_ASSERTER, "revises", 1, 2)], ch=ch
+    )
+    # a writer outside the derive reads its own owners' derivation records back, and counts them
+    await item_links.derivations_by_prefix(ORG, NS, "code:closing/", ch=ch)
+    await item_links.derivation_totals(ORG, NS, "code:closing/", ["closing=0f"], ch=ch)
+    # a document relabelled in place writes its record again under the new label
+    await item_links.relabel_record(
+        ORG, NS, _PUBLIC_URI, label_set_id=7, reach_removed=["ops#5:public"], now_ns=1, ch=ch
+    )
+
+
+async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A page's last good passes and its write rate, in its namespace and a mirror.
+    await source_passes.last_good(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+    await source_passes.written_since(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
+
+
+async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A board listing's read-back of its own rows at the board, then the source's state.
+    await item_links.owned_end_rows(
+        ORG,
+        NS,
+        ["github://acme/projects/7"],
+        relation="member_of",
+        direction="in",
+        prefixes=["board:widgets/acme/7"],
+        authority="strong",
+        limit=100,
+        ch=ch,
+    )
+    await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
+
+
+async def _holders(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A decision purge's read of the decisions in every namespace whose lineage holds a
+    # scope link to the decision it removes.
+    await item_links.holders_at(
+        ORG,
+        decision_address(NS, "decision:" + "a" * 32),
+        relations=("restates", "revises"),
+        asserter=LINEAGE_ASSERTER,
+        limit=100,
+        ch=ch,
+    )
+
+
+async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # The decision mining worker's discovery, its ripe batch, the list's counts and the
+    # held documents' gauge.
+    namespaces = [NS] if c["homes"] else None
+    await documents.written_since(ORG, 1, limit=100, namespaces=namespaces, ch=ch)
+    await documents.mining_heads(ORG, NS, [_PUBLIC_URI], searchable=c["homes"], ch=ch)
+    await discussion_turns.last_said(ORG, [(NS, _PUBLIC_URI, 1)], ch=ch)
+    await decision_mining.rows_of(ORG, [(_SOURCE, NS, _PUBLIC_URI)], ch=ch)
+    await decision_mining.ripe_batch(ORG, [_SOURCE], _DATED, 20, ch=ch)
+    await decision_mining.counts(ORG, [_SOURCE], ch=ch)
+    await decision_mining.held_counts([(ORG, _SOURCE)], ch=ch)
+    # A namespace's uploads as a source: the namespaces that mine them, a page of their
+    # backfill, and the namespaces of the uploads ids a spend summary names.
+    await namespaces_repo.mining_uploads(ch=ch)
+    await sources.upload_addresses(ORG, NS, _PUBLIC_URI, 1000, ch=ch)
+    await decision_mining.namespaces_of(ORG, [_SOURCE], ch=ch)
+
+
+async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A source's daily mining budget: the day's spend, the rows a spent budget queues, the
+    # rows a changed selection reopens and the counts of the queued ones; and the rows a
+    # mining of another link scope asks to compare a decision again.
+    await mining_spend.for_day(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
+    await mining_spend.add(ORG, NS, _SOURCE, _DATED.date(), {mining_spend.MINING: (0.5, 1)}, ch=ch)
+    await decision_mining.queue_ripe(ORG, _SOURCE, _DATED, "budget", 1, ch=ch)
+    await decision_mining.reopen(ORG, _SOURCE, ["not_selected", "excluded"], 1, ch=ch)
+    await decision_mining.queued_counts(ORG, [_SOURCE], ch=ch)
+    await decision_mining.ask_compare(ORG, NS, [(NS, _PUBLIC_URI, "decision:0a1b")], 1, ch=ch)
+
+
+async def _document_count(ch: RecordingCH, c: dict[str, Any]) -> None:
+    mirrors = c["mirrors"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS, _MIRROR) if mirrors else (NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=1,
+        uri_prefixes=["manual/"] if c["filtered"] else [],
+        docset=DocSetFilter(contains="deploy" if c["filtered"] else None),
+    )
+    where, params = await _common_where(query)
+    if mirrors:
+        where.append(document_facets.admission_sql())
+        params.update(
+            mirrors=[_MIRROR],
+            admitted=[(_MIRROR, _SOURCE, 1)],
+            home_from=[f"{_MIRROR}#{_SOURCE}"],
+            home_to=[NS],
+        )
+    sql = facet_query.document_count(where, mirrors=mirrors, has_prefix=bool(query.uri_prefixes))
+    await facet_query.run(sql, params, mirrors=mirrors, ch=ch)
+
+
+async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await sources.shared_sources_of(ORG, ("notion", "linear"), ch=ch)
+    # A mirrored source's copies, addressed past the item, against a namespace source's.
+    await documents.shared_items(
+        ORG,
+        documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE),
+        documents.CopySet(NS, "source:handbook", ""),
+        ch=ch,
+    )
+
+
+async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The titles of a source's copies by item id, which a source's exposure reads."""
+    await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
+        Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
+        Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "document_count",
+            facet_query.__name__,
+            _document_count,
+            {"filtered": (False, True), "mirrors": (False, True)},
+        ),
+        Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
+        Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
+        Case(
+            "item_link_reads",
+            item_links.__name__,
+            _links,
+            {"as_of": (False, True), "pairs": (False, True)},
+        ),
         Case("slack_retention_removed_days", slack_removals.__name__, _slack_removals, {}),
+        Case("source_pass_reads", source_passes.__name__, _passes, {}),
         Case(
             "connected_source_history",
             sources.__name__,
@@ -153,7 +383,17 @@ def cases() -> list[Case]:
             {},
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
+        Case("source_copy_titles", sources.__name__, _copy_titles, {}),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
+        Case("field_class_reads", field_classes.__name__, _field_classes, {}),
+        Case("source_card_column_reads", catalog.__name__, _card_columns, {}),
+        Case(
+            "identity_stream_groups",
+            group_members.__name__,
+            _identity_groups,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
         Case(
             "mirror_chunk_reads",
             source_candidates.__name__,

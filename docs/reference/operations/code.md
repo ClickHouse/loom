@@ -17,6 +17,9 @@ The coding-agent sessions of a scope the caller may see, latest activity first.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | Any branch namespace of the repository; lists sessions on every indexed branch of it. |
 | `branch` | `str` | `''` | One branch namespace of that repository, to list its sessions alone. |
@@ -31,7 +34,7 @@ The coding-agent sessions of a scope the caller may see, latest activity first.
 | `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
 | `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
 | `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
-| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not, or when more pages follow. |
 
 ## `code.agent_use`
 
@@ -41,7 +44,11 @@ How coding agents used the code index, per repository, client and week.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | Any branch namespace of the repository; the report covers every indexed branch of it. |
 | `branch` | `str` | `''` | One branch namespace of that repository, to report it alone. |
@@ -52,6 +59,7 @@ How coding agents used the code index, per repository, client and week.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `summary` | `str` | One sentence on the report, or why it is empty. |
 | `scope` | `Literal['repository', 'repo_group', 'readable']` | The form of the request's scope: one repository, a group, or all. |
 | `since` | `date` | The first day the report covers, UTC. |
@@ -72,6 +80,7 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -87,13 +96,14 @@ Ask a QUESTION about this codebase and get a grounded answer with [file:line] ci
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `answer` | `str` | The grounded answer text; empty on abstention or on an uncached retrieval-only or over-cap call. |
 | `partial` | `bool` | True when retrieval or provider limits prevent a complete response. |
 | `partial_reason` | `str` | Sanitized reason for an incomplete response; empty when complete. |
 | `note` | `str` | Caller-facing warning about missing retrieval or synthesis. |
 | `coverage` | `Literal['', 'full', 'partial', 'none']` | Synthesis self-assessment, not verified correctness; empty on cached answers. |
 | `citations` | `list[dict[str, Any]]` | The units the answer used (or was shown when none is cited): {path, start_line, end_line, symbol, unit_id} each; the retrieved units when no answer is synthesized. |
-| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false or the namespace is over its cost cap \| abstained = no grounded answer (`abstain_reason` says why). |
+| `source` | `Literal['cached', 'synthesized', 'abstained']` | cached = served from the answer cache \| synthesized = answered now, or with no answer when synthesize=false, the namespace is over its cost cap or LOOM_LLM_PROVIDER=none (`degraded` names it) \| abstained = no grounded answer… |
 | `cache_similarity` | `float` | Cosine between this question and the served cached question; 0.0 unless source=cached. |
 | `cache` | `str` | What the answer cache did. hit (a cached answer whose key, identifiers and files all matched) \| miss \| stale (the nearest entry's files, prompt version or age invalidated it) \| guarded (the nearest cached question names different… |
 | `cache_saved_ms` | `int` | On a served entry: the synthesis wall (ms) and upstream cost (USD) the entry recorded when it was written, i.e. what this call did not pay. |
@@ -114,7 +124,11 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -130,6 +144,7 @@ Which release branches still carry the bug this fix removed, and the exact PR to
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
 | `verdict` | `str` | gap \| pending \| covered \| not_affected \| unknown — the worst branch's word |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| fix_not_found \| no_fix \| no_branches \| per-branch unknown reasons (deadline, no_index, no_branch_version, …) |
@@ -155,7 +170,11 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -169,6 +188,7 @@ The set-wide backport report: which merged fixes labelled for backport does a re
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `skipped_branches` | `list[dict[str, str]]` | Configured release branches this caller cannot read, skipped (never silently): [{namespace, reason}]. |
 | `branch` | `str` | the branch asked for ('' = every configured release branch) |
 | `branch_namespace` | `str` | The namespace of the branch asked for; "" when every branch was read. |
@@ -191,6 +211,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -200,7 +221,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `symbols` | `list[str]` | *(computed)* | Crashing frames from the stack trace (qualified symbol names, at most 12); the code index resolves them to files, and their specific bare names rank the diffs. |
 | `paths` | `list[str]` | *(computed)* | Repo-relative source paths to scan (at most 20), beside the frames' files. |
 | `patterns` | `list[str]` | *(computed)* | Greppable literals from the report (an error code, an identifier in the message, a setting name); with `issue_number` they are also derived from the issue's text. |
-| `issue_number` | `int` | `0` | A tracker issue number: Loom reads but does not verify its previously recorded triage observations for the release range, its text for patterns, and its `caused_by` / `fixes` edges for the named culprit and fix. 0 = none. |
+| `issue_number` | `int` | `0` | A tracker issue number: Loom reads but does not verify its recorded triage observations for the release range, its text for patterns, its `caused_by` links and edges for culprits and leads, and its `fixes` edges for the fix. 0 = none. |
 | `text` | `str` | `''` | The report's own words (title, body, error) when there is no tracker issue to read them from — they feed the fusion's vector and lexical legs and the suspects the report names. |
 | `rerank` | `bool` | `False` | One LLM call reranks the fused top 20 (+~2 s); a weak fused top reranks without asking |
 | `deadline_ms` | `int \| None` | `None` | Answer within this many milliseconds with the best candidates found so far. |
@@ -212,20 +233,23 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `good_version` | `str` | `''` | The newest release that the caller or an upstream test observed as clean; Loom does not test it, and the value wins over the issue's `clean_on`. "" = from the issue, or a lookback from `bad_version`. |
 | `widen_to_directories` | `bool` | `True` | widen the candidate set from the frames' files to their directories when frames or patterns can rank within it |
 | `wideners` | `list[str]` | *(computed)* | What may bound the scan when no frame resolves to a file — `patterns` (the window's diffs carrying the issue's rarest identifiers), `component` (the directories the issue's component touches), `fix_candidate` (the fix's own files: the… |
-| `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph` still say what the record holds |
+| `rescan` | `bool` | `False` | Run the scan even when the record already names the culprit (an introducing commit or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what the record holds, and a PR a strong link names carries… |
 | `limit` | `int` | `10` | At most this many candidates (1–25). |
 | `marks` | `bool` | `True` | Marks on the candidates (backport, revert, reverted, re-land, whitespace / rename-only, touches_symbol, named); false returns the ranked candidate dicts unmarked |
+| `page` | `str` | `''` | A page an earlier answer's `cut.next` names: the candidates a reply budget left out of it, each read again by its PR number under the caller's access now, with no scan, rerank or model call. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | candidates \| no_candidates \| already_bisected \| graph_named \| unknown |
 | `candidates_from` | `str` | Where the candidates came from — `tracker` (its PR diff scan), `code_history` (loom's own PR ledger of the repository, when no tracker is linked or it holds no changed files), or `none` |
-| `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge. |
+| `causes` | `list[str]` | Why the answer is thin or empty: tracker_unbound \| tracker_unavailable \| no_failing_version \| no_resolved_paths \| introduced_commit_known \| caused_by_edge; on a page, page_expired (the page is gone: run the bisect again) \|… |
 | `epistemic` | `str` | always lower_bound: the upstream file list and the diff text are what was searched; an empty answer excludes nothing |
-| `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?}; with `marks`… |
+| `candidates` | `list[dict[str, Any]]` | {pr_number, title, author, merged_at, minor_version, matched_paths, matched_symbols, matched_patterns, added_patterns, kind change\|meta, has_test, url, score, merge_commit_sha, merge_sha_source stored\|mirror\|"", named_by?… |
 | `marks` | `dict[str, Any]` | what the marks stage did: {status ok\|skipped\|ledger_failed, git_calls, demoted, promoted, relands} |
-| `named_by_graph` | `list[int]` | PR numbers the tracker graph's `caused_by` edges name for the issue; when set, the candidates are these and no scan ran |
+| `named_by_graph` | `list[int]` | PR numbers a strong `caused_by` link names when no scan ran: the candidates are then these (`named_by: caused_by_edge`). |
 | `fix_blame` | `dict[str, Any]` | What blaming the fix's rewritten lines found — the fix, its parent, the ranges blamed and the PRs they name; absent without a fix |
 | `fusion` | `dict[str, Any]` | What the fusion read — {window_prs, signals: {name: count}, suspects: {named, mentioned}, rerank?}; each fused candidate carries `why` (the signals that ranked it in their top 10); absent when fusion did not run. |
 | `patterns` | `list[str]` | the greppable literals the ranking used (given ∪ derived from the issue) |
@@ -246,7 +270,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 | `frames` | `list[str]` | The bare frame names the diffs were ranked by: distinct, at least 6 characters, generic names dropped. |
 | `issue` | `dict[str, Any]` | the issue's QA fact, as the tracker serves it, when issue_number was given |
 | `introduced_commit` | `str` | The introducing commit the issue record holds; "" when none. |
-| `fix_candidate` | `dict[str, Any] \| None` | The issue's probable fix from the link pass when no `caused_by` edge and no introducing commit exist (score above the floor) — or the record's own `fixes` edge (`source: record`); `paths_used` on it when its source files became the scan's… |
+| `fix_candidate` | `dict[str, Any] \| None` | The issue's probable fix from the link pass when no strong `caused_by` link and no introducing commit exist (score above the floor) — or the record's own `fixes` edge (`source: record`); `paths_used` on it when its source files became the… |
 | `tracker_namespace` | `str` | The tracker namespace bound to this code namespace that was read; "" when none is bound. |
 | `tracker_unavailable` | `bool` | True when a tracker is bound but its read failed. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -263,7 +287,11 @@ Which merged PRs last touched these lines, between release A and B?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -284,6 +312,7 @@ Which merged PRs last touched these lines, between release A and B?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | candidates \| no_candidates \| unknown \| introduced_unknown (stage introduced: blame saw no in-window line; the list is the file-touching fallback) |
 | `causes` | `list[str]` | window_unresolved \| path_not_indexed \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| tracker_unavailable |
 | `epistemic` | `str` | exact when the blame leg ran (line attribution), lower_bound when only the ledger answered (file-level) or the introduced stage is blameless |
@@ -313,7 +342,11 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -327,6 +360,7 @@ The files, then the definitions, that `namespace` has and `against` lacks or hol
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `compares` | `str` | What the answer compares, in words: the two indexed heads, tip to tip. |
 | `head` | `BranchDiffSide \| None` | `namespace`'s side, then `against`'s: each head is the commit pinned for every row below. |
 | `base` | `BranchDiffSide \| None` |  |
@@ -375,15 +409,22 @@ Derive this namespace's calibration and persist it: the code-specific abstention
 
 ## `code.callees`
 
-What does this symbol call — forward call edges (depth<=3), tier-marked like code.callers.
+What does this symbol call — forward call edges (depth&lt;=3), tier-marked like code.callers.
 
 `POST /v1/code.callees` · MCP `loom_code_callees` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
@@ -407,12 +448,18 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
-| `overlay` | `bool` | On the wire only when `pr_number` was given. |
-| `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
+| `overlay` | `bool` | On the wire only when `pr_number` or `working_files` was given. |
+| `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed, `posted:` or `working:` and a digest of the text for one sent without its commit; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
 | `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
@@ -427,7 +474,11 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
-| `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
+| `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
+| `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -439,9 +490,16 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
@@ -465,12 +523,18 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `edges` | `list[CodeEdgeWire]` | The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*` for callees) is the answer. |
 | `seed_symbols` | `list[str]` | Qualified names of the definitions the walk started from; empty when refused as ambiguous. |
-| `overlay` | `bool` | On the wire only when `pr_number` was given. |
-| `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
+| `overlay` | `bool` | On the wire only when `pr_number` or `working_files` was given. |
+| `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed, `posted:` or `working:` and a digest of the text for one sent without its commit; "" when there is no overlay. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files. |
 | `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `resolved_by` | `str` | How a read-side name spelling bound — `anonymous_namespace` (`(anonymous namespace)::` segments stripped) or `tail` (a namespace the definition does not carry dropped; one definition fit), or `registration` when a SQL-level name (`sumMap`… |
@@ -485,7 +549,11 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 | `epistemic` | `str` | Epistemic envelope. |
 | `causes` | `list[str]` | Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`. |
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
-| `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
+| `candidate_sites` | `CodeCandidateSitesWire \| None` | Calls that may reach the seed (callers) or that it may make (callees), ranked: those the resolver declined and those through an event or a signal. |
+| `registrations` | `list[RegistrationWire]` | code.callers: where the seeds are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so a seed without an edge is not dead code. |
+| `registrations_more` | `int` | code.callers: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `cross_repo` | `CrossRepoBlock \| None` | With `repo_group`: callers in the group's other members through HTTP routes, IDL and published packages. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -497,7 +565,11 @@ What merged in an area since you last caught up there: the merged pull requests,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -515,6 +587,7 @@ What merged in an area since you last caught up there: the merged pull requests,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the days receipts are kept, `retention_read_receipts_days`… |
 | `since_at` | `str` | The start of the window, ISO 8601 UTC; a pull request merged in that second after the position's pull request is listed. |
 | `until_at` | `str` | The end of the window, ISO 8601 UTC; now when it is the indexed head. |
@@ -537,7 +610,11 @@ Paths that differ between a commit the checkout holds and the indexed commit.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -549,6 +626,7 @@ Paths that differ between a commit the checkout holds and the indexed commit.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `known` | `bool` | True exactly when `paths` is the complete list; false means nothing is known. |
 | `reason` | `Literal['', 'base_unknown', 'no_mirror', 'capped', 'as_of_unknown']` | Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror (no mirror here, or git failed on it), capped (more than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror lacks it). |
 | `base_commit` | `str` | The request's `base_commit`. |
@@ -565,7 +643,11 @@ Briefing at the START of a task, instead of exploring file by file.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
@@ -577,13 +659,15 @@ Briefing at the START of a task, instead of exploring file by file.
 | `task` | `str` | `''` | The change about to be made ("add a new tracker op"), or a pasted issue: a briefing instead of the map. |
 | `token_budget` | `int` | `0` | Estimated-token cap on context; 0 (default) is unlimited. |
 | `sections` | `list[Literal['symbols', 'co_change', 'tests', 'reviews', 'prs', 'qa', 'files']]` | *(computed)* | Precomputed packs only. |
+| `page` | `str` | `''` | Sent by a `cut.next`, never set by a caller: the page of the search hits a reply budget's cut of a task briefing parked, from which the briefing is built again with no search. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
-| `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
+| `context` | `str` | The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet; '' on a `page` that expired. |
 | `tokens_used` | `int` | Estimated tokens of `context`. |
 | `source` | `Literal['precomputed', 'task', 'orientation', 'unavailable']` | precomputed (the PR's stored pack) \| task (a briefing for `task`) \| orientation (the repository map) \| unavailable (no pack for the PR). |
 | `truncated` | `bool` | True when a precomputed pack was cut to `token_budget`; false for the other sources. |
@@ -598,7 +682,11 @@ List the stored per-PR context packs of a repository, optionally for one PR.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -611,6 +699,7 @@ List the stored per-PR context packs of a repository, optionally for one PR.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[CodeContextPackRow]` | Live packs, newest built first; title, author and merged_at are '' when the PR history lacks the PR. |
 | `total` | `int` | Every live pack matching the filter, not only this page. |
 
@@ -622,7 +711,11 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -637,6 +730,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `pr_number` | `int` | The PR asked about; 0 when none was named. |
 | `source` | `str` | ledger \| head_sha \| supplied |
 | `title` | `str` | The ledger PR's title; '' when the PR is not in the ledger or none was named. |
@@ -665,6 +759,9 @@ What the index holds per language and how far it reads each: a language's `tier`
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -718,6 +815,7 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -729,6 +827,7 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `commit` | `str` | the full SHA |
@@ -747,7 +846,11 @@ Is this already tested?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -761,6 +864,7 @@ Is this already tested?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `subject` | `str` | The subject as given (the one of symbol, path, setting that was set). |
 | `subject_kind` | `str` | symbol \| path \| setting |
 | `verdict` | `str` | covered_by \| weak_evidence \| uncovered \| unknown |
@@ -783,6 +887,7 @@ One Mermaid flowchart drawn from index rows.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -804,6 +909,7 @@ One Mermaid flowchart drawn from index rows.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `summary` | `str` | One line: what was drawn, what was cut and, when something was, how to narrow. |
 | `as_of` | `str` | The indexed commit the diagram was drawn at; for service, every member's, as `<namespace>@<first 12 hex>`, or `<namespace>@unindexed` for a member with no indexed commit, sorted by namespace and joined by ", ". |
 | `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, contract for service, or '' without edges. |
@@ -828,9 +934,10 @@ Draft a cited document of a directory, a file or a tree of modules.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
 | `namespace` | `str` | `''` | The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. |
-| `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
+| `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:&lt;id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
 | `path` | `str` | `''` | A directory (its files and those under it) or a file of the repository; '' or '.' (default) is the root. |
 | `tree` | `bool` | `False` | Draft one document per module under `path`, then an index page, `max_documents` a call; resume with `cursor`. |
 | `max_documents` | `int` | `10` | Documents considered this call (drafted, unchanged, skipped or edited), 1 to 20 (default 10). |
@@ -841,6 +948,7 @@ Draft a cited document of a directory, a file or a tree of modules.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespace` | `str` | The namespace written to. |
 | `repo` | `str` | The repository, owner/name. |
 | `documents` | `list[DraftDocRow]` | One row per document considered, in path order; the index page last. |
@@ -860,14 +968,19 @@ The scopes Explore offers to draft for the file a person views.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
-| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. |
+| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:&lt;id>, a git remote or one of its code namespaces. |
 | `path` | `str` | required | The file viewed, from the repository root, as the code index names it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repo` | `str` | The repository, owner/name. |
 | `namespace` | `str` | Its trunk code namespace, where the dashboard drafts. |
 | `may_draft` | `bool` | Whether the caller may draft into the trunk: a maintainer of the repository. |
@@ -882,7 +995,11 @@ Before editing, read source, tests and notes.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
@@ -890,22 +1007,32 @@ Before editing, read source, tests and notes.
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
-| `name` | `str` | `''` | Name, path:symbol, path:line, or file with clues. |
-| `clues` | `list[str]` | *(computed)* | Text fragments or exact declarations. |
-| `names` | `list[str]` | *(computed)* | Exact names or locations. |
-| `include_related_source` | `bool` | `True` | Set false after reading extra bodies. |
+| `name` | `str` | `''` | Name, path:symbol or path:line. |
+| `flow_to` | `str` | `''` | Trace calls from name. |
+| `clues` | `list[str]` | *(computed)* | Literal text fragments or exact declarations. |
+| `names` | `list[str]` | *(computed)* | Batch of exact names or locations. |
+| `source_mode` | `Literal['inline', 'numbered', 'local_read']` | `'inline'` | Return raw bodies by default, numbered lines or local read locations. |
+| `include_related_source` | `bool` | `True` | Set false to omit related bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
-| `token_budget` | `int` | `0` | Estimated-token cap on the definitions and candidates of a `diff` or `names`, but the first read is answered whatever its size; 0 (default) is no cap. |
+| `token_budget` | `int` | `0` | Reply or batch token cap. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
 | `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
+| `registrations` | `list[RegistrationWire]` | Where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -921,11 +1048,15 @@ Before editing, read source, tests and notes.
 | `neighbour_tokens` | `int` | Estimated tokens the `neighbours` block cost (counted in `tokens_returned`). |
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
+| `flow` | `dict[str, Any]` | With flow_to, the directed static path from name. |
+| `edit_budget` | `dict[str, Any]` | File revision, anchor and omitted lines or blocks for a budgeted single edit. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
 | `names_not_listed` | `int` | code.edit_context with a `diff`: how many names it neither answered nor lists, the runs in no definition past the bound among them; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
+| `overlay` | `bool` | code.symbol only, on the wire when a working tree was sent: true = a definition of a file in `working_files` has its lines, signature and body from that text (tier `overlay`, no `body_hash`) and the ids of its index row, and one in… |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
 
 ## `code.enclosing`
 
@@ -935,7 +1066,11 @@ Batched `path:line` -> enclosing function.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
@@ -952,8 +1087,10 @@ Batched `path:line` -> enclosing function.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `results` | `list[dict[str, Any]]` | one entry per input location, input order preserved: {path, line, symbol, symbol_id, qualified_name, signature, tier, kind, start_line, end_line} kind is "function" / "method" / "fixture" for a line inside a function body; "class"… |
 | `resolved` | `int` | Locations that landed inside a function, type, or document section. |
 | `paths_indexed` | `int` | distinct input paths that have any symbol rows |
@@ -976,7 +1113,11 @@ Real call sites of a symbol, ranked test-covered-first — a current, tested usa
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -989,6 +1130,7 @@ Real call sites of a symbol, ranked test-covered-first — a current, tested usa
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `examples` | `list[dict[str, Any]]` | Call sites, test-covered callers first: {caller, path, line, tier, test_covered, body}, body = the smallest chunk around the line (up to 4,000 chars, '' when none). |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -1000,7 +1142,11 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1010,10 +1156,13 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 | `stem` | `str` | `''` | A basename without extension, matched exactly or as its leading prefix; exact matches sort first. '' = no stem filter. |
 | `path_prefix` | `str` | `''` | Only paths under this prefix; '' = no prefix filter. |
 | `limit` | `int` | `50` | At most this many files (1..500). |
+| `include_declarations` | `bool` | `False` | Include indexed callable and type declarations only for a complete, fresh listing. |
+| `include_links` | `bool` | `False` | Include observed calls and inheritance between files with include_declarations. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `files` | `list[dict[str, Any]]` | {path, lang, size_bytes, loc, indexed_commit}; exact stem matches first, then path order. |
 | `total` | `int` | matching files before `limit` |
 | `truncated` | `bool` | True when `total` is larger than the files returned. |
@@ -1030,7 +1179,11 @@ Which CI build first carried this commit?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1042,15 +1195,16 @@ Which CI build first carried this commit?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | built \| not_yet_built \| unknown |
 | `causes` | `list[str]` | tracker_unbound \| tracker_unavailable \| sha_unknown \| candidates_exhausted \| pr_not_merged |
 | `epistemic` | `str` | exact: a run names the sha (or the PR's own head builds); lower_bound: the earliest of ≤ 10 checked bases descends from it |
 | `sha` | `str` | The full commit sha the answer is about (from the input, the mirror or the ledger). |
 | `pr_number` | `int` | The PR the commit merged, from the input or the ledger; 0 when unknown. |
 | `merged_at` | `str` | When the PR merged, from the ledger (ISO-8601); "" when the ledger has no row. |
-| `commit_time` | `str` | The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha. |
+| `commit_time` | `str` | The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha or cannot date the commit. |
 | `ledger_known` | `bool` | True when the PR ledger knows the subject. |
-| `mirror_known` | `bool` | True when the code mirror holds the commit. |
+| `mirror_known` | `bool` | True when the code mirror holds the commit and dates it. |
 | `first_build` | `dict[str, Any]` | {kind named\|carrier\|own, check_start_time, version, docker_tag, minor_version, git_ref, pull_request_number, commit_sha, base_sha} |
 | `lag_hours` | `float \| None` | hours from the merge (or commit) to the first carrying run |
 | `later_builds` | `int` | runs started after it inside the window (later bases not individually checked) |
@@ -1074,9 +1228,14 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Include linked lessons (default true) or set false when you already have the relevant notes. |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `focus_paths` | `list[str]` | *(computed)* | Prefer up to 20 active paths in close matches, empty by default. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1111,7 +1270,9 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `lead` | `list[dict[str, Any]]` | First on the wire when `lead` read it: the block code.symbol leads with, for the first page's first function, method, class or type definition outside test files and documents whose name the pattern holds, else the first such one. |
 | `matches` | `list[dict[str, Any]]` | {path, line, text, scope, scope_start_line, scope_end_line} per matching LINE, path/line ordered except when prioritize_patterns gives different literals first-page slots. scope_* is the span of the enclosing unit named by `scope` (0/0… |
@@ -1154,7 +1315,11 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1171,6 +1336,7 @@ The merged PRs that most recently touched a symbol or path: number, title, autho
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `prs` | `list[dict[str, Any]]` | Merged PRs, newest first: {pr_number, title, author, merged_at, labels, body_excerpt} plus `reviews` / `review_count` when asked; number lookups return the history rows. |
 | `paths` | `list[str]` | The files the PRs were read for; for number lookups, the files the returned PRs touched. |
 | `items` | `list[dict[str, Any]]` | number lookups only: what each number is (issue / pr, state, title) |
@@ -1208,9 +1374,16 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
@@ -1237,8 +1410,14 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `impacted_symbols` | `list[dict[str, Any]]` | Each row {qualified_name, path, hop, tier}; a row whose function is a registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`) carries `via: "registration"` — the seed is reached through a registry; the key is absent otherwise. |
 | `impacted_tests` | `list[dict[str, Any]]` | The test files code.test_gate lists for the same change at its default depth (2, whatever `depth` the radius is walked at), at most 30, strongest evidence first: each row as a code.test_gate `tests` row ({test_path, why, evidence, run… |
 | `co_change_files` | `list[dict[str, Any]]` | Files changed in the same merged PRs as the seed paths, most often first ({path, prs}, at most 20): the last 10 PRs for the symbol shape, 50 for the diff shape. |
@@ -1247,7 +1426,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `touched_source_left_out` | `int` | How many source (non-test) definitions `touched_symbols` leaves out past its cap; test rows left out are not counted. |
 | `co_change_missing` | `list[dict[str, Any]]` | Diff shape: co-change files absent from the change ({path, prs, of}, at most 5, support at least 4 PRs and 15%); empty for the symbol shape. |
 | `owners` | `list[dict[str, Any]]` | Who to ask: {author, share, prs, reviews, last_merged_at} from merged PRs over the seed paths — the PRs a person AUTHORED (`prs`) and the ones they REVIEWED (`reviews`, inline comments), recency-decayed (120-day half-life), share floor, at… |
-| `reverts` | `list[dict[str, Any]]` | Merged PRs over the seed paths that were REVERTS ({pr_number, title, merged_at}, newest first, <=5): the one kind of history that says what not to do, invisible to symbol lookups (the code is back) and to co-change (same files as the… |
+| `reverts` | `list[dict[str, Any]]` | Merged PRs over the seed paths that were REVERTS ({pr_number, title, merged_at}, newest first, &lt;=5): the one kind of history that says what not to do, invisible to symbol lookups (the code is back) and to co-change (same files as the… |
 | `counts_floor` | `bool` | Same epistemic contract as code.callers: radius counts are floors. |
 | `unresolved_calls` | `int` | Symbol shape: call sites named like the seed(s) that the fast tier declined to bind — the size of the floor. |
 | `ambiguous_calls` | `int` | Declined call sites with several same-named definitions (see `unresolved_calls`). |
@@ -1259,8 +1438,13 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `resolved_by` | `str` | `anonymous_namespace` \| `tail` \| `python_module` \| `registration` \| `file_symbol` when a read-side name form bound; "" and off the wire for an exact hit. |
 | `verdict` | `str` | Why the radius is empty, '' when it is not. |
 | `paths_seen` | `list[dict[str, str]]` | Diff shape: every path the request named, with its class — `test` \| `doc` \| `config` \| `unindexed` (outside the indexed prefixes, or a source path the index holds no file row for) \| `src` — so the verdict is actionable without re-deriving… |
+| `registrations` | `list[RegistrationWire]` | With the verdict `no_static_callers`: where the symbol's definitions, or the functions the change touches, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are… |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
+| `note` | `str` | Says that a function without a direct call is registered, so it can be called indirectly; "" and off the wire when no entry of `registrations` is surely about one of the functions. |
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
-| `overlay_head_sha` | `str` | The PR head commit whose post-image was parsed; "" when there is no overlay. |
+| `overlay_head_sha` | `str` | As on code.callers: the head parsed, or `working:` and a digest of the files sent. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files, each a `touched_symbols` seed. |
 | `overlay_note` | `str` | Why the overlay is off: `head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap (`no_git_mirror: ...`, `no_git_history: ...`), or `error` when a mirror or store read failed or its load raised, which `degraded` names; when it… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -1273,7 +1457,11 @@ List the files the code index failed to parse or ingest, with the error and the 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1284,6 +1472,7 @@ List the files the code index failed to parse or ingest, with the error and the 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[CodeIndexErrorRow]` | Files whose last ingest recorded an error, newest first. |
 | `total` | `int` | Every errored live file in the namespace, not only the rows returned. |
 
@@ -1295,7 +1484,11 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1308,6 +1501,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repo` | `str` | The repository identity. |
 | `branch` | `str` | The branch this entry indexes. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
@@ -1325,7 +1519,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
 | `pr_cursor` | `str` | The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read from its git history (`forge: git`) never moves. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |
-| `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (<= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
+| `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (&lt;= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
 | `clone_fetched_at` | `str` | When the ingest pass last fetched this entry's mirror (the `clone_head` row's updated_at, ISO-8601 UTC; '' with no fetch on record). |
 | `fetch_overdue` | `bool` | True when the last fetch, or with none on record the `git_head` write, is older than `code_fetch_stale_after_seconds`. |
 | `fast_tier_lag` | `int` | First-parent commits between `git_head` and `clone_head`; -1 when either is unknown. |
@@ -1353,6 +1547,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 | `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
 | `groups` | `list[str]` | The repository groups holding this namespace (code.repo_group.list), in name order. |
+| `settings` | `CodeRepoSettings \| None` | The entry's settings; null in the brief answer and for a namespace no entry indexes. |
 
 ## `code.map`
 
@@ -1362,7 +1557,11 @@ PageRank-ordered orientation map of the indexed repository with per-file summary
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1374,6 +1573,7 @@ PageRank-ordered orientation map of the indexed repository with per-file summary
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `map` | `str` | The repository map as Markdown: module cards and call-graph hubs, then the most-called symbols when the fan-in stats exist. |
 | `tokens_used` | `int` | Estimated tokens of `map`. |
 | `commit_sha` | `str` | The fast-tier watermark (`git_head`) the map reflects; '' before the first pass. |
@@ -1412,9 +1612,16 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1427,10 +1634,16 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `path` | `str` | The repo-relative path read, normalised from the request. |
-| `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier} |
+| `entries` | `list[dict[str, Any]]` | source order: {kind, qualified_name, signature, start_line, end_line, tier}; every entry of a file sent in `working_files` comes from its text, with tier `overlay` |
 | `total` | `int` | declarations found for the requested kinds |
 | `returned` | `int` | Entries in `entries`. |
 | `elided` | `int` | Declarations left out because `token_budget` ran out (`total - returned`). |
@@ -1443,6 +1656,9 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 | `head_truncated` | `bool` | True when the fixture is longer than the `head` returned; omitted with `head`. |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS). |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+| `overlay` | `bool` | On the wire only when a working tree was sent: true = the file is answered as the checkout has it, from its text when that was sent and is not in `overlay_unused`. |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
+| `overlay_note` | `str` | Says that the edits delete the file; omitted for any other file. |
 
 ## `code.path_guards`
 
@@ -1452,7 +1668,11 @@ The conditions that stand on the call path from `from_symbol` to `to_symbol`: th
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1466,6 +1686,7 @@ The conditions that stand on the call path from `from_symbol` to `to_symbol`: th
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['guarded_by', 'no_guard_named', 'path_found', 'path_not_found', 'unknown']` | guarded_by a guard on some hop names `mentions` no_guard_named the path was found, no guard on it names `mentions` path_found the path was found and `mentions` was empty (listing) path_not_found the bounded walk emptied its frontier… |
 | `causes` | `list[str]` | Machine-readable causes behind `unknown`, and the standing floors of a syntactic read otherwise (empty on guarded_by/no_guard_named/path_found only when nothing further limited the answer). |
 | `epistemic` | `Literal['lower_bound']` | Always `lower_bound`: guards are read syntactically inside each caller only. |
@@ -1509,6 +1730,9 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1529,12 +1753,13 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `commit_sha` | `str` | The commit the batch's rows are at. |
 | `applied_at` | `str` | When the batch was applied; '' until then. |
 | `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |
+| `index_shipment` | `str` | The batch id of the shipment the namespace applied last; '' before its first. |
 | `format_version` | `int` | The shipment format version this deployment reads. |
 | `shape` | `dict[str, str]` | The entry a shipment must be built for (a header's `shape`), each value as canonical JSON; {} when the namespace has no entry indexed elsewhere. |
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
 | `stage_stamps` | `dict[str, str]` | The stamp per ingest stage a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies. |
 | `language_stamps` | `dict[str, str]` | The stamp per language family a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
-| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} when none are. |
+| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
 
 ## `code.pr_check`
 
@@ -1544,7 +1769,11 @@ A PR draft asks whether a PR like it already exists.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1561,23 +1790,25 @@ A PR draft asks whether a PR like it already exists.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | duplicate_of \| related \| none — `none` carries no items (open it) |
 | `items` | `list[dict[str, Any]]` | [{pr_number, state: open\|merged\|closed, title, author, opened_at, merged_at, closed_at, relation: duplicate\|related, score, evidence: [str], shared_paths, files_total, linked_issues, labels, found_by: [leg], features}] |
 | `undecided` | `bool` | the top candidate sits in the upper related band: a human should look |
 | `epistemic` | `str` | heuristic (every leg read) \| lower_bound (a leg was unavailable) \| unavailable |
 | `thresholds` | `dict[str, float]` | The score cut-offs the verdict used: {duplicate, related}. |
-| `legs` | `dict[str, Any]` | rows read per leg, or "unavailable: <reason>" |
+| `legs` | `dict[str, Any]` | rows read per leg, or "unavailable: &lt;reason>" |
 | `draft` | `dict[str, Any]` | what the draft became: title_tokens, paths, symbols, issues |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.read`
 
-Read indexed lines.
+Read path:start-end or path + [[start,end]].
 
 `POST /v1/code.read` · MCP `loom_code_read` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
@@ -1588,17 +1819,20 @@ Read indexed lines.
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `ranges` | `list[str] \| list[CodeReadRangeInput \| str] \| list[list[int]]` | *(computed)* | Inclusive one-based ranges as path:start-end strings, objects with path and line bounds, or [start, end] pairs sharing the top-level path. |
 | `path` | `str \| None` | `None` | Repository-relative file for a single range or a batch of line pairs. |
+| `expected_commit` | `str` | `''` | Every requested range must have this indexed file revision. |
 | `start_line` | `int \| None` | `None` | First line of a single range, one-based. |
 | `end_line` | `int \| None` | `None` | Inclusive last line, defaulting to start_line. |
-| `prefix` | `str \| None` | `None` | Path prefix to read as one bundle ('' = whole repository); not with path or ranges. |
-| `token_budget` | `int \| None` | `None` | Bundle cap in estimated tokens: default 16000; over MCP at most 20000 and the reply budget, filled to 85%. |
-| `count_only` | `bool` | `False` | With prefix: token counts per child directory and whether the bundle fits, no source. |
+| `prefix` | `str \| None` | `None` | Read one bundle ('' = repository). |
+| `token_budget` | `int \| None` | `None` | Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. |
+| `count_only` | `bool` | `False` | Bundle fit and tokens per child directory. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
-| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap or a cut left out, with the rows another row read for the answer supersedes. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
+| `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
 | `results` | `list[CodeReadRange]` | Empty for a bundle or a count. |
 | `as_of` | `dict[str, Any]` |  |
 | `trace_run_id` | `str` | Joins this read to the code trace and request ledger. |
@@ -1613,7 +1847,11 @@ List the most recently indexed commits of a repository, decorated with subject a
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -1624,6 +1862,7 @@ List the most recently indexed commits of a repository, decorated with subject a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[CodeRecentCommitRow]` | Commits the fast tier wrote files at, newest ingest first. |
 
 ## `code.refresh`
@@ -1678,6 +1917,7 @@ Rename a symbol: a git-apply diff of every reference the index binds, plus what 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
@@ -1695,6 +1935,7 @@ Rename a symbol: a git-apply diff of every reference the index binds, plus what 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['complete', 'review_unresolved', 'capped', 'invalid_identifier', 'shadowing', 'ambiguous', 'unavailable']` |  |
 | `epistemic` | `Literal['exact', 'lower_bound']` |  |
 | `causes` | `list[str]` |  |
@@ -1726,11 +1967,11 @@ Add a repository's branch as a new read-only index.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
+| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
 | `name` | `str` | `''` | The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repository's path. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
-| `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant and a token that names the namespace). |
+| `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant, and a token that names the namespace or the reader's own sign-in). |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; stored encrypted, never returned. |
 | `git_proxy_identity` | `str` | `''` | The user name this repository's git presents to the deployment's git proxy; only a platform admin may set it. |
 | `path_prefixes` | `list[str]` | *(computed)* | Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the whole tree. |
@@ -1741,6 +1982,15 @@ Add a repository's branch as a new read-only index.
 | `include_contrib` | `bool` | `False` | Index `contrib/` paths, which the built-in rules leave out. |
 | `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
 | `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
+| `forge` | `Literal['', 'forgejo', 'git']` | `''` | Where the repository's merged pull requests are read from ('' = the host says). |
+| `depends_on` | `list[str]` | *(computed)* | Namespaces this repository's code calls into (a vendored submodule indexed as its own entry): a definition missing here is looked for there, under the caller's own authorization. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']]` | *(computed)* | Further compiler tiers over the same tree, beside `scip_producer`. |
+| `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
+| `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
+| `git_extra_branches` | `str` | `''` | Globs of the remote's branches the mirror carries besides the indexed one (`release/*`), comma-separated; fetched at each pass, never indexed by this entry. |
+| `git_fetch_pr_heads` | `bool` | `True` | Whether the entry has its mirror carry the heads of the open pull requests (the PR overlay). |
+| `trunk` | `bool` | `False` | The entry is the trunk whose readers its repository's branches take, before one on `main` or `master`. |
+| `embed_reuse_from` | `str` | `''` | A namespace the caller reads, whose vectors are copied where the content is the same. |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -1749,11 +1999,11 @@ Add a repository's branch as a new read-only index.
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1772,16 +2022,24 @@ Index another branch of a repository the caller maintains.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
+| `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | What the branch takes in place of the index's own; None keeps the index's. |
+| `depends_on` | `list[str] \| None` | `None` |  |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
+| `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`, and refused as there. |
+| `embed_reuse_from` | `str \| None` | `None` | A namespace the caller reads, whose vectors are copied as for `code.repo.add`: the first index copies from the nearest indexed branch, where one is nearest. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to a closed one and for a name taken back from a closed restricted one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1799,7 +2057,7 @@ What a Git remote shows before anything is written — every branch with its hea
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org adding the repository. |
-| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
+| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; used once. |
 | `git_proxy_identity` | `str` | `''` | The user name this read presents to the deployment's git proxy; only a platform admin may set it. |
 | `query` | `str` | `''` | Case-insensitive substring of the branch name to match. |
@@ -1808,7 +2066,7 @@ What a Git remote shows before anything is written — every branch with its hea
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `warnings` | `list[str]` |  |
@@ -1826,7 +2084,7 @@ What a Git remote shows before anything is written — every branch with its hea
 
 Retire a repository index.
 
-`POST /v1/code.repo.remove` · MCP `loom_code_repo_remove` · role `admin` · idempotent · audited · stable
+`POST /v1/code.repo.remove` · not served over MCP · role `admin` · idempotent · audited · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1870,7 +2128,7 @@ Retire the listed `namespaces`, branches of one repository, in one call.
 
 ## `code.repo.set_access`
 
-A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`).
+A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`) — or whether a branch takes its trunk's readers.
 
 `POST /v1/code.repo.set_access` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -1878,21 +2136,35 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `classification` | `str` | required | `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION. |
-| `join_policy` | `str` | required | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
+| `classification` | `str \| None` | `None` | `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION. |
+| `join_policy` | `str \| None` | `None` | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
 | `confirm` | `str` | `''` | Must equal `namespace` when the call widens `restricted` to `standard`, which also needs an admin grant of the caller's own there (a copy that does not come from one of the repository's operator entries does not count); else unused. |
+| `inherits_trunk_access` | `bool \| None` | `None` | A branch only, in a call of its own: false stops it taking its trunk's readers; true starts it again where it is classified as its trunk is, with a join policy no stricter. |
+| `audience_grants` | `list[str] \| None` | `None` | The groups (`group:<id>`), or `public`, that read the repository under an audience, in a call of its own: null keeps the stored list, [] clears it. |
+| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository, or with `audience_grants`: answer the preview and change nothing. |
+| `preview_sha256` | `str` | `''` | The `preview_sha256` of the dry run this call confirms. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `repo` | `str` | The repository's GitHub owner/name. |
-| `classification` | `str` | The classification as written (lower-cased). |
-| `join_policy` | `str` | The join policy as written (lower-cased). |
-| `previous_classification` | `str` | The entry's classification before this call: `restricted` when either the entry, as this process last read it, or its directory row said so. |
-| `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
+| `classification` | `str` | The entry's classification after this call (lower-cased): as written by an access change, and as it stands by its two rows (with neither row, as configured) for a call that changes no access. |
+| `join_policy` | `str` | The entry's join policy after this call (lower-cased): as written by an access change, and the directory row's (with no directory row, the registry row's; with neither row, as configured) for a call that changes no access. |
+| `previous_classification` | `str` | The entry's classification before this call: `restricted` when its directory row or its registry row said so (an operator entry with no registry row: as configured). |
+| `previous_join_policy` | `str` | The join policy before this call: the directory row's, and with no directory row the registry row's, which can be `closed` (where none is stored: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
+| `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
+| `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches it wrote, of those `code.repos` lists to the caller: those that take its readers, with the same access, and those a restriction restricted under their own stricter join policy. |
+| `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
+| `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
+| `audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list after it, as it stays after a dry run. [] on any other call, which changes the list only when a restriction drops `public`; `code.repos` lists it. |
+| `previous_audience_grants` | `list[str]` | A call that sends `audience_grants`: the repository's list before it; [] on any other call. |
+| `audience_grants_source` | `Literal['', 'op', 'config']` | A call that sends `audience_grants`: who set the list after it (`code.repos`'s `audience_grants_source`); '' on any other call. |
+| `audience_preview` | `RepoAudiencePreview \| None` | An audience grants dry run's answer; nothing was stored. |
+| `audience_applied` | `RepoAudienceCounts \| None` | A confirmed `public` addition's counts, read again as it applied. |
 
 ## `code.repo.set_documents`
 
@@ -1902,6 +2174,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
@@ -1916,12 +2189,13 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
 | `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
 | `description` | `str \| None` | `None` | The card of the repository's document set: what its documents hold, what their dates mean and where they stop, at most 500 characters; '' clears it and None keeps it. |
-| `tags` | `list[str] \| None` | `None` | The admin's tags of the document set, at most 8, each <prefix>:<value>; [] clears them and None keeps them. |
+| `tags` | `list[str] \| None` | `None` | The admin's tags of the document set, at most 8, each &lt;prefix>:&lt;value>; [] clears them and None keeps them. |
 | `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key, `path:<directory>`, each at most 300 characters; '' removes one and None keeps all. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `enabled` | `bool` | The option as written. |
@@ -1997,6 +2271,44 @@ A maintainer sets the trackers this repository reads (the registered records of 
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
 
+## `code.repo.update`
+
+Change what a repository added from the page (a registry entry) says about itself without changing what is indexed: where its pull requests are read from, the namespaces it depends on, whether the…
+
+`POST /v1/code.repo.update` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | Applies at the next pass: the history of merged pull requests reads it then. |
+| `depends_on` | `list[str] \| None` | `None` | Applies at once (the entry is read per request); `[]` clears. |
+| `org_readable` | `bool \| None` | `None` | Applies at once; only a platform admin may set it, and a restricted index is never org-readable. |
+| `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
+| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `repo` | `str \| None` | `None` |  |
+| `branch` | `str \| None` | `None` |  |
+| `path_prefixes` | `list[str] \| None` | `None` |  |
+| `exclude` | `list[str] \| None` | `None` |  |
+| `exclude_generated` | `bool \| None` | `None` |  |
+| `embed_exclude` | `list[str] \| None` | `None` |  |
+| `include_contrib` | `bool \| None` | `None` |  |
+| `include_contrib_paths` | `list[str] \| None` | `None` |  |
+| `ignore_file` | `str \| None` | `None` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `repo` | `str` |  |
+| `changed` | `list[str]` | The fields written. |
+| `applies_at_once` | `list[str]` | Of `changed`: those every process applies within `effective_within_s`, and those the next ingest pass or fetch applies. |
+| `applies_next_pass` | `list[str]` |  |
+| `effective_within_s` | `int` | Seconds within which every process re-reads the entry. |
+| `refresh_pending` | `bool` | The fields are stored, but the registry could not be read after: the process that answered serves the entry as before until its next read. |
+
 ## `code.repo_group.delete`
 
 A maintainer (admin) of every member deletes a repository group.
@@ -2022,13 +2334,18 @@ The repository groups the caller can see: those with a member the caller reads.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `member` | `str` | `''` | '' = every group the caller can see; else the groups holding this code namespace. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `groups` | `list[RepoGroup]` | Sorted by name. |
 
 ## `code.repo_group.set`
@@ -2039,6 +2356,7 @@ A maintainer (admin) of every member, old and new, creates or replaces a reposit
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `repo_group` | `str` | required | The group's name: lowercase letters, digits and `-`, starting with a letter or a digit, at most 63 characters. |
 | `members` | `list[str]` | required | Code namespaces of the org, in the order replies list them; duplicates are dropped. |
@@ -2048,6 +2366,7 @@ A maintainer (admin) of every member, old and new, creates or replaces a reposit
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `group` | `RepoGroup` | The group as written: the caller reads and maintains every member. |
 | `created` | `bool` | True when no live group had the name (a deleted group's name counts as free). |
 | `added` | `list[str]` | Members this call added, in the order they were sent. |
@@ -2061,7 +2380,11 @@ List readable repositories and permitted request-only or adoption metadata.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2074,6 +2397,7 @@ List readable repositories and permitted request-only or adoption metadata.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `repos` | `list[CodeRepoSummary]` | Readable entries and permitted request-only or adoption metadata, narrowed to the `repo` / `repos` match when either was given; [] when none. |
 | `self_service` | `bool` | Whether this deployment adds and retires repositories from the page (LOOM_CODE_SELF_SERVICE_ENABLED). |
 
@@ -2085,7 +2409,14 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
@@ -2108,6 +2439,11 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `verdict` | `Literal['', 'gaps', 'no_source_change', 'nothing_to_check', 'covered_no_gaps', 'unsettled']` | The brief's answer, read off its sections before any of them: gaps (act on `verdict_causes`) \| no_source_change \| nothing_to_check (each source line it changes is in no function and one the brief exempts: a blank line or a C++ `//`, prose… |
 | `verdict_causes` | `list[str]` | Under gaps, the gap names (`uncovered_symbol`, `symbol_with_regressions`, `randomized_setting`, `rationale_check`), then what the brief did not read in full, then the tests, history and settings causes; under unsettled, what was not read… |
 | `pr_number` | `int` | The PR the brief is of (from the stored brief when the request named only `merge_sha`). |
@@ -2117,8 +2453,8 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `stored` | `bool` | True when this call built the brief and stored it |
 | `complete` | `bool` | True when a brief was served that its build would store (no read failed, fell back or may come out differently) and the response has no `degraded` entry; a cap or token cut leaves it true |
 | `provenance` | `dict[str, Any]` | A mirror-built brief's disclosure — source, ledger, merge_commit (mirror_first_parent: placed by PR number on the first-parent chain \| named_commit: the commit the read or the stored row named), files, title (tracker \| mirror), tracker… |
-| `overlay` | `bool` | On the wire only for `open: true`. |
-| `overlay_head_sha` | `str` | The open PR's head the brief was read or built at; '' when the mirror lacks it. |
+| `overlay` | `bool` | On the wire only for `open: true` or a working tree. |
+| `overlay_head_sha` | `str` | The open PR's head the brief was read or built at, '' when the mirror lacks it; for a working tree `working:` and a digest of what was sent. |
 | `overlay_added` | `int` | Functions the open PR adds (the symbols section's `via: added` rows). |
 | `overlay_note` | `str` | With no brief: why (`head_not_in_mirror`, `no_merge_base`, `no_repo_entry`, a mirror gap such as `no_git_mirror: ...` or `no_git_history: ...`, or `error` for a failed read of the head, the branch tip or the merge base, which `degraded`… |
 | `tier` | `str` | The tier served. |
@@ -2171,6 +2507,9 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2190,21 +2529,24 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations by question, behavior or identifier using `query`.
+Find implementations with `query`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `include_lessons` | `bool` | `True` | Attach `lessons`: the memories about the answer's top files (for code.context_pack, a `task` briefing's only). |
 | `lesson_namespaces` | `list[str]` | *(computed)* | The memory namespaces `lessons` reads besides the repository's team rules (over MCP the caller's memory home, filled in); one the caller cannot read is skipped. |
+| `focus_paths` | `list[str]` | *(computed)* | Prefer up to 20 active paths in close matches, empty by default. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `query` | `str` | required | Issue, task, behavior question or identifier to locate in indexed code. |
+| `delivered_ranges` | `list[CodeDeliveredRange]` | *(computed)* | Break close ties away from up to 16 inclusive line ranges still visible at the given Git head and blob, empty by default. |
 | `report` | `str` | `''` | The whole text, with its line breaks, when `query` is only its opening (a bug report the caller cut to search with). |
 | `top_k` | `int` | `5` | At most this many results per page (1-25). |
 | `token_budget` | `int \| None` | `None` | Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET (default 0). |
@@ -2212,9 +2554,11 @@ Find implementations by question, behavior or identifier using `query`.
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
 | `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
+| `allow_source_pick` | `bool` | `False` | With builtin:pick, allow a clear location question to use matching source definitions in one file before calling the pick model. |
+| `omit_pick_cause` | `bool` | `False` | With builtin:pick, request the ranking and confidence without the separate call that explains the cause. |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
-| `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |
+| `bodies` | `Literal['auto', 'none', 'preview', 'paths'] \| None` | `None` | paths or preview lines. auto gives source, none cards. |
 | `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
@@ -2227,6 +2571,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `path_globs` | `list[str]` | *(computed)* | Indexed-route file filters, rg `-g` / `-t` style: keep paths matching any glob (`*.cpp`, `src/Parsers/`), drop paths matching any exclude, restrict to a language's extension set (cpp, python, sql, ...). |
 | `exclude_globs` | `list[str]` | *(computed)* | Drop paths matching any of these globs (same syntax as path_globs); at most 8. |
 | `langs` | `list[str]` | *(computed)* | Keep only files of these languages by extension (cpp, c, python/py, js, ts, go, rust, java, sql, md, ...); an unknown name is a 422 listing the known ones. |
+| `connectivity` | `Literal['off', 'support', 'pagerank', 'weighted']` | `'off'` | Rank by connections between independent query matches using support counts, uniform PageRank or tier-weighted PageRank, off by default. |
 | `legs` | `Literal['hybrid', 'lexical', 'vector'] \| None` | `None` | Leg ablation for A/B: None/"hybrid" = both legs; "lexical" skips the vector leg AND the embedding call; "vector" skips the lexical leg. |
 | `track_path` | `str` | `''` | Developer diagnostic, not exposed to the shunt: the path of the file the caller EXPECTED to see. |
 | `vector_model` | `str` | `''` | Second vector model: the spec of an embedder the deployment lists in LOOM_CODE_SEARCH_VECTOR_MODELS. |
@@ -2239,7 +2584,9 @@ Find implementations by question, behavior or identifier using `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`; each row {path, memory_key, namespace, excerpt, code_state}, with `rev`, `first_written`, `changed_since`, `code_moved` and `supersedes_key`… |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
 | `results` | `list[CodeUnit]` | The ranked units served on this page, cut to top_k and the token budget; empty on an abstain with no pool or a not-covered path. |
 | `route` | `str` | symbol_exact \| hybrid \| symbol_miss_hybrid |
@@ -2250,10 +2597,10 @@ Find implementations by question, behavior or identifier using `query`.
 | `abstain_code` | `Literal['', 'no_match', 'below_threshold', 'low_calibrated_confidence', 'not_covered', 'pattern_too_broad', 'identifier_absent', 'off_domain']` | Why it abstained: no_match (nothing survived) \| below_threshold (top cosine under the abstain threshold) \| low_calibrated_confidence \| not_covered (path outside the index) \| pattern_too_broad \| identifier_absent (no file names it) \|… |
 | `abstain_reason` | `str` | Human-readable reason for the abstain, with what to do instead; "" when not abstaining. |
 | `retrieval_risk` | `Literal['low', 'medium', 'high', 'abstain']` | Risk band of `retrieval_confidence` at the deployment's cut-offs: low, medium or high; abstain when the search abstains, which is decided apart from the confidence. |
-| `retrieval_confidence` | `float` | Confidence 0-1 that the index holds an answer, not that the first result is the right one: the vector leg's best cosine on the embedder's calibrated scale, or a fixed 0.95 on an exact symbol match and 0.5 on the history route. |
+| `retrieval_confidence` | `float` | Confidence 0-1 that the index holds an answer, not that the first result is the right one: the vector leg's best cosine on the embedder's calibrated scale, or a fixed 0.95 on an exact symbol or file match and 0.5 on the history route. |
 | `pick_confidence` | `Literal['', 'high', 'medium', 'low']` | What the listwise pick (`rerank: "builtin:pick"`) said of the results it put first: high = it is confident the first one is a definition the fix changes, medium = one of its picks probably is, low = probably none is. |
 | `pick_cause` | `str` | One sentence that states the cause of the reported bug, beside a `pick_confidence` of high: which definition among the first three picks of this page is at fault and why it produces the symptom. |
-| `route_agreement` | `float` | Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol hit. |
+| `route_agreement` | `float` | Share (0-1) of the retrieval routes that ran and agreed: the primary hit, lexical and vector legs sharing a top-10 chunk, a fuzzy-symbol hit; 1.0 on an exact symbol or file hit. |
 | `calibration_explanation` | `str` | The inputs of `retrieval_confidence` as text (best_cosine and the two calibrated cosines it is read between), plus the legs the answer ranked without past the deadline. |
 | `tokens_returned` | `int` | Estimated tokens of the served page (results, history section and annotations). |
 | `constrained` | `bool` | Constrained search: true when a pattern / path filter narrowed the pool; `matched_files` is the pre-count of files the constraint admits (0 when unconstrained or not counted). |
@@ -2265,6 +2612,7 @@ Find implementations by question, behavior or identifier using `query`.
 | `top_similarity` | `float` | Raw cosine of the top vector-leg hit (0.0 when the vector leg did not run or the route was symbol_exact). |
 | `tracked` | `dict[str, Any]` | track_path diagnostic: {path, verdict, chunks, pool, best: {chunk_id, scope, start_line, lexical_rank, vector_rank, lex_score, distance, served_rank}, lexical_floor, vector_ceiling}. |
 | `fanout` | `dict[str, Any]` | Fan-out disclosure: {namespaces, interleave: "rank", timeout_ms, per_namespace: {ns: {ms, results, abstain, route, commit, trace_run_id}}, dropped: [ns...]}, and `repo_group` when the request named one. |
+| `coverage` | `Coverage \| None` | Set when an audience cut namespaces the request named: the code leg read partly (`audience`), and `withheld.audience` their lexical candidates, at most 200 each, unless zero or uncounted (`code_index: audience_uncounted` in `degraded`). |
 | `note` | `str` | Caller-facing warning when retrieval is unavailable or vector indexing is incomplete; empty when neither limitation applies. |
 | `legs_timed_out` | `list[str]` | The legs the deadline (or the model-leg grace) dropped — their rows are not in the ranking — and `epistemic` "partial" then, or when a content leg failed (`retrieval_work` names it). |
 | `epistemic` | `Literal['', 'partial']` | "partial" when a leg timed out or a content leg failed; off the wire otherwise. |
@@ -2279,7 +2627,11 @@ One coding-agent session's code calls and code hook decisions in order, across e
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `session_id` | `str` | `''` | The session to show; give exactly one of session_id and run_id. |
 | `run_id` | `str` | `''` | A run whose session to show, read from an hour before the run began to an hour after it ended, within since_hours; give exactly one of session_id and run_id. |
@@ -2292,6 +2644,7 @@ One coding-agent session's code calls and code hook decisions in order, across e
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `session_id` | `str` | The session shown; '' when a run names none you see. |
 | `client` | `str` | The client of the session's last step. |
 | `actor` | `str` | Who ran the session: the principal of its last step. |
@@ -2314,7 +2667,11 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2326,6 +2683,7 @@ One ClickHouse setting, the four places that define it: its declaration and tier
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `name` | `str` | The setting asked about, trimmed. |
 | `verdict` | `str` | known \| not_a_setting \| unknown |
 | `causes` | `list[str]` | control_failed \| no_declaration \| invalid_name \| control_unread and declaration_unread (verdict unknown) \| history_unread \| randomizer_unread: a read that raised, whose part of the answer is unread |
@@ -2345,7 +2703,14 @@ Find an exact definition by name or path:line.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2354,7 +2719,9 @@ Find an exact definition by name or path:line.
 | `name` | `str` | `''` | Definition name, path:line, or path:symbol. |
 | `symbol_id` | `str` | `''` | An index symbol id (a definition's `unit_id`, an edge's `*_symbol_id`); when set it wins over `name` and resolves exactly that definition. |
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
+| `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
+| `include_relationships` | `bool` | `True` | Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |
 | `example_context_lines` | `int` | `0` | Retained source lines on each side of a usage example. |
@@ -2366,7 +2733,7 @@ Find an exact definition by name or path:line.
 | `uses` | `bool \| None` | `None` | `uses=true` returns the definition AND the lines that mention its bare name — what a separate code.grep on the name would return, read beside the definition from the same chunk index — minus the definition's own span(s). |
 | `uses_limit` | `int` | `50` | At most this many `uses` lines (1–200) when `uses` is true. |
 | `uses_brief` | `bool` | `False` | Include a compact caller summary when one definition resolves. |
-| `near_paths` | `list[str]` | *(computed)* | When several definitions match, rank them by the change at hand — the files in `near_paths` (<= 20) or the merged PR's file list for `pr_number` from the ledger: same file, same directory, co-change in code_pr_history, then path distance. |
+| `near_paths` | `list[str]` | *(computed)* | When several definitions match, rank them by the change at hand — the files in `near_paths` (&lt;= 20) or the merged PR's file list for `pr_number` from the ledger: same file, same directory, co-change in code_pr_history, then path distance. |
 | `pr_number` | `int` | `0` | A merged PR whose file list (from the PR ledger) ranks several matching definitions; 0 = no PR ranking. |
 | `namespaces` | `list[str]` | *(computed)* | Presence on several namespaces: `presence: true` runs the resolve once per entry of `namespaces` (at most 8; `namespace`, when set and absent, leads the list; unset list = the addressed namespace alone), concurrently under… |
 | `repo_group` | `str` | `''` | A repository group (code.repo_group.list), with `presence` only: every indexed member, all of which the caller must read, up to 16 members. |
@@ -2379,11 +2746,19 @@ Find an exact definition by name or path:line.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `lead` | `list[dict[str, Any]]` | code.symbol only (code.edit_context never reads it), first on the wire: for the first function, method, class or type definition outside test files and documents, what a text search cannot answer. {symbol, path, line, callers, tested… |
 | `definitions` | `list[CodeUnit]` | Up to 10 name matches, or the members matched by file clues, fitted to `token_budget`. |
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
 | `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
+| `registrations` | `list[RegistrationWire]` | Where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -2399,11 +2774,15 @@ Find an exact definition by name or path:line.
 | `neighbour_tokens` | `int` | Estimated tokens the `neighbours` block cost (counted in `tokens_returned`). |
 | `presence` | `list[dict[str, Any]]` | presence=true: one row per requested namespace, in request order — {namespace, verdict: present \| absent \| unknown, path, start_line, end_line, tier, indexed_commit, index_status, ms, reason, definitions}. |
 | `summary` | `dict[str, list[str]]` | Presence summary: {present, absent, unknown} lists of namespaces; also filled from the entry's `depends_on` namespaces when the name is not defined here. |
+| `flow` | `dict[str, Any]` | With flow_to, the directed static path from name. |
+| `edit_budget` | `dict[str, Any]` | File revision, anchor and omitted lines or blocks for a budgeted single edit. |
 | `edit_targets` | `list[CodeEditContextTarget]` | Per-requested-name resolution for batched edit context only. |
 | `at_commit` | `dict[str, Any]` | code.edit_context with `at_commit` below the head: {sha, head, names: [{name, at_head, line_changed_since_at}]} for each name the head reads elsewhere or whose line it rewrote or removed: its file renamed, its line moved, or… |
 | `names_not_read` | `list[str]` | code.edit_context with a `diff`, or `names` and a `token_budget`: up to 256 names it did not answer, in the diff's or the batch's order, to send as `names`, eight per call, with the same `at_commit` and `token_budget`: one per definition… |
 | `names_not_listed` | `int` | code.edit_context with a `diff`: how many names it neither answered nor lists, the runs in no definition past the bound among them; send a smaller diff for them. |
 | `read_sources` | `list[CodeEditReadSource] \| None` | Edit context only. |
+| `overlay` | `bool` | code.symbol only, on the wire when a working tree was sent: true = a definition of a file in `working_files` has its lines, signature and body from that text (tier `overlay`, no `body_hash`) and the ids of its index row, and one in… |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
 
 ## `code.symbol_history`
 
@@ -2413,7 +2792,11 @@ The regression history of one function: the merged PRs that touched it (with lin
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2427,6 +2810,7 @@ The regression history of one function: the merged PRs that touched it (with lin
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | history \| no_history \| unknown |
 | `causes` | `list[str]` | symbol_unresolved \| symbol_ambiguous \| tracker_unavailable \| issue_times_unread (with `before`: the traced issues' opening times were not read, so none is counted) |
 | `epistemic` | `str` | Always `lower_bound`: the PRs are those the ledger holds over the definition's file. |
@@ -2451,7 +2835,11 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2466,6 +2854,7 @@ The pre-PR question in one call: for THIS change, which tests must run, and whic
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tests` | `list[dict[str, Any]]` | {test_path, why, evidence, run, run_unknown, must_run} per test file, strongest evidence first. |
 | `untested` | `list[dict[str, Any]]` | Touched source definitions a coverage run measured unexecuted, at a commit the index verified: {qualified_name, path, start_line, commit}. |
 | `unlinked` | `list[dict[str, Any]]` | Touched source definitions no coverage run measured and no call chain links a test to: {qualified_name, path, start_line}. |
@@ -2495,7 +2884,11 @@ Where does a new test case belong?
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2510,6 +2903,7 @@ Where does a new test case belong?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | add_case_to \| new_file_justified \| unknown |
 | `home` | `str` | The top candidate's path when the verdict is add_case_to; '' otherwise. |
 | `candidates` | `list[dict[str, Any]]` | {path, matched: ["setting:x", "engine:MergeTree", …], map_confidence, score, reference: the candidate's indexed expectation file or null} |
@@ -2527,7 +2921,11 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2541,6 +2939,7 @@ Which stateless tests carry EVERY named facet: the tests that `SET` a setting, c
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `tests` | `list[dict[str, Any]]` | {path, ordinals, lines, confidence, same_statement}, keyword-bound matches (confidence 1.0) before call-shaped ones (0.8), then by path; with `closest`: {path, similarity, shared, missing, extra_facets} by similarity descending. |
 | `total` | `int` | Matching tests before `limit` (with `closest`, the candidates read). |
 | `truncated` | `bool` | True when `total` exceeds the rows returned, or with `closest` at an older commit when more candidates share a facet than were read. |
@@ -2562,7 +2961,11 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2575,6 +2978,7 @@ Paste a stack trace / backtrace; get each frame resolved to its definition in on
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `frames` | `list[dict[str, Any]]` | One entry per recognized frame, trace order: {frame, qualified_name, path, line, symbol_id, resolved}; `frame` is the frame as read (a Python frame as `dir/file.py:N in name`), the other fields its definition's. |
 | `definitions` | `list[CodeUnit]` | The resolved definitions, whole units within `token_budget`. |
 | `tokens_returned` | `int` | Estimated tokens of `definitions`. |
@@ -2588,7 +2992,11 @@ Verify one closed-form claim against the index and return a three-valued verdict
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2602,12 +3010,17 @@ Verify one closed-form claim against the index and return a three-valued verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['confirmed', 'refuted', 'not_established']` | A subject or object that resolves no symbol is a RESOURCE_NOT_FOUND refusal, not a verdict; its detail carries `role` (subject \| object) and `did_you_mean`, up to 5 of code.symbol's near misses {qualified_name, path, kind, tier, start_line… |
 | `reason` | `str` | Machine-readable cause, stable for bots to branch on. |
 | `explanation` | `str` | A human-readable account of how the verdict was reached. |
 | `evidence` | `list[dict[str, Any]]` | Positive rows behind the verdict: edges (a call chain, in order), symbol rows, or content excerpts — shape depends on kind. |
 | `floors` | `dict[str, Any]` | Why refutation was unavailable when the verdict is not_established: what was searched, how far, and which blind spots apply. |
 | `index_verdict` | `str` | The index's own verdict behind a `not_established` claim ('' otherwise). |
+| `registrations` | `list[RegistrationWire]` | With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are not dead code. |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `boundaries` | `list[dict[str, Any]]` | Dynamic dispatch in the indexed body. |
+| `boundaries_more` | `int` | Sites read beyond the eight shown. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.verify_citations`
@@ -2618,7 +3031,14 @@ Every citation a draft carries, resolved against the index before the draft is p
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `working_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text as the checkout holds it, for each edited or new file (at most 50, within the request body cap). |
+| `working_deleted` | `list[str]` | *(computed)* | Repo-relative paths the checkout no longer holds, a renamed file's old path included (at most 200): their index rows are left out of the answer. |
+| `working_diff` | `str` | `''` | The unified diff of the same edits (at most 1,500,000 characters): its hunks say which functions were modified. |
 | `pr_files` | `dict[str, str]` | *(computed)* | Repo-relative path -> the file's full text at the PR's head, for the files the PR adds or modifies (at most 50, within the request body cap; one over `code_ingest_max_file_bytes` is not parsed). |
 | `pr_diff` | `str` | `''` | The PR's unified diff against its merge-base (at most 1,500,000 characters): its hunks say which functions the PR modifies, its paths name the files it deletes, and its `index` lines name each file's old blob. |
 | `pr_head_sha` | `str` | `''` | The PR's head and base commits as the caller knows them; they label the answer (`overlay_head_sha`) and never reach git. '' = derived from the text. |
@@ -2637,14 +3057,21 @@ Every citation a draft carries, resolved against the index before the draft is p
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
+| `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
+| `overlay_changes_more` | `int` | How many changes `overlay_changes` leaves out. |
+| `overlay_changes_known` | `bool` | True when the sent text was compared with the index. |
 | `verdict` | `str` | all_resolved \| has_unresolved \| has_stale \| no_citations. |
-| `counts` | `dict[str, int]` | total, resolved, unresolved, stale, ambiguous, kind_<kind> counts |
+| `counts` | `dict[str, int]` | total, resolved, unresolved, stale, ambiguous, kind_&lt;kind> counts |
 | `citations` | `list[dict[str, Any]]` | one per distinct citation, first-appearance order: {kind, text, verdict, reason, epistemic, occurrences, path?, start_line?, end_line?, number?, name?, rev?, form?, in_pr_diff?, in_code_block?, target?, candidates?}. form: basename \|… |
 | `skipped` | `list[dict[str, Any]]` | names not verified because their outermost scope is an external library (std::, boost::, …): {kind, text, reason} |
 | `truncated` | `bool` | True when the draft held more distinct citations than `limit`; the rest are unchecked. |
 | `epistemic` | `dict[str, str]` | per check: path / number / name / commit -> exact; line -> lower_bound |
 | `at_commit` | `dict[str, Any]` | {requested, sha, known, calls, capped, ms, error} — the mirror leg |
 | `pr_diff` | `dict[str, Any]` | only with `pr_number`: {pr_number, merge_sha, source: ledger \| mirror_log \| "", files_in_diff, in_diff, off_diff, unknown, calls, ms, error: "" \| pr_unknown \| log_failed \| diff_failed \| hunks_failed} |
+| `overlay` | `bool` | On the wire only when a working tree was sent: true = its files were read in place of their index rows, `overlay_unused` aside. |
+| `overlay_head_sha` | `str` | `working:` and a digest of what was sent. |
 | `namespaces` | `list[str]` | The namespaces read, in order: the addressed one, then the base one if any. |
 | `took_ms` | `int` | Server-side wall time of the call, in milliseconds. |
 | `as_of` | `dict[str, Any]` | Provenance + freshness: branch, commit, indexed_at, lag_commits (int, -1 unknown), stale (bool: lag > LOOM_CODE_STALE_AFTER_COMMITS). |
@@ -2659,7 +3086,11 @@ Why these lines exist: the merged pull requests that last changed them, the runs
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | `''` | The namespace the op reads or writes. |
 | `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
@@ -2675,6 +3106,7 @@ Why these lines exist: the merged pull requests that last changed them, the runs
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `Literal['found', 'no_readable_run', 'unknown']` | `found` (a run the caller reads or sees as presence is linked), `no_readable_run` (no such run is linked: none exists, or none is one the caller sees; the answer does not say which) or `unknown` (`causes` says why). |
 | `causes` | `list[str]` | repo_not_indexed \| pr_history_off \| no_ledger \| path_not_at_head \| line_changed_since_at \| window_unresolved \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| path_not_indexed \| before_pr_history \| links_unread \|… |
 | `repo` | `str` | The repository's owner/name; '' with `repo_not_indexed`. |

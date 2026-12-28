@@ -64,6 +64,9 @@ class RecoveryResult:
     # and ledger rows past LOOM_ERASURE_LEDGER_DAYS swept.
     ledger_copied: int = 0
     ledger_swept: int = 0
+    # Completed erasures whose owner notices the pass rewrote: settled by their
+    # deliveries' ends, or sent.
+    notices_settled: int = 0
 
 
 async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
@@ -113,6 +116,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
 
         await _keep_pg_ledger(result, cfg)
         await _publish_saga_states()
+        await _settle_owner_notices(result)
         rec.outcome = {
             "scanned": result.scanned,
             "resumed": result.resumed,
@@ -120,6 +124,7 @@ async def run_pass(cfg: RecoveryConfig | None = None) -> RecoveryResult:
             "failed_permanently": result.failed_permanently,
             "ledger_copied": result.ledger_copied,
             "ledger_swept": result.ledger_swept,
+            "notices_settled": result.notices_settled,
         }
 
     if result.scanned:
@@ -169,6 +174,18 @@ async def _keep_pg_ledger(result: RecoveryResult, cfg: RecoveryConfig) -> None:
     except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
         log.warning("erasure_recovery: the ledger sweep failed: %s", error_summary(e))
         pass_context.note_failure(e, "erasure.ledger")
+
+
+async def _settle_owner_notices(result: RecoveryResult) -> None:
+    """The owner notices of completed erasures settled by their deliveries' ends, and the
+    pending ones sent."""
+    from server.erasure.app import owner_notices
+
+    try:
+        result.notices_settled = await owner_notices.settle()
+    except Exception as e:  # noqa: BLE001 — the sagas' recovery above must not fail on it
+        log.warning("erasure_recovery: owner notices unsettled: %s", error_summary(e))
+        pass_context.note_failure(e, "erasure.owner_notices")
 
 
 async def _recover_one(
@@ -221,7 +238,8 @@ async def _resume_one(
     # What the terminal row keeps if this attempt spends the budget: the last
     # step-named error and the verify columns, not a bare `max_attempts (5)
     # exceeded` that hides the step's reason and reads `residue_count = 0`
-    # over live rows.
+    # over live rows. Its steps are those the run ended with; the ledger row's when
+    # the saga raised and returned none.
     out: Any = None
     last_error = caller_reason(str(row.get("failure_reason") or ""))
     completed_now: set[str] = set(previously_completed)
@@ -278,9 +296,11 @@ async def _resume_one(
             # out.status == "failed" already wrote its own checkpoint (step
             # reason + census tail); the row keeps getting picked up until
             # max_attempts. "in_progress": another run of the saga holds a step's
-            # claim and is still working, and writes the row itself.
+            # claim and is still working, and writes the row itself. The run's set
+            # is the checkpoint less the steps it reopened, plus those it completed:
+            # a step it reopened and failed at is not listed as done.
             last_error = out.failure_reason or last_error
-            completed_now |= set(out.steps_completed or [])
+            completed_now = set(out.steps_completed or [])
     except Exception as e:
         log.exception("erasure_recovery raised on id=%s", erasure_id)
         # The ledger's reason reaches the requester: `caller_text`'s kind, or a Loom

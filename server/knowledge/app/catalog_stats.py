@@ -41,15 +41,22 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, get_args
 
-from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
-from server.core import ch
+from server.core import ch, instances
 from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags, conformance, slack_sources
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, contract_choice, modes, slack, slack_follow
+from server.knowledge.domain import (
+    catalog_card,
+    contract_choice,
+    modes,
+    slack,
+    slack_follow,
+    source_containers,
+)
 from server.knowledge.domain import source_worker_schedule as schedule
+from server.knowledge.domain.kinds.linear import TEAMS_STATE, team_held
 from server.knowledge.domain.source_contract import (
     ClockName,
     LagBounds,
@@ -57,6 +64,7 @@ from server.knowledge.domain.source_contract import (
     default_bounds,
 )
 from server.knowledge.domain.sources import (
+    CHAT_KIND,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     always_withholds,
@@ -66,8 +74,11 @@ from server.knowledge.domain.sources import (
     item_key,
     json_object,
     private_slack,
+    propose_item,
+    reads_issues,
     sync_of_state,
 )
+from server.knowledge.domain.sync_health import ok_stamp
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
@@ -83,14 +94,13 @@ STATS_TTL_S = 7 * 86_400  # not a setting: the stats table's TTL, which its migr
 STANDS_MAX_S = STATS_TTL_S - 86_400  # not a setting: a generation stands a day short of the TTL
 REFRESH_AFTER_S = 900  # not a setting: the worker's cadence; a newer clocks row is not refreshed
 CLOCKS: tuple[ClockName, ...] = get_args(ClockName)
-CHAT_KIND = "slack"
 
 
 async def require_stats_fleet() -> bool:
     """Whether every live replica runs the stats table's migration, so every build that
     erases a namespace deletes its rows. Until then nothing is written. Heartbeats that
     could not be read raise, so the pass notes the failure rather than skip in silence."""
-    upgraded = await machines.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
+    upgraded = await instances.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
     if upgraded is None:
         raise BackendUnavailableError("the replicas' heartbeats could not be read")
     return upgraded
@@ -111,16 +121,24 @@ class Item:
     content_at: datetime | None = None
     confirmation: str = catalog_card.CONFIRMED
     pending_since: datetime | None = None
+    # Whether the source keeps the item's copies for its namespace's readers: false for a
+    # followed channel it does not read (`slack_follow.holds_copies`) and for a tracker's
+    # private team whose issues it withholds or no longer sees (`linear.team_held`), which
+    # `catalog_card.private_item` judges.
+    held: bool = True
 
 
 def items_of(
     src: KnowledgeSource, detail: Mapping[str, Any], *, notice_sha256: str = ""
 ) -> list[Item]:
     """The items the source is configured with, each named by its `name` or id, a chat
-    source's channels by the name, status and last recent listing its sync state holds;
-    an item with no `<type>:<id>` key (a filter) is none. Then a chat source's followed
-    channels (`followed_items`), `notice_sha256` naming its current notice."""
+    source's channels by the name, status and last recent listing its sync state holds, a
+    tracker source's teams by the name its sync state holds, a private team whose issues
+    it withholds or no longer sees not held; an item with no `<type>:<id>` key (a filter)
+    is none. Then a chat source's followed channels (`followed_items`), `notice_sha256`
+    naming its current notice."""
     channels = detail.get("slack_channels") if src.kind == CHAT_KIND else None
+    teams = detail.get(TEAMS_STATE) if reads_issues(src) else None
     out: dict[str, Item] = {}
     for raw in src.items:
         key = item_key(raw)
@@ -128,6 +146,7 @@ def items_of(
             continue
         name = str(raw.get("name") or raw.get("id") or key)
         entry = channels.get(str(raw.get("id"))) if isinstance(channels, Mapping) else None
+        team = teams.get(str(raw.get("id"))) if isinstance(teams, Mapping) else None
         if isinstance(entry, Mapping):
             out[key] = Item(
                 key,
@@ -135,6 +154,9 @@ def items_of(
                 follow_state=str(entry.get("status") or ""),
                 content_at=slack.parse_ts(str(entry.get("since") or "")),
             )
+        elif raw.get("type") == "team" and isinstance(team, Mapping):
+            held = team_held(str(team.get("status") or ""), bool(team.get("private")))
+            out[key] = Item(key, str(team.get("name") or name), held=held)
         else:
             out[key] = Item(key, name)
     follow = follow_item(src.items) if src.kind == CHAT_KIND else None
@@ -142,7 +164,34 @@ def items_of(
         confirmed = detail.get("follow_confirmed")
         for item in followed_items(channels, follow, confirmed, notice_sha256):
             out.setdefault(item.key, item)
+    offer = propose_item(src.items) if src.kind == CHAT_KIND else None
+    if offer is not None and isinstance(channels, Mapping):
+        for item in offered_read(channels, offer):
+            out.setdefault(item.key, item)
     return list(out.values())
+
+
+def offered_read(channels: Mapping[str, Any], offer: Mapping[str, Any]) -> list[Item]:
+    """The channels a propose item offered that its source reads, or that the follow limit
+    left out after they were read, by id, while its patterns still match: an offer no turn
+    reads yet is an admin's to confirm, never an item of the catalogue."""
+    rule = slack_follow.FollowItem.of(offer)
+    out: list[Item] = []
+    for cid, raw in sorted(channels.items()):
+        if not isinstance(raw, Mapping) or raw.get("origin") != slack_follow.PROPOSE:
+            continue
+        entry = slack.channel_entry(dict(raw))
+        state = entry["follow"]
+        if state in ("reading", "follow_capped") and slack_follow.still_matches(entry, rule):
+            out.append(
+                Item(
+                    catalog_card.CHANNEL_ITEM + cid,
+                    entry["name"] or cid,
+                    follow_state=state if state == "follow_capped" else entry["status"],
+                    content_at=slack.parse_ts(entry["since"]),
+                )
+            )
+    return out
 
 
 def followed_items(
@@ -153,12 +202,17 @@ def followed_items(
     reader of them applies: its patterns still match and no confirmation of the current
     notice, `notice_sha256`, was given since it began to wait), with when it began. A
     confirmed one is read from the next sync turn on, so it waits no longer here; one the
-    patterns no longer match is dropped by the next resolution, nothing of it read."""
+    patterns no longer match is dropped by the next resolution, nothing of it read. Only
+    a read one, one the limit left out after it was read, and one confirmed for the
+    current notice, which is read from its confirmation, keep their copies (`held`). A
+    channel a propose item offered is its own (`offered_read`)."""
     rule = slack_follow.FollowItem.of(follow)
     given = slack_follow.confirmations(confirmed)
     out: list[Item] = []
     for cid, raw in sorted(channels.items()):
         if not isinstance(raw, Mapping) or raw.get("follow") not in slack_follow.FOLLOWED:
+            continue
+        if raw.get("origin") == slack_follow.PROPOSE:
             continue
         entry = slack.channel_entry(dict(raw))
         state = entry["follow"]
@@ -171,6 +225,7 @@ def followed_items(
                         follow_state=state,
                         confirmation=catalog_card.PENDING_NOTICE,
                         pending_since=parse_iso_aware(entry["pending_since"]),
+                        held=False,
                     )
                 )
                 continue
@@ -182,6 +237,9 @@ def followed_items(
                 entry["name"] or cid,
                 follow_state=state if state == "follow_capped" else entry["status"],
                 content_at=slack.parse_ts(entry["since"]),
+                # A waiting one past this point is confirmed: it is read from its
+                # confirmation, as list and inspect show it.
+                held=state == catalog_card.PENDING_NOTICE or slack_follow.holds_copies(entry),
             )
         )
     return out
@@ -234,12 +292,23 @@ def clocks_of(
     listing start (`listed_at`); discoverability, which no source has yet; deletion from
     the last complete listing (a worker's last verified turn), which always withholds for
     mirrored and worker copies, and for a native source under its card's
-    `deletion_action`."""
+    `deletion_action`. The content clock of a source whose turns record containers runs
+    from its last ok turn (else the last sync), or its earliest live container's time
+    when earlier. A turn whose one container failed ends ok but incomplete, so the last
+    complete turn would stop while any one fails, however recently each was read, and the
+    failing one already holds that time back; a failed turn moves neither time, so a
+    source whose every container stopped falls behind while its turns fail."""
     worker = is_worker_source(src)
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
     written = synced_at(src, detail)
-    content_at = written if worker else parse_iso_aware(detail.get("last_complete_at")) or written
+    if worker:
+        content_at = written
+    elif source_containers.CONTAINERS in detail:
+        ok_at = parse_iso_aware(ok_stamp(detail)) or written
+        content_at = source_containers.source_synced_through(ok_at, detail)
+    else:
+        content_at = parse_iso_aware(detail.get("last_complete_at")) or written
     deletion_at = written if worker else parse_iso_aware(detail.get("full_listed_at"))
     evidence: dict[ClockName, tuple[datetime | None, int, bool]] = {
         "content": (content_at, bounds.content_s, True),
@@ -793,16 +862,17 @@ async def refresh(
         )
 
     listed = listing_state(clocks, mirrored)
-    # No viewer learns of a channel a source of private channels waits to read before its
-    # notice is confirmed: such a waiting channel shows to admins alone.
-    hides_waiting = private_slack(src)
+    # A source that may hold items its namespace's readers do not read: a chat source's
+    # private channels, a tracker's withheld private teams.
+    private_source = private_slack(src) or reads_issues(src)
     items = [
         row(
             "item",
             item_key=i.key,
             item_name=i.name,
-            item_private=mirrored
-            or (hides_waiting and i.confirmation == catalog_card.PENDING_NOTICE),
+            item_private=catalog_card.private_item(
+                mirrored=mirrored, private_source=private_source, held=i.held
+            ),
             follow_state=i.follow_state,
             confirmation=i.confirmation,
             pending_since=i.pending_since,

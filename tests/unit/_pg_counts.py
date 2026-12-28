@@ -4,20 +4,22 @@ counts, for the tests of the steps that find a user's rows by the names they hol
 from __future__ import annotations
 
 import contextlib
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
 from server.core import pg
-from server.erasure.store import steps_pg
+from server.erasure.store import memory_names, steps_pg
 
 Asked = list[tuple[str, tuple[Any, ...]]]
 
 
 class CountConn:
-    """A dedicated connection that answers every count with 1 and records each, with the
-    statements it sends and where its transactions begin and end."""
+    """A dedicated connection that answers every count with 1 (a row of counts with 1 in
+    each) and records each, with the statements it sends and where its transactions begin
+    and end."""
 
     def __init__(self) -> None:
         self.asked: Asked = []
@@ -28,6 +30,11 @@ class CountConn:
 
     async def fetch(self, sql: str, *args: Any, **_: Any) -> list[Any]:
         return []
+
+    async def fetchrow(self, sql: str, *args: Any) -> defaultdict[str, int]:
+        """A row of counts: 1 under every name."""
+        self.asked.append((sql, args))
+        return defaultdict(lambda: 1)
 
     async def execute(self, sql: str, *args: Any, **_: Any) -> str:
         self.asked.append((sql, args))
@@ -41,9 +48,13 @@ class CountConn:
 
 
 def counting(monkeypatch: pytest.MonkeyPatch) -> CountConn:
-    """The connection every `pg.dedicated` yields from now on, under the Postgres authority
-    and with no report held."""
+    """The connection every `pg.dedicated` yields from now on, under the Postgres authority,
+    with no report held and no memory of another's that the user wrote or settled a conflict
+    of (`memory_names`)."""
     conn = CountConn()
+
+    async def _named(*_: Any, **__: Any) -> memory_names.Named:
+        return memory_names.Named()
 
     @contextlib.asynccontextmanager
     async def _dedicated(**_: Any) -> AsyncIterator[CountConn]:
@@ -55,6 +66,7 @@ def counting(monkeypatch: pytest.MonkeyPatch) -> CountConn:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "dedicated", _dedicated)
     monkeypatch.setattr(steps_pg, "_held_reports", _held)
+    monkeypatch.setattr(memory_names, "named_memories", _named)
     return conn
 
 

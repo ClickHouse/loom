@@ -21,6 +21,10 @@ Concurrent writers have no transaction across a whole turn.
 The Loom action node calls `memory.set`, `memory.search` and `knowledge.search`.
 Its inputs supply the organization, namespace, agent name and optional user. The
 server derives provenance from the token and operation and enforces namespace grants.
+A `memory.set` of either node that the server refuses because the token read nothing
+in Loom and the write declares nothing (422 `derivation_required`) goes once more with
+`labels: []`: the workflow's text comes from outside Loom. A server that never refuses
+it is never sent the field.
 
 ## Packaging
 

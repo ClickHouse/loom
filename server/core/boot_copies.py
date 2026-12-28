@@ -66,11 +66,12 @@ async def walk(
     live: str = "",
 ) -> tuple[list[dict[str, Any]], str | None]:
     """The page of `table` past the cursor `after` (None at the start) in the order of its
-    sort key `key`, whose columns are Strings, the table partitioned by `key`'s leading
-    columns `partition` or, with none, not partitioned: the `columns` of its rows read
-    FINAL that match `live`, and the cursor of the next page, None once the page was the
-    table's tail. The cursor is JSON text, which escapes a NUL in a key: the last key read,
-    or a partition's columns alone once its last row was read."""
+    sort key `key`, whose columns are Strings or numbers (a cursor value is bound as text,
+    and ClickHouse compares it with a number column as a number), the table partitioned by
+    `key`'s leading columns `partition` or, with none, not partitioned: the `columns` of
+    its rows read FINAL that match `live`, and the cursor of the next page, None once the
+    page was the table's tail. The cursor is JSON text, which escapes a NUL in a key: the
+    last key read, or a partition's columns alone once its last row was read."""
     cursor = None if after is None else json.loads(after)
     params: dict[str, Any] = {}
     bounds: list[str] = []

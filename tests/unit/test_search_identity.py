@@ -292,6 +292,44 @@ async def test_entity_via_reads_the_hits_own_row_within_the_read_scope(
     assert entry.members_used == ["tom", "tommy"] and entry.display_name == "tom"
 
 
+@pytest.mark.parametrize("current", [(), ("thomas",)])
+async def test_entity_via_uses_the_names_on_the_current_hit(
+    monkeypatch: pytest.MonkeyPatch, current: tuple[str, ...]
+) -> None:
+    """A row newer than the published one may have changed or lost a name."""
+    found, bound = await identity_app.search_names(
+        "o", ["n"], ["tom"], op="t", ch=_ch({"tom": "thomas", "tommy": "thomas"})
+    )
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace="n"),
+        effective_entity_filter=["tom"],
+        entity_filter_by_ns=bound,
+        identity_by_ns=found,
+    )
+    h = _MemorySearchHit(
+        memory_key="k", memory_type="semantic", content_excerpt="", distance=0.1, similarity=0.9
+    )
+    h._row_entities = current
+    ch = RecordingCH(strict=False).on(
+        "FROM loom.memory_embeddings FINAL",
+        [
+            {
+                "namespace": "n",
+                "memory_key": "k",
+                "agent": "a",
+                "user_id": "-",
+                "session_id": "-",
+                "entities": ["tommy"],
+            }
+        ],
+    )
+    monkeypatch.setattr(output, "get_client", lambda: ch)
+    monkeypatch.setattr(output, "request_scope", lambda: WHOLE_NAMESPACE)
+    await output._fill_entity_via(ctx, [h])  # type: ignore[arg-type]
+    assert h.entity_via == ("thomas" if current else None)
+    assert not ch.statements("FROM loom.memory_embeddings FINAL")
+
+
 async def test_a_search_entry_lists_the_names_its_legs_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

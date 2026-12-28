@@ -19,6 +19,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 from server.transport import http as http_mod
 from server.transport import mcp_call
 from server.transport.request_scope import HTTPApplication
+from tests.unit._assistant_script import tool_call
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, serve_probe
 
 _PROVIDER_S = 0.3
@@ -470,7 +471,7 @@ async def test_an_assistant_answer_counts_its_tool_calls_provider_waits(
     answer = request_work.begin()
     _, budget = routes._sli()
     native = tools.Tools("acme", "n", "alice", "answer")
-    receipt = await native.call("loom_memory_get", {"memory_key": "k"}, origin="model_tool")
+    receipt = await tool_call(native, "loom_memory_get", {"memory_key": "k"}, origin="model_tool")
     assert receipt.result == {"ok": True}
     (tool_bag,) = tool_bags
     assert tool_bag is not None and tool_bag is not answer

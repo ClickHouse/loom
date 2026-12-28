@@ -530,7 +530,9 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
     ch = Recorder()
     await repo.list_thread("o", "ns", None, "t", reach=everyone("ns"), ch=ch)
     [sql] = ch.sql
-    user = "if(states.state_user NOT IN ('-', ''), states.state_user, c.user_id)"
+    # in a derived shadow, only on a copy the saver owns: its copies share the key's head
+    own = "(NOT match(c.namespace, '^.+~derived$') OR states.state_user = c.user_id)"
+    user = f"if(states.state_user NOT IN ('-', '') AND {own}, states.state_user, c.user_id)"
     assert f"SELECT c.* REPLACE ({user} AS user_id) FROM (" in sql
     assert "FROM loom.conversation_states WHERE org = {org:String}" in sql
 
@@ -566,13 +568,20 @@ UPDATES = {
     "server/erasure/store/retention_restamp.py:lightweight_update": "the retention stamps",
     # Other tables.
     "server/erasure/store/mutations.py:tombstone_scoped": "loom.memory",
+    "server/erasure/store/steps_ledgers.py:scrub_kept_lines": "the task and run line tables",
+    "server/erasure/store/steps_ledgers.py:blank_kept_answers": "loom.tasks",
     "server/erasure/store/steps_living_documents.py:scrub_document_people": "loom.documents",
     "server/erasure/store/steps_memory.py:supersede_replaced_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:erase_blobs_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:stamp_blobs_erased": "loom.documents",
+    "server/erasure/store/steps_memory.py:delete_change_requests_by_user": (
+        "loom.memory_change_requests"
+    ),
+    "server/erasure/store/steps_memory.py:scrub_principals_by_user": "the memory tables",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
+    "server/core/governance_replay.py:pg_update": "Postgres tables: the governance heads",
 }
 
 

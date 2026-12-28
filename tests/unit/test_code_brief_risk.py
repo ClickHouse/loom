@@ -444,6 +444,8 @@ def _bind(monkeypatch: pytest.MonkeyPatch, *, restricted: bool = False) -> None:
         "tracker_namespace_for",
         lambda org, ns: "tracker-clickhouse" if ns.startswith("code-") else "",
     )
+    # no registered source: the tracker namespace is no binding on Loom's store
+    monkeypatch.setattr(settings, "tracker_self_service_enabled", False)
 
     async def _restricted(org: str, ns: str) -> bool:
         return restricted
@@ -507,6 +509,31 @@ async def test_refit_writes_once_per_interval_for_bound_namespaces_only(
     assert (await risk_fit.refit_namespace(fresh, ORG, NS, outcomes=few)).status == "no_rows"
     assert (await risk_fit.refit_namespace(fresh, ORG, NS, outcomes=boom)).status == "failed"
     assert fresh.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_on_loom_s_store_feeds_no_fit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """That binding reads only for a signed-in caller, and the fit serves every reader of
+    the code namespace: the refit reads nothing and writes nothing."""
+    from dataclasses import replace
+
+    from server.tracker.app import registry_sources
+    from tests.unit import _tracker_loom as tl
+
+    _bind(monkeypatch)
+    tl.bind(monkeypatch, replace(tl.loom_row(namespace="tracker-clickhouse"), org=ORG))
+    asked: list[str] = []
+
+    async def outcomes(org: str, tracker_ns: str, months: int) -> list[dict[str, Any]]:
+        asked.append(tracker_ns)
+        return _rows(800)
+
+    repo = _StateRepo()
+    try:
+        out = await risk_fit.refit_namespace(repo, ORG, NS, outcomes=outcomes)
+    finally:
+        registry_sources.reset_for_tests()
+    assert out.status == "loom_store" and asked == [] and repo.writes == []
 
 
 @pytest.mark.asyncio

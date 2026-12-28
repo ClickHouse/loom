@@ -163,6 +163,32 @@ async def test_capture_writes_turns_and_the_correction(rec: _Recorder) -> None:
     assert set(event) == set(store.COLS)
 
 
+@pytest.mark.parametrize(
+    ("declared", "stored"),
+    [(None, "derived"), ("derived", "derived"), ("imported", "imported"), ("external", "external")],
+)
+async def test_a_correction_keeps_the_class_its_capture_declared(
+    rec: _Recorder, declared: str | None, stored: str
+) -> None:
+    """A correction is a model's lines over the capture's turns: `derived`, unless the
+    capture declared its turns copied from outside Loom, which the correction and the
+    turns it examined keep, so a read fences their text."""
+    await _record(_state(source_class=declared))
+    assert {r["source_class"] for r in rec.rows} == {stored}
+    assert len(rec.kind("correction")) == 1
+
+
+async def test_a_capture_per_item_reads_attribute_records_no_correction(rec: _Recorder) -> None:
+    """Fails when a capture whose facts per-item reads store apart is asked for its user's
+    corrections: the table has no label, the namespace's admins read every author's events
+    and an accepted offer stores its text for every reader, so text drawn from items their
+    lists leave out would reach them. The call says it skipped them."""
+    state = _state(attributed=True)
+    await _record(state)
+    assert not state.ask_user_corrections and rec.rows == []
+    assert rec.partials == ["projection_skipped"]
+
+
 async def _fake_items(msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     """What the corrections call, answered by the fake model, lists for `msgs`."""
     return (await app.find_corrections(_state(messages=msgs, ask_user_corrections=True))).items

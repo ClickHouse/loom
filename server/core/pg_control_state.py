@@ -6,9 +6,10 @@ The Postgres authority's backend of `server/core/control_state.py`, imported onl
 Postgres connection. A write is one statement whose WHERE tests the version and incarnation,
 so it lands or it does not and says which: `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3
 RETURNING` for a compare-and-set, `INSERT … ON CONFLICT DO NOTHING RETURNING` for a create and
-`DELETE … WHERE key = $1 AND rev = $2 AND gen = $3` for a delete. Each statement is its own
-short transaction on the pool (`pg.fetchrow`). Every write is refused past the request's write
-deadline.
+`DELETE … WHERE key = $1 AND rev = $2 AND gen = $3` for a delete. Each statement commits in a
+transaction of its own (`pg.fetchrow_in_transaction`), so a commit whose answer was lost is
+raised `outcome_unknown`: the write may have landed. Every write is refused past the request's
+write deadline.
 """
 
 from __future__ import annotations
@@ -58,19 +59,21 @@ class PgControlState:
         statement, its answer is a row (created) or no row (`DO NOTHING` met a key), and an
         error is raised."""
         write_deadline.check("a control-state create")
-        row = await pg.fetchrow(
+        row = await pg.fetchrow_in_transaction(
             INSERT, key, secrets.token_hex(8), secrets.token_hex(8), _body_text(body)
         )
         return int(row["rev"]) if row is not None else False
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         write_deadline.check("a control-state write")
-        row = await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), _body_text(body))
+        row = await pg.fetchrow_in_transaction(
+            UPDATE, key, rev, gen, secrets.token_hex(8), _body_text(body)
+        )
         return row is not None
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
         """Remove the row while it is at `rev` and `gen`; True when it is gone."""
         write_deadline.check("a control-state delete")
-        if await pg.fetchrow(DELETE, key, rev, gen) is not None:
+        if await pg.fetchrow_in_transaction(DELETE, key, rev, gen) is not None:
             return True
         return await self.read(key) is None

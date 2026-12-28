@@ -15,18 +15,21 @@ A field is string-like when a leaf of its type is not one known to hold no text:
 numbers, booleans, times, ids, enums and `Literal` values carry none, while `str`,
 `bytes`, `Any`, a reference that does not resolve and any other type count as text. A
 mapping's keys are leaves as much as its values, so a map of counts keyed by labels is
-classified like a list of the labels. The walk goes into nested pydantic models and
-TypedDicts, and a record that allows keys it does not declare has them classified as one
-more field, `*`. A tag marks a field of any type, rows of numbers included.
+classified like a list of the labels. The walk goes into nested pydantic models,
+TypedDicts and dataclasses, a generic one's fields read from its class, and a record that
+allows keys it does not declare has them classified as one more field, `*`. A tag marks
+a field of any type, rows of numbers included.
 `Operation.returns_content` is derived from this, never declared. `path` is in neither
 name rule, so each code file path is judged where it is declared.
 
 `CENSUS` gives each op that answers content its census class, which decides how a call
 serves per-item content (`server.core.per_item_scope`); `Operation.census_class` reads it.
+`PER_ITEM_ENTRY` names the ops whose answer carries the count of what that leaves out.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import inspect
 import types
@@ -79,6 +82,7 @@ __all__ = [
     "EXTRA",
     "NOT_CONTENT_NAMES",
     "NOT_CONTENT_SUFFIXES",
+    "PER_ITEM_ENTRY",
     "REASONS",
     "UNREVIEWED",
     "ContentTag",
@@ -86,8 +90,11 @@ __all__ = [
     "census_class",
     "classify",
     "content_fields",
+    "content_names",
     "field_key",
+    "record_fields",
     "returns_content",
+    "text_shape",
     "unclassified",
 ]
 
@@ -124,10 +131,10 @@ NOT_CONTENT_SUFFIXES: Final[Mapping[str, str]] = {
 }  # fmt: skip
 
 # How each op that answers content serves per-item content (`server.core.per_item_scope`),
-# and each read whose answer names rows without their text (`memory.keys`, `memory.changes`,
-# `task.counts`). A bulk read pages or exports a scope's rows; a recall read is what a client
-# recalls into a session; a rendered block is shown to readers Loom cannot check one by
-# one; every other content op is a read. An op with no class answers no content:
+# and each read whose answer names rows without their text (`memory.keys`, `task.counts`).
+# A bulk read pages or exports a scope's rows; a recall read is what a client recalls into
+# a session; a rendered block is shown to readers Loom cannot check one by one; every
+# other content op is a read. An op with no class answers no content:
 # `tests/unit/test_census_classes.py` refuses a content op that has none.
 _BULK: Final = (
     "memory.bulk_get", "memory.export_evidence", "memory.keys", "memory.list",
@@ -136,7 +143,8 @@ _BULK: Final = (
 _RECALL: Final = ("context.pack", "memory.for_file", "session.brief_get")
 _RENDERED: Final = ("decision.pr_block", "memory.instructions_plan")
 _READ: Final = (
-    "assistant.ask", "blacklist.list", "code.agent_use", "code.ask", "code.backport_gap",
+    "assistant.ask", "assistant.feedback.list",
+    "blacklist.list", "code.agent_use", "code.ask", "code.backport_gap",
     "code.backport_gaps", "code.bisect_candidates", "code.blame_range", "code.branch.diff",
     "code.callees", "code.callers", "code.catch_up", "code.changed_paths", "code.context_pack",
     "code.context_packs", "code.conventions", "code.coverage.watch", "code.coverage_claim",
@@ -152,9 +160,10 @@ _READ: Final = (
     "context.offload", "conversation.get", "conversation.list",
     "conversation.list_saved_messages", "conversation.search",
     "conversation.search_saved_messages", "conversation.threads", "curator.status",
-    "decision.outcome", "decision.precedents", "decision.record", "decision.review_queue",
-    "entity.decide", "entity.history", "erasure.export", "erasure.speaker_preview",
-    "experiment.record", "facts.list", "facts.path", "facts.related", "facts.traverse",
+    "decision.outcome", "decision.precedents", "decision.record", "decision.review",
+    "decision.review_queue", "entity.decide", "entity.history", "entity.suggestions",
+    "erasure.export", "erasure.speaker_preview", "experiment.record", "facts.list", "facts.path",
+    "facts.related", "facts.traverse", "governance.declassify", "governance.labelled_list",
     "hypothesis.record", "inbox.list", "inbox.register", "insights.query",
     "instance.bundle.get_part", "knowledge.add", "knowledge.bulk_add", "knowledge.catalog",
     "knowledge.citations.check", "knowledge.corrections.apply", "knowledge.corrections.cancel",
@@ -164,19 +173,21 @@ _READ: Final = (
     "knowledge.dedup_list", "knowledge.delete", "knowledge.draft_decide", "knowledge.gaps.list",
     "knowledge.get", "knowledge.grep", "knowledge.ingest_status", "knowledge.inspect",
     "knowledge.legal_hold.get", "knowledge.legal_hold.list", "knowledge.legal_hold.place",
-    "knowledge.legal_hold.release", "knowledge.legal_hold.update", "knowledge.list",
-    "knowledge.outline", "knowledge.query", "knowledge.reports.get", "knowledge.reports.list",
-    "knowledge.search", "knowledge.source.add", "knowledge.source.check", "knowledge.source.held",
-    "knowledge.source.inspect", "knowledge.source.list", "knowledge.source.live",
-    "knowledge.source.rotate", "knowledge.source.set_rules", "knowledge.source.update",
-    "knowledge.source.worker_assign", "knowledge.source.worker_resources",
-    "knowledge.suites.get", "knowledge.synthesize",
+    "knowledge.legal_hold.release", "knowledge.legal_hold.update", "knowledge.links.audit",
+    "knowledge.list", "knowledge.outline", "knowledge.query", "knowledge.reports.get",
+    "knowledge.reports.list", "knowledge.search", "knowledge.source.add", "knowledge.source.check",
+    "knowledge.source.held", "knowledge.source.inspect", "knowledge.source.list",
+    "knowledge.source.live", "knowledge.source.rotate", "knowledge.source.set_rules",
+    "knowledge.source.update", "knowledge.source.worker_assign",
+    "knowledge.source.worker_resources", "knowledge.suites.get", "knowledge.synthesize",
     "knowledge.update_metadata", "knowledge.upsert", "learnings.list", "live.query",
     "live.source.add", "live.source.approve", "live.source.check", "live.source.list",
     "live.source.rotate", "memory.aggregate", "memory.append_batch", "memory.ask",
     "memory.auto_retirements", "memory.backlinks", "memory.brief", "memory.bulk_set",
-    "memory.chain", "memory.changes", "memory.consolidate", "memory.definitions.disputes",
-    "memory.definitions.list", "memory.demonstrate", "memory.digests", "memory.evidence",
+    "memory.chain", "memory.change_requests", "memory.changes", "memory.clean_up",
+    "memory.consolidate",
+    "memory.definitions.disputes", "memory.definitions.list", "memory.demonstrate",
+    "memory.digests", "memory.evidence",
     "memory.get", "memory.get_by_id", "memory.health", "memory.history", "memory.import_curated",
     "memory.inspect", "memory.lineage", "memory.move", "memory.outline", "memory.pin",
     "memory.proposals", "memory.provenance", "memory.recall", "memory.record.conflicts",
@@ -184,18 +195,23 @@ _READ: Final = (
     "memory.search", "memory.search_trace", "memory.search_trace_log", "memory.set",
     "memory.set_aside", "memory.set_from_messages", "memory.stack", "memory.suggestions",
     "memory.timeline", "memory.user_corrections.list", "memory_schema.list", "namespace.browse",
-    "namespace.confirm_ontology", "namespace.get", "namespace.guide_get",
-    "namespace.guide_history", "namespace.guide_set", "namespace.list",
+    "namespace.confirm_ontology", "namespace.export_ontology", "namespace.get",
+    "namespace.guide_get", "namespace.guide_history", "namespace.guide_set", "namespace.list",
     "namespace.list_categories", "namespace.list_mine", "namespace.list_ontology",
-    "namespace.register_ontology", "namespace.search_categories", "namespace.summary",
-    "namespace.taxonomy", "namespace.try_ontology", "namespace.tune", "namespace.validate",
+    "namespace.ontology_verbs", "namespace.plan_ontology", "namespace.apply_ontology",
+    "namespace.register_ontology", "namespace.search_categories",
+    "namespace.set_inherited_ontology", "namespace.summary", "namespace.taxonomy",
+    "namespace.try_ontology", "namespace.tune", "namespace.validate",
     "namespace.worklist", "observe.record", "ops.projection_failures.list", "org.model_calls",
-    "org.set_model_calls",
+    "org.set_model_calls", "org.register_ontology", "org.list_ontology",
+    "org.set_inherited_ontology", "org.export_ontology", "org.plan_ontology",
+    "org.apply_ontology",
     "policy.list", "policy.set", "procedure.evolve", "procedure.fork", "procedure.list",
     "procedure.locate", "procedure.match", "procedure.revise", "profile.render",
     "profile.structured", "question.answer", "question.ask", "requirement.record", "run.active",
     "run.get", "run.intent", "run.list", "run.reliance", "search.query", "session.brief_list",
-    "session.brief_save", "skill.check", "skill.decide", "skill.fork", "skill.get", "skill.list",
+    "session.brief_save", "session.receipt",
+    "skill.check", "skill.decide", "skill.fork", "skill.get", "skill.list",
     "skill.save", "stewardship.assign", "stewardship.get", "stewardship.list",
     "stewardship.review", "task.accept", "task.block", "task.cancel", "task.claim",
     "task.complete", "task.counts", "task.create", "task.defer", "task.fail", "task.get",
@@ -211,6 +227,23 @@ CENSUS: Final[Mapping[str, CensusClass]] = {
     **dict.fromkeys(_RENDERED, CensusClass.RENDERED),
     **dict.fromkeys(_READ, CensusClass.READ),
 }
+
+# The ops whose answer carries the `include_per_item` entry in its `applied`
+# (`per_item_scope.applied_entry`): those whose reads count what the request's scope
+# leaves out (`per_item_scope.counting`, `counting_rows`, `counted`, `note_left_out`). Only
+# for these does a label scope check items just to count them
+# (`per_item_scope.answers_entry`), and an MCP reply measured as sent adds the entry
+# (`mcp_outcome.reply_adds`). An op with an `applied` and no such read (`knowledge.get`)
+# answers no entry.
+# `tests/unit/test_census_classes.py` checks that each answers it and that no other op does.
+PER_ITEM_ENTRY: Final = frozenset({
+    "code.bisect_candidates", "code.callees", "code.callers", "code.edit_context",
+    "code.enclosing", "code.grep", "code.impact", "code.outline", "code.read", "code.search",
+    "code.symbol", "context.pack", "knowledge.search", "memory.bulk_get",
+    "memory.export_evidence", "memory.get", "memory.keys", "memory.list", "memory.search",
+    "namespace.snapshot", "namespace.validate", "profile.render", "search.query",
+    "tracker.duplicate_check",
+})  # fmt: skip
 
 # The reasons a census entry may give, besides "not_content:<why>" in plain words.
 REASONS: Final = frozenset({
@@ -266,6 +299,21 @@ def classify(model: type[BaseModel]) -> list[FieldVerdict]:
 def content_fields(model: type[BaseModel]) -> list[str]:
     """The paths of `model`'s content fields."""
     return [v.path for v in _verdicts(model) if v.verdict == "content"]
+
+
+@functools.cache
+def content_names(model: type[BaseModel]) -> frozenset[str]:
+    """The names of `model`'s own fields that hold content, by the rules `classify` applies
+    to each, for a walk over an answer that visits every model it nests."""
+    out = set()
+    for name, tp, tagged in _fields(model):
+        shape = _Shape(tagged=tagged)
+        _scan(tp, "", shape)
+        if (shape.text or shape.tagged) and _verdict(
+            model, name, name, shape.tagged
+        ).verdict == "content":
+            out.add(name)
+    return frozenset(out)
 
 
 def unclassified(model: type[BaseModel]) -> list[FieldVerdict]:
@@ -344,18 +392,28 @@ def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
         for arg in get_args(tp) or (Any,):
             if arg is not Ellipsis:
                 _scan(arg, suffix + "[]", shape)
-    elif isinstance(tp, type) and (
-        issubclass(tp, BaseModel) or typing_extensions.is_typeddict(tp)  # either TypedDict
-    ):
+    elif _is_record(tp):
         shape.models.append((tp, suffix))
+    elif _is_record(origin):  # a generic record with its parameters: its class's fields
+        shape.models.append((origin, suffix))
     elif not (isinstance(tp, type) and issubclass(tp, _NO_TEXT)):
         shape.text = True
 
 
+def _is_record(tp: Any) -> bool:
+    """Whether `tp` is a class whose fields the walk reads: a pydantic model, a TypedDict
+    of either module or a dataclass."""
+    return isinstance(tp, type) and (
+        issubclass(tp, BaseModel)
+        or typing_extensions.is_typeddict(tp)
+        or dataclasses.is_dataclass(tp)
+    )
+
+
 def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
-    """Each field of a pydantic model or a TypedDict: its name, its type, and whether
-    pydantic moved a content tag off the type into the field's metadata. A record that
-    allows keys it does not declare ends with them as the field `EXTRA`, typed by a
+    """Each field of a pydantic model, a TypedDict or a dataclass: its name, its type, and
+    whether pydantic moved a content tag off the type into the field's metadata. A record
+    that allows keys it does not declare ends with them as the field `EXTRA`, typed by a
     TypedDict's `extra_items` and otherwise untyped."""
     if issubclass(record, BaseModel):
         if not record.__pydantic_complete__:
@@ -370,6 +428,8 @@ def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
         hints = get_type_hints(record, include_extras=True)
     except NameError:  # an unresolved name reads as text
         hints = dict(inspect.get_annotations(record))
+    if dataclasses.is_dataclass(record):
+        hints = {f.name: hints.get(f.name, f.type) for f in dataclasses.fields(record)}
     for name, tp in hints.items():
         yield name, tp, False
     extra = getattr(record, "__extra_items__", typing_extensions.NoExtraItems)
@@ -392,6 +452,22 @@ def _verdict(model: type, name: str, path: str, tagged: bool) -> FieldVerdict:
         (why for suffix, why in NOT_CONTENT_SUFFIXES.items() if name.endswith(suffix)), ""
     )
     return FieldVerdict(key, path, "not_content" if reason else "unclassified", reason)
+
+
+def text_shape(tp: Any) -> tuple[bool, list[tuple[type, str]]]:
+    """How the walk reads a field typed `tp`: whether a leaf of it outside the records
+    nested in it holds text, and each such record with the path suffix that reaches it (a
+    list's or set's items as `[]`, a mapping's keys and values as `{}`)."""
+    shape = _Shape()
+    _scan(tp, "", shape)
+    return shape.text, shape.models
+
+
+def record_fields(record: type) -> Iterator[tuple[str, Any]]:
+    """Each field of a record the walk reads (a pydantic model, a TypedDict or a
+    dataclass) with its type, the undeclared keys of one that allows them as `EXTRA`."""
+    for name, tp, _tagged in _fields(record):
+        yield name, tp
 
 
 @functools.cache

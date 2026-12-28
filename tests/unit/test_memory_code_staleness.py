@@ -37,7 +37,7 @@ def _head(key: str, user: str = "-") -> dict[str, Any]:
 
 
 def _link(key: str, state: str, **kw: Any) -> dict[str, Any]:
-    return {
+    return code_links.LINK_COLS | {
         "memory_id": f"id-{key}-{kw.get('user', '-')}",
         "memory_key": key,
         "code_namespace": kw.get("cns", "code-a"),
@@ -54,7 +54,7 @@ def _links(monkeypatch, heads: list[dict[str, Any]], rows: list[dict[str, Any]])
     who = {h["mid"]: {c: h[c] for c in cols} for h in heads}
 
     async def live_links(org, idents):
-        found = [who[r["memory_id"]] | r for r in rows if r["memory_id"] in who]
+        found = [r | who[r["memory_id"]] for r in rows if r["memory_id"] in who]
         return [r for r in found if tuple(r[c] for c in cols) in set(idents)]
 
     async def served_heads(org, idents, *, scope):

@@ -17,7 +17,11 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    PreconditionFailedError,
+)
 from server.core.retention_stamps import EPOCH, read_time
 from server.identity.api.models_org_retention import (
     OrgRetentionInput,
@@ -27,13 +31,16 @@ from server.identity.api.models_org_retention import (
 from server.identity.app import retention_stamp
 from server.identity.app.org_admin import caller, one_org
 from server.identity.store import retention as repo
+from server.observability import audit
 from server.settings import settings
 
 
 async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionOutput:
     """Set the org's default retention. Refused (409) on a ClickHouse-only deployment,
     and while a process of an older build is live: its TTL ignores an org default.
-    A lengthening a full hold list cannot take answers 503 with a Retry-After."""
+    A lengthening a full hold list cannot take answers 503 with a Retry-After. The answer's
+    `changed` compares the days sent with the row read under the claim the write is made
+    under, so of two calls sending one value the second answers false."""
     from server.auth.grant_claims import org_retention_change, retention_clauses_change
     from server.storage import retention_admission
     from server.storage.retention_overrides import org_lengthens_retention, org_lowers_retention
@@ -48,7 +55,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
             old = int(current.get("retention_days") or 0)
             new = input.retention_days
             if new == old:
-                return _output(input.org, current)
+                return _output(input.org, current, changed=False)
             lowers = org_lowers_retention(settings, old, new)
             lengthens = org_lengthens_retention(settings, old, new)
             # A lengthening is checked against the hold lists and written in one claim.
@@ -77,12 +84,12 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
     except (ClickHouseError, OSError) as e:
         raise BackendUnavailableError("the org's retention could not be read or written") from e
     retention_stamp.forget_org(input.org)
-    out = _output(input.org, row)
+    out = _output(input.org, row, changed=True)
     try:
         out.retention_applies_by = await retention_admission.applies_by(
             ch, input.org, lowers=lowers, lengthens=lengthens
         )
-    except (ClickHouseError, OSError):
+    except (ClickHouseError, OSError, LoomServerError):
         out.retention_applies_by = None  # the change is written; only the estimate is missing
     return out
 
@@ -119,11 +126,20 @@ async def handle_org_retention(input: OrgRetentionInput) -> OrgRetentionOutput:
     return _output(input.org, row or {})
 
 
-def _output(org: str, row: dict[str, Any]) -> OrgRetentionOutput:
-    changed = read_time(row.get("retention_changed_at"))
+def set_audit_subject(input: OrgSetRetentionInput, response: Any) -> dict[str, Any]:
+    """What org.set_retention's audit row records: the org, the days the call sent and
+    `changed`, false when they are the days the org already stored."""
+    return {**audit.input_subject(input), "changed": response.get("changed")}
+
+
+def _output(org: str, row: dict[str, Any], *, changed: bool | None = None) -> OrgRetentionOutput:
+    """The org's row as an answer. `changed`: whether the call that answers it wrote the
+    row, which a read leaves unset."""
+    changed_at = read_time(row.get("retention_changed_at"))
     return OrgRetentionOutput(
         org=org,
         retention_days=int(row.get("retention_days") or 0),
         updated_by=str(row.get("updated_by") or ""),
-        retention_changed_at=changed.replace(tzinfo=UTC) if changed > EPOCH else None,
+        retention_changed_at=changed_at.replace(tzinfo=UTC) if changed_at > EPOCH else None,
+        changed=changed,
     )

@@ -480,7 +480,10 @@ async def _purge_versions(
     head past its first revision, never at a held address (counted deferred), below a
     head still owed to ClickHouse (`documents.heads_owed_at`), which serves the version
     below until it is published and the next sweep finds it again, or where another
-    writer's text lies below (`written_by_others`)."""
+    writer's text lies below (`written_by_others`). The holds are read by address before
+    each purge call (`legal_holds.held_documents`), beside the sweep's own set: an
+    address one covers then counts deferred too, and holds that cannot be read end the
+    sweep."""
     for part in batched(uris, document_purge.MAX_ADDRESSES):
         if _cut(budget, out):
             return
@@ -492,6 +495,12 @@ async def _purge_versions(
         # Postgres first: a head it no longer names owed is in ClickHouse by then.
         free -= await documents.heads_owed_at(src.org, ns, free)
         free -= await store.written_by_others(src.org, ns, tag, free)
+        if not free:
+            continue
+        # Read here, beside the delete: the sweep's own set was read at its start.
+        kept = await legal_holds.held_documents(src.org, ns, sorted(free))
+        out.deferred += len(kept)
+        free -= kept.keys()
         if not free:
             continue
         floors = {u: below[u] for u in sorted(free)}

@@ -34,6 +34,8 @@ from server.core.errors import (
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Rejection
@@ -45,6 +47,8 @@ from server.transport import gates
 
 # the real block: the world fixture replaces it, and some cases read the index's own
 INDEX_AS_OF = common.index_as_of
+# the real read of a scope's decisions, which the world fixture replaces too
+DECISIONS_IN_SCOPE = code_plane_reads.decisions_in_scope
 
 pytestmark = pytest.mark.asyncio
 
@@ -515,6 +519,10 @@ async def test_a_trunk_with_a_block_drafts_without_reading_its_head(world: World
 
 
 async def test_gate_closed_answers_503(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the op, which is not idempotent, answers the closed gate as a call that
+    may have written (`retryable: false`): the gate is its first step, and the refused
+    call read no index state and wrote no draft. The body is built as HTTP builds it."""
+
     async def closed(_ch: Any, migration: int) -> bool:
         assert migration == handler.CODE_DRAFT_GATE_MIGRATION
         return False
@@ -522,7 +530,14 @@ async def test_gate_closed_answers_503(world: World, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(handler.machines, "fleet_at", closed)
     with pytest.raises(OverloadedError) as shut:
         await _call(path="svc")
-    assert shut.value.extra == {"retry_after_s": 30}
+    assert shut.value.extra == {"retry_after_s": 30, "retryable": True}
+    (op,) = [o for o in OPERATIONS if o.name == "code.draft_doc"]
+    status = shut.value.status_code
+    body = classified(handler_failure_detail(shut.value.to_detail(), status, op.idempotent), status)
+    assert (status, op.idempotent, body["code"]) == (503, False, "OVERLOADED")
+    assert (body["retryable"], body["retry_after_s"]) == (True, 30)
+    assert world.drafts.writes == []
+    assert (world.index.state_reads, world.index.head_reads) == (0, 0)
 
 
 async def test_the_transports_default_namespace_is_no_target(world: World) -> None:
@@ -577,6 +592,124 @@ async def test_a_failing_citation_drops_its_line(world: World) -> None:
     (row,) = (await _call(path="svc")).documents
     assert (row.facts, row.citations_checked, row.citations_dropped) == (1, 2, 1)
     assert "GET /upload" not in world.drafts.writes[0]["content"]
+
+
+def _decision(n: int, source_class: str = "") -> code_plane_reads.ScopeDecision:
+    """The `n`th decision a scope lists, read by `source_class` ('' for one written in
+    Loom)."""
+    record = {"scenario": f"scenario {n}", "outcome": f"outcome {n}"}
+    return code_plane_reads.ScopeDecision(f"decision:{n:016x}", record, source_class)
+
+
+@pytest.mark.parametrize(
+    ("read_by", "stored"),
+    [
+        (["external"], "external"),
+        (["imported"], "imported"),
+        # One copied decision among those written in Loom is enough.
+        (["", "external", ""], "external"),
+        # `imported` is named over `external`, as a read names a mix of the two.
+        (["external", "imported"], "imported"),
+        (["", ""], "derived"),
+        ([], "derived"),
+    ],
+)
+async def test_a_draft_is_stored_with_the_strictest_class_of_the_decisions_it_lists(
+    world: World, read_by: list[str], stored: str
+) -> None:
+    """Fails when a draft that quotes a decision copied from outside Loom is stored as
+    Loom's own inference, so a read of its text does not fence it, or when a draft that
+    quotes none is stored as copied text."""
+    world.decisions = [_decision(n, cls) for n, cls in enumerate(read_by)]
+    (row,) = (await _call(path="svc")).documents
+    assert row.outcome == "draft"
+    (write,) = world.drafts.writes
+    assert write["source_class"] == stored
+    assert all(f"scenario {n}" in write["content"] for n in range(len(read_by)))
+
+
+async def test_a_decision_past_the_listed_ones_adds_no_class_to_the_draft(world: World) -> None:
+    """Fails when a decision the draft only counts (`and N more`), whose text it does not
+    quote, decides the class the draft is stored with."""
+    world.decisions = [_decision(n) for n in range(dd.DECISIONS_MAX)]
+    world.decisions.append(_decision(dd.DECISIONS_MAX, "imported"))
+    await _call(path="svc")
+    (write,) = world.drafts.writes
+    assert f"scenario {dd.DECISIONS_MAX}" not in write["content"]
+    assert write["source_class"] == "derived"
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "stored"),
+    [
+        ("external", "external", "external"),
+        ("imported", "imported", "imported"),
+        # A write in Loom replaced the row of a record a copy wrote.
+        ("asserted", "external", "external"),
+        ("asserted", "imported", "imported"),
+        ("asserted", "asserted", "derived"),
+    ],
+)
+async def test_a_draft_takes_its_class_from_each_listed_decisions_record_and_row(
+    world: World, monkeypatch: pytest.MonkeyPatch, row_class: str, record_class: str, stored: str
+) -> None:
+    """The read of a scope's decisions and the draft's write together: fails when the
+    class the decision's record stores, or its writer's row's, does not reach the draft."""
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+    from server.memory.store.records import DecisionRecord
+
+    key = "decision:00000000000000d0"
+    row = {
+        "memory_key": key,
+        "memory_id": "id-1",
+        "namespace": TRUNK,
+        "agent": "claude",
+        "user_id": "-",
+        "session_id": "-",
+        "version": 1,
+        "content_sha256": "a" * 64,
+        "memory_type": "decision",
+        "tags": ["decision", "decision:decided"],
+        "pinned": 0,
+        "verified_by": "",
+        "verified_sha256": "",
+        "sensitivity": "low",
+        "files": ["svc/a.py"],
+        "source_class": row_class,
+    }
+    record = DecisionRecord(
+        key,
+        json.dumps({"scenario": "retry delay", "outcome": "use backoff"}),
+        datetime(2026, 3, 2, 9),
+        False,
+        "r-1",
+        ("claude", "-", "-"),
+        source_class=record_class,
+    )
+
+    async def decided(org: str, trunk: str, **_: Any) -> list[dict[str, Any]]:
+        return [row]
+
+    async def undecided(org: str, trunk: str, **_: Any) -> int:
+        return 0
+
+    async def active(org: str, ns: str, keys: list[str], **_: Any) -> list[DecisionRecord]:
+        return [record]
+
+    async def current(org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        return rows, 0
+
+    monkeypatch.setattr(reads, "scope_decided", decided)
+    monkeypatch.setattr(reads, "scope_undecided_count", undecided)
+    monkeypatch.setattr(records_store, "active_decision_records", active)
+    monkeypatch.setattr(for_file, "current_file_rows", current)
+    monkeypatch.setattr(code_plane_reads, "decisions_in_scope", DECISIONS_IN_SCOPE)
+    await _call(path="svc")
+    (write,) = world.drafts.writes
+    assert "retry delay" in write["content"] and "use backoff" in write["content"]
+    assert write["source_class"] == stored
 
 
 async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -> None:
@@ -864,6 +997,18 @@ async def test_a_tree_drafts_its_modules_then_the_index_page(world: World) -> No
     assert "- svc/m0: not drafted yet" in index["content"]
 
 
+async def test_an_index_page_quotes_no_decision_and_is_stored_derived(world: World) -> None:
+    """Fails when a tree's index page, which lists its modules' purpose lines and no
+    decision, takes the class of a decision one of its modules' documents lists."""
+    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,)}
+    world.index.groups = ["svc/m0"]
+    world.decisions = [_decision(1, "imported")]
+    out = await _call(path="svc", tree=True)
+    assert [r.source_uri for r in out.documents] == ["code-doc:svc/m0", "code-doc-index:svc"]
+    module, index = world.drafts.writes
+    assert (module["source_class"], index["source_class"]) == ("imported", "derived")
+
+
 async def test_a_call_past_the_cutoff_still_moves_the_tree_on(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1044,7 +1189,8 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
 ) -> None:
     """A complete snapshot of the head's own commit begins and ends while the facts are
     gathered: the head does not move, but the shipment applied last does, so the facts
-    are gathered again before one draft is written."""
+    are gathered again before one draft is written. That draft was gathered at the new
+    shipment, so the answer's block is not stale."""
     gather = shipped.gather
 
     async def across(*args: Any, **kwargs: Any) -> Facts:
@@ -1053,9 +1199,39 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
         return facts
 
     monkeypatch.setattr(draft_doc_facts, "gather", across)
-    (row,) = (await _call(path="svc")).documents
+    out = await _call(path="svc")
+    (row,) = out.documents
     assert shipped.gathered == [HEAD, HEAD] and row.outcome == "draft"
     assert len(world.drafts.writes) == 1
+    assert not out.as_of["stale"] and "stale_reason" not in out.as_of
+    assert shipped.state_reads == 3  # before, then one after each gather
+
+
+@pytest.mark.parametrize("during", ["svc/m0", "svc/m1"])
+async def test_a_tree_drafted_across_a_shipment_is_stale(
+    world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    """A shipment applied while one of a tree's modules is gathered has that module gathered
+    again and adds a module the tree never drafts, since it listed its modules before the
+    shipment, so the answer's block is stale whichever module the shipment met."""
+    modules = ["svc/m0", "svc/m1", "svc/m2"]
+    world.index.facts = {"svc": (PUBLIC,), **dict.fromkeys(modules, (PUBLIC,))}
+    world.index.groups = modules[:2]
+    gather = shipped.gather
+
+    async def across(*args: Any, **kwargs: Any) -> Facts:
+        facts = await gather(*args, **kwargs)
+        if args[3].scope.path == during and shipped.applied == "batch-1":
+            shipped.applied = "batch-2"
+            world.index.groups = modules
+        return facts
+
+    monkeypatch.setattr(draft_doc_facts, "gather", across)
+    out = await _call(path="svc", tree=True)
+    uris = ["code-doc:svc/m0", "code-doc:svc/m1", "code-doc-index:svc"]
+    assert [r.source_uri for r in out.documents] == uris and out.remaining == 0
+    assert shipped.gathered == [HEAD] * 3  # the module the shipment met, twice
+    assert out.as_of["stale"] and out.as_of["stale_reason"] == "shipment_unfinished"
 
 
 async def test_a_shipment_applied_while_the_scope_is_read_has_it_read_again(

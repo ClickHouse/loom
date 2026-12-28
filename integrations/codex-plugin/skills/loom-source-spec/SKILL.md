@@ -68,11 +68,13 @@ invent a `definition_sha256`: compute it as `reference.md` says, or ask for the
 
 ## 4. No profile, unless the user names its reader
 
-A mapping runs beside an account host, whose connection adds the credential to
-each call, and needs no profile. A worker run as a service reads through the
-readers it ships, and none of them runs a mapping. Write `profile.json` only
-when the user names a reader their worker runs: its `reader`, the upstream
-`origin` (`https://host[:port]`) and that reader's own keys. A reader that
+A mapping of tool calls runs beside an account host, whose connection adds the
+credential to each call, and needs no profile. A worker run as a service runs a
+mapping through a profile that holds it whole at `mapping`: reader `http_mapped`
+for HTTP requests, or `mcp_mapped` with the protocol server's `path` at the
+origin. Write `profile.json` only when the user names a reader their worker
+runs: its `reader`, the upstream `origin` (`https://host[:port]`) and that
+reader's own keys. A reader that
 sends a credential names it only by an absolute path,
 `"credential_file": "/run/secrets/<name>"`. Write the path, never the secret.
 
@@ -103,9 +105,9 @@ Add `--profile profile.json` when you wrote a profile.
   worker is older than the command, and they upgrade it.
 
 Then run `loom-source-sync qualify --offline --mapping mapping.json`. Exit 0
-means this worker runs the mapping. `this worker does not run <features>` names
-what a later worker adds: tell the user, and rework the mapping around it only
-when they ask.
+means this worker runs the mapping. `a mapping with an HTTP request is qualified
+through its profile` (exit 2) is no fault of the draft: a host sends tool calls
+only, and a service qualifies it through its profile. Tell the user.
 
 ## 6. Next steps
 

@@ -1,7 +1,8 @@
 """The request's repository (`X-Loom-Repo: repo:<10 hex>`) and coding-agent client
 (`X-Loom-Client`), parsed and published by both transports for the serving paths that
 leave out what the repository's instruction file already carries, and its line of work
-(`X-Loom-Lineage`, `X-Loom-Branch`), which the automatic surfaces serve scoped rows on."""
+(`X-Loom-Lineage`, `X-Loom-Branch`), which the automatic surfaces serve scoped rows on.
+`X-Loom-Repo-Ids` names every repository the checkout answers to."""
 
 from __future__ import annotations
 
@@ -21,11 +22,13 @@ from server.memory.domain.request_repo import (
     current_request_client,
     current_request_lineage,
     current_request_repo,
+    current_request_repos,
     parse_request_client,
     parse_request_lineage,
     parse_request_repo,
     set_request_branch,
     set_request_repo,
+    set_request_repos,
     without_request_repo,
 )
 from server.operations.base import Role
@@ -38,19 +41,27 @@ HEADERS = {
     "X-Loom-Client": "Codex",
     "X-Loom-Lineage": "Session-ABC",
     "X-Loom-Branch": "Feat/X",
+    "X-Loom-Repo-Ids": "repo:0123456789,repo:abcdef0123",
 }
 
 
-PUBLISHED = ("0123456789", "codex", "session-abc", "feat/x")
-NONE = ("", "", "", "")
+PUBLISHED = (
+    "0123456789",
+    "codex",
+    "session-abc",
+    "feat/x",
+    ("repo:0123456789", "repo:abcdef0123"),
+)
+NONE = ("", "", "", "", ())
 
 
-def _published() -> tuple[str, ...]:
+def _published() -> tuple[Any, ...]:
     return (
         current_request_repo(),
         current_request_client(),
         current_request_lineage(),
         current_request_branch(),
+        current_request_repos(),
     )
 
 
@@ -91,11 +102,26 @@ def test_branch_header_parse() -> None:
         assert current_request_branch() == ""
 
 
+def test_repo_ids_header_parse() -> None:
+    """A malformed id is skipped, and at most 16 are read."""
+    set_request_repos(" repo:0123456789 ,repo:XYZ,,abcdef0123, repo:abcdef0123")
+    assert current_request_repos() == ("repo:0123456789", "repo:abcdef0123")
+    tags = [f"repo:{i:010x}" for i in range(20)]
+    set_request_repos(",".join(["repo:XYZ", *tags]))
+    assert current_request_repos() == tuple(tags[:16])
+    for none in (None, "", ",", "repo:XYZ"):
+        set_request_repos(none)
+        assert current_request_repos() == ()
+
+
 async def test_without_request_repo_names_none_inside_and_restores_after() -> None:
     set_request_repo("repo:0123456789")
+    set_request_repos("repo:0123456789,repo:abcdef0123")
     with without_request_repo():
         assert current_request_repo() == ""
+        assert current_request_repos() == ()
     assert current_request_repo() == "0123456789"
+    assert current_request_repos() == ("repo:0123456789", "repo:abcdef0123")
 
 
 def test_http_publishes_the_headers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,7 +129,7 @@ def test_http_publishes_the_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     its handler."""
     from server.transport import http as http_mod
 
-    seen: list[tuple[str, ...]] = []
+    seen: list[tuple[Any, ...]] = []
 
     async def handler(inp: Any) -> Any:
         seen.append(_published())
@@ -141,6 +167,7 @@ def test_http_publishes_the_headers(monkeypatch: pytest.MonkeyPatch) -> None:
         "X-Loom-Client": "cursor",
         "X-Loom-Lineage": "has space",
         "X-Loom-Branch": "feat x",
+        "X-Loom-Repo-Ids": "repo:XYZ",
     }
     for headers in (HEADERS, malformed, {}):
         client.post("/v1/memory.get", json=body, headers={"Authorization": "Bearer t", **headers})

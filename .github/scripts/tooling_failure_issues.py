@@ -19,6 +19,7 @@ BOT = "github-actions[bot]"
 EVENTS = {"push", "schedule", "workflow_dispatch"}
 FAILURES = {"failure", "timed_out"}
 PAGE = 50
+MAX_RUNS = 1000  # Search window per filtered workflow query.
 LOOKUP_BUDGET_S = 120
 WORKFLOWS = {
     "browser-smoke.yml": ("dashboard-browsers", "Dashboard browser smoke"),
@@ -91,28 +92,31 @@ def select_workflows() -> list[str]:
     return [*WORKFLOWS, *SHARED_WORKFLOWS]
 
 
+def _event_runs(api: Api, endpoint: str, event: str) -> list[dict[str, Any]]:
+    # New pushes cancel queued runs on main. A busy branch can fill several pages
+    # with cancellations before the first run whose checks finished.
+    query = urlencode({"branch": "main", "status": "completed", "per_page": PAGE, "event": event})
+    for page in range(1, MAX_RUNS // PAGE + 1):
+        rows = api(f"{endpoint}?{query}&page={page}")["workflow_runs"]
+        finished = [r for r in rows if trusted(r) and r.get("conclusion") != "cancelled"]
+        if finished or (page == 1 and len(rows) < PAGE):
+            return finished
+        if len(rows) < PAGE:
+            break
+    raise ValueError(f"no finished {event} run in the search window")
+
+
 def recent_runs(api: Api, workflow: str) -> list[dict[str, Any]]:
     endpoint = f"actions/workflows/{workflow}/runs"
-    # A push to main that waits behind a running ci.yml run is cancelled by the next
-    # push, so the newest completed runs are mostly cancelled ones, which report
-    # nothing. One page of 50 reaches past them while fewer than 50 pushes land during
-    # the running run and the last finished one; a full page with no finished run
-    # fails the sweep instead.
-    query = urlencode({"branch": "main", "status": "completed", "per_page": PAGE})
     # Ask for each trusted event directly so PR runs cannot crowd out a scheduled run.
     matches: list[dict[str, Any]] = []
     for event in EVENTS:
         try:
-            page = api(f"{endpoint}?{query}&event={event}")
+            matches.extend(_event_runs(api, endpoint, event))
         except HTTPError as exc:
             if exc.code == 404:
                 return []
             raise
-        rows = page["workflow_runs"]
-        finished = [r for r in rows if trusted(r) and r.get("conclusion") != "cancelled"]
-        if len(rows) >= PAGE and not finished:
-            raise ValueError(f"no finished {event} run among the newest {PAGE}")
-        matches.extend(finished)
     # Compare original run dates so rerunning older commits does not revive stale failures.
     return sorted(matches, key=lambda run: (run["created_at"], run["id"]), reverse=True)
 

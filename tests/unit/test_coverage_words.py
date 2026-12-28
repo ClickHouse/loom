@@ -1,6 +1,7 @@
-"""The coverage words outside the server: the dashboard's generated module and the phrase
-fixture its ports test against are current with `server/core/read_envelope.py`, the
-fixture holds every word, and a leg reads `<leg words> (<state words>[: <reason words>])`."""
+"""The coverage words outside the server: the dashboard's and the chat app's generated
+modules and the phrase fixture their ports test against are current with
+`server/core/read_envelope.py`, the fixture holds every word, and a leg reads
+`<leg words> (<state words>[: <reason words>])`."""
 
 from __future__ import annotations
 

@@ -112,6 +112,9 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/contracts/", "http-contract"),
     ("tests/fuzz/", "identity-testing"),
     ("tests/mutation/", "identity-testing"),
+    # the pinned MCP conformance suite's baseline for each revision `/mcp` serves, and
+    # the OAuth client its issuer scenarios run
+    ("tests/conformance/mcp/", "mcp-conformance"),
     ("tests/analyzer/cases/", "analyzer-cases"),
     ("tests/analyzer/", "analyzer"),
     ("tests/code_lanes/", "code-lanes"),
@@ -127,10 +130,24 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     ("tests/fixtures/windows/", "unit"),
     # the scripted live engine and registrations the live broker's unit tests import
     ("tests/fixtures/live/", "unit"),
+    # the injection cases the fencing and assistant red-team unit tests put into reads
+    ("tests/fixtures/injection_corpus/", "unit"),
+    # the op answers the assistant journey unit tests replay
+    ("tests/fixtures/journeys/", "unit"),
+    # the speech-to-text outputs the transcript recipe unit tests read; the transcript
+    # upload integration tests post them too
+    ("tests/fixtures/transcripts/", "unit"),
+    # the sources the registration unit tests parse, and the labelled sample the
+    # registration gate test scores
+    ("tests/fixtures/registrations/", "unit"),
+    # the session receipts the session CLI unit tests print and the cents they round to;
+    # the dashboard's session words test reads cents.json too
+    ("tests/fixtures/session_receipt/", "unit"),
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/checkout_compare/", "fixtures"),
     ("tests/fixtures/rename/", "fixtures"),
     ("tests/fixtures/code_diagram/", "fixtures"),
+    ("tests/fixtures/edit_drift/", "fixtures"),
     ("tests/fixtures/curator/", "fixtures"),
     ("tests/fixtures/doc_sections/", "fixtures"),
     ("tests/fixtures/links/", "fixtures"),

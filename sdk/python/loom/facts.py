@@ -47,6 +47,8 @@ class FactsClient:
         as_of: datetime | None = None,
         include_source_status: bool | None = None,
         provenance: Sequence[str] | None = None,
+        subject_type: str | None = None,
+        object_type: str | None = None,
     ) -> dict[str, Any]:
         """List `(subject, relation, object)` triples in this namespace.
 
@@ -60,6 +62,18 @@ class FactsClient:
         interval holds that time; their sources are the memories that
         stated them. `provenance` keeps the tiers named: any of
         "extracted", "inferred", "facet".
+
+        Each row's `relation` is the name the namespace registers for it. A
+        fact stored under the relation's inverse is served the other way
+        round, merged with the same fact stored as stated, and marked
+        `via_inverse` with `read_from`, the inverse it is stored under.
+        `relation` reads a registered name, alias or inverse spelling, and
+        the facts stored under each of them.
+
+        `subject_type` and `object_type` keep the rows whose served subject or
+        object has that entity type, named by its name or an alias, or one of
+        its subtypes. `truncated` is also true when the type labels a request
+        may read ran out.
 
         Returns `{"rows": [{subject, relation, object, co_occur,
         last_seen, provenance, source_keys, sources, stale, subject_type,
@@ -88,6 +102,10 @@ class FactsClient:
             payload["include_source_status"] = bool(include_source_status)
         if provenance is not None:
             payload["provenance"] = list(provenance)
+        if subject_type is not None:
+            payload["subject_type"] = subject_type
+        if object_type is not None:
+            payload["object_type"] = object_type
         return await self._agent.transport.post("/v1/facts.list", payload)
 
     async def related(
@@ -96,6 +114,7 @@ class FactsClient:
         *,
         top_k: int = 20,
         as_of: datetime | None = None,
+        neighbor_type: str | None = None,
     ) -> dict[str, Any]:
         """Entities that co-occur with `entity` via any relation, ranked
         by total co_occur DESC.
@@ -103,10 +122,17 @@ class FactsClient:
         Co-occurrence is walked in both directions; each neighbor
         carries `role: "subject"|"object"|"both"` so callers can tell
         "alice WORKS_AT acme" (acme is object) from "acme EMPLOYS alice"
-        (alice is object).
+        (alice is object). A fact stored under a registered verb's inverse
+        counts the way the verb reads it, so its neighbour takes the other
+        side: with `owns` registered with the inverse `owned_by`, `acme
+        owned_by bob` gives `acme` the role "object" from `bob`.
 
         A relation counts only while a live memory's current value states
         it; `as_of` reads the relations whose interval holds that time.
+
+        `neighbor_type` keeps the neighbours of that entity type, named by its
+        name or an alias, or one of its subtypes; each then carries its
+        `entity_type`, and `truncated` is true when the list may be short.
 
         Returns `{"entity": <entity canonicalised like a write>, "entity_type":
         <its type, or "">, "related": [{entity, co_occur, role}, ...]}`; a name with no
@@ -120,6 +146,8 @@ class FactsClient:
         }
         if as_of is not None:
             payload["as_of"] = as_of.isoformat()
+        if neighbor_type is not None:
+            payload["neighbor_type"] = neighbor_type
         return await self._agent.transport.post("/v1/facts.related", payload)
 
     async def traverse(
@@ -136,6 +164,7 @@ class FactsClient:
         hub_share: float | None = None,
         rank_by: str | None = None,
         closure: str | None = None,
+        node_types: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Walk the entity co-occurrence graph N hops out from a seed.
 
@@ -157,9 +186,22 @@ class FactsClient:
         `closure` ("out" or "in") follows the one relation `relations` names, which
         the namespace marks transitive, in one direction: "out" lists what the seed
         reaches, "in" what reaches it, with no top-K or hub trim, each node with
-        `chain`, the stored facts from the seed to it, and `truncated` when the node
-        cap ended the walk. It walks the facts recorded in memories, not code imports:
-        for code dependencies use `code.impact` or `code.callers`.
+        `chain`, the facts from the seed to it as the closure serves them, and
+        `truncated` when the node cap ended the walk. An alias of the relation walks
+        as its name does, and its inverse walks the relation's facts the other way; a
+        fact stored under the inverse carries `via_inverse` and `read_from`. It walks
+        the facts recorded in memories, not code imports: for code dependencies use
+        `code.impact` or `code.callers`.
+
+        A typed walk or closure serves each edge under the name the namespace
+        registers for it, and walks the facts stored under its aliases and its
+        inverse: an edge read from the inverse has `via_direction` flipped and
+        carries `via_inverse` with `read_from`, the registered name it is stored
+        under.
+
+        `node_types` (at most 8) keeps only the nodes of those entity types,
+        each named by its name or an alias, and their subtypes; each node then
+        carries its `entity_type`. The seed is always kept.
 
         Returns `{"seed": <echoed>, "nodes": [{entity, hop,
         cumulative_weight, via_co_occur, hub, path}], "hubs": [...]}`
@@ -184,6 +226,8 @@ class FactsClient:
             payload["relations"] = list(relations)
         if closure is not None:
             payload["closure"] = str(closure)
+        if node_types:
+            payload["node_types"] = list(node_types)
         if hub_degree is not None:
             payload["hub_degree"] = int(hub_degree)
         if hub_share is not None:
@@ -213,6 +257,12 @@ class FactsClient:
         valid_to}], "hops", "truncated"}`. `found=False, truncated=False`
         means not connected within the budget; `truncated=True` means the
         budget or the per-hop trim may have hidden a path.
+
+        A typed path (`labeled` / `relations`) serves each edge under the name
+        the namespace registers for it, and walks the facts stored under its
+        aliases and its inverse: an edge read from the inverse has `direction`
+        flipped and carries `via_inverse` with `read_from`, the registered name
+        it is stored under.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,

@@ -46,6 +46,7 @@ import {
   rowIdOf,
   type SearchWriter,
 } from "../lib/memoriesSearch";
+import { isBeside, notesOf, withNotes, withPrivateHits } from "../lib/privateNotes";
 import { sharedMine } from "../lib/sharedReads";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { signed, termText, whyTerms } from "../lib/whyNote";
@@ -234,10 +235,11 @@ function RecallHistory() {
     };
   }, [identity, hours, runFilter, retry]);
 
-  // Recording is an operator switch (LOOM_SEARCH_TRACE_LOG_ENABLED) and the
-  // query wording needs the namespace's own consent on top, so "empty" has two
-  // very different causes. Saying which one avoids reading a settings choice as
-  // a broken page.
+  // Recording is an operator switch (LOOM_SEARCH_TRACE_LOG_ENABLED), the query
+  // wording needs the namespace's own consent on top, and a query Loom composed
+  // from stored records is not recorded either way when they may hold a rolling
+  // source's copy, so "empty" has three very different causes. Saying which one
+  // avoids reading a settings choice as a broken page.
   const anyQueryText = rows != null && rows.some((r) => r.query !== "");
 
   return (
@@ -291,7 +293,8 @@ function RecallHistory() {
             <div className="mb-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted">
               Search wording isn&apos;t being recorded, so these rows show what was retrieved but not what was asked.
               Turn it on for this namespace in its settings &mdash;{" "}
-              <em>&ldquo;Record what I search and what I store&rdquo;</em>.
+              <em>&ldquo;Record what I search and what I store&rdquo;</em>. The wording of a search Loom composed from
+              stored records isn&apos;t recorded when they may hold a copy of a source with a rolling window.
             </div>
           )}
           <div className="space-y-2" aria-busy={loading || undefined}>
@@ -312,7 +315,7 @@ interface RecallRow {
   text: string;
   memoryType: string;
   keyword: boolean;
-  writer: SearchWriter;
+  writer: SearchWriter & Pick<SearchHit, "private">; // `private`: the caller's own note
   hit?: SearchHit;
   version?: string; // the keyword row's revision, which a ranked hit must match to merge into it
   preview?: boolean; // a hit beside a row of another revision: the inspector would open that row
@@ -322,15 +325,17 @@ interface RecallRow {
 const LOOKUPS_IN_FLIGHT = 4;
 
 function canInspect(row: RecallRow): boolean {
-  return namesWriter(row.writer) && !row.preview && !row.key.startsWith("chunk:");
+  return (row.writer.private || namesWriter(row.writer)) && !row.preview && !row.key.startsWith("chunk:");
 }
 
+/** The row's id, or `unidentified` when it does not say who wrote it. A private note is the
+ *  caller's own whatever its writer fields hold, so no writer is looked up for it. */
 function recallRowId(
   namespace: string,
-  row: Pick<SearchHit, "namespace" | "agent" | "user_id" | "session_id" | "memory_key">,
+  row: Pick<SearchHit, "namespace" | "agent" | "user_id" | "session_id" | "memory_key" | "private">,
   unidentified: string,
 ): string {
-  return namesWriter(row) ? rowIdOf(namespace, row) : unidentified;
+  return row.private || namesWriter(row) ? rowIdOf(namespace, row) : unidentified;
 }
 
 // The entity boost has its own column; the other terms that moved a hit sit under its score.
@@ -354,10 +359,11 @@ const ASK_HEADERS = [
   { label: <span className="sr-only">Assistant</span>, width: "96px" },
 ];
 
-// What matched a hit of a search at another time, in the badge's words and its tooltip's.
+// How the similarity of a hit of a search at another time was measured, in the badge's words
+// and its tooltip's.
 const MATCHED_ON: Record<string, { text: string; tip: string }> = {
-  vector: { text: "by meaning", tip: "matched by the stored vector of a text unchanged since" },
-  words: { text: "by words", tip: "matched by the words of the text held then" },
+  vector: { text: "by meaning", tip: "similarity from the stored vector of a text unchanged since" },
+  words: { text: "by words", tip: "found by the words of the text held then, with no similarity measured" },
 };
 
 // The agent a namespace's shared copies are held under.
@@ -374,8 +380,9 @@ const SHARED_SINCE: typeof SINCE = {
 /** One scored row: the key opens the memory (a button, so the keyboard reaches it), the
  *  score draws Click UI's table bar against the top ranked hit, and the last cell asks the
  *  assistant about the result (its click, even an unavailable one, opens nothing). A hit of
- *  a search at another time also says what matched it, what happened to its key since and
- *  when the version shown was recorded, and a shared copy is labelled as one. */
+ *  a search at another time also says how its similarity was measured, what happened to
+ *  its key since and when the version shown was recorded, and a shared copy is labelled
+ *  as one. */
 function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow) => void, query: string): TableRowType {
   const hit = row.hit;
   const matched = hit?.matched_on ? MATCHED_ON[hit.matched_on] : undefined;
@@ -407,6 +414,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
             >
               {row.key}
             </button>
+            {row.writer.private && <Badge text="Private" state="info" size="sm" />}
             {row.keyword && (
               <TipTarget tip="its text holds the query; the Memories list shows these first, newest first">
                 <Badge text="keyword match" state="neutral" size="sm" />
@@ -443,7 +451,7 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
       },
       {
         className: CARD,
-        // A hit matched by its words has no measured similarity.
+        // A `words` hit has no measured similarity.
         label: <span className={NUMERIC}>{hit && hit.matched_on !== "words" ? hit.similarity.toFixed(3) : "—"}</span>,
       },
       {
@@ -790,7 +798,16 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
         const kw = await listMemories(reader, KEYWORD_PAGE, {
           contains: q,
           // `sensitivity` comes with every entry; naming it would 422 on an older replica
-          fields: ["memory_key", "memory_type", "value", "agent", "user_id", "session_id", "version_text"],
+          fields: [
+            "memory_key",
+            "memory_type",
+            "value",
+            "agent",
+            "user_id",
+            "session_id",
+            "version_text",
+            "created_at",
+          ],
           previewChars: 200,
           signal: ac.signal,
         }).catch(() => null);
@@ -808,22 +825,21 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
           setRefusal(refused);
           return;
         }
+        const entries = kw ? withNotes(kw.entries, notesOf(kw)) : [];
         // As on the Memories list, a failed ranked search keeps the keyword rows.
-        const [r, failure] = await (kw?.entries.length
+        const [r, failure] = await (entries.length
           ? search.then(
               (res) => [res, null] as const,
               (e: unknown) => [null, humanizeError(e, { bare: true, read: true })] as const,
             )
           : search.then((res) => [res, null] as const));
         if (ac.signal.aborted) return;
-        const keyword = new Map(
-          (kw?.entries ?? []).map((e, i) => [recallRowId(identity.namespace, e, `keyword:${i}`), e]),
-        );
+        const keyword = new Map(entries.map((e, i) => [recallRowId(identity.namespace, e, `keyword:${i}`), e]));
         // A legacy hit omits its writer, and another writer's row can share its key, so a hit
         // is never dropped here: the lookup below names it, and it merges into the row that
         // holds it. A key several rows share stays a preview no one can open unless one row holds its revision.
         const ranked = new Map<string, SearchHit>();
-        (r?.results ?? []).forEach((h, i) => {
+        withPrivateHits(r?.results ?? [], r?.private_results).forEach((h, i) => {
           ranked.set(recallRowId(identity.namespace, h, `ranked:${i}`), h);
         });
         const order = keywordThenRanked([...keyword.keys()], [...ranked.keys()]);
@@ -914,8 +930,8 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
           }
         };
         void Promise.all(Array.from({ length: LOOKUPS_IN_FLIGHT }, lookup));
-        // Keyword matches are real matches: the list hedges only when there are none.
-        setAbstain(Boolean(r?.abstain) && keyword.size === 0);
+        // The namespace's keyword matches are real matches: the list hedges only when there are none.
+        setAbstain(Boolean(r?.abstain) && !kw?.entries.length);
         setUnfound(r && requestId ? searchReference(requestId, "memory.search", r) : null);
         setModel(r?.embedding_model ?? "");
         setRankedError(failure);
@@ -935,15 +951,21 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
     };
   }, [query, identity, reader, attempt, knownAsOf, asOf, scope]);
 
-  const showResults = !abstain || showWeak;
+  // The search judges the namespace's own hits: abstaining holds those back, never a private note.
+  const own = useMemo(
+    () => (rows ?? []).filter((row) => isBeside(identity.namespace, row.writer)),
+    [rows, identity.namespace],
+  );
+  const weak = abstain && rows ? rows.length - own.length : 0;
+  const shown = weak > 0 && !showWeak ? own : rows;
   // Where a report of the search on screen is filed: the namespace it read.
   const place = useMemo(
     () => ({ org: identity.org, namespace: identity.namespace }),
     [identity.org, identity.namespace],
   );
   const scoresTable = useMemo(() => {
-    if (rows == null || rows.length === 0 || !showResults) return null;
-    const topScore = Math.max(0, ...rows.map((row) => row.hit?.rank_score ?? 0));
+    if (shown == null || shown.length === 0) return null;
+    const topScore = Math.max(0, ...shown.map((row) => row.hit?.rank_score ?? 0));
     return (
       <Table
         aria-label="Recall scores"
@@ -952,10 +974,10 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
         // Ask about this on every row; a role the assistant's route does not admit sees
         // it unavailable, with the role it needs.
         headers={ASK_HEADERS}
-        rows={rows.map((row, i) => scoreRow(row, i, topScore, open, rowsQuery))}
+        rows={shown.map((row, i) => scoreRow(row, i, topScore, open, rowsQuery))}
       />
     );
-  }, [rows, rowsQuery, open, loading, showResults]);
+  }, [shown, rowsQuery, open, loading]);
   const scopeSelect = (
     <Select
       value={scope}
@@ -973,8 +995,8 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
     </Select>
   );
   const count =
-    rows != null && rows.length > 0 && showResults && error == null
-      ? `${rows.length} row${rows.length === 1 ? "" : "s"}${model ? ` · ${model}` : ""}`
+    shown != null && shown.length > 0 && error == null
+      ? `${shown.length} row${shown.length === 1 ? "" : "s"}${model ? ` · ${model}` : ""}`
       : undefined;
 
   return (
@@ -994,6 +1016,8 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
             filters set, in its order: memories whose text holds the query come first, newest first; then the ranked
             search, each hit with its similarity, final score and the terms that moved it (key match, entity, recency,
             …).
+            {own.length > 0 &&
+              " Your own private notes are among them: your team cannot read them, your organisation's admins can."}
           </p>
         )}
         {tab === "score" && atTime && (
@@ -1084,15 +1108,18 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
 
           {rows != null && rows.length > 0 && (
             <>
-              {abstain && (
+              {weak > 0 && (
                 <div className="mb-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted">
-                  No confident match — the search abstained on this query. These are the nearest memories, not real
-                  matches.
+                  No confident match — the search abstained on this query.{" "}
+                  {own.length > 0
+                    ? "The memories not marked Private are the nearest ones"
+                    : "These are the nearest memories"}
+                  , not real matches.
                   {!showWeak && (
                     <>
                       {" "}
                       <Button type="empty" htmlType="button" onClick={() => setShowWeak(true)}>
-                        Show {rows.length} anyway
+                        Show {weak} anyway
                       </Button>
                     </>
                   )}{" "}
@@ -1100,7 +1127,7 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
                 </div>
               )}
               {scoresTable}
-              {/* The request's line stands under the rows: an abstained search holds both back. */}
+              {/* The request's line stands under the rows, and goes when an abstained search holds back every one. */}
               {unfound && scoresTable && (
                 <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
                   <span>
@@ -1119,7 +1146,7 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
             </>
           )}
           {scope === "taken_up" && takenUp && rows != null && !loading && error == null && (
-            <TakenUpHits answer={takenUp} scoresShown={scoresTable !== null} />
+            <TakenUpHits answer={takenUp} scoresShown={shown === rows && scoresTable !== null} />
           )}
         </Tabs.Content>
       </Tabs>

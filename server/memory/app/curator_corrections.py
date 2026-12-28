@@ -45,7 +45,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import LoomServerError
+from server.core.errors import LLMDisabledError, LoomServerError
 from server.core.hashing import served_content_sha256
 from server.core.naming import is_reserved_name
 from server.knowledge.api.models_citations import Citation
@@ -355,12 +355,16 @@ async def _cancelled(at: _Pass, correction_id: str, code: str) -> str:
 
 
 async def _ask(
-    at: _Pass, fact: _Fact, material: curator_drafts.Material, work: curator_opinions.ModelWork
+    at: _Pass,
+    fact: _Fact,
+    material: curator_drafts.Material,
+    work: curator_opinions.ModelWork,
+    llm: llm_client.LLMClient,
 ) -> tuple[str, str, CorrectionStageCost]:
-    """One call: (the model's answer, the code of a call that failed or ran out of
-    time, what the call cost as this process metered it). The call is the namespace's:
-    made for `(org, namespace, loom-curator, -, -)` and recorded under `OPERATION`,
-    whether it answers or fails. A hold on the org's model calls is raised."""
+    """One call with `llm`: (the model's answer, the code of a call that failed or ran
+    out of time, what the call cost as this process metered it). The call is the
+    namespace's: made for `(org, namespace, loom-curator, -, -)` and recorded under
+    `OPERATION`, whether it answers or fails. A hold on the org's model calls is raised."""
     genai.set_identity(
         org=at.org,
         namespace=at.namespace,
@@ -382,7 +386,7 @@ async def _ask(
             customer.for_org(at.org, namespace=at.namespace),
         ):
             out = await asyncio.wait_for(
-                llm_client.get_llm_client().complete(
+                llm.complete(
                     CORRECTION_SYSTEM,
                     correction_user(fact.text, words, texts, new_nonce(fact.text, words, *texts)),
                     max_tokens=llm_max_tokens("curator_correction"),
@@ -472,13 +476,14 @@ async def _drafted(
     correction_id: str,
     material: curator_drafts.Material,
     work: curator_opinions.ModelWork,
+    llm: llm_client.LLMClient,
 ) -> str:
     """Steps 7 to 9 for an open correction with its material: the code the fact ends
     with. The stage's checkpoint stores the call's metered cost whatever the answer
     was, and a spend past the correction's limit closes it there."""
     if time.monotonic() - at.began >= codes.DRAFT_START_SECONDS:
         return await _cancelled(at, correction_id, codes.QUESTION_TIME_BOUND)
-    text, failed, cost = await _ask(at, fact, material, work)
+    text, failed, cost = await _ask(at, fact, material, work, llm)
     answer: Draft | str = failed or parse_correction(text, len(material.passages))
     if isinstance(answer, Draft) and detect_sensitivity(answer.value) == HIGH:
         answer = codes.CORRECTION_SENSITIVE_VALUE
@@ -508,6 +513,7 @@ async def _prepared(
     correction_id: str,
     material: curator_drafts.Material | None,
     work: curator_opinions.ModelWork,
+    llm: llm_client.LLMClient,
 ) -> str:
     """Steps 6 to 9 for an open correction: the code the fact ends with. `material` is
     what a search made before the open found, None when none was made."""
@@ -520,7 +526,7 @@ async def _prepared(
         return result
     read = [f"document:{material.key}@{material.revision}"]
     await _stage(at, correction_id, STAGE_EVIDENCE, inspected=read)
-    return await _drafted(at, fact, correction_id, material, work)
+    return await _drafted(at, fact, correction_id, material, work, llm)
 
 
 async def _abandoned(at: _Pass, correction_id: str, code: str) -> None:
@@ -540,6 +546,13 @@ async def _taken(at: _Pass, fact: _Fact, decided: str, work: curator_opinions.Mo
     stopped = await _gate(at, work)
     if stopped is not None:
         return stopped
+    try:
+        # Built before the open: a `none` applied since the gate opens no correction,
+        # whose attempt would count against the fact's tries.
+        llm = llm_client.get_llm_client()
+    except LLMDisabledError:
+        work.code = codes.MODEL_NO_PROVIDER
+        return _End(codes.CORRECTION_WAITING, stop=True)
     material = None
     if decided == _EVIDENCE_FIRST:
         material = await _material(at, fact)
@@ -549,7 +562,7 @@ async def _taken(at: _Pass, fact: _Fact, decided: str, work: curator_opinions.Mo
     if isinstance(opened, _End):
         return opened
     try:
-        return _End(await _prepared(at, fact, opened, material, work), opened=True)
+        return _End(await _prepared(at, fact, opened, material, work, llm), opened=True)
     except customer.HOLDS:
         # Switched off, or no longer read, since the gate read the switch.
         work.code = codes.MODEL_OFF

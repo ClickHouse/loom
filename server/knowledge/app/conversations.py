@@ -7,32 +7,50 @@ import contextlib
 import hashlib
 import json
 import logging
+import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.fanout import namespaces_to_search
-from server.core import ch_params, governance_journal, pg
+from server.clients._http_errors import (
+    ConfigurationRefused,
+    CredentialsRefused,
+    provider_refusal,
+    refused_key,
+)
+from server.clients._retry import last_failure
+from server.core import ch_params, governance_journal, naming, pg
 from server.core.background import bounded_gather
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
+    EgressRefused,
+    GatewayRequiredError,
     NotFoundError,
     OverloadedError,
+    ProviderRefusedError,
+    ProviderUnavailableError,
+    RetryBudgetExhaustedError,
     ValidationError,
 )
+from server.core.hashing import sha256_text
 from server.core.listed_names import quoted_name
+from server.core.log_every import LogEvery
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.pg_lease import PublicationPending
 from server.core.read_envelope import CoverageView, fanout_coverage
 from server.embedding import get_embedder
-from server.embedding.documents import document_vector
+from server.embedding._provider import EmbedderInputTooLarge
+from server.embedding.documents import document_vectors
+from server.embedding.outage import refused_text, send_probe
 from server.erasure.app import handlers as erasure_handlers
 from server.erasure.app import ledger_reads
 from server.erasure.app.saga_steps import SESSION_STEPS
@@ -43,6 +61,7 @@ from server.identity.app.conversation_logging import (
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.api.models_conversations import (
+    CONVERSATION_REF_MAX_LENGTH,
     ConversationAppendInput,
     ConversationAppendOutput,
     ConversationCompactInput,
@@ -89,6 +108,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
+from server.knowledge.domain.conversation_sketch import sketch
 from server.knowledge.domain.conversations import (
     CLICKHOUSE_JSON_DEPTH,
     EMBEDDED_EXCERPT_CHARS,
@@ -107,7 +127,10 @@ from server.knowledge.domain.session_refs import (
     parse_ref,
 )
 from server.knowledge.store import pg_threads, session_lexical
+from server.llm import customer
+from server.memory.app import after_write, labels
 from server.memory.app.provenance import session_owner, writer_actor
+from server.memory.domain.labels import LabelSet, Outcome
 from server.memory.domain.sensitivity import (
     listed_text,
     reads_high,
@@ -129,6 +152,7 @@ if TYPE_CHECKING:
         MessageRow,
         StoredEmbedding,
         StoredMessage,
+        TurnHome,
     )
 
 log = logging.getLogger(__name__)
@@ -140,6 +164,9 @@ SaveRefusal = Literal[
 
 # Why search never embeds a turn ("" when it does): `ConversationAppendOutput.not_indexed`.
 NeverEmbedded = Literal["", "role", "high_sensitivity"]
+
+# How the repair walk's embed of a turn went (`finish_turn_embedding`).
+TurnEmbedding = Literal["embedded", "failed", "left"]
 
 
 async def _never_embedded_reason(role: str, content: str) -> NeverEmbedded:
@@ -163,10 +190,7 @@ class _LiveTurn(NamedTuple):
 
 
 async def _read_duplicate(
-    conversation_repo: Any,
-    input: ConversationAppendInput,
-    msg_id: str,
-    msg_ts: datetime,
+    conversation_repo: Any, key: TurnKey, user_id: str, msg_ts: datetime
 ) -> tuple[ConversationAppendOutput, _LiveTurn | None]:
     """The reply to a re-sent append or import of a msg_id that already landed, judged on
     the stored turn rather than the re-sent text, and that turn when it is live.
@@ -178,33 +202,82 @@ async def _read_duplicate(
     wrote it."""
     with traced("ch.query.conversation_message_state"):
         message = await conversation_repo.message_state(
-            input.org, input.namespace, input.agent, input.thread_id, msg_id, user_id=input.user_id
+            key.org,
+            key.namespace,
+            key.agent,
+            key.thread_id,
+            key.msg_id,
+            user_id=user_id,
+            label_sets=key.label_sets,
         )
     if message is None or message.tombstoned:
         ts = msg_ts if message is None else to_naive_utc(message.ts)
-        return ConversationAppendOutput(msg_id=msg_id, ts=ts, stored=False, reason="deleted"), None
+        reply = ConversationAppendOutput(msg_id=key.msg_id, ts=ts, stored=False, reason="deleted")
+        return reply, None
     with traced("ch.query.conversation_embedding_state"):
         embedding = await conversation_repo.embedding_state(
-            input.org,
-            input.namespace,
-            input.agent,
-            input.thread_id,
-            msg_id,
+            key.org,
+            key.namespace,
+            key.agent,
+            key.thread_id,
+            key.msg_id,
             user_id=message.user_id,
             embedding_model=get_embedder().model_name,
             role=message.role,
-            content=message.content,
+            content_sha256=sha256_text(message.content),
+            label_sets=key.label_sets,
         )
     never_embedded = await _never_embedded_reason(message.role, message.content)
-    has_vector = embedding.key_current > 0 and embedding.key_other_agent == 0
+    # A key another reader's copy holds answers as this turn's own row would.
+    has_vector = (embedding.key_current > 0 and embedding.key_other_agent == 0) or (
+        embedding.key_held > 0 and not never_embedded
+    )
     reply = ConversationAppendOutput(
-        msg_id=msg_id,
+        msg_id=key.msg_id,
         ts=to_naive_utc(message.ts),
         reason="duplicate",
         indexed=has_vector,
-        not_indexed="" if has_vector else (never_embedded or "embed_failed"),
+        not_indexed=(
+            ""
+            if has_vector
+            else (never_embedded or await _unindexed(key.org, embedding, message.ts))
+        ),
     )
     return reply, _LiveTurn(message, embedding, never_embedded)
+
+
+async def _unindexed(
+    org: str, embedding: StoredEmbedding, ts: datetime
+) -> Literal["pending", "embed_failed"]:
+    """Why an embeddable live turn holds no vector: "embed_failed" when it has a row under
+    the current embedder or a vector of another model (which a re-embed replaces, not the
+    walk); otherwise as a new turn's answer says (`_after_answer_state`), its own store
+    still due while it is younger than `STORE_GRACE_S`."""
+    if embedding.version_ts is not None or embedding.key_any_vector:
+        return "embed_failed"
+    young = to_naive_utc(ts) > naive_utc_now() - timedelta(seconds=STORE_GRACE_S)
+    return await _after_answer_state(org, ts, store_due=young)
+
+
+async def _after_answer_state(
+    org: str, ts: datetime, *, store_due: bool
+) -> Literal["pending", "embed_failed"]:
+    """What a turn stored at `ts` with no vector answers: `embed_failed` while `org`'s model
+    calls are switched off, which fails its embed and which the repair walk passes over;
+    otherwise `pending` while its own store after the answer may still land (`store_due`) or
+    the repair walk is on and `ts` is inside its window, and `embed_failed` past both."""
+    from server.settings import settings
+
+    try:
+        if await customer.switched_off(org):
+            return "embed_failed"
+    except customer.SwitchUnread:
+        pass  # an unread switch holds the repair walk, which embeds the turn once it is read
+    window = timedelta(seconds=settings.conversation_embed_repair_window_seconds)
+    reached = to_naive_utc(ts) > naive_utc_now() - window
+    if store_due or (settings.conversation_embed_repair_enabled and reached):
+        return "pending"
+    return "embed_failed"
 
 
 async def namespace_recording_enabled(org: str, namespace: str) -> bool:
@@ -284,7 +357,10 @@ async def handle_conversation_create(
 
 
 async def _conversation_retention_days(org: str, namespace: str) -> int:
-    """Effective conversation retention window in days (0 = no retention limit)."""
+    """Effective conversation retention window in days (0 = no retention limit) of the
+    turns stored under `namespace`, the one the retention sweep applies: a derived shadow
+    has no namespace row, so its turns take the org's default, whatever their thread's
+    namespace sets."""
     from server.identity.app.registration import namespace_retention_days
     from server.settings import settings
 
@@ -309,7 +385,12 @@ async def _insert_message_row(
         return
     with traced("ch.query.conversation_message_exists"):
         landed = await conversation_repo.message_exists(
-            input.org, input.namespace, input.agent, input.thread_id, msg_id
+            msg_row.org,
+            msg_row.namespace,
+            msg_row.agent,
+            msg_row.thread_id,
+            msg_id,
+            label_sets=_copy_sets(msg_row),
         )
     if not landed:
         # The deduplication window still holds a block of this turn whose
@@ -317,6 +398,13 @@ async def _insert_message_row(
         note_budget_shape("rewrite")
         with traced("ch.insert.conversation", role=input.role):
             await conversation_repo.append(msg_row, once_per_identity=False)
+
+
+def _copy_sets(msg: MessageInsert) -> tuple[int, ...] | None:
+    """The label sets a write of turn `msg` judges its key's rows by (`TurnHome.label_sets`):
+    in a derived shadow its own copy's, since another reader's copy under the same msg_id
+    is not its to find, own or repair; None, every copy, in its thread's namespace."""
+    return (msg.label_set_id,) if naming.is_shadow(msg.namespace) else None
 
 
 def _raise_embedding_key_conflict(thread_id: str, msg_id: str) -> Any:
@@ -334,134 +422,204 @@ def _raise_embedding_key_conflict(thread_id: str, msg_id: str) -> Any:
     )
 
 
+class _Stored(NamedTuple):
+    """A store's reply, and whether it wrote the turn's embedding row: not for a turn
+    deleted meanwhile, nor for a key another reader's copy holds in a derived shadow
+    (`StoredEmbedding.key_held`), nor, for a store that guards one
+    (`guard_existing_vector`), for a key that already holds a vector of this model or
+    another owner's row."""
+
+    reply: ConversationAppendOutput
+    wrote: bool
+
+
 async def _store_turn_embedding(
     conversation_repo: Any,
-    msg_row: Any,
-    input: ConversationAppendInput,
-    msg_id: str,
-    msg_ts: datetime,
+    msg_row: MessageInsert,
+    embedded: EmbeddedTurn,
+) -> _Stored:
+    """Persist `embedded`, the vector of turn `msg_row`, under the thread lock unless the
+    message was deleted mid-embed, and only where the key holds no vector of this model and
+    no other owner's row."""
+    lock = conversation_repo.saved_message_write_lock
+    async with lock(msg_row.org, msg_row.namespace, msg_row.thread_id):
+        return await _store_locked(
+            conversation_repo,
+            msg_row,
+            embedded,
+            guard_existing_vector=True,
+            content_sha256=sha256_text(msg_row.content),
+        )
+
+
+async def _store_locked(
+    conversation_repo: Any,
+    msg_row: MessageInsert,
     embedded: EmbeddedTurn,
     *,
-    guard_existing_vector: bool = False,
-) -> ConversationAppendOutput:
-    """Persist `embedded` under the thread lock unless the message was deleted mid-embed."""
-    async with conversation_repo.saved_message_write_lock(
-        input.org, input.namespace, input.thread_id
-    ):
-        with traced("ch.query.conversation_message_exists"):
-            live = await conversation_repo.message_exists(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id, live_only=True
+    guard_existing_vector: bool,
+    content_sha256: str,
+) -> _Stored:
+    """`_store_turn_embedding` once its thread's lock is held; `content_sha256` is
+    `sha256_text` of the turn's content, which the guard compares. In a derived shadow the
+    key's rows are read whether or not the store guards one: a row written for this turn
+    would replace the one another reader's copy holds there."""
+    org, namespace, agent = msg_row.org, msg_row.namespace, msg_row.agent
+    thread_id, msg_id, msg_ts = msg_row.thread_id, msg_row.msg_id, msg_row.ts
+    assert msg_ts is not None, "a stored turn carries its own ts"
+    sets = _copy_sets(msg_row)
+    with traced("ch.query.conversation_message_exists"):
+        live = await conversation_repo.message_exists(
+            org, namespace, agent, thread_id, msg_id, live_only=True, label_sets=sets
+        )
+    if not live:
+        await conversation_repo.tombstone_embedding_if_message_gone(
+            org, namespace, agent, thread_id, msg_id, label_sets=sets
+        )
+        reply = ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted")
+        return _Stored(reply, wrote=False)
+    should_store = True
+    has_vector = embedded.dim > 0
+    if guard_existing_vector or sets is not None:
+        with traced("ch.query.conversation_embedding_state"):
+            existing = await conversation_repo.embedding_state(
+                org,
+                namespace,
+                agent,
+                thread_id,
+                msg_id,
+                user_id=msg_row.user_id,
+                embedding_model=embedded.model,
+                role=msg_row.role,
+                content_sha256=content_sha256,
+                label_sets=sets,
             )
-        if not live:
-            await conversation_repo.tombstone_embedding_if_message_gone(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id
-            )
-            return ConversationAppendOutput(
-                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
-            )
-        should_store = True
-        has_vector = embedded.dim > 0
-        if guard_existing_vector:
-            with traced("ch.query.conversation_embedding_state"):
-                existing = await conversation_repo.embedding_state(
-                    input.org,
-                    input.namespace,
-                    input.agent,
-                    input.thread_id,
-                    msg_id,
-                    user_id=msg_row.user_id,
-                    embedding_model=embedded.model,
-                    role=msg_row.role,
-                    content=msg_row.content,
-                )
-            if existing.key_other_agent > 0:
-                _raise_embedding_key_conflict(input.thread_id, msg_id)
+        if guard_existing_vector and existing.key_other_agent > 0:
+            _raise_embedding_key_conflict(thread_id, msg_id)
+        if existing.key_held:
+            # Another reader's copy holds the key's one row: none is written for this turn,
+            # whose answer is the one its own row would give.
+            should_store = False
+        elif guard_existing_vector:
             should_store = (
                 existing.current == 0 and existing.key_current == 0 and existing.key_foreign == 0
             )
             if not should_store:
                 # A concurrent write stored this key's row first: report the vector it holds.
                 has_vector = existing.key_current > 0
-            if should_store and existing.version_ts is not None:
-                ver = to_naive_utc(existing.version_ts)
-                if to_naive_utc(msg_row.ts) < ver:
-                    msg_row = msg_row.model_copy(update={"ts": ver})
-        # A save or unsave can finish while embedding runs. Read the live saved
-        # owner under the lock before writing so we never resurrect an unsaved row.
-        with traced("ch.query.conversation_saved_owner"):
-            owner = await conversation_repo.saved_message_owner(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id
+        if should_store and existing.key_version_ts is not None:
+            ver = to_naive_utc(existing.key_version_ts)
+            if to_naive_utc(msg_row.ts) < ver:
+                msg_row = msg_row.model_copy(update={"ts": ver})
+    # A save or unsave can finish while embedding runs. Read the live saved owner under the
+    # lock before writing so we never resurrect an unsaved row.
+    with traced("ch.query.conversation_saved_owner"):
+        owner = await conversation_repo.saved_message_owner(
+            org, namespace, agent, thread_id, msg_id, label_sets=sets
+        )
+    if msg_row.is_saved and owner is None:
+        msg_row = msg_row.model_copy(update={"is_saved": False, "saved_at": None})
+    if should_store:
+        await _store_embedding(msg_row, embedded)
+    if owner is not None:
+        key = TurnKey(org, namespace, agent, thread_id, msg_id, sets)
+        await _mark_saved(key, owner, tables=("loom.conversation_embeddings",))
+        if pg.enabled():
+            # The head's ts rises to this row's, so the retention walk keeps it while the
+            # row lives; its publication changes nothing else, and the delivery pass lands
+            # it if this send does not.
+            held = await state_saves.claim(
+                key.org,
+                key.namespace,
+                (key.thread_id, key.agent, key.msg_id),
+                ts=msg_row.ts or msg_ts,
+                user_id=owner,
             )
-        if msg_row.is_saved and owner is None:
-            msg_row = msg_row.model_copy(update={"is_saved": False, "saved_at": None})
-        if should_store:
-            await _store_embedding(msg_row, embedded)
-        if owner is not None:
-            key = _TurnKey(input.org, input.namespace, input.agent, input.thread_id, msg_id)
-            await _mark_saved(key, owner, tables=("loom.conversation_embeddings",))
-            if pg.enabled():
-                # The head's ts rises to this row's, so the retention walk keeps it while
-                # the row lives; its publication changes nothing else, and the delivery
-                # pass lands it if this send does not.
-                held = await state_saves.claim(
-                    key.org,
-                    key.namespace,
-                    (key.thread_id, key.agent, key.msg_id),
-                    ts=msg_row.ts or msg_ts,
-                    user_id=owner,
-                )
-                with contextlib.suppress(PublicationPending):
-                    await state_publish.send(held or [])
-    return ConversationAppendOutput(
+            with contextlib.suppress(PublicationPending):
+                await state_publish.send(held or [])
+    reply = ConversationAppendOutput(
         msg_id=msg_id,
         ts=msg_ts,
         indexed=has_vector,
         not_indexed="" if has_vector else "embed_failed",
     )
+    return _Stored(reply, wrote=should_store)
 
 
 async def _replay_import_turn(
     conversation_repo: Any,
-    input: ConversationAppendInput,
-    msg_id: str,
+    key: TurnKey,
+    user_id: str,
     msg_ts: datetime,
     *,
     now: datetime,
     retention_days: int | None = None,
 ) -> ConversationAppendOutput:
-    """Finish any missing embedding when an imported turn already landed (e.g.
-    cancelled between message insert and embedding write), using stored content
-    and ownership while preserving deletion, retention, and sensitivity checks."""
-    reply, live = await _read_duplicate(conversation_repo, input, msg_id, msg_ts)
-    if live is None or live.never_embedded:
+    """Finish any missing embedding when a turn already landed (an import cancelled between
+    message insert and embedding write, an append whose embedding did not land after its
+    answer), using stored content and ownership while preserving deletion, retention, and
+    sensitivity checks."""
+    reply, owed = await _owed_vector(
+        conversation_repo, key, user_id, msg_ts, now=now, retention_days=retention_days
+    )
+    if owed is None:
         return reply
+    out = (await _embed_and_store(conversation_repo, key, owed)).reply
+    if not out.stored:
+        return out
+    return out.model_copy(update={"reason": "duplicate"})
+
+
+async def _owed_vector(
+    conversation_repo: Any,
+    key: TurnKey,
+    user_id: str,
+    msg_ts: datetime,
+    *,
+    now: datetime,
+    retention_days: int | None = None,
+) -> tuple[ConversationAppendOutput, StoredMessage | None]:
+    """The reply to a re-sent turn (`_read_duplicate`), and the stored turn when it still
+    owes its vector: live, of a kind that is embedded (not high, system or tool), inside
+    retention, and with no vector of this model and no other owner's row under its key."""
+    reply, live = await _read_duplicate(conversation_repo, key, user_id, msg_ts)
+    if live is None or live.never_embedded:
+        return reply, None
     stored, emb = live.message, live.embedding
-    stored_ts = to_naive_utc(stored.ts)
     if retention_days is None:
-        retention_days = await _conversation_retention_days(input.org, input.namespace)
-    if retention_days > 0 and stored_ts < now - timedelta(days=retention_days):
+        retention_days = await _conversation_retention_days(key.org, key.namespace)
+    if retention_days > 0 and to_naive_utc(stored.ts) < now - timedelta(days=retention_days):
         # Retention removes this turn, so a missing vector is not finished: no embedding
         # row may outlive the turn.
-        return reply
+        return reply, None
     if emb.key_other_agent > 0:
-        _raise_embedding_key_conflict(input.thread_id, msg_id)
-    if emb.current > 0 or emb.key_current > 0 or emb.key_foreign > 0:
+        _raise_embedding_key_conflict(key.thread_id, key.msg_id)
+    if emb.current > 0 or emb.key_current > 0 or emb.key_foreign > 0 or emb.key_held > 0:
         # The key already has its row; the reply says whether it holds a vector.
-        return reply
+        return reply, None
+    return reply, stored
 
+
+async def _embed_and_store(
+    conversation_repo: Any, key: TurnKey, stored: StoredMessage, *, hold: bool = False
+) -> _Stored:
+    """Embed the stored turn `stored` and store its row (`_store_turn_embedding`); `hold` as
+    `_embed_turns` takes it."""
     embedded = await _embed_turn(
         stored.content,
-        org=input.org,
-        namespace=input.namespace,
-        thread_id=input.thread_id,
-        msg_id=msg_id,
+        org=key.org,
+        namespace=key.namespace,
+        thread_id=key.thread_id,
+        msg_id=key.msg_id,
+        hold=hold,
     )
+    stored_ts = to_naive_utc(stored.ts)
     replay_row = conversation_repo.MessageInsert(
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        thread_id=input.thread_id,
-        msg_id=msg_id,
+        org=key.org,
+        namespace=key.namespace,
+        agent=key.agent,
+        thread_id=key.thread_id,
+        msg_id=key.msg_id,
         role=stored.role,
         content=stored.content,
         user_id=stored.user_id,
@@ -470,19 +628,9 @@ async def _replay_import_turn(
         saved_at=stored.saved_at,
         ts=stored_ts,
         writer=stored.writer,
+        label_set_id=stored.label_set_id,
     )
-    out = await _store_turn_embedding(
-        conversation_repo,
-        replay_row,
-        input,
-        msg_id,
-        stored_ts,
-        embedded,
-        guard_existing_vector=True,
-    )
-    if not out.stored:
-        return out
-    return out.model_copy(update={"reason": "duplicate"})
+    return await _store_turn_embedding(conversation_repo, replay_row, embedded)
 
 
 def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
@@ -500,14 +648,85 @@ def _resolve_append_ts(ts: datetime | None, now: datetime) -> datetime:
     return msg_ts
 
 
+async def _turn_label(
+    org: str, namespace: str, op: str, *, user_id: str, requested: Outcome
+) -> tuple[LabelSet | None, str]:
+    """The label of a turn the request writes into `namespace` by `op` (`labels.turn_label`)
+    and the user the turn is stored under: a kept turn's person by their login handle
+    (`labels.person_user`), so a user erasure under that handle reaches it, else
+    `user_id`. None and `user_id` for a turn no item attributes. Not recorded yet: the
+    caller records it (`_record_label`) right before the turn's row is written, once
+    nothing refuses the turn. Raises as those do."""
+    ctx = labels.WriteContext.current(org, namespace, op, user_id=user_id, requested=requested)
+    label = await labels.turn_label(ctx)
+    if label is None:
+        return None, user_id
+    if person := await labels.person_user(ctx, label, user_id):
+        user_id, label = person, labels.stored_under(label, person)
+    return label, user_id
+
+
+async def _record_label(org: str, namespace: str, label: LabelSet | None) -> None:
+    """Record the label set and items of `label` (`labels.record_write`) before a turn of it
+    is written; nothing for a turn no item attributes."""
+    if label is not None:
+        await labels.record_write(org, namespace, label, actor=writer_actor())
+
+
+def _turn_home(namespace: str, label: LabelSet | None) -> TurnHome:
+    """Where a new turn of `label` written into `namespace` is stored: the namespace's
+    derived shadow, under the label's set, for a turn drawn from per-item reads
+    (`labels.store_namespace`)."""
+    from server.knowledge.store.conversations import TurnHome
+
+    if label is None or (home := labels.store_namespace(namespace, label)) == namespace:
+        return TurnHome(namespace)
+    return TurnHome(home, (label.label_set_id,))
+
+
+def _key(org: str, home: TurnHome, agent: str, thread_id: str, msg_id: str) -> TurnKey:
+    """The turn `msg_id` of a thread where `home` holds it."""
+    return TurnKey(org, home.namespace, agent, thread_id, msg_id, home.label_sets)
+
+
+def _turn_columns(label: LabelSet | None) -> dict[str, Any]:
+    """The label columns of a turn's row: its label's entries and set id, none for a turn
+    no item attributes."""
+    if label is None:
+        return {}
+    return {"input_namespaces": label.entries, "label_set_id": label.label_set_id}
+
+
+def _outcome(label: LabelSet) -> dict[str, Any]:
+    """The answer parts of a turn stored with `label`: its per-item outcome
+    (`labels.per_item_fields`) and `applied`, as a stored memory answers them."""
+    return {"applied": labels.per_item_applied([label]), **labels.per_item_fields(label)}
+
+
+def _with_outcome(
+    out: ConversationAppendOutput, label: LabelSet | None
+) -> ConversationAppendOutput:
+    """`out` with the per-item outcome of the turn it wrote; a turn not written this call
+    answers none."""
+    if label is None or not out.stored or out.reason:
+        return out
+    return out.model_copy(update=_outcome(label))
+
+
 async def _append_turn(
     input: ConversationAppendInput,
     *,
+    op: str,
     ts: datetime | None = None,
     source_class: str = "",
     once_per_identity: bool = False,
 ) -> ConversationAppendOutput:
-    """Shared implementation for `conversation.append` and `conversation.import`."""
+    """Shared implementation for `conversation.append` and `conversation.import` (`op`). A
+    turn is addressed by its msg_id in its thread's namespace and that namespace's derived
+    shadow alike (`message_home`), looked up before its label: a re-sent one is found
+    wherever it was stored and writes nothing, so it records no label set and meets none
+    of a label's refusals. A new one drawn from per-item reads is stored in the shadow with
+    its label (`_turn_label`)."""
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
@@ -533,6 +752,51 @@ async def _append_turn(
         retention_days = await _conversation_retention_days(input.org, input.namespace)
         expired = retention_days > 0 and msg_ts < now - timedelta(days=retention_days)
 
+    with traced("ch.query.conversation_message_exists"):
+        found = await conversation_repo.message_home(
+            input.org,
+            input.namespace,
+            input.agent,
+            input.thread_id,
+            msg_id,
+            writer=session_owner(),
+        )
+    if found is not None:
+        key = _key(input.org, found, input.agent, input.thread_id, msg_id)
+        if once_per_identity:
+            # The window read above is the namespace's; a turn its shadow holds reads its own.
+            home_days = retention_days if found.namespace == input.namespace else None
+            return await _replay_import_turn(
+                conversation_repo,
+                key,
+                input.user_id,
+                msg_ts,
+                now=now,
+                retention_days=home_days,
+            )
+        # A re-sent append writes nothing and repairs nothing; it answers at this call's
+        # time.
+        reply, _ = await _read_duplicate(conversation_repo, key, input.user_id, msg_ts)
+        return reply.model_copy(update={"ts": msg_ts})
+    if expired:
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted")
+
+    label, user_id = await _turn_label(
+        input.org,
+        input.namespace,
+        op,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
+    home = _turn_home(input.namespace, label).namespace
+    if ts is not None and home != input.namespace:
+        # Stored in the shadow, the turn is held to the window the sweep applies there as
+        # well as to its namespace's, before its label is recorded.
+        retention_days = await _conversation_retention_days(input.org, home)
+        if retention_days > 0 and msg_ts < now - timedelta(days=retention_days):
+            return ConversationAppendOutput(
+                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
+            )
     never_embedded = await _never_embedded_reason(input.role, input.content)
     meta = dict(input.metadata)
     if source_class:
@@ -540,172 +804,528 @@ async def _append_turn(
 
     msg_row = conversation_repo.MessageInsert(
         org=input.org,
-        namespace=input.namespace,
+        namespace=home,
         agent=input.agent,
         thread_id=input.thread_id,
         msg_id=msg_id,
         role=input.role,
         content=input.content,
         reasoning=input.reasoning,
-        user_id=input.user_id,
+        user_id=user_id,
         run_id=input.run_id,
         metadata=json.dumps(meta, sort_keys=True),
         tokens=input.tokens,
         ts=msg_ts,
         writer=session_owner(),
+        **_turn_columns(label),
     )
-
-    # For identity-deduped imports, serialize check + insert under the thread
-    # lock so two concurrent callers cannot both observe absent and both retry
-    # with once_per_identity=False.
-    if once_per_identity:
-        async with conversation_repo.saved_message_write_lock(
-            input.org, input.namespace, input.thread_id
-        ):
-            with traced("ch.query.conversation_message_exists"):
-                already = await conversation_repo.message_exists(
-                    input.org, input.namespace, input.agent, input.thread_id, msg_id
-                )
-            if not already and not expired:
-                if not never_embedded:
-                    with traced("ch.query.conversation_embedding_state"):
-                        existing_emb = await conversation_repo.embedding_state(
-                            input.org,
-                            input.namespace,
-                            input.agent,
-                            input.thread_id,
-                            msg_id,
-                            user_id=input.user_id,
-                            embedding_model=get_embedder().model_name,
-                            role=input.role,
-                            content=input.content,
-                        )
-                    # Decided under the thread lock, before this turn is written: a
-                    # peer's different turn whose vector is still on its way counts.
-                    if existing_emb.key_other_agent > 0 or existing_emb.key_other_turn > 0:
-                        _raise_embedding_key_conflict(input.thread_id, msg_id)
-                await _insert_message_row(
-                    conversation_repo, msg_row, input, msg_id, once_per_identity=True
-                )
-        if already:
-            return await _replay_import_turn(
-                conversation_repo,
-                input,
-                msg_id,
-                msg_ts,
-                now=now,
-                retention_days=retention_days,
-            )
-        if expired:
-            return ConversationAppendOutput(
-                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
-            )
-    else:
-        with traced("ch.query.conversation_message_exists"):
-            already = await conversation_repo.message_exists(
-                input.org, input.namespace, input.agent, input.thread_id, msg_id
-            )
-        if already:
-            # A re-sent append writes nothing and repairs nothing; it answers at this
-            # call's time.
-            reply, _ = await _read_duplicate(conversation_repo, input, msg_id, msg_ts)
-            return reply.model_copy(update={"ts": msg_ts})
-        if expired:
-            return ConversationAppendOutput(
-                msg_id=msg_id, ts=msg_ts, stored=False, reason="deleted"
-            )
-
-    if never_embedded:
-        if not once_per_identity:
-            await _insert_message_row(
-                conversation_repo, msg_row, input, msg_id, once_per_identity=False
-            )
-        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=never_embedded)
-
-    if once_per_identity:
-        embedded = await _embed_turn(
-            input.content,
-            org=input.org,
-            namespace=input.namespace,
-            thread_id=input.thread_id,
-            msg_id=msg_id,
-        )
-    else:
-        _, embedded = await asyncio.gather(
-            _insert_message_row(conversation_repo, msg_row, input, msg_id, once_per_identity=False),
-            _embed_turn(
-                input.content,
-                org=input.org,
-                namespace=input.namespace,
-                thread_id=input.thread_id,
-                msg_id=msg_id,
-            ),
-        )
-    return await _store_turn_embedding(
+    out = await _store_turn(
         conversation_repo,
-        msg_row,
         input,
-        msg_id,
-        msg_ts,
-        embedded,
-        guard_existing_vector=once_per_identity,
+        msg_row,
+        label,
+        never_embedded=never_embedded,
+        retention_days=retention_days,
+        now=now,
+        once_per_identity=once_per_identity,
     )
+    return _with_outcome(out, label)
+
+
+async def _store_turn(
+    conversation_repo: Any,
+    input: ConversationAppendInput,
+    msg_row: MessageInsert,
+    label: LabelSet | None,
+    *,
+    never_embedded: NeverEmbedded,
+    retention_days: int | None,
+    now: datetime,
+    once_per_identity: bool,
+) -> ConversationAppendOutput:
+    """`_append_turn` once its row is built for a msg_id the request found under neither
+    name of its thread's namespace: `label` recorded right before the row is written
+    (`_record_label`), then its vector. An import looks again under the thread lock, so two
+    concurrent callers cannot both find it absent and both write it, and finishes the turn
+    stored meanwhile instead. A turn whose key another reader's copy holds in a derived
+    shadow (`StoredEmbedding.key_held`) sends its text to no embedder and answers as any
+    new turn does: an append `pending`, as if its vector were queued, and an import
+    `indexed`, so the answer shows nothing of that copy."""
+    org, agent, thread_id = msg_row.org, msg_row.agent, msg_row.thread_id
+    msg_id, msg_ts, user_id = msg_row.msg_id, msg_row.ts, msg_row.user_id
+    assert msg_ts is not None, "an appended turn carries its own ts"
+    if not once_per_identity:
+        await _record_label(org, input.namespace, label)
+        await _insert_message_row(
+            conversation_repo, msg_row, input, msg_id, once_per_identity=False
+        )
+        if never_embedded:
+            return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=never_embedded)
+        # The answer waits for the message row alone; its vector follows it. A turn whose
+        # key's one row is another reader's copy's takes none and answers as one whose
+        # vector is queued.
+        held = await _vector_held(conversation_repo, msg_row)
+        queued = held or _embed_after_answer(conversation_repo, msg_row)
+        state = await _after_answer_state(org, msg_ts, store_due=queued)
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=state)
+    held = False
+    async with conversation_repo.saved_message_write_lock(org, input.namespace, thread_id):
+        with traced("ch.query.conversation_message_exists"):
+            found = await conversation_repo.message_home(
+                org, input.namespace, agent, thread_id, msg_id, writer=msg_row.writer
+            )
+        if found is None:
+            if not never_embedded:
+                with traced("ch.query.conversation_embedding_state"):
+                    existing_emb = await conversation_repo.embedding_state(
+                        org,
+                        msg_row.namespace,
+                        agent,
+                        thread_id,
+                        msg_id,
+                        user_id=user_id,
+                        embedding_model=get_embedder().model_name,
+                        role=input.role,
+                        content_sha256=sha256_text(input.content),
+                        label_sets=_copy_sets(msg_row),
+                    )
+                # Decided under the thread lock, before this turn is written: a peer's
+                # different turn whose vector is still on its way counts.
+                if existing_emb.key_other_agent > 0 or existing_emb.key_other_turn > 0:
+                    _raise_embedding_key_conflict(thread_id, msg_id)
+                held = existing_emb.key_held > 0
+            await _record_label(org, input.namespace, label)
+            await _insert_message_row(
+                conversation_repo, msg_row, input, msg_id, once_per_identity=True
+            )
+    if found is not None:
+        # `retention_days` is the window of the name the row was built for; a turn found
+        # under the other name reads its own.
+        home_days = retention_days if found.namespace == msg_row.namespace else None
+        return await _replay_import_turn(
+            conversation_repo,
+            _key(org, found, agent, thread_id, msg_id),
+            input.user_id,
+            msg_ts,
+            now=now,
+            retention_days=home_days,
+        )
+    if never_embedded:
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, not_indexed=never_embedded)
+    if held:
+        return ConversationAppendOutput(msg_id=msg_id, ts=msg_ts, indexed=True)
+    embedded = await _embed_turn(
+        input.content,
+        org=org,
+        namespace=msg_row.namespace,
+        thread_id=thread_id,
+        msg_id=msg_id,
+    )
+    return (await _store_turn_embedding(conversation_repo, msg_row, embedded)).reply
+
+
+async def _vector_held(conversation_repo: Any, msg_row: MessageInsert) -> bool:
+    """Whether another reader's copy holds the key of `msg_row`, a turn just appended to a
+    derived shadow (`vector_held`); False, without a read, for a turn of a namespace."""
+    sets = _copy_sets(msg_row)
+    if sets is None:
+        return False
+    with traced("ch.query.conversation_vector_held"):
+        return bool(
+            await conversation_repo.vector_held(
+                msg_row.org,
+                msg_row.namespace,
+                msg_row.thread_id,
+                msg_row.msg_id,
+                embedding_model=get_embedder().model_name,
+                label_sets=sets,
+            )
+        )
+
+
+# not a setting: how many times a thread's stores after the answer take its lock, each
+# waiting the lock's own wait (`LOCK_WAIT_S` of the conversation store), before they leave
+# their turns to the repair walk; no caller waits for them
+_STORE_LOCK_TAKES = 4
+# not a setting: the turns of one thread embedded together and stored under one take of its
+# lock; a turn's store sends about four statements, so a take holds the lock a few seconds
+# on a remote ClickHouse, and the lock is free while the next batch is embedded, where a
+# save, unsave or delete waiting on it can take it
+_STORE_BATCH = 10
+# not a setting: the turns this process holds for their vectors after the answer, over every
+# thread; a turn past it is left to the repair walk
+_QUEUED_MAX = 1_000
+# not a setting: how long after its first turn a thread's queue takes more; a later turn
+# starts a queue of its own, so no task carries a long run of turns on its first request's
+# context and write deadline
+_QUEUE_JOIN_S = 30.0
+# not a setting: the age by which a turn's own store after the answer has usually landed;
+# the repair walk takes a turn older than this, and a turn this young with no embedding row
+# answers `pending` while its org's model calls are on, whether the walk runs or not
+STORE_GRACE_S = 300
+
+
+class _Queued(NamedTuple):
+    """An appended turn waiting for its vector: its row, holding no more of its text than
+    the embed reads (`EMBEDDED_EXCERPT_CHARS`), and `sha256_text` of its whole content,
+    which the store of a failed embed compares."""
+
+    row: MessageInsert
+    content_sha256: str
+
+
+@dataclass(eq=False)
+class _ThreadQueue:
+    """The turns of one thread waiting for their vectors, when its first was queued
+    (`time.monotonic`), and the task storing them."""
+
+    turns: list[_Queued]
+    started: float = field(default_factory=time.monotonic)
+    task: asyncio.Task[Any] | None = None
+
+
+# The queue a turn may join: its thread's, for the identity its model call names, since one
+# call carries one identity (`customer.attribution`).
+_joinable: dict[tuple[str, str, str, customer.Attribution], _ThreadQueue] = {}
+# Every queue whose task has not ended, which `_QUEUED_MAX` counts.
+_live: set[_ThreadQueue] = set()
+# The turns `_QUEUED_MAX` turned away, logged at most once a minute.
+_turned_away = LogEvery(60.0)
+
+
+def _not_stored(row: MessageInsert, why: str) -> None:
+    """The line of a turn whose vector after the answer was not stored."""
+    log.warning(
+        "conversation turn (org=%s ns=%s thread=%s msg=%s): its vector was not stored: %s",
+        row.org,
+        row.namespace,
+        row.thread_id,
+        row.msg_id,
+        why,
+    )
+
+
+def _embed_after_answer(conversation_repo: Any, msg_row: MessageInsert) -> bool:
+    """Queue an appended turn for its vector after the answer; whether it was queued. One
+    task a queue (`after_write.schedule`) embeds its turns `_STORE_BATCH` at a time, one
+    provider call a batch, and stores each batch under one take of the thread's lock, so a
+    burst of turns on one thread takes the lock once a batch, not once a turn; a turn joins
+    its thread's queue for `_QUEUE_JOIN_S` after the queue's first. A turn whose vector does
+    not land, one past `_QUEUED_MAX` included, is left to the repair walk
+    (`server.knowledge.workers.conversation_embed_repair`)."""
+    if _queued() >= _QUEUED_MAX:
+        if (since := _turned_away.count("turned_away")) is not None:
+            turned_away = since["turned_away"]
+            _not_stored(
+                msg_row,
+                f"{_QUEUED_MAX} turns queued; {turned_away} turned away since the last line",
+            )
+        return False
+    excerpt = msg_row.content[:EMBEDDED_EXCERPT_CHARS]
+    turn = _Queued(
+        msg_row.model_copy(update={"content": excerpt, "reasoning": "", "metadata": "{}"}),
+        sha256_text(msg_row.content),
+    )
+    key = (msg_row.org, msg_row.namespace, msg_row.thread_id, customer.attribution())
+    queue = _joinable.get(key)
+    if queue is not None and _draining(queue) and time.monotonic() - queue.started < _QUEUE_JOIN_S:
+        queue.turns.append(turn)
+        return True
+    queue = _ThreadQueue([turn])
+    _joinable[key] = queue
+    _live.add(queue)
+    queue.task = after_write.schedule(
+        _store_queued(conversation_repo, key, queue), name="loom-conversation-embed"
+    )
+    return True
+
+
+def _draining(queue: _ThreadQueue) -> bool:
+    """Whether `queue`'s task is still running on this loop, so a turn it is given is
+    stored."""
+    task = queue.task
+    return task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop()
+
+
+def _queued() -> int:
+    return sum(len(q.turns) for q in _live if _draining(q))
+
+
+async def _store_queued(
+    conversation_repo: Any, key: tuple[str, str, str, customer.Attribution], queue: _ThreadQueue
+) -> None:
+    """Embed `queue`'s turns, a batch in one provider call, and store each batch, until the
+    queue is empty."""
+    org, namespace, thread_id, _ = key
+    thread = (org, namespace, thread_id)
+    try:
+        while queue.turns:
+            # A batch stays queued until it is stored, so `_QUEUED_MAX` counts it.
+            batch = queue.turns[:_STORE_BATCH]
+            embedded = await _embed_turns(
+                [turn.row.content for turn in batch],
+                org=org,
+                namespace=namespace,
+                thread_id=thread_id,
+                msg_ids=[turn.row.msg_id for turn in batch],
+            )
+            await _store_batch(conversation_repo, thread, list(zip(batch, embedded, strict=True)))
+            del queue.turns[: len(batch)]
+    finally:
+        if queue.turns:  # the task stopped early: the repair walk stores the rest
+            log.warning(
+                "conversation thread (org=%s ns=%s thread=%s): %d turn(s) left without a "
+                "vector: the task stopped",
+                org,
+                namespace,
+                thread_id,
+                len(queue.turns),
+            )
+        _live.discard(queue)
+        if _joinable.get(key) is queue:
+            del _joinable[key]
+
+
+async def _store_batch(
+    conversation_repo: Any,
+    thread: tuple[str, str, str],
+    batch: list[tuple[_Queued, EmbeddedTurn]],
+) -> None:
+    """Store `batch`'s vectors under one take of the thread's lock, taken again while it
+    stays busy; a retake after a lost lease rewrites what the lost take wrote, which the
+    table's replacing key keeps once. A failed embed's row is stored only where no vector is
+    (`guard_existing_vector`), so it never replaces one the repair walk stored meanwhile; a
+    vector needs no such read outside a derived shadow (`_store_locked`). One turn's failure
+    leaves the others to store; a lock still busy after the last take, or one that fails
+    otherwise, leaves the batch to the repair walk."""
+    for take in range(1, _STORE_LOCK_TAKES + 1):
+        try:
+            async with conversation_repo.saved_message_write_lock(*thread):
+                for (row, content_sha256), embedded in batch:
+                    try:
+                        await _store_locked(
+                            conversation_repo,
+                            row,
+                            embedded,
+                            guard_existing_vector=embedded.dim == 0,
+                            content_sha256=content_sha256,
+                        )
+                    except Exception as e:  # noqa: BLE001 — one turn's failure leaves the rest
+                        _not_stored(row, error_summary(e))
+            return
+        except Exception as e:  # noqa: BLE001 — the lock failed: the repair walk embeds the batch
+            if isinstance(e, conversation_repo.ThreadLockBusy) and take < _STORE_LOCK_TAKES:
+                continue
+            for (row, _), _ in batch:
+                _not_stored(row, error_summary(e))
+            return
+
+
+async def finish_turn_embedding(key: TurnKey) -> TurnEmbedding:
+    """Embed a stored turn that holds no vector row under the current embedder, as a
+    replayed import does (`_replay_import_turn`): `embedded` when it stored the turn's
+    vector, `failed` when it stored a failed embed's row, and `left` when it stored nothing
+    (the turn deleted, expired or never embedded, or its key given a vector or another
+    owner's row meanwhile, before or during the embed). The repair walk's entry point: an
+    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    now = naive_utc_now()
+    _, owed = await _owed_vector(conversation_repo, key, user_id=SENTINEL, msg_ts=now, now=now)
+    if owed is None:
+        return "left"
+    done = await _embed_and_store(conversation_repo, key, owed, hold=True)
+    if not done.wrote:
+        return "left"
+    return "embedded" if done.reply.indexed else "failed"
 
 
 async def handle_conversation_append(
     input: ConversationAppendInput,
 ) -> ConversationAppendOutput:
-    """Insert one message row, then its embedding row once the message landed."""
-    return await _append_turn(input)
+    """Insert one message row and answer; its vector is stored after the answer
+    (`_embed_after_answer`)."""
+    return await _append_turn(input, op="conversation.append")
 
 
 async def handle_conversation_import(
     input: ConversationImportInput,
 ) -> ConversationAppendOutput:
     """Import one historical turn with explicit timestamp, retention check, and provenance."""
-    return await _append_turn(input, ts=input.ts, source_class="imported", once_per_identity=True)
+    return await _append_turn(
+        input,
+        op="conversation.import",
+        ts=input.ts,
+        source_class="imported",
+        once_per_identity=True,
+    )
 
 
 class EmbeddedTurn(NamedTuple):
-    """One turn's embed: the text embedded, its vector, the model that built it, and
-    the error when it failed (no vector, `dim` 0)."""
+    """One turn's embed: the text embedded, its vector, the model that built it, the error
+    when it failed (no vector, `dim` 0), and whether, under `hold`, the failure is the
+    text's own (`_held_by`), which is not tried again (`own`)."""
 
     excerpt: str
     vector: list[float]
     dim: int
     model: str
     error: str
+    own: bool = False
 
 
 async def _embed_turn(
-    content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+    content: str,
+    *,
+    org: str,
+    namespace: str,
+    thread_id: str,
+    msg_id: str,
+    hold: bool = False,
 ) -> EmbeddedTurn:
-    """Embed a turn's first `EMBEDDED_EXCERPT_CHARS` characters. Fail-open: a failed
-    embed returns no vector and the error. The caller checks `reads_high` first: a
-    turn that reads as high is never embedded."""
+    """Embed one turn as `_embed_turns` does."""
+    (embedded,) = await _embed_turns(
+        [content], org=org, namespace=namespace, thread_id=thread_id, msg_ids=[msg_id], hold=hold
+    )
+    return embedded
+
+
+# The failures an embed with `hold` (the repair walk's) raises rather than store a failed
+# row: the walk stops on the turn, passes its org over (model calls switched off), or leaves
+# its identity or org for a later pass (`conversation_embed_repair._embed_once`).
+EMBED_HOLDS: tuple[type[Exception], ...] = (
+    ProviderUnavailableError,
+    ProviderRefusedError,
+    CredentialsRefused,
+    EgressRefused,
+    GatewayRequiredError,
+    *customer.HOLDS,
+)
+
+
+async def _held_by(e: Exception, embedder: Any) -> Exception | None:
+    """None when the turns' own texts are the cause of the embed's failure `e`: the embedder
+    refused one as too long, or the provider refused a text (`refused_text`) or did not
+    answer the call after its retries (one text can draw a 5xx or a timeout every time), and
+    then embeds a probe. Otherwise the failure to raise in its place: the probe's
+    (`_probe`), or `e` as every call meets it (`_hold`), with no probe for a provider
+    shedding calls (`_shedding`)."""
+    if isinstance(e, EmbedderInputTooLarge):
+        return None
+    if not _shedding(e) and (refused_text(e) or isinstance(e, ProviderUnavailableError)):
+        return await _probe(embedder)
+    return _hold(e)
+
+
+def _shedding(e: Exception) -> bool:
+    """Whether `e` says the provider is shedding calls: past this server's retry share
+    (`RetryBudgetExhaustedError`) or rate limited (a 429 after the retries). A probe it
+    answers then says nothing of the texts."""
+    status = getattr(getattr(last_failure(e), "response", None), "status_code", None)
+    return isinstance(e, RetryBudgetExhaustedError) or status == 429
+
+
+async def _probe(embedder: Any) -> Exception | None:
+    """None when the provider embeds the probe (`send_probe`): the texts of the call it
+    failed were the cause. Otherwise the probe's failure as every call meets it (`_hold`)."""
+    try:
+        await send_probe(embedder)
+    except Exception as e:  # noqa: BLE001 — a failed probe says nothing of the texts
+        return _hold(e)
+    return None
+
+
+def _hold(e: Exception) -> Exception:
+    """`e` as a failure every turn of a call meets, one of `EMBED_HOLDS`: a refused key
+    (`refused_key`), any other refusal of the deployment's key, model or account
+    (`provider_refusal`), `e` itself when it is one, or, for any other failure (a 401 for
+    the bearer mode's workload token, whose next call reads the token again; an answer with
+    no vector), the embedder unavailable."""
+    if refused := refused_key(e):
+        return CredentialsRefused(refused)
+    if isinstance(e, ConfigurationRefused):
+        return provider_refusal(e)
+    if isinstance(e, EMBED_HOLDS):
+        return e
+    # Named by its status or type alone: a provider's message can quote part of the key.
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    what = f"HTTP {status}" if status else type(e).__name__
+    return ProviderUnavailableError(f"the embedder failed: {what}")
+
+
+async def _embed_turns(
+    contents: list[str],
+    *,
+    org: str,
+    namespace: str,
+    thread_id: str,
+    msg_ids: list[str],
+    hold: bool = False,
+) -> list[EmbeddedTurn]:
+    """Embed each of one thread's turns, up to its first `EMBEDDED_EXCERPT_CHARS`
+    characters, in one provider call. Fail-open: a failed call returns its turns with no
+    vector and the error, except that `hold` raises a failure that is not the turns' own
+    (`_held_by`), and a batch failed for the turns' own cause is embedded a turn at a time.
+    The caller checks `reads_high` first: a turn that reads as high is never embedded."""
     embedder = get_embedder()
-    excerpt = content[:EMBEDDED_EXCERPT_CHARS]
+    excerpts = [content[:EMBEDDED_EXCERPT_CHARS] for content in contents]
     try:
         with traced(
-            "embed.compute.conversation", model=embedder.model_name, excerpt_len=len(excerpt)
+            "embed.compute.conversation",
+            model=embedder.model_name,
+            turns=len(excerpts),
+            excerpt_len=sum(len(excerpt) for excerpt in excerpts),
         ):
-            vector = await document_vector(embedder, excerpt, path="conversation")
-        return EmbeddedTurn(excerpt, vector, embedder.dim, embedder.model_name, "")
-    except Exception as e:  # noqa: BLE001 — a failed embed is returned to the caller, not raised
+            vectors = await document_vectors(embedder, excerpts, path="conversation")
+    except Exception as e:
+        # A failed embed is returned to the caller, not raised, unless `hold` lets it out.
+        # Telling whose failure it is can cost a probe, sent only where the answer changes
+        # what happens: a held embed, or a batch that may be split.
+        held = None
+        if hold or len(contents) > 1:
+            held = await _held_by(e, embedder)
+        if hold and held is e:
+            raise
+        if hold and held is not None:
+            raise held from None
+        if len(contents) > 1 and held is None:
+            # One input the provider refuses or never answers fails the whole call: alone,
+            # it fails only itself.
+            return [
+                await _embed_turn(
+                    content,
+                    org=org,
+                    namespace=namespace,
+                    thread_id=thread_id,
+                    msg_id=msg_id,
+                    hold=hold,
+                )
+                for content, msg_id in zip(contents, msg_ids, strict=True)
+            ]
         log.warning(
-            "conversation embed failed (org=%s ns=%s thread=%s msg=%s): %s",
+            "conversation embed failed (org=%s ns=%s thread=%s msgs=%s): %s",
             org,
             namespace,
             thread_id,
-            msg_id,
+            ",".join(msg_ids),
             e,
         )
-        return EmbeddedTurn(excerpt, [], 0, embedder.model_name, f"{type(e).__name__}: {e}")
+        error = f"{type(e).__name__}: {e}"
+        # Under `hold` a failure every turn would meet was raised and a batch split above:
+        # this failure is the one turn's own.
+        return [
+            EmbeddedTurn(excerpt, [], 0, embedder.model_name, error, own=hold)
+            for excerpt in excerpts
+        ]
+    return [
+        EmbeddedTurn(excerpt, vector, embedder.dim, embedder.model_name, "")
+        for excerpt, vector in zip(excerpts, vectors, strict=True)
+    ]
 
 
 async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
-    """Store the embedding row of message `msg` from `_embed_turn`'s result, with the
-    message's identity, user, writer, saved flag and `ts`, then re-check the message
+    """Store the embedding row of message `msg` from an `EmbeddedTurn`, with the message's
+    identity, user, writer, saved flag and `ts`, then re-check the message
     (`tombstone_embedding_if_message_gone`). A failed embed is stored too, with the
     dead-letter columns recording the error."""
     assert msg.ts is not None, "an embedded message carries its own ts"
@@ -725,7 +1345,8 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "embedding": embedded.vector,
         "user_id": msg.user_id,
         "run_id": msg.run_id,
-        "embed_attempts": 1 if embedded.dim > 0 else 0,
+        # Neither a vector nor a failure its text caused is tried again (`turns_to_embed`).
+        "embed_attempts": 1 if embedded.dim > 0 or embedded.own else 0,
         "embed_last_error": embedded.error,
         "embed_failed_at": naive_utc_now() if embedded.error else None,
         "is_saved": msg.is_saved,
@@ -733,23 +1354,31 @@ async def _store_embedding(msg: MessageInsert, embedded: EmbeddedTurn) -> None:
         "ts": msg.ts,
         "writer": msg.writer,
     }
+    if msg.label_set_id:
+        # A turn its thread's derived shadow holds: its vector is read under its label.
+        embedding_row["label_set_id"] = msg.label_set_id
     with traced("ch.insert.conversation_embedding", embedded=embedded.dim > 0):
         await conversation_repo.insert_embedding(embedding_row)
     await conversation_repo.tombstone_embedding_if_message_gone(
-        msg.org, msg.namespace, msg.agent, msg.thread_id, msg.msg_id
+        msg.org, msg.namespace, msg.agent, msg.thread_id, msg.msg_id, label_sets=_copy_sets(msg)
     )
 
 
 @dataclass(frozen=True)
-class _TurnKey:
+class TurnKey:
+    """One stored turn: its thread and message under the agent that wrote it, and in a
+    derived shadow the label sets of the copies the request addresses
+    (`TurnHome.label_sets`; None: every copy)."""
+
     org: str
     namespace: str
     agent: str
     thread_id: str
     msg_id: str
+    label_sets: tuple[int, ...] | None = None
 
 
-async def _mark_saved(key: _TurnKey, user_id: str, *, tables: tuple[str, ...]) -> None:
+async def _mark_saved(key: TurnKey, user_id: str, *, tables: tuple[str, ...]) -> None:
     from server.knowledge.store import conversations as conversation_repo
 
     for table in tables:
@@ -762,6 +1391,7 @@ async def _mark_saved(key: _TurnKey, user_id: str, *, tables: tuple[str, ...]) -
                 key.thread_id,
                 key.msg_id,
                 user_id=user_id,
+                label_sets=key.label_sets,
             )
 
 
@@ -772,25 +1402,89 @@ async def handle_conversation_save_message(
 
     Under the Postgres authority the message's head takes the save, published before the
     answer: a publication that has not landed answers PUBLICATION_PENDING once the
-    embedding rows are written, and so does a replay until it lands."""
+    embedding rows are written, and so does a replay until it lands.
+
+    The turn is addressed in its thread's namespace and that namespace's derived shadow
+    alike (`message_home`). A save that writes a turn not stored yet stores it as an
+    append does: drawn from per-item reads, in the shadow with its label (`_turn_label`),
+    answering its outcome. The label is computed for every turn the save writes: before the
+    thread lock for a turn found under neither name, and under it for one gone since that
+    first look (unsaved or erased meanwhile)."""
     from server.knowledge.store import conversations as conversation_repo
 
-    key = (input.conversation_id, input.agent, input.message_id)
-    if pg.enabled():
-        state_saves.refuse_headless(input.org, input.namespace, key, input.user_id)
-    async with conversation_repo.saved_message_write_lock(
-        input.org, input.namespace, input.conversation_id
-    ):
-        out, pending = await _save_message(input)
+    org, namespace = input.org, input.namespace
+    head_key = (input.conversation_id, input.agent, input.message_id)
+    labelled: tuple[LabelSet | None, str] | None = None
+    if await _saved_turn_home(input) is None:
+        labelled = await _saved_turn_label(input)
+    async with conversation_repo.saved_message_write_lock(org, namespace, input.conversation_id):
+        found = await _saved_turn_home(input)
+        if found is not None:
+            # Stored meanwhile, or before: the save writes no turn of its own.
+            label, user_id = None, input.user_id
+        else:
+            if labelled is None:
+                # Found by the first look and gone since (unsaved or erased meanwhile): the
+                # save stores the turn, so it takes its label now.
+                labelled = await _saved_turn_label(input)
+            label, user_id = labelled
+        home = found or _turn_home(namespace, label)
+        if pg.enabled():
+            state_saves.refuse_headless(org, home.namespace, head_key, user_id)
+        out, pending = await _save_message(input, home, label, user_id, writes=found is None)
     if pending is not None:
         raise pending
     if pg.enabled() and out.indexed:
-        await state_publish.replayed(input.org, input.namespace, [key])
+        await state_publish.replayed(org, home.namespace, [head_key])
     return out
 
 
+async def _saved_turn_home(input: ConversationSaveMessageInput) -> TurnHome | None:
+    """Where the save's turn is stored, under either name of its namespace (`message_home`):
+    a shadow copy the saver wrote or saved before one of the namespace."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    with traced("ch.query.conversation_message_exists"):
+        return await conversation_repo.message_home(
+            input.org,
+            input.namespace,
+            input.agent,
+            input.conversation_id,
+            input.message_id,
+            writer=session_owner(),
+            user_id=input.user_id,
+        )
+
+
+# A save of a kept turn that spelled its person's handle another way.
+_SAVED_TURN_USER_TEXT = (
+    "A save of a turn kept for its person names that person by their handle, as the "
+    "saved-message reads and conversation.unsave_message do: send user_id {handle!r}."
+)
+
+
+async def _saved_turn_label(input: ConversationSaveMessageInput) -> tuple[LabelSet | None, str]:
+    """The label and user of the turn the save writes (`_turn_label`), recorded only when
+    the turn is written (`_write_new_turn`). The saved reads and the unsave find a saved
+    turn by `user_id` as sent, so a save of a kept turn names its person's handle as the
+    directory spells it: any other spelling, the handle in another case or an address tied
+    to it, is refused 422 `person_entry_user`, which names the handle."""
+    label, user_id = await _turn_label(
+        input.org,
+        input.namespace,
+        "conversation.save_message",
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
+    if user_id != input.user_id:
+        raise ValidationError(
+            _SAVED_TURN_USER_TEXT.format(handle=user_id), reason="person_entry_user"
+        )
+    return label, user_id
+
+
 async def _claim(
-    key: _TurnKey, stored: StoredMessage, user_id: str
+    key: TurnKey, stored: StoredMessage, user_id: str
 ) -> tuple[bool, PublicationPending | None]:
     """Save the stored turn for `user_id`: its rows' flags ClickHouse-only, and its head
     under the Postgres authority, whose publication is sent at once. Whether the head took
@@ -816,14 +1510,26 @@ async def _claim(
 
 async def _save_message(
     input: ConversationSaveMessageInput,
+    home: TurnHome,
+    label: LabelSet | None,
+    user_id: str,
+    *,
+    writes: bool,
 ) -> tuple[ConversationSaveMessageOutput, PublicationPending | None]:
     """The save's answer, and the PublicationPending of a claim whose publication did not
-    land, which the caller raises once the embedding rows are written."""
+    land, which the caller raises once the embedding rows are written. The turn is the one
+    `home` holds or, with `writes` (a turn found under neither name, whose `label` the caller
+    computed), written there for `user_id` with `label` when none is; a turn this save
+    writes answers its outcome whatever else the save answers (`_save_outcome`). A turn
+    `home` held that reads as gone, removed since it was found, answers `deleted`: no turn
+    is written without the label its writer's reads give it. A key another reader's copy
+    holds in the shadow (`StoredEmbedding.key_held`) takes no vector row of this turn,
+    which answers as one that has its own."""
     from server.knowledge.store import conversations as conversation_repo
 
-    key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
-    user_id = input.user_id
+    key = _key(input.org, home, input.agent, input.conversation_id, input.message_id)
     changed = False
+    written_label: LabelSet | None = None
     embedded: EmbeddedTurn | None = None
     pending: PublicationPending | None = None
     stored = await _stored_turn(key, user_id)
@@ -831,6 +1537,8 @@ async def _save_message(
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
             return _save_refused(input, refusal), pending
+    elif not writes:
+        return _save_refused(input, "deleted"), pending  # nothing written
     elif await asyncio.to_thread(reads_high, input.content):
         return _save_refused(input, "high_sensitivity"), pending  # nothing written
 
@@ -844,7 +1552,8 @@ async def _save_message(
             user_id=user_id,
             embedding_model=get_embedder().model_name,
             role=stored.role if stored is not None else input.role,
-            content=stored.content if stored is not None else input.content,
+            content_sha256=sha256_text(stored.content if stored is not None else input.content),
+            label_sets=key.label_sets,
         )
     # Ownership first: a row another user owns refuses the same way whatever turn
     # it holds.
@@ -858,30 +1567,12 @@ async def _save_message(
         _raise_embedding_key_conflict(key.thread_id, key.msg_id)
 
     if stored is None:
-        # The vector is needed either way, so embed while the row is written.
-        _, embedded = await asyncio.gather(
-            _write_saved_turn(input, once_per_identity=True),
-            _embed_turn(
-                input.content,
-                org=key.org,
-                namespace=key.namespace,
-                thread_id=key.thread_id,
-                msg_id=key.msg_id,
-            ),
-        )
-        stored = await _stored_turn(key, user_id)
-        if stored is None:
-            # The deduplication window still holds a block of this turn whose rows
-            # were since erased, and dropped this one.
-            note_budget_shape("rewrite")
-            await _write_saved_turn(input, once_per_identity=False)
-            stored = await _stored_turn(key, user_id)
-        if stored is None:
-            raise RuntimeError("conversation turn vanished between its write and its re-read")
+        # A key another reader's copy holds takes no vector of this turn (below).
+        stored, embedded = await _write_new_turn(input, key, label, user_id, embed=not emb.key_held)
+        changed, written_label = True, label
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
-            return _save_refused(input, refusal), pending
-        changed = True
+            return _save_outcome(_save_refused(input, refusal), written_label), pending
 
     if stored.unsaved:
         claimed, pending = await _claim(key, stored, user_id)
@@ -891,13 +1582,13 @@ async def _save_message(
         # Another user's save claimed the turn first.
         refusal = await asyncio.to_thread(_save_refusal, stored, user_id)
         if refusal is not None:
-            return _save_refused(input, refusal), pending
+            return _save_outcome(_save_refused(input, refusal), written_label), pending
         if not claimed:
             # Tombstoned in ClickHouse alone, or taken by an erasure still running: answered
             # as ClickHouse-only answers a turn another user claimed.
-            return _save_refused(input, "owner_mismatch"), pending
+            return _save_outcome(_save_refused(input, "owner_mismatch"), written_label), pending
         changed = True
-    if emb.current == 0:
+    if emb.current == 0 and not emb.key_held:
         # A save interrupted between its two writes, a failed embed's placeholder, or
         # a transcript turn whose embedding never landed: embed the stored text.
         if embedded is None or embedded.excerpt != stored.content[:EMBEDDED_EXCERPT_CHARS]:
@@ -921,13 +1612,14 @@ async def _save_message(
                 run_id=stored.run_id,
                 is_saved=True,
                 saved_at=stored.saved_at,
-                ts=max(stored.ts, emb.version_ts or stored.ts),
+                ts=max(stored.ts, emb.key_version_ts or stored.ts),
                 writer=stored.writer,
+                label_set_id=stored.label_set_id,
             ),
             embedded,
         )
         if embedded.error:
-            return _save_refused(input, "embed_failed"), pending
+            return _save_outcome(_save_refused(input, "embed_failed"), written_label), pending
         changed = True
     elif emb.unsaved:
         await _mark_saved(key, user_id, tables=("loom.conversation_embeddings",))
@@ -939,43 +1631,104 @@ async def _save_message(
         reason="" if changed else "duplicate",
         ts=stored.ts,
     )
-    return out, pending
+    return _save_outcome(out, written_label), pending
 
 
-async def _stored_turn(key: _TurnKey, user_id: str) -> StoredMessage | None:
+async def _write_new_turn(
+    input: ConversationSaveMessageInput,
+    key: TurnKey,
+    label: LabelSet | None,
+    user_id: str,
+    *,
+    embed: bool,
+) -> tuple[StoredMessage, EmbeddedTurn | None]:
+    """Write the turn a save stores where `key` addresses it, with `label` recorded right
+    before (`_record_label`, `_write_saved_turn`), embedding its text meanwhile when
+    `embed`: the turn as it reads back, and the embed."""
+    await _record_label(input.org, input.namespace, label)
+    write = _write_saved_turn(input, key.namespace, label, user_id, once_per_identity=True)
+    embedded = None
+    if embed:
+        _, embedded = await asyncio.gather(
+            write,
+            _embed_turn(
+                input.content,
+                org=key.org,
+                namespace=key.namespace,
+                thread_id=key.thread_id,
+                msg_id=key.msg_id,
+            ),
+        )
+    else:
+        await write
+    stored = await _stored_turn(key, user_id)
+    if stored is None:
+        # The deduplication window still holds a block of this turn whose rows
+        # were since erased, and dropped this one.
+        note_budget_shape("rewrite")
+        await _write_saved_turn(input, key.namespace, label, user_id, once_per_identity=False)
+        stored = await _stored_turn(key, user_id)
+    if stored is None:
+        raise RuntimeError("conversation turn vanished between its write and its re-read")
+    return stored, embedded
+
+
+def _save_outcome(
+    out: ConversationSaveMessageOutput, label: LabelSet | None
+) -> ConversationSaveMessageOutput:
+    """`out` with the per-item outcome of the turn the save stored with `label`
+    (`_outcome`), a refused save's too, since the turn stays stored; `out` for a save that
+    stored no turn, or one no item attributes."""
+    return out if label is None else out.model_copy(update=_outcome(label))
+
+
+async def _stored_turn(key: TurnKey, user_id: str) -> StoredMessage | None:
     from server.knowledge.store import conversations as conversation_repo
 
     with traced("ch.query.conversation_message_state"):
         return await conversation_repo.message_state(
-            key.org, key.namespace, key.agent, key.thread_id, key.msg_id, user_id=user_id
+            key.org,
+            key.namespace,
+            key.agent,
+            key.thread_id,
+            key.msg_id,
+            user_id=user_id,
+            label_sets=key.label_sets,
         )
 
 
 async def _write_saved_turn(
-    input: ConversationSaveMessageInput, *, once_per_identity: bool
+    input: ConversationSaveMessageInput,
+    home: str,
+    label: LabelSet | None,
+    user_id: str,
+    *,
+    once_per_identity: bool,
 ) -> None:
-    """The transcript row of a turn the transcript does not hold, flagged saved
-    for its user. The namespace's Record conversations switch does not apply:
-    saving is the user's own choice for that one turn."""
+    """The transcript row of a turn the transcript does not hold, stored in `home` for
+    `user_id` with the columns of its `label` (`_turn_columns`) and flagged saved for that
+    user. The namespace's Record conversations switch does not apply: saving is the
+    user's own choice for that one turn."""
     from server.knowledge.store import conversations as conversation_repo
 
     with traced("ch.insert.conversation", role=input.role):
         await conversation_repo.append(
             conversation_repo.MessageInsert(
                 org=input.org,
-                namespace=input.namespace,
+                namespace=home,
                 agent=input.agent,
                 thread_id=input.conversation_id,
                 msg_id=input.message_id,
                 role=input.role,
                 content=input.content,
-                user_id=input.user_id,
+                user_id=user_id,
                 # Under the Postgres authority the head holds the saved state, and the row
                 # what its writer wrote.
                 is_saved=not pg.enabled(),
                 saved_at=None if pg.enabled() else naive_utc_now(),
                 ts=naive_utc_now(),
                 writer=session_owner(),
+                **_turn_columns(label),
             ),
             once_per_identity=once_per_identity,
         )
@@ -1028,18 +1781,34 @@ async def handle_conversation_unsave_message(
     async with conversation_repo.saved_message_write_lock(
         input.org, input.namespace, input.conversation_id
     ):
-        out = await _unsave_message(input)
+        # The turn in whichever of the thread's names holds it for the request
+        # (`message_home`), its copies there alone, a shadow copy the caller wrote or saved
+        # before a namespace copy; a copy another reader holds reads as no saved turn.
+        with traced("ch.query.conversation_message_exists"):
+            found = await conversation_repo.message_home(
+                input.org,
+                input.namespace,
+                input.agent,
+                input.conversation_id,
+                input.message_id,
+                writer=session_owner(),
+                user_id=input.user_id,
+            )
+        home = found or conversation_repo.TurnHome(input.namespace)
+        out = await _unsave_message(input, home)
     if pg.enabled():
         # A replay reads the head its first run released and the embedding it unsaved: it
         # answers PUBLICATION_PENDING until that run's publication lands.
-        await state_publish.replayed(input.org, input.namespace, [key])
+        await state_publish.replayed(input.org, home.namespace, [key])
     return out
 
 
-async def _unsave_message(input: ConversationUnsaveMessageInput) -> ConversationUnsaveMessageOutput:
+async def _unsave_message(
+    input: ConversationUnsaveMessageInput, home: TurnHome
+) -> ConversationUnsaveMessageOutput:
     from server.knowledge.store import conversations as conversation_repo
 
-    key = _TurnKey(input.org, input.namespace, input.agent, input.conversation_id, input.message_id)
+    key = _key(input.org, home, input.agent, input.conversation_id, input.message_id)
     turn = (key.thread_id, key.agent, key.msg_id)
     now = naive_utc_now()
     headless = pg.enabled() and pg.unstorable_key((key.org, key.namespace, *turn, input.user_id))
@@ -1051,7 +1820,13 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
     else:
         with traced("ch.query.conversation_saved_owner"):
             owner = await conversation_repo.saved_message_owner(
-                key.org, key.namespace, key.agent, key.thread_id, key.msg_id
+                key.org,
+                key.namespace,
+                key.agent,
+                key.thread_id,
+                key.msg_id,
+                label_sets=key.label_sets,
+                user_id=input.user_id,
             )
     if owner is None:
         owner = await conversation_repo.saved_message_owner(
@@ -1061,6 +1836,8 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
             key.thread_id,
             key.msg_id,
             table="loom.conversation_embeddings",
+            label_sets=key.label_sets,
+            user_id=input.user_id,
         )
     if owner != input.user_id:
         return ConversationUnsaveMessageOutput(
@@ -1074,7 +1851,7 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
     async with governance_journal.removal(
         "conversation.unsave",
         org=key.org,
-        namespace=key.namespace,
+        namespace=input.namespace,
         body={"conversation_id": key.thread_id, "message_id": key.msg_id, "removed": not recording},
         actor=writer_actor(),
         agent=key.agent,
@@ -1094,6 +1871,7 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
                     user_id=input.user_id,
                     remove=not recording,
                     when=now,
+                    label_sets=key.label_sets,
                 )
         if headless:
             # With no saved version the owner came from the embeddings, which the loop unsaved.
@@ -1192,6 +1970,12 @@ async def handle_conversation_update(
             "created_at": existing.get("created_at") or now,
             "updated_at": now,
             "tombstoned_at": None,
+            # A kept title keeps the removals of the turns it was written from.
+            **(
+                conversation_repo.thread_label(existing)
+                if input.title is None
+                else conversation_repo.ThreadLabel()
+            ),
         }
     )
     return ConversationUpdateOutput(
@@ -1235,8 +2019,11 @@ async def handle_conversation_delete(
     """Delete one session for good through a session erasure saga (`erase_session`): its
     recorded turns, thread row and embeddings and the turns kept for extraction, every
     agent's. An admin of the namespace may delete any session; anyone else only one every
-    row of which they wrote (`delete_verdict`). A caller who wrote none of it is answered as
-    for a missing session, never with a 403 that would confirm it exists.
+    row of which they wrote (`delete_verdict`), of the turns of its namespace's derived
+    shadow those the caller reads alone, and of the evidence turns there those the caller
+    wrote alone (`session_writers`): another reader's turn there neither refuses nor shows,
+    and is erased with the session. A caller who wrote none of it is answered as for a
+    missing session, never with a 403 that would confirm it exists.
 
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
@@ -1301,12 +2088,18 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
     one who wrote part of it, which they already read."""
-    writers, admin = await asyncio.gather(
+    found, admin = await asyncio.gather(
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
     )
     mine = () if admin else await my_writer_list(org, me)
-    verdict = delete_verdict(writers.get((namespace, session_id), set()), mine, admin=bool(admin))
+    session = (namespace, session_id)
+    verdict = delete_verdict(
+        found.writers.get(session, set()),
+        mine,
+        admin=bool(admin),
+        apart=found.apart.get(session, set()),
+    )
     if verdict == "allowed":
         return
     if admin is None:  # the admin check could not be read: the refusal is the server's
@@ -1331,7 +2124,7 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    writers, admin_flags = await asyncio.gather(
+    found, admin_flags = await asyncio.gather(
         session_lexical.session_writers(org, sorted(sessions)),
         asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
     )
@@ -1339,7 +2132,12 @@ async def deletable_sessions(
     return {
         session
         for session in sessions
-        if delete_verdict(writers.get(session, set()), mine, admin=session[0] in admin_of)
+        if delete_verdict(
+            found.writers.get(session, set()),
+            mine,
+            admin=session[0] in admin_of,
+            apart=found.apart.get(session, set()),
+        )
         == "allowed"
     }
 
@@ -1362,18 +2160,86 @@ async def handle_conversation_get(
 
     if input.ref is not None:
         # The model checked the ref, so it parses.
-        [around] = await read_turns_around(
+        [result] = await read_turns_around(
             input.org,
             input.namespace,
             [parse_ref(input.ref)],
             window=input.window,
-            max_chars=input.max_chars,
+            # A sketch compares whole turns, then cuts the ones it samples.
+            max_chars=None if input.mode == "sketch" else input.max_chars,
         )
-        return around
-    if input.thread_id is None:  # the model refuses a call with neither
+        if input.mode == "sketch":
+            # Evidence refs follow write order, which can differ from observation order.
+            result.turns.sort(key=lambda turn: turn.ts)
+    elif input.thread_id is not None:
+        with sequential_reads():
+            result = await _conversation_get_reads(input, input.thread_id)
+    else:
         raise ValidationError("pass ref or thread_id")
-    with sequential_reads():
-        return await _conversation_get_reads(input, input.thread_id)
+
+    if input.mode == "sketch":
+        result.turns = await asyncio.to_thread(_sketch_turns, result.turns, input.max_chars)
+    return result
+
+
+def _sketch_turns(turns: list[_SessionTurn], max_chars: int) -> list[_SessionTurn]:
+    selected = sketch([(turn.said, turn.content) for turn in turns], max_chars)
+    out = []
+    for i, cut in selected:
+        turn = turns[i]
+        # A sample must be replayable under the existing reference contract. Do not
+        # shorten escaped ids or relax the input bound to manufacture a reference.
+        try:
+            if len(turn.ref) > CONVERSATION_REF_MAX_LENGTH:
+                raise ValueError("reference too long")
+            parse_ref(turn.ref)
+        except ValueError:
+            raise ValidationError(
+                "sketch cannot return a replayable ref; use the default read"
+            ) from None
+        if len(turn.content) > cut:
+            turn = turn.model_copy(update={"content": turn.content[:cut], "truncated": True})
+        out.append(turn)
+    return out
+
+
+async def _numbered_page(
+    org: str, namespace: str, thread_id: str, page: list[MessageRow], reach: Reach
+) -> list[_SessionTurn]:
+    """Only turns from the requested page, whole, with their session-wide search numbers."""
+    rows = await asyncio.to_thread(
+        without_high, [r for r in page if r.role in ("user", "assistant")], lambda r: r.content
+    )
+    if not rows:
+        return []
+    numbered = await session_lexical.conversation_turn_numbers(
+        org, [(namespace, thread_id, r.msg_id) for r in rows]
+    )
+    # A message id can name different text from different agents. Match the text too,
+    # and serve only the page's own rows and writer labels.
+    numbers = {(r["msg_id"], r["turn_text"]): int(r["n"]) for r in numbered}
+    labels = await _writer_labels(
+        org, {r.writer for r in rows}, reach.mine, own=reach.by_ns[namespace].own
+    )
+    turns: dict[int, _SessionTurn] = {}
+    for row in rows:
+        n = numbers.get((row.msg_id, row.content))
+        if n is None or row.role not in ("user", "assistant"):
+            continue
+        turn = _SessionTurn(
+            ref=format_ref(thread_id, n),
+            said=row.role,
+            ts=row.ts,
+            by=labels[row.writer],
+            content=row.content,
+        )
+        # Keep a stable representative among duplicate rows within this page.
+        previous = turns.get(n)
+        if previous is None or (turn.ts, turn.by) < (previous.ts, previous.by):
+            turns[n] = turn
+    # Session-wide numbers can reflect another agent's timestamp. The sketch
+    # describes this page, so order by the timestamps it actually returns.
+    return [turn for _, turn in sorted(turns.items(), key=lambda item: (item[1].ts, item[0]))]
 
 
 # The sessions a batch of refs reads at once (`read_turns_around`).
@@ -1387,19 +2253,20 @@ async def read_turns_around(
     refs: Sequence[SessionRef],
     *,
     window: int,
-    max_chars: int,
+    max_chars: int | None,
     needles: Sequence[str] = (),
 ) -> list[ConversationGetOutput]:
     """For each of `refs`, in order, the live turns `window` either side of its turn,
-    numbered as search numbers them, each cut to `max_chars`: its head, or with `needles`
-    the characters centred on the first of them it holds, as a search hit's excerpt
-    (`session_refs.excerpt`). A session is read in the first namespace that holds it, the
+    numbered as search numbers them, each cut to `max_chars` (None: whole): its head, or
+    with `needles` the characters centred on the first of them it holds, as a search hit's
+    excerpt (`session_refs.excerpt`). A session is read in the first namespace that holds it, the
     addressed one and then the caller's others in fan-out order (where a search hit can
     come from), under the caller's reach in that namespace. A missing session, a turn
     outside the reach and a held-back turn answer alike, so a turn the caller may not read
     looks missing. The fan-out, the reach, the writers' labels and who may delete are read
     once for all the refs; each session's holder, thread and turns once, its turns those
-    some ref's window holds, `_SESSION_READS_AT_ONCE` sessions at a time."""
+    some ref's window holds, `_SESSION_READS_AT_ONCE` sessions at a time. A found answer
+    keeps, off the wire, whether its namespace records conversations (`_recorded`)."""
     from server.core.ch import sequential_reads
 
     out = [ConversationGetOutput(found=False, thread_id=ref.session_id) for ref in refs]
@@ -1479,6 +2346,7 @@ async def read_turns_around(
             ],
             deletable=(ns, sid) in may_delete,
         )
+        out[i]._recorded = reach.by_ns[ns].recording
     return out
 
 
@@ -1510,12 +2378,13 @@ def _turn_text(row: Mapping[str, Any]) -> str:
 
 
 def _session_turn(
-    session_id: str, row: Mapping[str, Any], *, by: str, cut: int, needles: Sequence[str]
+    session_id: str, row: Mapping[str, Any], *, by: str, cut: int | None, needles: Sequence[str]
 ) -> _SessionTurn:
     """A window row as the answer lists it: its ref, who wrote it as a search hit labels
-    it (`by`), and its text cut to `cut` characters, centred on the first of `needles` it
-    holds when there are any."""
+    it (`by`), and its text cut to `cut` characters (None: whole), centred on the first of
+    `needles` it holds when there are any."""
     text = str(row["turn_text"])
+    cut = len(text) if cut is None else cut
     return _SessionTurn(
         ref=format_ref(session_id, int(row["n"])),
         said=row["said"],
@@ -1611,7 +2480,8 @@ async def _conversation_get_reads(
     messages: list[_ConversationEntry] = []
     next_cursor: str | None = None
     writer = agent or ""
-    if input.include_messages:
+    turns: list[_SessionTurn] = []
+    if input.include_messages or input.mode == "sketch":
         # list_thread has no offset arg, so pull (offset + limit) and slice.
         # `order="desc"` counts the page from the newest turn, so offset 0
         # is the thread's tail and the messages come back newest first.
@@ -1631,7 +2501,10 @@ async def _conversation_get_reads(
             next_cursor = _encode_cursor(page[-1].ts, page[-1].msg_id)
         if page and not writer:
             writer = max(page, key=lambda r: r.ts).agent
-        messages = await _thread_entries(input.org, input.namespace, page, reach)
+        if input.mode == "sketch":
+            turns = await _numbered_page(input.org, input.namespace, thread_id, page, reach)
+        else:
+            messages = await _thread_entries(input.org, input.namespace, page, reach)
 
     return ConversationGetOutput(
         found=True,
@@ -1646,6 +2519,7 @@ async def _conversation_get_reads(
         updated_at=thread_row.get("updated_at"),
         msg_count=msg_count,
         messages=messages,
+        turns=turns,
         next_cursor=next_cursor,
         deletable=bool(
             await deletable_sessions(input.org, {(input.namespace, thread_id)}, reach.mine)
@@ -1757,8 +2631,11 @@ async def handle_conversation_search(
     whether the caller may delete its session (`deletable_sessions`), unless a caller that
     never shows it passes `deletable=False` and saves the reads. The coverage block is
     finished in `view`: a caller that joins its leg into a block of its own asks for
-    `full`, which leaves every unread namespace named."""
+    `full`, which leaves every unread namespace named. A `page` serves the turns a reply
+    budget cut from an earlier answer (`_parked_page`)."""
     scope = _conversation_read_scope()
+    if input.page.strip():
+        return await _parked_page(input, view)
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
     )
@@ -1790,7 +2667,12 @@ async def handle_conversation_search(
     may_delete = await deletable_sessions(input.org, sessions, page.mine) if deletable else set()
     return ConversationSearchOutput(
         hits=[
-            _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
+            _wire_hit(
+                h,
+                home=input.namespace,
+                deletable=(h.namespace, h.session_id) in may_delete,
+                recorded=h.namespace in page.recording,
+            )
             for h in page.hits
         ],
         coverage=fanout_coverage("conversations", unread=skipped, hits=len(page.hits), view=view),
@@ -1799,8 +2681,43 @@ async def handle_conversation_search(
     )
 
 
-def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHit:
-    return _ConversationHit(
+# Why a page of parked turns serves none.
+_PAGE_UNREAD_NOTE = (
+    "No turn of this page can be read now: each was removed or left your reach since the search"
+)
+
+
+async def _parked_page(
+    input: ConversationSearchInput, view: CoverageView
+) -> ConversationSearchOutput:
+    """The page `input.page` names of the turns a reply budget cut from an earlier search:
+    each read again by its ref under the caller's current access, in parked order, those
+    that fail counted `changed_since_page`. No search runs. A handle that is unknown,
+    expired, of another op or parked for another principal answers no hits."""
+    # Imported here: `parked` reads turns through this module.
+    from server.memory.app import search_pages
+    from server.memory.app.loom_search import parked
+
+    found = await parked.read_page("conversation.search", input.org, input.namespace, input.page)
+    answer = await parked.serve_page(op="conversation.search", found=found)
+    if answer is None:
+        return ConversationSearchOutput(
+            hits=[],
+            coverage=parked.expired_coverage("conversations", view=view),
+            empty_note=search_pages.PAGE_EXPIRED_REASON,
+        )
+    hits = answer.hits("conversations")
+    output = ConversationSearchOutput(
+        hits=hits,
+        coverage=parked.page_coverage(answer, view=view),
+        empty_note="" if hits else _PAGE_UNREAD_NOTE,
+    )
+    output._parked_page = answer.parked_page()
+    return output
+
+
+def _wire_hit(hit: SessionHit, *, home: str, deletable: bool, recorded: bool) -> _ConversationHit:
+    wire = _ConversationHit(
         ref=hit.ref,
         thread_id=hit.session_id,
         msg_id=hit.msg_id,
@@ -1814,6 +2731,8 @@ def _wire_hit(hit: SessionHit, *, home: str, deletable: bool) -> _ConversationHi
         match=hit.match,
         deletable=deletable,
     )
+    wire._recorded = recorded
+    return wire
 
 
 async def handle_conversation_search_saved_messages(
@@ -2081,10 +3000,12 @@ def _compaction_candidates(
     A saved turn is the user's explicit choice to keep that message findable: it stays
     verbatim, never folded into a summary and tombstoned. A turn that reads as high
     is never sent to the summarizer: it stays live, out of the window, and out of search
-    (it has no embedding row). The sensitivity check stops once the window is
-    full and `min_to_compact` new turns are kept: later turns never reach the
-    summarizer. Summaries before the first new turn are not counted toward the window;
-    every turn from the first new one on is."""
+    (it has no embedding row). Nor is a turn the request's label scope hides, or one
+    its thread's derived shadow holds (`admitted`): the summary row carries no label, so
+    that turn stays live and verbatim. The sensitivity check stops once the window is full and
+    `min_to_compact` new turns are kept: later turns never reach the summarizer.
+    Summaries before the first new turn are not counted toward the window; every turn
+    from the first new one on is."""
     candidates = []
     is_summary = []
     kept_chars = 0
@@ -2094,7 +3015,7 @@ def _compaction_candidates(
         window_full = kept_chars > _COMPACT_TRANSCRIPT_CHARS
         if window_full and new_turns >= min_to_compact:
             break
-        if r.get("is_saved") or reads_high(str(r["content"])):
+        if r.get("is_saved") or not r["admitted"] or reads_high(str(r["content"])):
             continue
         summary = bool(_compacted_from(r))
         candidates.append(r)
@@ -2225,7 +3146,8 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     already compacted. A summary that cannot be embedded compacts nothing
     (`reason="embed-failed"`). A turn that reads as high is left out of the
     window and stays live; a summary that reads as high anyway compacts nothing
-    (`reason="summary-high-sensitivity"`).
+    (`reason="summary-high-sensitivity"`). Under LOOM_LLM_PROVIDER=none no model writes
+    a summary, so nothing is read or written (`reason="llm-disabled"`).
     """
     import uuid as _uuid
 
@@ -2233,7 +3155,12 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
     from server.llm.client import get_llm_client
     from server.memory.app import extraction_policy
     from server.memory.domain.extraction_policy import with_policy
+    from server.settings import settings
 
+    if settings.llm_disabled():
+        return ConversationCompactOutput(
+            compacted=False, messages_summarized=0, reason="llm-disabled"
+        )
     rows = await conversation_repo.live_messages(
         input.org, input.namespace, input.agent, input.thread_id
     )
@@ -2391,7 +3318,9 @@ async def handle_conversation_compact(input: ConversationCompactInput) -> Conver
                 "llm_model": llm.model,
             }
         ),
-        tokens=result.tokens_out,
+        # The summary text's length, as a caller reports a turn's: the call's tokens_out
+        # also counts hidden reasoning and any re-sent request.
+        tokens=get_embedder().count_tokens(summary_text),
         ts=earliest_ts,
         writer=summary_writer,
     )

@@ -47,6 +47,7 @@ async def test_bulk_gates_match_when_the_hash_comes_back_as_bytes(
             if "content_sha256 IN" in sql:  # identity lookup
                 return [
                     {
+                        "namespace": "n",
                         "head_sha": sha_bytes,
                         "session_id": "s",
                         "memory_key": "user_task_branch",

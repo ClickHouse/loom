@@ -269,6 +269,7 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_pipeline_records_key_collision(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import bulk_set as bulk_set_mod
     from server.memory.app.pipeline import _step_bulk_write
@@ -315,6 +316,8 @@ async def test_entity_extractor_records_parse_failures(monkeypatch: pytest.Monke
         "value": "Alice at ClickHouse",
         "version": 1,
         "content_sha256": "",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
     async def _rows(**kw):
@@ -333,7 +336,7 @@ async def test_entity_extractor_records_parse_failures(monkeypatch: pytest.Monke
     monkeypatch.setattr(memory_repo, "apply_entities_batch", _apply)
     monkeypatch.setattr(ee, "_extract", _garbled)
     monkeypatch.setattr(ee, "namespaces_over_cap", _under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     ee._parse_fail_streaks.clear()
     for _ in range(settings.memory_entity_extract_parse_fail_max):
         await ee.run_pass(ee.EntityExtractorConfig())
@@ -385,22 +388,18 @@ async def handle_consolidate(inp):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.usefixtures("no_blacklisted_values", "no_key_versions")
 async def test_schema_mode_records_stubbed_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.memory.app.extract.handler as mx
     from server.llm.client import LLMResult
-    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.api.models_bulk import MemoryBulkSetOutput, MemorySetFromMessagesInput
     from server.memory.app.extract import ExtractedRecord
     from tests.unit.test_set_from_messages_fail_closed import _stub_projections
 
     _stub_projections(monkeypatch)
 
     async def _fake_bulk(bulk_input, **_kw: Any):
-        class _Out:
-            written: list = []
-            skipped_blacklisted: list = []
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[])
 
     async def _none(*a, **k):
         return None
@@ -415,7 +414,7 @@ async def test_schema_mode_records_stubbed_fields(monkeypatch: pytest.MonkeyPatc
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _none)
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _fake_typed)
     await mx.handle_memory_set_from_messages(

@@ -7,7 +7,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core import label_scope, pg
+from server.core.repo_base import _CHClient, _default_client, _Reads
+from server.memory.domain import probation
+from server.memory.domain.search_sql import EMBEDDINGS
+from server.memory.domain.search_types import split_chunk_key
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
 #
@@ -39,9 +43,11 @@ def _fact_identifier_one_trip_sql(where_sql: str, order: str) -> str:
     breaks the prefix and the primary index cannot prune); skip indexes are
     off because this is a primary-key read."""
     return f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {where_sql}
           AND (org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)
@@ -88,6 +94,11 @@ async def find_by_identifier(
     NOT recency, when no query vector is supplied — every row already cites the
     identifier, so length beats the one-line status pings a newest-first order
     surfaces.
+
+    Each row carries the class it stores and whether an attestation binds its text
+    (`verified`): the hit memory.ask makes of it names that class
+    (`provenance.fenced_class`), and its probation reads both. The completion reads
+    below select them too.
     """
     _order_mode = str(order or "cosine")
     ch = ch or _default_client()
@@ -111,23 +122,18 @@ async def find_by_identifier(
         )
         for i, v in enumerate(ids)
     )
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "lim": int(limit),
-        "scope": scope,
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit), "scope": scope}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
     # Identity eligibility MUST match the main vector leg (_build_where): this
     # feeds memory.ask synthesis at rank 1.0, so a missing scope/agent/user
-    # predicate would inject another agent's or user's private memories into a
-    # grounded answer on a shared namespace. Private is per-agent (agent '*'/'-'
-    # = cross-agent read); shared rows carry the sentinel agent, so the scope
+    # predicate would inject another agent's or user's own memories into a
+    # grounded answer on a shared namespace. Scope `private` is per-agent (agent
+    # '*'/'-' = cross-agent read); shared rows carry the sentinel agent, so the scope
     # predicate alone is right there. TTL drop mirrors the main leg too.
     ident_where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -156,9 +162,11 @@ async def find_by_identifier(
         return await ch.query_all(_fact_identifier_one_trip_sql(where_sql, order), params=params)
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {where_sql}
         ORDER BY {order}
@@ -170,6 +178,147 @@ async def find_by_identifier(
 
 # loom.memory_chunks' sorting key: one chunk's identity across its versions.
 _CHUNK_KEY = "org, namespace, session_id, chunk_index, content_sha256"
+
+
+async def with_parent_classes(
+    rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`rows`, chunk rows that name their `parent_memory_key`, each with `parent_classes`:
+    the classes the live rows of its parent key store under any identity in `namespace`
+    (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds,
+    and `parent_unattested_external`: whether one of those rows is an `external` row no
+    attestation covers (`verified`), which memory.ask's probation reads for the chunk, as
+    the chunk leg names it. For a chunk whose parent the read finds no row of it is false,
+    unless the ask's pool holds such rows out and the chunk copies an `external` turn
+    (`held_by_copied_turns`). One keyed read over the parent keys `rows` name, after the
+    chunk reads: the parent keys bound as constants let the `memory_key` skip index prune,
+    where a join keyed by a chunk read's subquery would run its scan of the chunks' text a
+    second time.
+
+    Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
+    the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
+    commits, before its row is published to `loom.memory_embeddings`, where a read finds no
+    row of a first write, so its chunks name `imported` (`chunk_class`), and after a
+    revision the classes of the version before; neither holds them."""
+    keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
+    parents: dict[str, tuple[list[str], bool]] = {}
+    if keys and pg.enabled():
+        from server.memory.store import pg_memory
+
+        read = await pg_memory.parent_heads(org, namespace, [], keys)
+        parents = {
+            k: (list(h.classes), bool(h.unattested_external)) for k, h in read.key_heads.items()
+        }
+    elif keys:
+        ch = ch or _default_client()
+        params: dict[str, Any] = {"org": org, "keys": keys}
+        names = await label_scope.where(params, org=org, targets=[namespace], table=EMBEDDINGS)
+        found = await ch.query_all(
+            f"""
+            SELECT memory_key, groupUniqArray(source_class) AS parent_classes,
+                   countIf(source_class = 'external' AND verified = 0) > 0
+                       AS parent_unattested_external
+            FROM loom.memory_embeddings FINAL
+            WHERE org = {{org:String}}
+              AND {names}
+              AND tombstoned_at IS NULL
+              AND memory_key IN {{keys:Array(String)}}
+            GROUP BY memory_key
+            """,
+            params=params,
+        )
+        parents = {
+            str(p["memory_key"]): (list(p["parent_classes"]), bool(p["parent_unattested_external"]))
+            for p in found
+        }
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        classes, unattested = parents.get(str(r.get("parent_memory_key") or ""), ([], False))
+        out.append({**r, "parent_classes": classes, "parent_unattested_external": unattested})
+    return await held_by_copied_turns(out, org=org, namespace=namespace, ch=ch)
+
+
+# The chunks among `{chunks}` that copy a turn whose evidence row stores the class
+# memory.ask's probation holds. A link names its chunk by the lead of its table's sorting
+# key and is read under FINAL, where a retired link's tombstone wins. The turns are read
+# by id in the chunks' namespaces with no FINAL, each by the class of its latest version,
+# and no text column is read: the statement serves no row.
+_COPIED_HELD_SQL = f"""
+    SELECT namespace, session_id, chunk_index
+    FROM loom.memory_chunk_sources FINAL
+    WHERE org = {{org:String}}
+      AND namespace IN {{nss:Array(String)}}
+      AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+      AND tombstoned_at IS NULL
+      AND evidence_id IN (
+          SELECT evidence_id
+          FROM loom.memory_evidence
+          WHERE org = {{org:String}}
+            AND namespace IN {{nss:Array(String)}}
+            AND evidence_id IN (
+                SELECT evidence_id
+                FROM loom.memory_chunk_sources
+                WHERE org = {{org:String}}
+                  AND namespace IN {{nss:Array(String)}}
+                  AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+                  AND evidence_id IS NOT NULL
+            )
+          GROUP BY evidence_id
+          HAVING argMax(source_class, created_at) = '{probation.HELD_TURN_CLASS}'
+      )
+    GROUP BY namespace, session_id, chunk_index
+"""
+
+
+async def held_by_copied_turns(
+    rows: list[dict[str, Any]], *, org: str, namespace: str, ch: _Reads | None = None
+) -> list[dict[str, Any]]:
+    """`rows`, chunk rows that carry `parent_classes`, as memory.ask's probation reads them
+    while its pool holds `external` rows out (`probation.held_out`). A chunk the parent
+    read found no live row for stands behind no memory, so it is read by the turns it
+    copies: its `parent_unattested_external` is set when the evidence row of one of them
+    stores `external`, as that turn is held on every other path. A chunk with a live
+    parent stays as its parent read it. One keyed read over the parentless chunks of
+    `rows`, in ClickHouse under both authorities, where the chunks, their links and the
+    turns are stored; none when `rows` hold no such chunk or the hold is off. A row that
+    names no `namespace` is one of `namespace`.
+
+    The turns a chunk copies are known only from its links (`loom.memory_chunk_sources`),
+    so a chunk is kept while no live link of it names an `external` turn's evidence row:
+    one served before its links are readable (they are written after the chunk and their
+    insert is not waited for), and one whose links name no turn, as when the request's
+    evidence rows were not written or the chunk was imported. A link names its chunk by
+    session and index, and every request numbers its chunks from 0, so a chunk is held
+    by the turns any chunk of its session and index copies in its namespace: an
+    `external` request holds the parentless chunks the same session's other requests
+    wrote at its indexes, under any writer, and the chunks a retry writes for requests
+    of no session share the session `-`. That only adds holds, as a chunk takes the
+    classes of its parent key's rows under any identity. A key whose last field is no
+    `UInt32`, the type of a chunk's index, names no chunk and is left out of the read."""
+    if not probation.held_out():
+        return rows
+    parentless: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    for r in rows:
+        session, index = split_chunk_key(str(r.get("memory_key") or ""))
+        if index is not None and 0 <= index < 2**32 and not r.get("parent_classes"):
+            stored = str(r.get("namespace") or namespace)
+            parentless.setdefault((stored, session, index), []).append(r)
+    if not parentless:
+        return rows
+    ch = ch or _default_client()
+    copies = await ch.query_all(
+        _COPIED_HELD_SQL,
+        params={
+            "org": org,
+            "nss": sorted({stored for stored, _session, _index in parentless}),
+            "chunks": sorted({(session, index) for _stored, session, index in parentless}),
+        },
+    )
+    for c in copies:
+        held = (str(c["namespace"]), str(c["session_id"]), int(c["chunk_index"]))
+        for r in parentless.get(held, ()):
+            r["parent_unattested_external"] = True
+    return rows
 
 
 async def find_chunks_by_identifier(
@@ -198,12 +347,15 @@ async def find_chunks_by_identifier(
     The fact rows of an agent-operational namespace are one-line summaries;
     the root cause, file:line and fix PR sit in the chunk the fact was cut
     from. Same exact-substring predicate, same identity eligibility as the
-    chunk leg (org, namespace, agent when the read is private and agent-bound,
+    chunk leg (org, namespace, agent under scope `private` with an agent named,
     user when one is named — a chunk stamped '-' is then excluded; chunks carry
     no scope column), ordered by cosine relevance to
     the question when a vector is given, else longest first. Rows come back in
     the hit shape the injector reads: `memory_key` is the chunk key
-    `chunk:{session}:{idx}`, `content_excerpt` the chunk text."""
+    `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the namespace
+    the chunk is stored in, its trace (`source_url`) and its `parent_memory_key`, whose
+    classes `with_parent_classes` reads once over every chunk an answer took
+    (`provenance.chunk_class`)."""
     ch = ch or _default_client()
     ids = [str(i).strip().lstrip("@") for i in (identifiers or []) if str(i).strip().lstrip("@")][
         :8
@@ -219,15 +371,11 @@ async def find_chunks_by_identifier(
         )
         for i, v in enumerate(ids)
     )
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
-    where = [
-        "org = {org:String}",
-        "namespace = {ns:String}",
-        "tombstoned_at IS NULL",
-        "embedding_dim > 0",
-    ]
+    condition, names = await label_scope.terms(params, org=org, targets=[namespace])
+    where = ["tombstoned_at IS NULL", "embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
@@ -251,20 +399,24 @@ async def find_chunks_by_identifier(
     # later month), which background merges never collapse, so the rows are read
     # under FINAL — keyed: the subquery finds the matching chunk identities
     # without FINAL (every version, the planner moving position() ahead of the
-    # wide columns), and the outer read re-applies the predicate to those keys
-    # only, where the tombstone of a retired chunk wins.
-    where_sql = " AND ".join(where)
+    # wide columns) by the namespace's names alone, and the outer read re-applies the
+    # predicate to those keys only, with the whole namespace condition, where the
+    # tombstone of a retired chunk wins.
+    where_sql = " AND ".join(["org = {org:String}", condition, *where])
+    keyed_sql = " AND ".join(["org = {org:String}", names, *where])
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', session_id, ':', toString(chunk_index)) AS memory_key,
+               namespace, parent_memory_key, label_set_id, reach_removed,
                'episodic' AS memory_type,
                content AS content_excerpt,
                toString(created_at) AS created_at,
-               toString(created_at) AS valid_at
+               toString(created_at) AS valid_at,
+               source_url
         FROM loom.memory_chunks FINAL
         WHERE {where_sql}
           AND ({_CHUNK_KEY}) IN (
-              SELECT DISTINCT {_CHUNK_KEY} FROM loom.memory_chunks WHERE {where_sql}
+              SELECT DISTINCT {_CHUNK_KEY} FROM loom.memory_chunks WHERE {keyed_sql}
           )
         ORDER BY {order_by}
         LIMIT {{lim:UInt32}}
@@ -293,32 +445,43 @@ async def find_chunks_by_session_date(
     A fact row carries the EVENT date its anchor pass resolved ("baked a cake
     last weekend" -> the weekend); a question about what was MENTIONED on a
     day needs the transcript clock instead. Same identity eligibility as the
-    chunk leg (agent when the read is private and agent-bound, user when one
+    chunk leg (agent under scope `private` with an agent named, user when one
     is named). Rows come back
-    in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`."""
+    in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`, with the
+    namespace the chunk is stored in, its `source_url` and its `parent_memory_key`, as
+    `find_chunks_by_identifier` gives them."""
     ch = ch or _default_client()
     if int(limit) <= 0 or not start_date or not end_date:
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "lim": int(limit),
         "d0": str(start_date)[:10],
         "d1": str(end_date)[:10],
     }
-    where = [
-        "c.org = {org:String}",
-        "c.namespace = {ns:String}",
-        "c.tombstoned_at IS NULL",
-        "c.embedding_dim > 0",
-        "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
-    ]
+    label = await label_scope.scope(org, [namespace])
+    # The session digests hold no label column: they take the namespace names alone, and
+    # the chunks they date take the whole condition.
+    digests = f"org = {{org:String}} AND {label_scope.key_sql(label, params)}"
+    chunk_terms = ["c.tombstoned_at IS NULL", "c.embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
-        where.append("c.agent = {agent:String}")
+        chunk_terms.append("c.agent = {agent:String}")
         params["agent"] = agent
     if user_id is not None:
-        where.append("c.user_id = {user_id:String}")
+        chunk_terms.append("c.user_id = {user_id:String}")
         params["user_id"] = user_id
+    where = [
+        "c.org = {org:String}",
+        label_scope.namespaces_sql(label, params, alias="c"),
+        *chunk_terms,
+        "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
+    ]
+    # The subquery runs before FINAL: the chunks' names alone, and no digest's date.
+    chunk_where = [
+        "c.org = {org:String}",
+        label_scope.key_sql(label, params, alias="c"),
+        *chunk_terms,
+    ]
     qv = [float(x) for x in (query_embedding or []) if isinstance(x, (int, float))]
     if qv:
         params["qv"] = qv
@@ -328,20 +491,21 @@ async def find_chunks_by_session_date(
     # Read under FINAL, keyed to the identities the subquery finds without it
     # (see find_chunks_by_identifier); the subquery keeps to the sessions with
     # a digest dated in range, a superset of the join's max(valid_at) rule.
-    chunk_where = [w for w in where if not w.startswith("toDate(ss.")]
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', c.session_id, ':', toString(c.chunk_index)) AS memory_key,
+               c.namespace AS namespace, c.parent_memory_key AS parent_memory_key,
+               c.label_set_id AS label_set_id, c.reach_removed AS reach_removed,
                'episodic' AS memory_type,
                c.content AS content_excerpt,
                toString(ss.session_date) AS created_at,
-               toString(ss.session_date) AS valid_at
+               toString(ss.session_date) AS valid_at,
+               c.source_url AS source_url
         FROM loom.memory_chunks AS c FINAL
         INNER JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date
             FROM loom.session_summaries FINAL
-            WHERE org = {{org:String}}
-              AND namespace = {{ns:String}}
+            WHERE {digests}
               AND tombstoned_at IS NULL
               AND valid_at IS NOT NULL
             GROUP BY session_id
@@ -352,7 +516,7 @@ async def find_chunks_by_session_date(
               WHERE {" AND ".join(chunk_where)}
                 AND c.session_id IN (
                     SELECT session_id FROM loom.session_summaries
-                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    WHERE {digests}
                       AND toDate(valid_at) BETWEEN toDate({{d0:String}}) AND toDate({{d1:String}})
                 )
           )
@@ -393,7 +557,7 @@ async def find_by_key_facet(
 
     Identity eligibility mirrors `find_by_identifier` and the main vector leg
     (scope / agent / user_id / TTL / status): these rows reach synthesis, so a
-    missing predicate would leak another agent's or user's private facts on a
+    missing predicate would leak another agent's or user's own facts on a
     shared namespace. Ordered by key so one entity's facts sit together and a
     truncated list is deterministic.
     """
@@ -415,17 +579,12 @@ async def find_by_key_facet(
                 suffixes.append(alt)
     suffixes = suffixes[:12]
     conds = " OR ".join(f"endsWith(memory_key, {{fx{i}:String}})" for i in range(len(suffixes)))
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "lim": int(limit),
-        "scope": scope,
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit), "scope": scope}
     for i, f in enumerate(suffixes):
         params[f"fx{i}"] = f"_{f}"
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -441,8 +600,11 @@ async def find_by_key_facet(
     where.append(f"({conds})")
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
-               toString(created_at) AS created_at, version
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
+               toString(created_at) AS created_at,
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY memory_key ASC
@@ -515,17 +677,12 @@ async def find_by_key_prefix(
     # `user_serve_and_connect_duration` and `serve_connect_locat_in_location`
     # — so both sides are compared with the connective segments removed.
     conds = " OR ".join(f"startsWith({_KEY_NORM_SQL}, {{px{i}:String}})" for i in range(len(ps)))
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "lim": int(limit),
-        "scope": scope,
-    }
+    params: dict[str, Any] = {"org": org, "lim": int(limit), "scope": scope}
     for i, pf in enumerate(ps):
         params[f"px{i}"] = f"{normalize_key_prefix(pf)}_"
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -554,13 +711,16 @@ async def find_by_key_prefix(
     # the live one, so only that row is read, with its write stamp.
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
-               created_at, valid_at, version, status
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt, created_at, valid_at, version, status,
+               source_class, verified, label_set_id, reach_removed
         FROM (
-            SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+            SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+                   content_excerpt,
                    toString(created_at) AS created_at,
                    toString(valid_at) AS valid_at,
-                   version, toString(status) AS status
+                   version, toString(status) AS status, source_class, verified,
+                   label_set_id, reach_removed
             FROM loom.memory_embeddings FINAL
             WHERE {" AND ".join(where)}
             ORDER BY memory_key ASC, version DESC
@@ -609,7 +769,6 @@ async def find_by_content_terms(
         return []
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "lim": int(limit),
         "per": max(1, int(per_term)),
         "scope": scope,
@@ -629,7 +788,7 @@ async def find_by_content_terms(
     )
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -655,9 +814,11 @@ async def find_by_content_terms(
         )
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY {order}

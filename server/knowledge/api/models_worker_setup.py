@@ -5,6 +5,7 @@ team worker source, reading what the server behind it supports, and disconnectin
 for a collection writer, listing or searching that account's resources, and previewing
 and registering a worker source on it."""
 
+from datetime import datetime
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_setup import (
     MAX_LISTING_QUERY_CHARS,
@@ -29,7 +31,7 @@ from server.knowledge.domain.mcp_worker_setup import (
 )
 from server.knowledge.domain.mcp_worker_source import NO_DECLARATION, WorkerMode
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -90,6 +92,41 @@ class WorkerProfileFields(BaseModel):
     )
 
 
+class WorkerSpecDataSet(BaseModel):
+    """One data set of a worker profile's spec, as its newest qualification report in the
+    collection proves it."""
+
+    name: str = Field(description="The data set's name; `documents` for a document source.")
+    declared_words: list[str] = Field(
+        description="The capability words the spec claims for the data set."
+    )
+    ceiling: str = Field(
+        description="The highest mode the proven words allow: none, live, cache, rolling or "
+        "index; `none` when nothing is proven."
+    )
+
+
+class WorkerSpecSummary(BaseModel):
+    """What a worker profile's spec is proven to do, read from the newest qualification
+    report of its digest stored on a source of this collection. Another collection's
+    reports are never read."""
+
+    api_version: str = Field(
+        "",
+        description="The upstream API version the spec's mapping was reviewed against, as "
+        "the report names it; empty for none.",
+    )
+    transport: Literal["http", "mcp"] = Field(
+        description="How the profile's reader asks the upstream: HTTP requests, or the tools "
+        "of a protocol server."
+    )
+    ceiling: str = Field(description="The highest ceiling of the spec's data sets.")
+    data_sets: list[WorkerSpecDataSet] = Field(description="The spec's data sets.")
+    qualified_at: datetime | None = Field(
+        None, description="When the report's qualification ran, ISO UTC."
+    )
+
+
 class WorkerProfileChoice(BaseModel):
     worker_id: UUID = Field(description="Opaque worker identifier.")
     profile_digest: _ProfileDigest = Field(description="Opaque profile digest.")
@@ -112,6 +149,13 @@ class WorkerProfileChoice(BaseModel):
         "computes it from its configuration: shown, never enforced, since the worker applies "
         "its own. Null when the operator states none, and for a profile it no longer provisions.",
     )
+    spec: WorkerSpecSummary | None = Field(
+        default=None,
+        description="What the profile's spec is proven to do, from the newest qualification "
+        "report of its digest on a source of this collection, its ceiling judged for that "
+        "source. Null when no source here holds one, or when the reports cannot be read; "
+        "then the answer's `degraded` names `spec_unread`.",
+    )
 
 
 class WorkerProfilesOutput(BaseModel):
@@ -130,7 +174,7 @@ class WorkerProfilesOutput(BaseModel):
     )
 
 
-class WorkerAccountsInput(ReplyChars):
+class WorkerAccountsInput(ReplyResume):
     """List the worker profiles the collection approves, with the caller's own account."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -370,7 +414,7 @@ class WorkerDisconnectOutput(BaseModel):
     )
 
 
-class WorkerResourcesInput(PerItemInput):
+class WorkerResourcesInput(PerItemInput, AudienceInput):
     """List or search the resources of the caller's own worker account; nothing is stored."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -403,7 +447,7 @@ class WorkerResourceChoice(BaseModel):
     title: str = Field(description="The server's title for the resource.")
 
 
-class WorkerResourcesOutput(BaseModel):
+class WorkerResourcesOutput(AudienceEcho):
     status: Literal[
         "ok", "denied", "reconnect", "unsupported", "overloaded", "timeout", "unavailable"
     ] = Field(
@@ -433,7 +477,7 @@ class WorkerResourcesOutput(BaseModel):
     )
 
 
-class WorkerCapabilitiesInput(ReplyChars):
+class WorkerCapabilitiesInput(ReplyResume):
     """Read what the server behind the caller's own worker account supports; nothing is stored."""
 
     model_config = ConfigDict(hide_input_in_errors=True)

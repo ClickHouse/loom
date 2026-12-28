@@ -114,7 +114,9 @@ async def _census(org: str, scope_type: str, scope: str | list[str]) -> dict[str
     from server.erasure.store import census
 
     spellings = await census_spellings(org, scope_type, scope)
-    counted = await census.residue_census(org, scope_type, scope, spellings=spellings)
+    counted = await census.residue_census(
+        org, scope_type, scope, contact_keys=[], spellings=spellings
+    )
     return {t: counted[t] for t in ("loom.decision_sources", "loom.decision_proposals")}
 
 

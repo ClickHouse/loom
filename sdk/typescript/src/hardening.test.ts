@@ -11,13 +11,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ASSISTANT_ROUTE } from "./assistant.js";
 import { LoomClient, readEnv } from "./client.js";
 import { AuthError, BackendUnavailable, LoomError, RateLimited } from "./errors.js";
 import { DEFAULT_RETRY_AFTER_S, parseRetryAfter, retryAfterFrom } from "./retry-after.js";
 import { runtimeIdent } from "./runtime.js";
 import { SessionProtection, SessionProtectionUnavailable } from "./session-protection.js";
-import { Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, Transport } from "./transport.js";
 import { SDK_IDENT, SDK_VERSION } from "./version.js";
 
 type Scripted = { status: number; body?: unknown; headers?: Record<string, string> };

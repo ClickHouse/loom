@@ -1,0 +1,5 @@
+-- No statement: this file raises the build's schema version past the first build whose usage
+-- fold leaves recalls out of a memory's reinforcement (`USAGE_FORMULA_MIGRATION` in
+-- server/memory/domain/usage_score.py). An older build that leads the fold writes counts with
+-- recalls in them, so the fold recomputes the stored ones only once every live process runs
+-- this version (`machines.fleet_at`).

@@ -2,11 +2,23 @@
 // Edit card dialog show it. Pure: no request, no view. Every value is the one the server
 // sent: an admin's spend, rate and lint show only when the answer carries them, so what a
 // viewer sees is what the API answers them.
-import type { CatalogCard, ClockView, ClocksView, CostView, KnowledgeCatalogOutput, PushedSet } from "../api/catalog";
+import type {
+  CardExample,
+  CatalogCard,
+  ClockView,
+  ClocksView,
+  CostView,
+  KnowledgeCatalogOutput,
+  ModeMove,
+  ProbeView,
+  PushedSet,
+  WordView,
+} from "../api/catalog";
 import { fmtDuration } from "./duration";
+import { fmtInt } from "./format";
 import { kindLabel } from "./knowledgeSources";
 import { stateWords } from "./sourceHealthWords";
-import { rungText, rungWords, wordLine } from "./sourceContract";
+import { rungText, rungWords, wordLine, wordTitle } from "./sourceContract";
 import { usd } from "./usd";
 
 /** A code's label and what it means, the label's title. */
@@ -75,6 +87,7 @@ export const WORD_LABELS: Readonly<Record<string, string>> = {
   live_ops: "Live operations",
   relations: "Relations",
   facets: "Facets",
+  person_listing: "Lists only what each person may open",
 };
 
 /** The grades an admin gives a source, each to its label and what it tells a reader. */
@@ -141,7 +154,7 @@ export const RESERVED_PREFIXES = [
 ];
 const RESERVED_PREFIX_START = "prop-";
 /** The item types whose copies carry their item's key, so an item's tags reach them. */
-export const TAGGABLE_ITEM_TYPES = ["channel"];
+export const TAGGABLE_ITEM_TYPES = ["channel", "team"];
 
 /** Why the server would refuse `tag`; "" for a tag it takes. */
 export function tagProblem(tag: string): string {
@@ -212,12 +225,54 @@ export function clockLine(
   };
 }
 
-/** The capability words a card's source declares, each as "<label>: <state>", in the
- *  server's order; a word it does not declare has no line. */
-export function wordLines(capabilities: CatalogCard["capabilities"]): string[] {
-  return Object.entries(capabilities)
-    .filter(([, view]) => view.declared || view.proven)
-    .map(([word, view]) => `${Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word}: ${wordLine(view)}`);
+/** One capability word of a source: its id, its label (the id, for a word this build has no
+ *  label for) and its state. */
+export interface WordRow {
+  word: string;
+  label: string;
+  view: WordView;
+}
+
+/** `words` in WORD_LABELS order, then any word this build has no label for, as sent. */
+function inLabelOrder(words: readonly string[]): string[] {
+  const held = new Set(words);
+  const later = words.filter((word) => !Object.hasOwn(WORD_LABELS, word));
+  return [...Object.keys(WORD_LABELS).filter((word) => held.has(word)), ...later];
+}
+
+/** A capability word's label, or the word itself for one this build has no label for. */
+const wordLabel = (word: string) => (Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word);
+
+/** A source's capability words in WORD_LABELS order, then any word this build has no label
+ *  for, split into the words it claims (declared or proven) and the rest. The card, the
+ *  Library row and the Contract section print a source's words from these rows. */
+export function wordRows(words: Record<string, WordView>): { claimed: WordRow[]; unclaimed: WordRow[] } {
+  const claimed: WordRow[] = [];
+  const unclaimed: WordRow[] = [];
+  for (const word of inLabelOrder(Object.keys(words))) {
+    const view = words[word];
+    (view.declared || view.proven ? claimed : unclaimed).push({ word, label: wordLabel(word), view });
+  }
+  return { claimed, unclaimed };
+}
+
+/** Capability words as their labels, in `wordRows` order: a spec's declared words. */
+export function wordLabels(words: readonly string[]): string[] {
+  return inLabelOrder(words).map(wordLabel);
+}
+
+/** The capability words a source claims, each as "<label>: <state>" titled by `wordTitle`,
+ *  in `wordRows` order; a word it does not claim has no line. */
+export function wordItems(words: Record<string, WordView>): Worded[] {
+  return wordRows(words).claimed.map((row) => ({
+    word: `${row.label}: ${wordLine(row.word, row.view)}`,
+    title: wordTitle(row.word, row.view),
+  }));
+}
+
+/** `wordItems`' lines alone. */
+export function wordLines(words: Record<string, WordView>): string[] {
+  return wordItems(words).map((item) => item.word);
 }
 
 /** The lines of the clocks the answer carries, in their fixed order; a clock left out has
@@ -237,22 +292,84 @@ export function costLine(cost: CostView): string {
   return `Last ${cost.window_days} days: ${usd(cost.embedding_usd)} embedding, ${usd(cost.extraction_usd)} extraction`;
 }
 
-/** The warning of a card whose examples found nothing or whose fields are gone; "" when
- *  neither. An admin (the answer carries `card_lint`) reads each failing example and
- *  missing field; anyone else the counts alone. */
-export function probeLine(card: Pick<CatalogCard, "probe" | "missing_fields">, admin: boolean): string {
+// The reason of an example whose read was refused, before the refusal's code.
+const CALL_REFUSED = "call_refused:";
+
+/** Why an example failed, in words: its reason as the probe recorded it, with the hits its
+ *  expected property asks for. A reason a later server adds shows as itself. */
+export function failureWords(reason: string, example?: CardExample): string {
+  const wanted = example?.expected_property?.min_hits ?? 1;
+  if (reason === "" || (reason === "min_hits" && wanted === 1)) return "found nothing";
+  if (reason === "min_hits") return `found fewer than ${wanted} hits`;
+  if (reason === "from_source") return "no hit from this source";
+  if (reason === "contains") return "no hit contains the text";
+  if (reason.startsWith(CALL_REFUSED)) return `the call was refused: ${reason.slice(CALL_REFUSED.length)}`;
+  return reason;
+}
+
+/** The warnings of a card whose examples failed or whose fields are gone; none when
+ *  neither. An admin (the answer carries `card_lint`) reads each failing example, its
+ *  question and why, and each missing field; anyone else the counts alone. */
+export function probeLines(card: Pick<CatalogCard, "probe" | "missing_fields" | "examples">, admin: boolean): string[] {
   const failed = (card.probe?.failing ? card.probe.examples : []).filter((e) => e.outcome === "no_hit");
   const missing = card.missing_fields;
-  if (!failed.length && !missing.length) return "";
   if (admin)
     return [
-      ...failed.map((e) => `Example ${e.example + 1} found nothing (${e.reason || e.outcome})`),
+      ...failed.map((e) => {
+        const example = card.examples[e.example];
+        const asked = example ? ` “${example.query}”` : "";
+        return `Example ${e.example + 1}${asked}: ${failureWords(e.reason, example)}`;
+      }),
       ...missing.map((f) => `field ${f} is no longer provided`),
-    ].join("; ");
-  const parts = failed.length ? [`${failed.length} of ${card.probe?.examples.length ?? 0} examples found nothing`] : [];
+    ];
+  const lines = failed.length ? [`${failed.length} of ${card.probe?.examples.length ?? 0} examples failed`] : [];
   if (missing.length)
-    parts.push(missing.length === 1 ? "1 field no longer provided" : `${missing.length} fields no longer provided`);
-  return parts.join("; ");
+    lines.push(missing.length === 1 ? "1 field no longer provided" : `${missing.length} fields no longer provided`);
+  return lines;
+}
+
+/** "Hit@1 3 of 5": of the examples the probe ranked the card for, how many ranked it first
+ *  among the catalogue hits for their question; "" when it ranked it for none. An example
+ *  of an earlier server's probe, which has no `card_rank`, is not ranked. */
+export function hitAt1Line(probe: ProbeView | null): string {
+  const ranked = (probe?.examples ?? []).filter((e) => typeof e.card_rank === "number");
+  if (!ranked.length) return "";
+  return `Hit@1 ${ranked.filter((e) => e.card_rank === 1).length} of ${ranked.length}`;
+}
+
+/** What the Hit@1 line counts, its title. */
+export const HIT_AT_1_TITLE = "How many of the card's example questions find this card first among the catalogue hits.";
+
+const pct = (share: number): string => `${Math.round(share * 100)}%`;
+
+/** Each reason code of a mode move in words, with its figure when the server sends the
+ *  figures (to an admin alone). */
+const MOVE_REASON_WORDS: Readonly<Record<string, (s: Readonly<Record<string, number>> | null) => string>> = {
+  reads_high: (s) =>
+    s?.live_calls_per_day !== undefined
+      ? `read live ${fmtInt(Math.round(s.live_calls_per_day))} times a day`
+      : "read live often",
+  latency_over_share: (s) =>
+    s?.live_p95_share !== undefined ? `p95 at ${pct(s.live_p95_share)} of the deadline` : "slow upstream",
+  rate_limited: (s) =>
+    s?.rate_limited_share !== undefined
+      ? `${pct(s.rate_limited_share)} of calls rate limited`
+      : "rate limited upstream",
+  repeats: (s) => (s?.repeat_share !== undefined ? `${pct(s.repeat_share)} of calls repeat` : "the same calls repeat"),
+  reads_low: (s) =>
+    s?.reads_per_week !== undefined ? `copies read ${s.reads_per_week.toFixed(1)} times a week` : "copies seldom read",
+  cost_high: (s) => (s?.sync_cost_usd !== undefined ? `${usd(s.sync_cost_usd)} to keep them` : "copies cost to keep"),
+  capped_by_terms: () => "as far as the terms allow",
+  capped_by_capability: () => "as far as its proven capabilities allow",
+};
+
+/** One mode move in words: "Move documents from live to rolling (28 days): read live 60
+ *  times a day, p95 at 60% of the deadline". A reason code this dashboard has no words for
+ *  shows as itself. */
+export function moveLine(move: ModeMove): string {
+  const why = move.reasons.map((r) => (Object.hasOwn(MOVE_REASON_WORDS, r) ? MOVE_REASON_WORDS[r](move.signals) : r));
+  const head = `Move ${move.data_set} from ${rungWords(move.current)} to ${rungWords(move.to)}`;
+  return why.length ? `${head}: ${why.join(", ")}` : head;
 }
 
 /** The rest of each `summary` line that names this card: "follows 500 channels". */

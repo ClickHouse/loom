@@ -1,0 +1,418 @@
+"""Field classes: a facet field may declare a class, and its values read `masked` to a
+caller whose access to the namespace does not include the class
+(docs/architecture/sharing.md, Field classes).
+
+A class is one of the built-in `contact`, `customer_id` and `security_posture`, or a custom
+one the deployment defines (`field_classes_custom`). A grant lists the classes its subject
+reads unmasked; a namespace admin reads every class. A field declared with a class on any
+source of a namespace is classed in the whole namespace. This module holds the names, what
+a caller holds, the declarations of an org, the masking of one read and the text form of a
+masked value. Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+import enum
+import functools
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from operator import itemgetter
+from typing import Final
+
+from server.core.errors import ValidationError
+
+# What a value reads as to a caller who may not see its class.
+MASKED: Final = "masked"
+BUILTIN: Final = frozenset({"contact", "customer_id", "security_posture"})
+CLASS_PATTERN: Final = r"^[a-z][a-z0-9_]{0,63}$"
+CLASS_RE: Final = re.compile(CLASS_PATTERN)
+CUSTOM_MAX: Final = 64  # not a setting: the bound of field_classes_custom itself
+MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
+# not a setting: a value shorter than this masks its own cell and never the text around it,
+# where it would replace parts of ordinary words
+MIN_TERM_CHARS: Final = 3
+# not a setting: the longest value a stored record holds (an attribute of an entity
+# record; a facet value is shorter), so a text of a stored item never reads whole by it
+SCANNED_SPELLING_CHARS_MAX: Final = 1_024
+# schemas/migrations/393_grant_field_classes.sql: no class is written until every live
+# replica runs it, so no older build drops or serves one.
+FIELD_CLASSES_MIGRATION: Final = 393
+# The prefix of a person facet value, and the scheme of an address value.
+_PERSON: Final = "entity:person/"
+_ENTITY: Final = "entity:"
+
+
+def defined() -> frozenset[str]:
+    """Every class this deployment defines: the built-in ones and `field_classes_custom`,
+    read at each call, as an override reaches the next read."""
+    from server.settings import settings  # the catalog imports this module
+
+    return _with_custom(settings.field_classes_custom)
+
+
+@functools.lru_cache(maxsize=4)
+def _with_custom(custom: str) -> frozenset[str]:
+    """The built-in classes and the comma-separated `custom` ones, parsed once per value:
+    every masked read and every write that names a class reads them."""
+    return BUILTIN | {s for s in (n.strip() for n in custom.split(",")) if s}
+
+
+def check_defined(classes: Iterable[str], *, field: str) -> tuple[str, ...]:
+    """The classes, deduplicated and sorted; 422 `field_class_undefined` naming the first
+    one the deployment does not define, and the defined ones."""
+    wanted = sorted(set(classes))
+    known = defined()
+    for c in wanted:
+        if c not in known:
+            listed = sorted(known)
+            raise ValidationError(
+                f'field class "{c}" is not defined in this deployment; defined classes: '
+                f"{', '.join(listed)}. An operator adds a custom class with "
+                "field_classes_custom.",
+                reason="field_class_undefined",
+                field=field,
+                defined=listed,
+            )
+    return tuple(wanted)
+
+
+@dataclass(frozen=True, slots=True)
+class Held:
+    """The classes a caller reads unmasked on one namespace: every one, or those listed."""
+
+    every: bool
+    classes: frozenset[str] = frozenset()
+
+    def sees(self, cls: str) -> bool:
+        return self.every or cls in self.classes
+
+    def meet(self, other: Held) -> Held:
+        """What a read that answers both parties may show: the classes both see."""
+        if self.every:
+            return other
+        if other.every:
+            return self
+        return Held(False, self.classes & other.classes)
+
+
+EVERY: Final = Held(True)
+
+
+@dataclass(frozen=True, slots=True)
+class Declaration:
+    """One field declared with a class: in `namespace`, a source's registration namespace,
+    by `origin`, `facet:<source name>/<rule id>` (`facet_origin`)."""
+
+    namespace: str
+    name: str
+    cls: str
+    origin: str
+
+
+def facet_origin(source: str, rule_id: str = "") -> str:
+    """The origin of source `source`'s facet rule `rule_id`; with no rule id, the prefix
+    the origin of each of the source's rules starts with."""
+    return f"facet:{source}/{rule_id}"
+
+
+def origin_source(origin: str) -> str:
+    """The source a facet rule's origin names: neither a source name nor a rule id holds
+    a `/`."""
+    return origin.removeprefix("facet:").rpartition("/")[0]
+
+
+@dataclass(frozen=True, slots=True)
+class OrgClasses:
+    """An org's declarations: per declaring namespace, each name's classes (normally one),
+    and every origin of each (namespace, name, class), sorted."""
+
+    by_namespace: Mapping[str, Mapping[str, frozenset[str]]] = field(default_factory=dict)
+    origins: Mapping[tuple[str, str, str], tuple[str, ...]] = field(default_factory=dict)
+
+    @classmethod
+    def build(cls, decls: Iterable[Declaration]) -> OrgClasses:
+        names: dict[str, dict[str, set[str]]] = {}
+        origins: dict[tuple[str, str, str], dict[str, None]] = {}
+        for d in sorted(decls, key=lambda d: (d.namespace, d.name, d.cls, d.origin)):
+            names.setdefault(d.namespace, {}).setdefault(d.name, set()).add(d.cls)
+            origins.setdefault((d.namespace, d.name, d.cls), {})[d.origin] = None
+        return cls(
+            {ns: {n: frozenset(c) for n, c in by.items()} for ns, by in names.items()},
+            {k: tuple(v) for k, v in origins.items()},
+        )
+
+    def of(self, namespace: str) -> Mapping[str, frozenset[str]]:
+        return self.by_namespace.get(namespace, {})
+
+    def conflicts(
+        self, adding: Sequence[Declaration], *, replacing: str
+    ) -> list[tuple[Declaration, str, str]]:
+        """Each declaration of `adding` whose name its namespace already holds under another
+        class from an origin that does not start with `replacing` (the rows the write
+        replaces), with that class and the first such origin. A class some other origin
+        still declares conflicts however many of its origins the write replaces."""
+        out = []
+        for d in adding:
+            for other in sorted(self.of(d.namespace).get(d.name, frozenset()) - {d.cls}):
+                kept = [
+                    o
+                    for o in self.origins[(d.namespace, d.name, other)]
+                    if not o.startswith(replacing)
+                ]
+                if kept:
+                    out.append((d, other, kept[0]))
+                    break
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class Masking:
+    """One read's hidden names: per storage namespace, each name the caller may not see,
+    with the first class (sorted) it lacks. `unverified` holds the storage namespaces among
+    them whose classes were read while a role they rest on could not be: a name may be
+    hidden there that the request reads, never the reverse."""
+
+    hidden: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    unverified: frozenset[str] = frozenset()
+
+    def empty(self) -> bool:
+        return not any(self.hidden.values())
+
+    def names(self, storage_ns: str) -> Mapping[str, str]:
+        return self.hidden.get(storage_ns, {})
+
+    def pairs(self) -> list[tuple[str, str]]:
+        """Every (storage namespace, name) hidden, sorted, for a statement's parameter."""
+        return sorted((ns, n) for ns, names in self.hidden.items() for n in names)
+
+
+NO_MASKING: Final = Masking()
+
+
+def hidden_names(declared: Mapping[str, frozenset[str]], held: Held) -> dict[str, str]:
+    """Each declared name some class of which `held` does not see, with that class: a
+    name declared under two classes is hidden unless the caller sees both."""
+    out = {}
+    for name, classes in declared.items():
+        lacking = sorted(c for c in classes if not held.sees(c))
+        if lacking:
+            out[name] = lacking[0]
+    return out
+
+
+def text_terms(value_type: str, value: str) -> tuple[str, ...]:
+    """The spellings of one stored facet value to look for in served text: the value; for
+    a person also the principal after `entity:person/`, for an address the key after the
+    last `/`. A datetime, duration or boolean gives none, and a spelling shorter than
+    MIN_TERM_CHARS or holding a line break is left out."""
+    if value_type in ("datetime", "duration", "boolean"):
+        return ()
+    spellings = [value]
+    if value_type == "person" and value.startswith(_PERSON):
+        spellings.append(value[len(_PERSON) :])
+    elif value_type == "address" and value.startswith(_ENTITY) and "/" in value:
+        spellings.append(value.rsplit("/", 1)[1])
+    return tuple(
+        dict.fromkeys(
+            s for s in spellings if len(s) >= MIN_TERM_CHARS and "\n" not in s and "\r" not in s
+        )
+    )
+
+
+_WORD: Final = re.compile(r"\w")
+
+
+class Cut(enum.Flag):
+    """The sides on which a text was cut out of a longer one (a chunk, a page, an excerpt,
+    a long grep line): it may begin or end inside a value there."""
+
+    NONE = 0
+    START = enum.auto()
+    END = enum.auto()
+    BOTH = START | END
+
+
+def _lower(text: str) -> str:
+    """`text` in lower case, one character for each of its own, so an offset into either
+    is an offset into the other: `str.lower` makes two of a dotted capital I, which a
+    case-blind match reads as its first."""
+    lowered = text.lower()
+    return lowered if len(lowered) == len(text) else "".join(c.lower()[0] for c in text)
+
+
+@dataclass(frozen=True, slots=True)
+class MaskedText:
+    """A text with each hidden spelling replaced by MASKED: the text, the ranges of the
+    original it replaced, in order and sharing no character, and the classes of the
+    values that widened them (`_merged`)."""
+
+    text: str
+    cuts: tuple[tuple[int, int], ...] = ()
+    classes: frozenset[str] = frozenset()
+
+    def at(self, offset: int, *, end: bool = False) -> int:
+        """Where `offset` of the original falls in `text`; inside a replaced range, at the
+        start of its MASKED, or past it for an `end`."""
+        moved = 0
+        for start, stop in self.cuts:
+            if offset <= start:
+                break
+            if offset < stop:
+                return start + moved + (len(MASKED) if end else 0)
+            moved += len(MASKED) - (stop - start)
+        return offset + moved
+
+
+@dataclass(frozen=True, slots=True)
+class Terms:
+    """The spellings to replace in one item's text, in lower case (`_lower`), each with
+    its class. A non-empty `whole` replaces every text whole, counted under those classes:
+    the item's values could not all be read."""
+
+    spellings: Mapping[str, str] = field(default_factory=dict)
+    whole: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, pairs: Iterable[tuple[str, str]]) -> Terms:
+        """From (class, spelling) pairs; the first class a spelling comes with counts."""
+        spellings: dict[str, str] = {}
+        for c, s in pairs:
+            spellings.setdefault(_lower(s), c)
+        return cls(spellings)
+
+    @classmethod
+    def every(cls, classes: Iterable[str]) -> Terms:
+        return cls(whole=frozenset(classes))
+
+    def __bool__(self) -> bool:
+        """Whether masking may change a text: the item holds a spelling, or reads whole."""
+        return bool(self.spellings or self.whole)
+
+    def mask(self, text: str, *, cut: Cut = Cut.NONE) -> MaskedText:
+        """`text` with each whole-word occurrence of a spelling, in any case, replaced, and
+        on each side `cut` names the fragment of a spelling the text begins or ends with
+        there. A whole value (a title, a tag, a cell) has no cut side, so a short word that
+        happens to start or end a value is left in it. Occurrences and fragments that
+        share a character are replaced as one range (`_merged`). A text that holds a
+        spelling longer than SCANNED_SPELLING_CHARS_MAX is replaced whole
+        (`_occurrences`)."""
+        if not text:
+            return MaskedText(text)
+        if self.whole:
+            return MaskedText(MASKED, ((0, len(text)),), self.whole)
+        if not self.spellings:
+            return MaskedText(text)
+        lowered = _lower(text)
+        found = self._occurrences(text, lowered)
+        if cut:
+            found += self._edges(text, lowered, cut)
+        cuts = _merged(found)
+        if not cuts:
+            return MaskedText(text)
+        parts, at = [], 0
+        for start, stop, _ in cuts:
+            parts += [text[at:start], MASKED]
+            at = stop
+        parts.append(text[at:])
+        return MaskedText(
+            "".join(parts),
+            tuple((start, stop) for start, stop, _ in cuts),
+            frozenset(c for _, _, classes in cuts for c in classes),
+        )
+
+    def _occurrences(self, text: str, lowered: str) -> list[tuple[int, int, str]]:
+        """The whole-word occurrences of the spellings in `text`, in any case, as (start,
+        stop, class) in text order: at each start the longest, also at a start inside
+        another occurrence. The spellings the text holds go in one alternation, longest
+        first, inside a lookahead: a lookahead takes no character, so the scan tries every
+        start. A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX is
+        answered as one range, the whole text under the class of the longest spelling it
+        holds, and no pattern is compiled. The pattern holds no repeat, so a start costs at
+        most the summed length of the spellings scanned, each at most
+        SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that
+        sum."""
+        present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
+        if not present:
+            return []
+        if len(present[0]) > SCANNED_SPELLING_CHARS_MAX:
+            return [(0, len(text), self.spellings[present[0]])]
+        pattern = re.compile(
+            r"(?<!\w)(?=((?:" + "|".join(map(re.escape, present)) + r")(?!\w)))", re.IGNORECASE
+        )
+        found = []
+        for m in pattern.finditer(text):
+            start, stop = m.span(1)
+            cls = self.spellings.get(lowered[start:stop], self.spellings[present[0]])
+            found.append((start, stop, cls))
+        return found
+
+    def _edges(self, text: str, lowered: str, cut: Cut) -> list[tuple[int, int, str]]:
+        """On each side `cut` names, the longest fragment of a spelling the text begins or
+        ends with there, as (start, stop, class), at most one a side; on a tie, the first
+        spelling's class. Each spelling is scanned once a side, so a window costs time
+        linear in the item's spellings, and a whole value none."""
+        n = len(text)
+        found = []
+        if cut & Cut.START:
+            q, c = max(
+                ((_ending_at_start(s, text, lowered), c) for s, c in self.spellings.items()),
+                key=itemgetter(0),
+            )
+            if q:
+                found.append((0, q, c))
+        if cut & Cut.END:
+            p, c = min(
+                ((_starting_at_end(s, text, lowered), c) for s, c in self.spellings.items()),
+                key=itemgetter(0),
+            )
+            if p < n:
+                found.append((p, n, c))
+        return found
+
+
+def _merged(found: Iterable[tuple[int, int, str]]) -> list[tuple[int, int, frozenset[str]]]:
+    """The ranges of `found` (start, stop, class) in text order, those that share a
+    character joined into one, each with the classes of the values that widened it: the
+    first of the range and each later one that ends after the range ended so far. A value
+    that lies inside what is already replaced adds no class, and two ranges that only
+    touch stay two. At one start the longer range comes first, and of two of one extent
+    the one `found` lists first (an occurrence before a fragment) gives the class."""
+    out: list[tuple[int, int, frozenset[str]]] = []
+    for start, stop, cls in sorted(found, key=lambda r: (r[0], -r[1])):
+        if not out or start >= out[-1][1]:
+            out.append((start, stop, frozenset({cls})))
+        elif stop > out[-1][1]:
+            out[-1] = (out[-1][0], stop, out[-1][2] | {cls})
+    return out
+
+
+def _ending_at_start(s: str, text: str, lowered: str) -> int:
+    """The length of the longest fragment that ends the spelling `s` and begins `text`
+    (`lowered`): at least MIN_TERM_CHARS and shorter than `s`, ending where a word of
+    `text` ends; 0 for none. A fragment starts with the text's first characters, so each
+    place `s` holds them is one candidate, found in one scan of `s`."""
+    head = lowered[:MIN_TERM_CHARS]
+    p = s.find(head, max(1, len(s) - len(text)))
+    while p != -1 and len(s) - p >= MIN_TERM_CHARS:
+        q = len(s) - p
+        if (q == len(text) or not _WORD.match(text[q])) and lowered.startswith(s[p:]):
+            return q
+        p = s.find(head, p + 1)
+    return 0
+
+
+def _starting_at_end(s: str, text: str, lowered: str) -> int:
+    """Where the longest fragment that begins the spelling `s` and ends `text` (`lowered`)
+    starts: at least MIN_TERM_CHARS and shorter than `s`, where a word of `text` starts;
+    len(text) for none. A fragment starts with the spelling's first characters, so each
+    place the text's last len(s) characters hold them is one candidate, found in one scan
+    of them."""
+    n = len(text)
+    head = s[:MIN_TERM_CHARS]
+    p = lowered.find(head, max(0, n - len(s) + 1))
+    while p != -1 and n - p >= MIN_TERM_CHARS:
+        if (p == 0 or not _WORD.match(text[p - 1])) and s.startswith(lowered[p:]):
+            return p
+        p = lowered.find(head, p + 1)
+    return n

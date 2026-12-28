@@ -4,22 +4,23 @@ code.recent_commits.
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.domain.event_coverage import EventCoverage
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 # ============================================================
 # code.index_status
 # ============================================================
 
 
-class CodeIndexStatusInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeIndexStatusInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # A merge commit (7–40 hex) to check against every tier. The answer rides
     # `commit_coverage`: `ready` once the fast tier and every compiler tier with a
     # watermark have reached it. A reviewer polls this before analysing a merged PR.
@@ -132,7 +133,8 @@ class CodeTierHealth(BaseModel):
     state: str = "ok"
     # credential | pin_missing | submodule_url | egress | network | timeout | file_refused |
     # disk | git_lock | permission | harness | module | dependency_unavailable | cmake |
-    # jvm_build | jvm_dependency | jvm_not_built | jvm_partly_built | unknown
+    # jvm_build | jvm_dependency | jvm_not_built | jvm_partly_built | shipment |
+    # dependents_backlog | unknown
     kind: str = ""
     error: str = ""  # the end of the error output, credentials redacted
     fix: str = ""
@@ -148,7 +150,53 @@ class CodeTierHealth(BaseModel):
     lag_commits: int = -1
 
 
-class CodeIndexStatusOutput(BaseModel):
+# When a change to one setting of a repository entry applies: `at_once`, at the
+# `next_pass` or fetch, only by removing the entry and adding it again (`remove_add`), in
+# the deployment's `configuration`, or `never` (the entry takes no such setting).
+SettingApplies = Literal["at_once", "next_pass", "remove_add", "configuration", "never"]
+
+
+class CodeRepoSettings(BaseModel):
+    """What a repository entry says about itself. It holds no token, no path on the server
+    and no git proxy identity."""
+
+    # `config`: the deployment's configuration; `registry`: added from the page or the API.
+    source: Literal["config", "registry"]
+    # The Git remote without user info, query or fragment; '' for a path on the server.
+    remote: str = ""
+    branch: str = ""
+    # Where merged pull requests are read from; '' = the host says.
+    forge: str = ""
+    # Namespaces searched for a definition missing here; only those the caller reads.
+    depends_on: list[str] = Field(default_factory=list)
+    org_readable: bool = False
+    trunk: bool = False
+    # '' = inferred from the tree's build files.
+    scip_producer: str = ""
+    scip_extra_producers: list[str] = Field(default_factory=list)
+    scip_ts_projects: list[str] = Field(default_factory=list)
+    # `[""]` = the whole tree.
+    path_prefixes: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    exclude_generated: bool = False
+    embed_exclude: list[str] = Field(default_factory=list)
+    include_contrib: bool = False
+    include_contrib_paths: list[str] = Field(default_factory=list)
+    ignore_file: str = ""
+    # The namespace whose vectors are copied; '' for none the caller reads.
+    embed_reuse_from: str = ""
+    git_extra_branches: str = ""
+    git_fetch_pr_heads: bool = True
+    indexer: str = "local"
+    # Whether a token is stored for the remote; the token is never answered.
+    access_token_stored: bool = False
+    # Per setting above (by its name), when a change to it applies.
+    applies: dict[str, SettingApplies] = Field(default_factory=dict)
+    # The settings whose value is the one an entry that says nothing has.
+    at_default: list[str] = Field(default_factory=list)
+
+
+class CodeIndexStatusOutput(AudienceEcho):
     # The repository identity. Non-GitHub remotes include their host.
     repo: str
     # The branch this entry indexes.
@@ -268,6 +316,8 @@ class CodeIndexStatusOutput(BaseModel):
     event_coverage: EventCoverage | None = None
     # The repository groups holding this namespace (code.repo_group.list), in name order.
     groups: list[str] = Field(default_factory=list)
+    # The entry's settings; null in the brief answer and for a namespace no entry indexes.
+    settings: CodeRepoSettings | None = None
 
 
 # ============================================================
@@ -275,7 +325,7 @@ class CodeIndexStatusOutput(BaseModel):
 # ============================================================
 
 
-class CodeCoverageInput(_CodeIdentity, ReplyChars):
+class CodeCoverageInput(_CodeIdentity, ReplyResume):
     pass
 
 
@@ -380,7 +430,7 @@ class CodeCoverageOutput(BaseModel):
 # ============================================================
 
 
-class CodeIndexErrorsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeIndexErrorsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # At most this many files, newest first (1..1000).
     limit: int = Field(default=100, ge=1, le=1000)
 
@@ -393,7 +443,7 @@ class CodeIndexErrorRow(BaseModel):
     at: str = ""
 
 
-class CodeIndexErrorsOutput(BaseModel):
+class CodeIndexErrorsOutput(AudienceEcho):
     # Files whose last ingest recorded an error, newest first.
     rows: list[CodeIndexErrorRow]
     # Every errored live file in the namespace, not only the rows returned.
@@ -405,7 +455,7 @@ class CodeIndexErrorsOutput(BaseModel):
 # ============================================================
 
 
-class CodeRecentCommitsInput(_CodeIdentity, ReplyChars, PerItemInput):
+class CodeRecentCommitsInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # At most this many commits, newest ingest first (1..100).
     limit: int = Field(default=20, ge=1, le=100)
 
@@ -419,6 +469,6 @@ class CodeRecentCommitRow(BaseModel):
     pr_number: int = 0  # when a context pack ties the merge to a PR
 
 
-class CodeRecentCommitsOutput(BaseModel):
+class CodeRecentCommitsOutput(AudienceEcho):
     # Commits the fast tier wrote files at, newest ingest first.
     rows: list[CodeRecentCommitRow]

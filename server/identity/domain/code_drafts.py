@@ -73,7 +73,7 @@ class Candidate:
 @dataclass(frozen=True, slots=True)
 class Group:
     name: str  # the drafted name: `key_text`, singular snake_case
-    members: tuple[Candidate, ...]  # at most CODE_REFS_MAX, best first
+    members: tuple[Candidate, ...]  # at most CODE_REFS_MAX, by weight, uses, then path descending
     score: float
 
 
@@ -90,8 +90,8 @@ def draft_name(symbol_name: str) -> str | None:
 
 def weight(c: Candidate) -> float:
     """3 for a schema type (a table, view or model, or any type in a schema file), 2 for
-    a struct or record, 1 for a class, enum, type or interface that `CLASS_FAN_IN_MIN`
-    definitions use, else 0: not a domain type."""
+    a struct or record, 1 for a class, enum, type or interface that at least
+    `CLASS_FAN_IN_MIN` definitions outside tests use, else 0: not a domain type."""
     if c.kind in SCHEMA_KINDS or (c.kind in KINDS and SCHEMA_FILES.search(c.path)):
         return 3.0
     if c.kind in RECORD_KINDS:
@@ -120,7 +120,9 @@ def group(cands: Iterable[Candidate], *, taken: Set[str]) -> list[Group]:
     """The qualifying candidates grouped by `draft_name`, leaving out the names in
     `taken`. A group's members are ordered by weight, uses, then path descending (the
     newest migration first), at most `SAME_FILE_MAX` from one file and `CODE_REFS_MAX`
-    in all; its score is its best member's weight times log2(2 + uses). Groups are
+    in all. A member scores its weight times log2(2 + uses), and the group scores as its
+    highest-scoring member, which need not be the first: a table nothing uses lists
+    before a class 100 definitions use, and scores 3 to the class's log2(102). Groups are
     ordered by score, then name, so the order is the same on every read."""
     by_name: dict[str, list[Candidate]] = {}
     for c in cands:

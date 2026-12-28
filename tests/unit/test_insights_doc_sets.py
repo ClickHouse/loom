@@ -31,12 +31,14 @@ from server.insights.app import analysis as app
 from server.insights.app import doc_sets
 from server.insights.domain import analysis as boundary
 from server.insights.domain import doc_sets as domain
+from server.insights.domain.report import parse
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.app import doc_set_resolve as resolver
 from server.knowledge.app.coverage_sources import SourcesUnread
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.docset import DocSetRow
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
+from server.knowledge.store import source_rules as rules_store
 from server.observability import problems
 from server.observability.event_args import project_args, project_result, text_digest
 from server.settings import settings
@@ -75,39 +77,13 @@ def _returns(value: Any) -> Callable[..., Any]:
     ("sql", "names"),
     [
         ("SELECT count() FROM docs_oom", {"oom"}),
-        ("select * from docs_a join docs_b using (source_uri)", {"a", "b"}),
         ("SELECT * FROM\n  docs_a", {"a"}),
-        ("SELECT * FROM t WHERE source_uri IN (SELECT source_uri FROM docs_a)", {"a"}),
-        ("SELECT * FROM `docs_a`", {"a"}),
-        ('SELECT * FROM "docs_a"', {"a"}),
-        ("WITH docs_a AS (SELECT 1 AS x) SELECT * FROM docs_a", {"a"}),
-        # an alias, a column, a CTE's own name: no table read
-        ("SELECT 1 AS docs_a", set()),
-        ("WITH docs_a AS (SELECT 1) SELECT * FROM t", set()),
-        # literals and comments
-        ("SELECT 'FROM docs_a'", set()),
-        ("SELECT 'it''s FROM docs_a'", set()),
-        ("SELECT 'a\\' FROM docs_a'", set()),
-        ("SELECT $$FROM docs_a$$, $x$JOIN docs_b$x$", set()),
-        ("SELECT 1 -- FROM docs_a\n", set()),
-        ("SELECT 1 # FROM docs_a\n", set()),
-        ("SELECT 1 /* JOIN\n docs_a */", set()),
-        # another table: qualified, longer, joined to a word, or another case
-        ("SELECT * FROM loom.docs_a", set()),
-        ("SELECT * FROM docs_a.x", set()),
-        ("SELECT * FROMdocs_a", set()),
-        ("SELECT x_from docs_a", set()),
-        ("SELECT * FROM docs_A", set()),
-        ("SELECT * FROM `docs_a", set()),
-        # a literal or a comment left open runs to the end
-        ("SELECT 'FROM docs_a", set()),
-        ("SELECT 1 /* FROM docs_a", set()),
-        ("SELECT $x$ FROM docs_a", set()),
-        ("SELECT * FROM docs_a WHERE title = 'it\\", {"a"}),
+        ("SELECT (SELECT count() FROM docs_b), (SELECT count() FROM docs_a)", {"a", "b"}),
+        ("SELECT count() AS docs_a FROM memory WHERE memory_key = 'FROM docs_b'", set()),
     ],
 )
-def test_a_statement_reads_the_sets_named_after_from_or_join(sql: str, names: set[str]) -> None:
-    assert domain.referenced_sets(sql) == names
+def test_only_report_sources_name_sets(sql: str, names: set[str]) -> None:
+    assert set(parse(sql).sets) == names
 
 
 # Statements of about 20,000 characters, the most `sql` takes, that open a literal,
@@ -126,7 +102,8 @@ def test_a_statement_of_unclosed_literals_is_read_in_linear_time(opener: str) ->
     # Fails when each opener whose literal or comment never closes scans the rest of the
     # statement again: about a second for 20,000 characters, on the event loop.
     started = time.perf_counter()
-    domain.referenced_sets(_UNCLOSED[opener])
+    with pytest.raises(ValidationError):
+        parse(_UNCLOSED[opener])
     assert time.perf_counter() - started < 0.2
 
 
@@ -202,12 +179,16 @@ def test_a_set_field_the_spec_does_not_know_is_refused() -> None:
         _query("SELECT count() FROM docs_a", {"a": {"text": "x"}})
 
 
-def test_more_sets_than_the_setting_are_refused_before_the_statement_is_read(
+def _checked_names(query: InsightsQueryInput) -> dict[str, DocSetSpec]:
+    return doc_sets.checked(query, parse(query.sql))
+
+
+def test_more_sets_than_the_setting_are_refused_before_resolution(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "insights_doc_sets_max", 2)
     with pytest.raises(LimitExceededError) as caught:
-        doc_sets.checked(_query("SELECT 1", {"a": {}, "b": {}, "c": {}}))
+        _checked_names(_query("SELECT 1", {"a": {}, "b": {}, "c": {}}))
     assert caught.value.extra["field"] == "doc_sets"
     assert caught.value.extra["setting"] == "insights_doc_sets_max"
 
@@ -215,36 +196,25 @@ def test_more_sets_than_the_setting_are_refused_before_the_statement_is_read(
 def test_a_set_the_statement_reads_but_does_not_name_is_refused_first() -> None:
     sql = "SELECT count() FROM docs_b"
     with pytest.raises(DocSetRefusedError) as caught:
-        doc_sets.checked(_query(sql, {"a": {}}))
+        _checked_names(_query(sql, {"a": {}}))
     assert caught.value.extra == {"reason": "doc_set_unsupplied", "name": "b"}
 
 
 def test_a_set_the_statement_never_reads_is_refused() -> None:
     with pytest.raises(DocSetRefusedError) as caught:
-        doc_sets.checked(_query("SELECT count() FROM docs_a", {"a": {}, "z": {}}))
+        _checked_names(_query("SELECT count() FROM docs_a", {"a": {}, "z": {}}))
     assert caught.value.extra == {"reason": "doc_set_unreferenced", "name": "z"}
 
 
 def test_checked_sets_come_in_name_order() -> None:
-    sql = "SELECT * FROM docs_b JOIN docs_a USING (source_uri)"
-    assert list(doc_sets.checked(_query(sql, {"b": {}, "a": {}}))) == ["a", "b"]
+    sql = "SELECT (SELECT count() FROM docs_b), (SELECT count() FROM docs_a)"
+    assert list(_checked_names(_query(sql, {"b": {}, "a": {}}))) == ["a", "b"]
 
 
-_CTE = "WITH docs_a AS (SELECT 1 AS x) SELECT x FROM docs_a"
-
-
-@pytest.mark.parametrize(
-    "sql", ["SELECT count() AS docs_n FROM documents", _CTE, "SELECT * FROM docs_x"]
-)
-def test_a_statement_without_sets_is_judged_as_before(sql: str) -> None:
-    assert doc_sets.checked(_query(sql)) == {}
-
-
-def test_with_sets_sent_a_cte_read_as_a_set_is_refused_as_unsupplied() -> None:
+def test_a_reference_without_any_supplied_sets_is_refused() -> None:
     with pytest.raises(DocSetRefusedError) as caught:
-        doc_sets.checked(_query(_CTE, {"b": {}}))
-    assert caught.value.extra == {"reason": "doc_set_unsupplied", "name": "a"}
-    assert "rename" in str(caught.value)
+        _checked_names(_query("SELECT * FROM docs_x"))
+    assert caught.value.extra == {"reason": "doc_set_unsupplied", "name": "x"}
 
 
 def _checked(spec: DocSetSpec | None = None, chosen: Any = None) -> resolver.Checked:
@@ -300,10 +270,14 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
         reads.append(namespaces)
         return {"ns": "mirror-1"}
 
+    async def no_key_kinds(org: str) -> list[Any]:
+        return []
+
     monkeypatch.setattr(
         resolver.source_filter.store, "selectable_sources_in", selectable_sources_in
     )
     monkeypatch.setattr(resolver.source_filter.mirrors, "live_mirrors", live_mirrors)
+    monkeypatch.setattr(rules_store, "declared_key_kinds", no_key_kinds)
     specs = {
         "a": DocSetSpec(sources=["wiki"]),
         "b": DocSetSpec(kinds=["wiki"]),
@@ -333,6 +307,123 @@ def test_a_call_reads_its_sources_once_and_a_set_refusal_names_the_set(
     with pytest.raises(LimitExceededError) as many:
         asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(kinds=["a", "b"])}))
     assert (many.value.extra["field"], many.value.extra["name"]) == ("kinds", "z")
+
+
+def test_a_set_keeps_the_chunks_that_hold_its_query_under_a_key_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`wiki`'s profile declares the key kind `error_code`. Fails when a set that sends it
+    reads it as a kind no source has, keeps a source that does not declare it, or does
+    not keep its reads to the chunks holding its query's terms under it, as
+    `knowledge.search` does; when the declared kinds are read again for each set; or when
+    a set that sends it with no query is not refused with its name."""
+    wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="gdrive", source_id="w")
+    docs = dataclasses.replace(wiki, name="docs", source_id="d")
+    read: list[str] = []
+
+    async def selectable_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return [wiki, docs]
+
+    async def declared(org: str) -> list[Any]:
+        read.append(org)
+        return [("ns", "wiki", "w", ["error_code"])]
+
+    monkeypatch.setattr(
+        resolver.source_filter.store, "selectable_sources_in", selectable_sources_in
+    )
+    monkeypatch.setattr(rules_store, "declared_key_kinds", declared)
+    specs = {
+        "a": DocSetSpec(query="error 62", kinds=["error_code"]),
+        "b": DocSetSpec(query="62", kinds=["gdrive", "error_code"]),
+        "c": DocSetSpec(query="62", kinds=["gdrive"]),
+    }
+    a, b, c = asyncio.run(resolver.check("acme", "ns", specs)).values()
+    assert a.chosen is not None and b.chosen is not None and c.chosen is not None
+    assert ([s.name for s in a.chosen.sources], a.chosen.key_kinds) == (["wiki"], ("error_code",))
+    assert a.kind_keys == ("error_code:62", "error_code:error")
+    assert resolver._query("ns", a, top_k=10).kind_keys == a.kind_keys
+    assert ([s.name for s in b.chosen.sources], b.kind_keys) == (["wiki"], ("error_code:62",))
+    assert ([s.name for s in c.chosen.sources], c.kind_keys) == (["wiki", "docs"], ())
+    assert read == ["acme"]
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(kinds=["error_code"])}))
+    extra = caught.value.extra
+    assert (extra["reason"], extra["field"], extra["name"]) == (
+        "key_kind_needs_query",
+        "kinds",
+        "z",
+    )
+
+
+def test_a_set_filters_by_the_facets_its_sources_declare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`wiki` declares `points` a number and `docs` a keyword. Fails when a set's
+    `facets` do not reach its reads as `knowledge.search`'s predicates, are checked
+    against other fields than those the namespace's sources, or the ones the set
+    selects, declare, are read again for a second set of one selection, or a facet the
+    set cannot apply is not refused with its name before any document is read."""
+    from server.knowledge.app import coverage_sources
+    from server.knowledge.domain.docset import FacetPredicate
+    from server.knowledge.domain.facet_counts import DeclaredField
+
+    wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="wiki", source_id="w")
+    docs = dataclasses.replace(wiki, name="docs", source_id="d")
+    points = {"wiki": "number", "docs": "keyword"}
+    reads: list[list[str]] = []
+
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("ns", "wiki"): "w", ("ns", "docs"): "d"}
+
+    async def declared_facets(
+        org: str, sources: Any, **_: Any
+    ) -> tuple[dict[str, DeclaredField], bool]:
+        names = sorted(name for _, name, _ in sources)
+        reads.append(names)
+        types = frozenset(points[n] for n in names)
+        return {
+            "component": DeclaredField(frozenset({"keyword"})),
+            "points": DeclaredField(types),
+        }, False
+
+    monkeypatch.setattr(
+        resolver.source_filter.store, "selectable_sources_in", _returns([wiki, docs])
+    )
+    monkeypatch.setattr(coverage_sources, "live_sources", live)
+    monkeypatch.setattr(rules_store, "declared_facets", declared_facets)
+    specs = {
+        "a": DocSetSpec(facets={"component": "A"}),
+        "b": DocSetSpec(sources=["wiki"], facets={"points": {"gte": 3}}),
+        "c": DocSetSpec(facets={"component": ["B", "A"]}),
+    }
+    a, b, c = asyncio.run(resolver.check("acme", "ns", specs)).values()
+    # The namespace's sources once for the sets that select none, the wiki's for `b`.
+    assert reads == [["docs", "wiki"], ["wiki"]]
+    assert resolver._query("ns", a, top_k=10).docset.facets == (
+        FacetPredicate("component", values=("A",)),
+    )
+    assert c.facets == (FacetPredicate("component", values=("A", "B")),)
+    (ranged,) = resolver._query("ns", b, top_k=10).docset.facets
+    assert (ranged.field, ranged.column, ranged.lo, ranged.hi) == (
+        "points",
+        "value_number",
+        3.0,
+        None,
+    )
+    # The sent facets head the statement with the set's other fields.
+    assert doc_sets.statement_of("SELECT 1", {"b": specs["b"]}).startswith(
+        '-- doc_set b: {"facets":{"points":{"gte":3}},"sources":["wiki"]}\n'
+    )
+    # Over both sources `points` has two types, so a range over it is refused, by name.
+    with pytest.raises(ValidationError) as conflict:
+        asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(facets={"points": {"gte": 3}})}))
+    assert (conflict.value.extra["reason"], conflict.value.extra["name"]) == (
+        "facet_type_conflict",
+        "z",
+    )
+    with pytest.raises(ValidationError) as unknown:
+        asyncio.run(resolver.check("acme", "ns", {"y": DocSetSpec(facets={"nope": "x"})}))
+    assert (unknown.value.extra["reason"], unknown.value.extra["name"]) == ("unknown_facet", "y")
 
 
 # --- the two forms --------------------------------------------------------------------
@@ -428,8 +519,8 @@ def test_the_parameter_form_caps_a_set_and_sends_one_parameter_a_set(
     assert seen["encode"] is doc_sets.param_encoded
     assert seen["checked"] == ["a", "b"]
     assert seen["sets"] == {"a": "checked a", "b": "checked b"}
-    assert sets.params == {"docs_a": [domain.param_value(_row())], "docs_b": []}
-    assert sets.ctes == (domain.param_cte("a"), domain.param_cte("b"))
+    assert sets.params == {"docs_s0": [domain.param_value(_row())], "docs_s1": []}
+    assert sets.ctes == (domain.param_cte("s0"), domain.param_cte("s1"))
     assert sets.external is None
     assert [(r.name, r.documents, r.form) for r in sets.reports] == [
         ("a", 1, "parameter"),
@@ -451,9 +542,9 @@ def test_the_external_form_sends_one_table_a_set(monkeypatch: pytest.MonkeyPatch
     assert sets.params is None and sets.ctes == ()
     assert sets.external is not None
     files = {f.file_name: f for f in sets.external.files}
-    assert list(files) == ["docs_a", "docs_b"]
-    assert files["docs_a"].data == b"".join(domain.external_line(r) for r in rows)
-    assert files["docs_b"].data == b""
+    assert list(files) == ["docs_s0", "docs_s1"]
+    assert files["docs_s0"].data == b"".join(domain.external_line(r) for r in rows)
+    assert files["docs_s1"].data == b""
     assert {(f.fmt, f.structure) for f in files.values()} == {
         ("JSONEachRow", domain.DOC_SET_STRUCTURE)
     }
@@ -791,7 +882,7 @@ def test_a_set_still_resolving_at_the_resolve_timeout_setting_joins_the_statemen
     assert reported(sets) == {"fast": (3, False, None, 0), "slow": (2, True, "deadline", 2000)}
     assert slow.cancelled and sets.external is not None
     files = {f.file_name: f.data for f in sets.external.files}
-    assert files["docs_slow"] == b"".join(domain.external_line(_row(f"u{i}")) for i in range(2))
+    assert files["docs_s1"] == b"".join(domain.external_line(_row(f"u{i}")) for i in range(2))
     (leg,) = sets.coverage.legs
     assert (sets.coverage.complete, leg.state, leg.reason) == (False, "cut_off", "deadline")
 
@@ -1024,6 +1115,7 @@ class _NoLease:
 
 @pytest.fixture
 def ready(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(app, "_loaded", SECRETS)
     monkeypatch.setattr(app, "_setting_names", boundary.SettingNames("SQL_"))
     monkeypatch.setattr(app, "_ready", True)
@@ -1044,8 +1136,10 @@ def ready(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_a_call_without_sets_runs_and_answers_as_the_sql_alone(ready: dict[str, Any]) -> None:
     sql = "SELECT count() FROM loom.documents"
     out = asyncio.run(app.handle_insights_query(_query(sql)))
-    assert ready["sql"].startswith(f"SELECT * FROM (\n{sql}\n) LIMIT ")
-    assert ready["params"] is None and ready["external_data"] is None
+    assert "org = {tenant:String} AND namespace = {scope:String}" in ready["sql"]
+    assert "superseded_at IS NULL" in ready["sql"]
+    assert ready["params"] == {"tenant": "acme", "scope": "ns"}
+    assert ready["external_data"] is None
     assert out.sql_digest == text_digest(sql)
     assert (out.doc_sets, out.statement, out.coverage) == ([], "", None)
 
@@ -1063,8 +1157,9 @@ def test_a_call_with_sets_reports_them_and_digests_the_statement(
     statement = '-- doc_set oom: {"contains":"out of memory"}\n' + sql
     assert out.statement == statement
     assert out.sql_digest == text_digest(statement)
-    assert statement in ready["sql"] and ready["params"] is None
-    assert ready["external_data"].files[0].file_name == "docs_oom"
+    assert "FROM docs_s0" in ready["sql"] and ready["params"] is None
+    assert "oom" not in ready["sql"] and "out of memory" not in ready["sql"]
+    assert ready["external_data"].files[0].file_name == "docs_s0"
     (report,) = out.doc_sets
     assert (report.name, report.documents, report.form) == ("oom", 1, "external")
     assert out.coverage is not None and out.coverage.complete
@@ -1190,5 +1285,5 @@ def test_the_ledger_keeps_each_sets_counts_and_flags() -> None:
 
 def test_the_ledger_records_no_set_field_of_the_request() -> None:
     body = _query("SELECT count() FROM docs_a", {"a": {"contains": "secret words"}})
-    args = project_args(body.model_dump())
+    args = project_args(body.model_dump(), None)
     assert "doc_sets" not in args and "secret words" not in json.dumps(args)

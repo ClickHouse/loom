@@ -19,9 +19,10 @@ import httpx
 import pytest
 
 from tests import end_user_issuer
+from tests.fixtures.mining_sources import mine
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
@@ -137,6 +138,7 @@ def test_a_listed_source_states_who_reads_its_copies(
         "later_matches": True,
         "limits": [],
         "permission_lag_bound_s": None,
+        "recheck_after_s": None,
         "capped": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
@@ -202,7 +204,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     answer = asked.json()
     starts = datetime.fromisoformat(answer.pop("starts_after"))
     assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
-    assert answer == {"name": name, "enabled": False, "copies": ""}
+    assert answer == {"name": name, "enabled": False, "copies": "", "requeued": None}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -219,9 +221,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
-    # No pass has run: every field but the request is its empty value.
-    assert entry["sync"] == {
-        "requested_at": detail["requested_at"],
+    # No pass has run: every field but the request, and the source's standing under its lag
+    # bound, is its empty value.
+    empty = {
         "last_synced_at": "",
         "status": "",
         "reason": "",
@@ -230,6 +232,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "last_full_at": "",
         "absent_held": 0,
         "copies": 0,
+        "held_partitions": [],
         "silent": False,
         "copies_withheld_at": "",
         "copies_delete_at": "",
@@ -239,11 +242,13 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "next_due_at": "",
         "paused_until": "",
         "reader_stats": {},
+        "dropped_elements": {},
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
         "unconverted": 0,
         "unconverted_reasons": {},
+        "failed_reasons": {},
         "too_large": 0,
         "comments_cut": 0,
         "comments_unread": 0,
@@ -267,6 +272,14 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "slack_old_reply_edits_reflected_at": "",
         "revoked_since": "",
         "revoked_purge_at": "",
+        "repositories": [],
+    }
+    sync = entry["sync"]
+    assert sync.pop("requested_at") == detail["requested_at"]
+    assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert {field: value for field, value in sync.items() if value} == {
+        "health": "behind",
+        "lag_bound_s": 2700,
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}
@@ -433,6 +446,46 @@ def test_a_recording_add_that_reads_people_answers_the_notice_first(
     assert listed.json()["sources"] == []
 
 
+@pytest.fixture(scope="module")
+def mirrored_off_url() -> Iterator[str]:
+    """A server of its own with mirrored sources off, from its environment as
+    `self_service_off_url` has its setting. Auth is off by name: these requests carry no
+    token, and a deployment without sign-in cannot serve a mirrored source either."""
+    env = {"LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "false", "LOOM_AUTH_REQUIRED": "false"}
+    with loom_server("ksrc-mirrored-off", env) as url:
+        yield url
+
+
+def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
+    mirrored_off_url: str,
+) -> None:
+    """A recording add whose copies only each meeting's attendees read is refused before
+    the store is asked, as a dry run and as an add, and stores nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {
+            "provider": "zoom",
+            "scope": "users",
+            "users": ["ada@example.com"],
+            "audience": "participants",
+            "participants_notified": True,
+        },
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(mirrored_off_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+    listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
 # A token of the bot-token form: every Slack case below is refused before Slack is asked.
 _SLACK_TOKEN = "xoxb-1234567890-0987654321-abcdefghij"
 
@@ -557,6 +610,51 @@ def test_a_follow_item_with_a_pattern_out_of_bounds_is_refused_before_slack_is_a
     assert out.status_code == 422 and "one follow item per source" in out.text, out.text
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.json()["sources"] == []
+
+
+def _github_add(org: str, **kw: Any) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind": "github",
+        "items": [{"type": "repository", "owner": "acme", "name": "api"}],
+        "credential": "not an app credential",
+        **kw,
+    }
+
+
+def test_a_github_add_is_refused_before_github_is_asked(control_plane_url: str) -> None:
+    """A repository item that names no repository, and a credential that is not a GitHub
+    App's, are refused with nothing stored; the refusal never echoes the credential."""
+    org = unique_org("kgithub")
+    bad_item = _github_add(org, items=[{"type": "repository", "id": "acme"}])
+    out = _post(control_plane_url, "knowledge.source.add", bad_item)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "owner and name of a GitHub repository" in detail["message"]
+    out = _post(control_plane_url, "knowledge.source.add", _github_add(org))
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("CREDENTIAL_REFUSED", "credential_form")
+    assert "not an app credential" not in out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def test_mcp_refuses_the_private_repositories_attestation(control_plane_url: str) -> None:
+    org = unique_org("kgithub")
+    update = {
+        "org": org,
+        "namespace": "notes",
+        "name": "issues",
+        "kind_options": {"private_repositories_attested": True},
+    }
+    refused = _loom_op(control_plane_url, org, "knowledge.source.update", update)
+    assert refused["code"] == "OP_NOT_ON_MCP"
+    assert refused["fields"] == ["private_repositories_attested"]
+    assert "--private-repositories-attested" in refused["instead"]
 
 
 def test_a_confirmation_names_a_source_and_at_most_100_channels(control_plane_url: str) -> None:
@@ -743,8 +841,6 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
     control_plane_url: str, ch_client: Any, repository: Any
 ) -> None:
-    from server.erasure.domain.person_hash import person_hash
-
     org, ns = repository.org, repository.ns
     name = repository.name()
     seed_source(ch_client, org, ns, name)
@@ -789,7 +885,8 @@ def test_a_removal_for_good_removes_the_sync_copies_before_it_answers(
 
     subject = wait_until(audited, description="the removal's audit row")
     assert (subject["reason"], subject["documents_pending"]) == ("legal", 0)
-    assert subject["requester_person_sha256"] == person_hash(org, "email", "dpo@example.com")
+    # The address only as a hash keyed by the root secret (`removal_audit.requester_hmac`).
+    assert set(subject["requester"]) == {"hmac"} and len(subject["requester"]["hmac"]) == 64
     assert "example.com" not in json.dumps(subject)
     # Only the source's own copies go; a caller's tagged document is not the source's.
     assert _live(ch_client, org, ns, [synced, own]) == [own]
@@ -1021,7 +1118,7 @@ async def _ch_connected() -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
+async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worker(
     control_plane_url: str,
     repository: Any,
     ch_client: Any,
@@ -1037,7 +1134,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     uri = f"https://docs.example.com/document/d/{file_id}/edit"
     repository.uris.append(uri)
     key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
-    seed_source(ch_client, org, ns, name, credential=seal("knowledge_sources.credential", key))
+    # Attested, so not rolling: its documents are mined.
+    sealed = seal("knowledge_sources.credential", key)
+    seed_source(ch_client, org, ns, name, credential=sealed, kind_options=ATTESTED)
 
     async def _token(account: Any) -> str:
         return "tok"
@@ -1049,7 +1148,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
-        assert (result.changed, result.extracted, result.failed) == (1, 1, 0), result.errors
+        assert (result.changed, result.failed) == (1, 0), result.errors
+        mined = await mine(org, only=name)
+        assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
             "SELECT memory_key, memory_type, agent, user_id, session_id, actor, source_class, "
@@ -1095,7 +1196,8 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
         assert sync["last_extracted_at"]
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
-        assert (again.changed, again.extracted) == (0, 0)
+        assert again.changed == 0
+        assert (await mine(org, only=name)).mined == 0
     finally:
         await client.aclose()
 
@@ -1159,7 +1261,7 @@ async def test_five_pages_under_a_document_bound_of_two(
     client = _drive_of(files)
     monkeypatch.setattr(gdrive, "access_token", _token)
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
-    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_pass", 2)
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 2)
     named = {"org": org, "namespace": ns, "name": name}
 
     def shown() -> tuple[dict[str, Any], list[str]]:
@@ -1187,7 +1289,7 @@ async def test_five_pages_under_a_document_bound_of_two(
         third = await run_sync(org=org, namespace=ns, only=name)
         sync, documents = shown()
         assert third.changed == 1, third.errors
-        # The pass may itself be cut by its mining leg; the source's turn ran to its end.
+        # The source's turn ran to its end.
         assert (sync["status"], sync["cut_reason"], len(documents)) == ("ok", "", 5)
         for file_id, word in words.items():
             found = _post(

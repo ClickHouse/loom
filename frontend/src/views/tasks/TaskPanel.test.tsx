@@ -591,8 +591,8 @@ describe("TaskPanel", () => {
     window.history.replaceState(null, "", "/tasks?inbox=private-bot");
     mount("blocked", reminder());
     const panel = await screen.findByRole("complementary", { name: "Task detail" });
-    expect(within(panel).queryByRole("link", { name: /Open Stewardship/ })).toBeNull();
-    await userEvent.click(await within(panel).findByRole("button", { name: "Open Stewardship" }));
+    expect(within(panel).queryByRole("link", { name: /Open Owners & review dates/ })).toBeNull();
+    await userEvent.click(await within(panel).findByRole("button", { name: "Open Owners & review dates" }));
     expect(useStore.getState().view).toBe("admin:review_queue");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("stewardship");
     cleanup();
@@ -600,11 +600,11 @@ describe("TaskPanel", () => {
     const url = "https://loom.example/admin/review_queue?namespace=support&tab=stewardship";
     mount("blocked", reminder({ ...REMINDER_BRIEF, namespace: "support", url }));
     const other = await screen.findByRole("complementary", { name: "Task detail" });
-    expect(await within(other).findByRole("link", { name: /^Open Stewardship of support/ })).toHaveAttribute(
+    expect(await within(other).findByRole("link", { name: /^Open Owners & review dates of support/ })).toHaveAttribute(
       "href",
       url,
     );
-    expect(within(other).queryByRole("button", { name: "Open Stewardship" })).toBeNull();
+    expect(within(other).queryByRole("button", { name: "Open Owners & review dates" })).toBeNull();
     cleanup();
 
     // An address that is not absolute is no link: the namespace is named.
@@ -614,8 +614,8 @@ describe("TaskPanel", () => {
     );
     const named = await screen.findByRole("complementary", { name: "Task detail" });
     expect(await within(named).findByText("The items are in support.")).toBeInTheDocument();
-    expect(within(named).queryByRole("link", { name: /Open Stewardship/ })).toBeNull();
-    expect(within(named).queryByRole("button", { name: "Open Stewardship" })).toBeNull();
+    expect(within(named).queryByRole("link", { name: /Open Owners & review dates/ })).toBeNull();
+    expect(within(named).queryByRole("button", { name: "Open Owners & review dates" })).toBeNull();
   });
 
   // The brief of a namespace with sources whose copies are withheld: a count and the epoch

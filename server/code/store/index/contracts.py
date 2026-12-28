@@ -8,7 +8,7 @@ route facets (`http_route`, in `loom.code_test_facets`), definitions and publish
 packages, the match of their keys against other members' calls, references and imports,
 and the line text of the sites matched, read from `loom.code_chunks`.
 
-Every FINAL read of `loom.code_contract_facets` runs with exact mode off (`_EXACT_OFF`):
+Every FINAL read of `loom.code_contract_facets` runs with exact mode off (`EXACT_OFF`):
 `facet_kind`, `name` and `path` are sort-key columns, so every version of a key, the
 tombstone included, carries the same values, and a granule a skip index passes over
 holds no version of a key the read returns (the argument `GREP_FINAL_SETTINGS` makes for
@@ -30,10 +30,9 @@ from server.code.domain.contracts import (
 )
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, content_predicate
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _batched
+from server.code.store.index.sql import EXACT_OFF, _batched
 from server.core.ch_params import chunks
 
-_EXACT_OFF = "SETTINGS use_skip_indexes_if_final_exact_mode = 0"
 # not a setting: one read of a target's facets past this many rows is cut
 FACET_ROWS_LIMIT = 2001
 # the sites one match statement returns per member: one past those shown, so a cut shows
@@ -72,7 +71,7 @@ class ContractsMixin(CodeRepoBase):
                 FROM loom.code_contract_facets FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND path IN {{paths:Array(String)}} AND tombstoned_at IS NULL
-                {_EXACT_OFF}
+                {EXACT_OFF}
                 """,
                 {"org": org, "ns": ns, "paths": batch},
             )
@@ -100,7 +99,7 @@ class ContractsMixin(CodeRepoBase):
             GROUP BY path
             HAVING max(created_at) < now() - toIntervalSecond({{grace_s:UInt32}})
             ORDER BY path
-            {_EXACT_OFF}
+            {EXACT_OFF}
             """,
             {"org": org, "ns": ns, "grace_s": grace_s},
         )
@@ -135,7 +134,7 @@ class ContractsMixin(CodeRepoBase):
                   AND tombstoned_at IS NULL
                 ORDER BY path, line
                 LIMIT {{limit:UInt32}}
-                {_EXACT_OFF}
+                {EXACT_OFF}
                 """,
                 params,
             ),
@@ -153,7 +152,7 @@ class ContractsMixin(CodeRepoBase):
               AND facet_kind = '{PKG_EXPORT}' AND tombstoned_at IS NULL
             ORDER BY path
             LIMIT 200
-            {_EXACT_OFF}
+            {EXACT_OFF}
             """,
             {"org": org, "ns": ns},
         )
@@ -239,7 +238,7 @@ class ContractsMixin(CodeRepoBase):
             )
             ORDER BY namespace, confidence DESC, path, line
             LIMIT {{per_member:UInt32}} BY namespace
-            {_EXACT_OFF}
+            {EXACT_OFF}
             """,
             {
                 "org": org,
@@ -328,7 +327,7 @@ class ContractsMixin(CodeRepoBase):
                 GROUP BY namespace, facet_kind, name
                 ORDER BY namespace, facet_kind, name
                 LIMIT {{limit:UInt32}} BY namespace
-                {_EXACT_OFF}
+                {EXACT_OFF}
                 """,
                 params,
             ),
@@ -396,5 +395,5 @@ def _site_counts(match: str) -> str:
         GROUP BY namespace, facet_kind, names
         ORDER BY sites DESC, namespace, names
         LIMIT {{limit:UInt32}}
-        {_EXACT_OFF}
+        {EXACT_OFF}
         """

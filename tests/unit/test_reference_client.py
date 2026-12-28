@@ -295,13 +295,20 @@ async def test_register_namespace_carries_owner_kind_and_traffic_class() -> None
     r = await c.register_namespace("owner@x", traffic_class="bench", tags=["team:a"])
     assert r.ok
     p = t.payloads("namespace.register")[0]
-    assert p["owner_email"] == "owner@x" and p["kind"] == "bench"
+    # The bench class sends no kind: the server names it for a new name and keeps a
+    # registered namespace's.
+    assert p["owner_email"] == "owner@x" and "kind" not in p
     assert p["traffic_class"] == "bench"
     assert p["tags"] == ["team:a", "consumer:test-consumer"]
     assert "retention_days" not in p
     r2 = await c.register_namespace("owner@x")
     p2 = t.payloads("namespace.register")[1]
     assert p2["kind"] == "memory" and p2["traffic_class"] == "production" and r2.ok
+    # A kind the caller gives is sent, with either class.
+    await c.register_namespace("owner@x", traffic_class="bench", kind="bench")
+    await c.register_namespace("owner@x", traffic_class="bench", kind="memory")
+    await c.register_namespace("owner@x", kind="code")
+    assert [p["kind"] for p in t.payloads("namespace.register")[2:]] == ["bench", "memory", "code"]
     with pytest.raises(ValueError):
         await c.register_namespace("owner@x", traffic_class="batch")
 

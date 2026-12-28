@@ -40,6 +40,7 @@ from server.code.domain.extract.lang_reference import (
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
+from server.code.store.index import build_row
 from server.code.workers import paths_apply as worker
 from server.core import org_registry
 from server.core.ch import sequential_reads_active
@@ -49,7 +50,7 @@ from server.llm import customer
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 
 ORG, NS, MODEL = kit.ORG, kit.NS, kit.MODEL
 A, B, C = "a" * 40, "b" * 40, "c" * 40
@@ -282,6 +283,30 @@ async def test_a_new_path_is_written_to_the_eight_tables_as_this_deployments_row
     assert batch["applied_at"] is not None and batch["created_at"] is not None
 
 
+async def test_a_snapshot_retags_a_chunk_without_embedding_it_again(env: Any) -> None:
+    env.embedder = _Embedder()
+    path = "src/a.py"
+    record = _file(path, "f", "g", commit=A)
+    assert await _apply(env, _ship(env, 1, [record], commit_sha=A)) == "applied"
+    asked, written = len(env.embedder.texts), len(env.store.written("code_chunks"))
+    updated = _file(path, "f", "g", commit=B)
+    # One symbol changed identity. Neither function body moved.
+    replacement = "s:revised"
+    updated.chunks[0].symbol_ids[:] = [replacement]
+    updated.symbols[0] = updated.symbols[0].model_copy(update={"symbol_id": replacement})
+    updated.chunks[1] = record.chunks[1]
+    updated.symbols[1] = record.symbols[1]
+    delta = _ship(env, 2, [updated], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    assert len(env.embedder.texts) == asked
+    (changed,) = env.store.written("code_chunks")[written:]
+    assert changed["symbol_ids"] == [replacement] and changed["embedding"]
+    actual = await _shipped_back(env.store, path)
+    # Replacing a symbol key changes insertion order in the in-memory store.
+    actual.symbols.sort(key=lambda s: s.qualified_name)
+    assert actual == updated
+
+
 async def test_a_moved_chunk_keeps_its_vector_and_gets_its_new_span(env: Any) -> None:
     env.embedder = _Embedder()
     first = _ship(env, 1, [_file("src/a.py", "f", "g", commit=A)], commit_sha=A)
@@ -504,6 +529,20 @@ async def test_a_rounds_file_rows_are_its_first_insert_and_its_file_tombstones_i
     env.store.batch(_id(2)).update(status="pending", cursor="", paths_applied=0)
     written = len(env.store.inserts)
     assert await _apply(env, _id(2)) == "applied" and len(env.store.inserts) == written
+
+
+async def test_shipped_metadata_clears_a_receivers_local_declaration_digest(env: Any) -> None:
+    records = [_file("src/a.py", "f", "g")]
+    assert await _apply(env, _ship(env, 1, records)) == "applied"
+    (file,) = env.store.live("code_files", ORG, NS)
+    await env.store.insert_rows("code_files", [{**file, "declaration_digest": "e" * 64}])
+    before = len(env.store.inserts)
+    assert await _apply(env, _ship(env, 2, records)) == "applied"
+    assert [table for table, _ in env.store.inserts[before:]] == ["code_files"]
+    (imported,) = env.store.live("code_files", ORG, NS)
+    assert imported["declaration_digest"] == ""
+    assert await _apply(env, _ship(env, 3, records)) == "applied"
+    assert len(env.store.inserts) == before + 1
 
 
 async def test_replaying_a_batch_writes_no_row(env: Any) -> None:
@@ -847,9 +886,9 @@ def _rounds_read(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     rounds: list[list[str]] = []
     read_round = apply.RoundReads.prefetch_live
 
-    async def prefetch_live(self: Any, paths: list[str], embedding_model: str) -> None:
+    async def prefetch_live(self: Any, paths: list[str], model: str, **retired: Any) -> None:
         rounds.append(list(paths))
-        await read_round(self, paths, embedding_model)
+        await read_round(self, paths, model, **retired)
 
     monkeypatch.setattr(apply.RoundReads, "prefetch_live", prefetch_live)
     return rounds
@@ -894,6 +933,37 @@ async def test_a_path_named_again_ends_as_its_last_record_says(
         assert await _shipped_back(env.store, "src/a.py") == later
     names = sorted(r["name"] for r in env.store.live("code_symbols", ORG, NS))
     assert names == (["h", "i"] if last == "a deletion" else ["g", "h", "i", "k"])
+
+
+async def test_a_round_reads_the_registration_facts_of_the_paths_it_retires_alone(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No index ships registration facts, so only a path that goes needs its rows, which an
+    entry indexed here before it turned external still has."""
+    asked: list[list[str]] = []
+    read = env.store.live_registrations_for_paths
+
+    async def recorded(org: str, ns: str, paths: list[str]) -> Any:
+        asked.append(paths)
+        return await read(org, ns, paths)
+
+    monkeypatch.setattr(env.store, "live_registrations_for_paths", recorded)
+    first = [_file(f"src/{name}.py", name, commit=A) for name in "abc"]
+    assert await _apply(env, _ship(env, 1, first, commit_sha=A)) == "applied"
+    await env.store.insert_rows(
+        "code_registrations",
+        [
+            build_row("code_registrations", org=ORG, namespace=NS, role="file", path=record.path)
+            for record in first
+        ],
+    )
+
+    delta = [fmt.deleted_record("src/a.py"), _file("src/b.py", "b", "d", commit=B)]
+    assert await _apply(env, _ship(env, 2, delta, commit_sha=B, base_sha=A)) == "applied"
+    assert await _apply(env, _ship(env, 3, [_file("src/c.py", "c")])) == "applied"
+    assert asked == [["src/a.py"], ["src/b.py"]]
+    gone = [r["path"] for r in env.store.written("code_registrations") if r["tombstoned_at"]]
+    assert gone == ["src/a.py", "src/b.py"]
 
 
 async def test_a_pass_cut_before_a_path_named_again_continues_at_its_record(env: Any) -> None:
@@ -2932,11 +3002,13 @@ def _process_at_other_stamps(monkeypatch: pytest.MonkeyPatch, stage: str = "symb
     monkeypatch.setattr(stamps, "extractor_stamp", lambda: "f" * 16)
 
 
+_SHIPMENT_KEYS = (index_state.SHIPMENT_STAMPS_KEY, index_state.SHIPMENT_SETTINGS_KEY)
+
+
 def _recorded(env: Any) -> dict[str, str]:
     """The stamps and settings the entry records, by state key."""
     held = env.store.state_of(ORG, NS)
-    shipment = ["index_shipment_stamps", "index_shipment_settings"]
-    keys = [k for k in held if k.startswith("extractor_stamp")] + shipment
+    keys = [k for k in held if k.startswith("extractor_stamp")] + list(_SHIPMENT_KEYS)
     return {k: held[k][0] for k in keys if k in held}
 
 
@@ -2951,7 +3023,7 @@ async def test_a_delta_at_other_stamps_is_refused_and_a_complete_snapshot_record
     them applies after it."""
     assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
     before = _recorded(env)
-    assert before["index_shipment_settings"] == apply._canonical(fmt.row_settings())
+    assert before[index_state.SHIPMENT_SETTINGS_KEY] == apply._canonical(fmt.row_settings())
 
     header = _MOVED[moved]
     delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A, **header)
@@ -2965,7 +3037,7 @@ async def test_a_delta_at_other_stamps_is_refused_and_a_complete_snapshot_record
     snapshot = _ship(env, 3, [_file("src/b.py", "g", commit=B)], commit_sha=B, **header)
     assert await _apply(env, snapshot) == "applied"
     after = _recorded(env)
-    assert after == apply.header_stamps(kit.header(_cfg(), **header))
+    assert after == kit.recorded_stamps(kit.header(_cfg(), **header))
     assert after != before
     later = _ship(env, 4, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B, **header)
     assert await _apply(env, later) == "applied"
@@ -3005,8 +3077,30 @@ async def test_a_complete_snapshot_records_the_stamps_a_local_pass_wrote_over_ag
     monkeypatch.setattr(env.store, "set_state", recording)
     assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B))
     assert index_state.stamps_shipped(await env.store.all_state(ORG, NS))
-    stamps = [k for k in written if k.startswith("extractor_stamp") or k in apply._DECIDING]
-    assert stamps[-1] == "extractor_stamp" and "index_shipment_stamps" in stamps
+    stamps = [k for k in written if k.startswith("extractor_stamp") or k in _SHIPMENT_KEYS]
+    assert stamps[-1] == "extractor_stamp" and index_state.SHIPMENT_STAMPS_KEY in stamps
+
+
+@pytest.mark.parametrize(
+    ("row", "stamp"),
+    [
+        ("extractor_stamp_lang_shell", language_stamps()["shell"]),
+        ("extractor_stamp_guard", stage_stamps()["guard"]),
+    ],
+    ids=["a family", "a stage"],
+)
+async def test_a_complete_snapshot_at_the_recorded_stamps_writes_a_stamp_row_the_entry_lacks(
+    env: Any, row: str, stamp: str
+) -> None:
+    """An entry whose stamps the apply recorded last can lack a row its header names, when a
+    build that wrote rows only for the stages and families it runs, and not that one,
+    applied the snapshot. A complete snapshot at the same stamps writes the row, so a pass
+    of a build that runs the stage or family reads it if the entry turns local."""
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    del env.store.state[(ORG, NS, row)]
+    assert index_state.stamps_shipped(await env.store.all_state(ORG, NS))
+    assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B))
+    assert env.store.state_of(ORG, NS)[row][0] == stamp
 
 
 async def test_a_delta_at_the_recorded_stamps_applies_whatever_this_process_runs(
@@ -3044,10 +3138,11 @@ async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
 ) -> None:
     """A worker of a build that runs one language family and one stage fewer applies a
     complete snapshot of an indexer that runs them. The header's stamps are recorded
-    whole, so on a worker of the indexer's build the entry's status names no stage or
-    family that differs, its stages count as converged, a delta at those stamps applies,
-    and one whose stamp of that family moved is refused: the stages and families a build
-    knows decide nothing."""
+    whole, and a row of each, those two included: on a worker of the indexer's build the
+    entry's status names no stage or family that differs, its stages count as converged, a
+    delta at those stamps applies, one whose stamp of that family moved is refused, and a
+    pass of that build reads the family's row at the header's stamp if the entry turns
+    local: the stages and families a build knows decide nothing."""
     from server.code.app import index_status
     from server.code.domain.extract import extractor_stamp as stamps
 
@@ -3060,7 +3155,8 @@ async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
         snapshot = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
         assert await _apply(env, snapshot) == "applied"
     held = env.store.state_of(ORG, NS)
-    assert "extractor_stamp_lang_shell" not in held and "extractor_stamp_guard" not in held
+    assert held["extractor_stamp_lang_shell"][0] == language_stamps()["shell"]
+    assert held["extractor_stamp_guard"][0] == stage_stamps()["guard"]
     state = await env.store.all_state(ORG, NS)
     assert index_state.shipped_stamps(state) == (stage_stamps(), language_stamps())
     assert index_status._moved_extractor(state) == []
@@ -3071,6 +3167,39 @@ async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
     off = _ship(env, 3, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B, **moved)
     assert await _apply(env, off) == "failed"
     assert env.store.batch(off)["error"] == _STAMP_REFUSAL
+
+
+async def test_a_complete_snapshot_empties_a_stamp_row_neither_its_header_nor_build_names(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A family and a stage row an earlier apply wrote, which neither the header of a later
+    complete snapshot nor the build that applies it names, are emptied, whatever stamp they
+    held: a pass of a build that runs them, if the entry turns local, reads no stamp the
+    rows are not at and re-extracts that family and stage."""
+    from server.code.domain.extract import extractor_stamp as stamps
+
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    held = env.store.state_of(ORG, NS)
+    assert held["extractor_stamp_lang_shell"][0] == language_stamps()["shell"]
+    assert held["extractor_stamp_guard"][0] == stage_stamps()["guard"]
+
+    families = tuple(f for f in LANGUAGE_FAMILIES if f != "shell")
+    stages = tuple(s for s in STAGES if s != "guard")
+    header = {
+        "stage_stamps": {s: stage_stamps()[s] for s in stages},
+        "language_stamps": {f: language_stamps()[f] for f in families},
+    }
+    with monkeypatch.context() as build:
+        for module in (stamps, apply):
+            build.setattr(module, "LANGUAGE_FAMILIES", families)
+            build.setattr(module, "STAGES", stages)
+        snapshot = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, **header)
+        assert await _apply(env, snapshot) == "applied"
+    held = env.store.state_of(ORG, NS)
+    assert held["extractor_stamp_lang_shell"][0] == held["extractor_stamp_guard"][0] == ""
+    assert held["extractor_stamp_lang_python"][0] == language_stamps()["python"]
+    state = await env.store.all_state(ORG, NS)
+    assert index_state.shipped_stamps(state) == (header["stage_stamps"], header["language_stamps"])
 
 
 def _as_written(row: dict[str, Any]) -> str:
@@ -3194,6 +3323,69 @@ async def test_the_bound_of_an_entry_takes_one_state_read_a_pass(
 
     monkeypatch.setattr(env.store, "all_state", all_state)
     env.store.ledger = {B: 1_700_000_900}
-    await worker._publish_bounds(env.store, [])
+    await worker._publish_bounds(env.store, [], float("inf"))
     assert reads == [True]
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
+
+
+async def test_the_bound_pass_resolves_no_entry_past_the_cut(env: Any) -> None:
+    """The bound pass runs inside the pass's deadline: past the cut it resolves no entry,
+    which waits for the next pass, and before it it resolves the one left."""
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    env.store.ledger = {B: 1_700_000_900}
+    now = asyncio.get_running_loop().time()
+    await worker._publish_bounds(env.store, [], now)
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+    await worker._publish_bounds(env.store, [], now + 60)
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
+
+
+async def test_a_pass_cut_at_its_start_reads_the_backlog_and_resolves_no_bound(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass past the cut still reads the backlog, one bounded statement, so the gauges
+    stay while every pass is cut; it leaves every bound to the next pass, so the
+    supervisor's deadline does not cancel it there."""
+    from server.observability import metrics_gauges
+
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    env.store.ledger = {B: 1_700_000_900}
+    metrics_gauges.clear_code_paths_apply_backlog()
+    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S)  # cut at its start
+    try:
+        await worker.run_pass()
+        (pending,) = metrics_gauges._paths_apply_pending(None)
+        assert pending.value == 0
+    finally:
+        metrics_gauges.clear_code_paths_apply_backlog()
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+
+
+async def test_the_bound_pass_after_a_cut_one_starts_past_the_entry_it_resolved_last(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bound pass the cut stops after one entry leaves the others to the next pass,
+    which starts past that entry: two such passes resolve two entries, not one twice."""
+    entries = [
+        {"org": ORG, "namespace": NS, "repo": "acme/x", "indexer": "external"},
+        {"org": ORG, "namespace": "code-y", "repo": "acme/y", "indexer": "external"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(worker, "_bound_after", "")
+    clock = ManualClock()
+    read: list[str] = []
+
+    async def all_state(org: str, ns: str) -> Any:
+        read.append(ns)
+        clock.advance(60)  # its pass reaches the cut
+        return {}
+
+    monkeypatch.setattr(env.store, "all_state", all_state)
+    with idle_time(asyncio.get_running_loop(), clock):
+        for _ in range(2):
+            await worker._publish_bounds(env.store, [], clock.t + 30)
+    assert read == [NS, "code-y"]

@@ -1,7 +1,8 @@
 """The tracker contract names relations the registry holds, and its readers ask for them by
 name: each relation the contract page, the served column note and the readers' literal
 relation lists name is in the seed vocabulary, and `RelationNames` maps every forward
-spelling of the namespace's accepted and retired relations to its relation name."""
+spelling of the namespace's accepted and retired relations but the decision relations to
+its relation name."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import ast
 import re
 
 from server.core.paths import REPO_ROOT
-from server.identity.domain import relations
+from server.identity.domain import relation_seed, relations
 from server.identity.domain.relations import RelationDef
 from server.tracker.domain import contract as rc
 from server.tracker.domain.relation_names import RelationNames
@@ -130,3 +131,15 @@ def test_a_pending_relation_and_a_memory_verb_are_not_served() -> None:
         "references",
         "related_to",
     ]
+
+
+def test_a_decision_relation_is_never_served() -> None:
+    # only decision lineage states one, and a view's edge row is not decision lineage
+    decisions = relations.reserved_spellings()
+    assert len(decisions) == 8 and decisions.isdisjoint(SEED.every())
+    assert SEED.spellings(*(r.name for r in relation_seed.SEED if r.reserved)) == []
+    # a namespace relation listing a decision spelling loses it, and the spelling maps nowhere
+    amends = RelationDef("amends", inverse="amended_by", aliases=("supersedes", "revised_by"))
+    names = RelationNames.of(relations.index([amends]))
+    assert names.spellings("amends") == ["amends"]
+    assert names.names(["supersedes", "revised_by"]) == ["", ""]

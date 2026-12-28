@@ -157,6 +157,49 @@ def offline_search(compose: list[str], root: Path) -> None:
         run(*offline, "down", "--remove-orphans")
 
 
+def table_rebuild_tool(compose: list[str]) -> None:
+    """The tool a boot's refusal names for a table with rows runs in the image, reading its
+    settings, the migrations directory and the table's target. Migration 165 declares the
+    rebuild of code_chunks, which a fresh stack's boot already put on its target layout."""
+    rebuild = subprocess.run(
+        [
+            *compose,
+            "exec",
+            "-T",
+            "loom",
+            "python",
+            "-P",
+            "-m",
+            "scripts.ops.table_rebuild",
+            "--table",
+            "code_chunks",
+            "--dry-run",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = rebuild.stdout + rebuild.stderr
+    assert rebuild.returncode == 0, output
+    assert "already on the target layout" in rebuild.stdout, output
+    print("PASS the image runs the table rebuild tool a boot's refusal names")
+
+
+def operator_tools(compose: list[str]) -> None:
+    """The vector codec rebuild, which the migration runner's notes on plain vector tables
+    name, and the partition materializer, which the health checks name, start in the image:
+    `--help` imports each tool and the modules it reads."""
+    for module in ("scripts.ops.vector_codec_rebuild", "scripts.ops.materialize_partitions"):
+        tool = subprocess.run(
+            [*compose, "exec", "-T", "loom", "python", "-P", "-m", module, "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert tool.returncode == 0 and "usage:" in tool.stdout, tool.stdout + tool.stderr
+    print("PASS the image runs the vector codec rebuild and the partition materializer")
+
+
 def latest_release() -> str:
     """The exact image `clickhouse/clickhouse-server:latest` names now."""
     script = ROOT / "dev" / "clickhouse_release.sh"
@@ -257,6 +300,8 @@ def smoke(
             health = request(base, "/v1/health")
             assert health["status"] == "ok", health
             assert not health.get("schema", {}).get("pending"), health
+            table_rebuild_tool(compose)
+            operator_tools(compose)
             with urllib.request.urlopen(base + "/", timeout=10) as response:
                 assert response.status == 200 and b"<html" in response.read()
             request(
@@ -281,8 +326,17 @@ def smoke(
                 assert got in want, f"the extractor's {mode} connection to {host}:{port}: {got}"
             code = (ROOT / "scripts/gates/docker_code_smoke.py").read_text()
             run(*compose, "exec", "-T", "loom", "python", "-", input=code, text=True)
-            # Finish the explicit seed before the scheduled ingest worker starts.
-            update_env(stack / ".env", {"LOOM_CODE_INGEST_ENABLED": "true"})
+            # Finish the explicit seed before the scheduled ingest worker starts. The
+            # evaluation below waits for the index and link passes, so they run often.
+            update_env(
+                stack / ".env",
+                {
+                    "LOOM_CODE_INGEST_ENABLED": "true",
+                    "LOOM_CODE_INGEST_INTERVAL_SECONDS": "15",
+                    "LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS": "15",
+                    "LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS": "15",
+                },
+            )
             run(*compose, "up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120", "loom")
             run(
                 *compose,
@@ -295,6 +349,7 @@ def smoke(
                 input=code,
                 text=True,
             )
+            run(*compose, "exec", "-T", "loom", "loom", "evaluate", "memory", "--part-two")
             run(*compose, "restart", "loom")
             run(*compose, "up", "-d", "--wait", "--wait-timeout", "120")
             saved = request(base, "/v1/memory.get", {**identity, "memory_key": "docker/smoke"})
@@ -324,9 +379,9 @@ def smoke(
             smoke_providers(base, compose)
             print(
                 "PASS Docker quickstart: healthy, dashboard, memory, extractor, "
-                "compiler indexing, provider rebuild/recovery, restart persistence, "
-                "environment update/recreation, offline search and extraction with only "
-                "the extractor's host listed"
+                "compiler indexing, memory evaluation, provider rebuild/recovery, "
+                "restart persistence, environment update/recreation, offline search and "
+                "extraction with only the extractor's host listed"
             )
         except BaseException:
             subprocess.run([*compose, "logs", "--tail", "100"], check=False)

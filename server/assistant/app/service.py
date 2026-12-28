@@ -5,11 +5,11 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 
-from server.assistant.domain.instructions import INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL
 from server.auth import keyring, revocation
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
+from server.llm.agent import EFFORT_PROVIDERS
 from server.llm.local import is_free_local_server
 from server.observability import cost_accumulator, provider_health
 from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
@@ -20,7 +20,6 @@ from server.settings import settings
 class Definition:
     provider: str
     model: str
-    instructions: str = INSTRUCTIONS
 
     @property
     def price_model(self) -> str:
@@ -62,9 +61,7 @@ class Definition:
 def current_definition() -> Definition:
     provider = settings.assistant_provider
     default_model = "fake-echo-1" if provider == "fake" else ""
-    # Without a ClickHouse user per statement the model has no SQL tool (`Tools`).
-    instructions = INSTRUCTIONS if settings.ch_users_per_statement() else INSTRUCTIONS_WITHOUT_SQL
-    return Definition(provider, settings.assistant_model or default_model, instructions)
+    return Definition(provider, settings.assistant_model or default_model)
 
 
 def configuration_error() -> str:
@@ -86,6 +83,9 @@ def configuration_error() -> str:
     if definition.provider in ("anthropic", "openai"):
         if not provider_key(definition.provider) and not gateway.keyless():
             return "provider_key_missing"
+    if settings.assistant_reasoning_effort and definition.provider not in EFFORT_PROVIDERS:
+        # A default the route cannot send refuses, rather than being dropped from every answer.
+        return "effort_unsupported"
     if definition.provider == "bedrock":
         if not settings.bedrock_region or importlib.util.find_spec("botocore") is None:
             return "bedrock_configuration_missing"

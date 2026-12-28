@@ -864,8 +864,9 @@ def _forget_listing() -> None:
 
 
 def stale_command(args: argparse.Namespace) -> str:
-    """`loom docs stale` with the `--org`, `--server` and `--profile` the run was given:
-    the listing a refusal says to read again, on the server and org that run asked."""
+    """`loom docs stale` with the `--org`, `--server`, `--profile` and `--audience` the run
+    was given: the listing a refusal says to read again, on the server and org that run
+    asked, for the audience it named."""
     return shell_command(["loom", "docs", "stale"], session_words(args))
 
 

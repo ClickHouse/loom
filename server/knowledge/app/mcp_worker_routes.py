@@ -49,6 +49,9 @@ class WorkerProfile:
     person_authorization: bool = False
     # The operator's statement of the profile's field profile; None for none stated.
     fields: ProfileFields | None = None
+    # A live profile: the worker runs its mapped live operations, and it serves no
+    # document source.
+    live_ops: bool = False
 
     # The strict routes model fixes each field's shape; a profile never names every org.
     def __post_init__(self) -> None:
@@ -102,8 +105,10 @@ class WorkerRoutes:
 
     def __post_init__(self) -> None:
         ordered: dict[str, list[ProfileKey]] = {}
-        for worker_id, org, digest in self._profiles:
-            ordered.setdefault(org, []).append((worker_id, digest))
+        for (worker_id, org, digest), profile in self._profiles.items():
+            # A live profile is no source a person adds.
+            if not profile.live_ops:
+                ordered.setdefault(org, []).append((worker_id, digest))
         keys = {org: tuple(sorted(found)) for org, found in ordered.items()}
         object.__setattr__(self, "_ordered", MappingProxyType(keys))
 
@@ -126,8 +131,21 @@ class WorkerRoutes:
     def permits(
         self, worker_id: UUID, org: str, profile_digest: str, mode: WorkerMode, team: bool
     ) -> bool:
+        """Whether a document source may read through the profile in `mode`; never
+        through a live profile."""
         profile = self.profile(worker_id, org, profile_digest)
-        return profile is not None and mode in profile.modes and (not team or profile.team_access)
+        return (
+            profile is not None
+            and not profile.live_ops
+            and mode in profile.modes
+            and (not team or profile.team_access)
+        )
+
+    def live_ops_permits(self, worker_id: UUID, org: str, profile_digest: str) -> bool:
+        """Whether a live registration of `org` may run the operations of the live
+        profile `profile_digest` on this worker."""
+        profile = self.profile(worker_id, org, profile_digest)
+        return profile is not None and profile.live_ops
 
     def provisioned_page(
         self, org: str, *, after: ProfileKey | None, limit: int
@@ -149,13 +167,16 @@ class WorkerRoutes:
         self, worker_id: UUID, org: str, namespace: str, profile_digest: str, generation: int
     ) -> EnrollmentRoute | None:
         """The keys to enroll an account under one current collection approval, or None
-        when the operator provisioned no enrollment key or not this profile."""
+        when the operator provisioned no enrollment key or not this profile, or this
+        profile is a live profile, which holds no account."""
         identity = self._enrollment.get(worker_id)
         channel = self.get(worker_id)
+        profile = self.profile(worker_id, org, profile_digest)
         if (
             identity is None
             or channel is None
-            or self.profile(worker_id, org, profile_digest) is None
+            or profile is None
+            or profile.live_ops
             or generation <= 0
         ):
             return None

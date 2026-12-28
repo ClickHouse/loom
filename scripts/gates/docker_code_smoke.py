@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 
 from server.code.app.index.repo_registry import refresh_db_repos
-from server.code.app.repo_admin import _register
+from server.code.app.repo_admin import register_local_checkout
 from server.code.domain.index.repos import registry_repos
 from server.code.store.index import CodeRepo
 from server.code.workers import ingest, scip_go_delta, scip_py_delta, scip_ts_delta
@@ -215,21 +215,14 @@ async def seed(repo: CodeRepo) -> list[dict[str, str]]:
         source, head = await asyncio.to_thread(fixture, name, sources)
         ns = f"code-docker-smoke-{name}"
         producer = name if name in ("python", "go") else "typescript"
-        await _register(
-            org="dev",
-            namespace=ns,
+        await register_local_checkout(
+            "dev",
+            ns,
             repo=f"docker-smoke/{name}",
-            git_remote=str(source),
-            provider="local",
+            path=str(source),
             branch="main",
-            classification="standard",
-            join_policy="open",
-            github_token="",
-            path_prefixes=[""],
-            exclude=[],
-            remote_head=head,
+            head=head,
             scip_producer=producer,
-            exclude_generated=False,
         )
         entry = {"namespace": ns, "head": head, "producer": producer}
         if name == "python":

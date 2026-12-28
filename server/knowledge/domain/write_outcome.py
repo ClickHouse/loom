@@ -84,7 +84,8 @@ class Live:
     revision: int
     content_sha256: str
     actor: str
-    # When the live revision's text was written: a metadata edit carries it.
+    # When the live revision's text was written: a metadata edit and a write of the
+    # same text with no new original carry it; a draft's publish stores its own time.
     written_at: datetime | None
     doc_id: str
 
@@ -209,6 +210,9 @@ class Settled:
     live: Live
     # With `conflict`: the live document it names.
     current: DocumentCurrent | None
+    # A `conflict` over a head the read of the document leaves out: reading the document
+    # again answers the same row, so the write's note says what ends it.
+    unpublished: bool = False
 
 
 def settle(expected_revision: int | None, live: Live, *, unchanged: bool) -> Settled | None:

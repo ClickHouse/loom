@@ -279,6 +279,12 @@ def _shifted(turns: list[dict[str, Any]]) -> None:
             w["start"] += 2
 
 
+def _renamed(turns: list[dict[str, Any]]) -> None:
+    for t in turns:
+        for w in t["words"]:
+            w["text"] = "lorem"
+
+
 def _other_words(turns: list[dict[str, Any]]) -> None:
     for t in turns:
         t["text"] = " ".join("lorem" for _ in t["text"].split())
@@ -290,9 +296,23 @@ def _other_words(turns: list[dict[str, Any]]) -> None:
         (_one_speaker, "speakers is declared but the bundled clip gave 1 speaker label$"),
         (_late_words, "word_times is declared but word times run out of order"),
         (_untimed, "word_times is declared but a word of the bundled clip has no time"),
-        (_shifted, "word_times is declared but word times are off the reference"),
+        (
+            _shifted,
+            "word_times is declared but word times are off the reference: "
+            r"the median start error of the (\d+) of \1 reference words that matched "
+            r"is 2\.00 s, over 0\.5 s$",
+        ),
+        (
+            _renamed,
+            "word_times is declared but word times are off the reference: "
+            "no word of the clip matched$",
+        ),
         (_unscored, "word_confidence is declared but the words are not each scored"),
-        (_other_words, "the bundled clip's words are too far from its reference"),
+        (
+            _other_words,
+            "the bundled clip's words are too far from its reference: "
+            r"a word error rate of 1\.00, over 0\.35$",
+        ),
     ],
 )
 def test_a_declared_capability_the_bundled_clip_does_not_deliver_stops_the_start(

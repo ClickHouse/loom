@@ -716,6 +716,15 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
     [fill(L.not_readable, { repo: "git.example/acme/a+b" })],
   ]);
   assert.deepEqual([named.gh.calls.length, named.post.sent.length], [0, 0]);
+  // A --repo is a value a person types and no remote of a checkout: one with a `/`
+  // or a square bracket before its host is read by its reduction, as
+  // `loom pr decisions` reads it, and answered as the host/owner/name it names is.
+  const typed = await helper(dir, ["42", "--repo", "git.example/acme/api"], { gh: stubGh(), post: stubPost(answer()) });
+  for (const repo of ["ssh://ci%2Fteam@git.example/acme/api.git", "[2001:db8::1]@git.example:acme/api.git"]) {
+    const got = await helper(dir, ["42", "--repo", repo], { gh: stubGh(), post: stubPost(answer()) });
+    assert.deepEqual(got, typed, repo);
+    assert.equal(got[2].includes(L.helper_repo_not_named), false, repo);
+  }
   // Outside a checkout, or on a detached HEAD, a PR is named.
   const outside = tmpDir(t);
   assert.deepEqual(await helper(outside, ["--repo", REPO]), [

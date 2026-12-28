@@ -25,6 +25,7 @@ from server.knowledge.domain.access_list import AccessList, from_json
 from server.knowledge.domain.connected_accounts import stopped
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, home, mirror_uri
 from server.knowledge.store import blobs, chunks, documents
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.domain.provenance import pipeline_actor
 from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.principals import acting_as
@@ -78,6 +79,7 @@ class _World(_AuthorityWorld, CountsTokens):
         self.document_release = asyncio.Event()
         self.blob_writes: list[dict[str, Any]] = []
         self.chunk_writes: list[dict[str, Any]] = []
+        self.copy_writes: list[dict[str, Any]] = []
         self.document_writes: list[dict[str, Any]] = []
         self.chunk_retirements: list[list[tuple[str, int]]] = []
         self.embedded: list[list[str]] = []
@@ -93,6 +95,7 @@ class _World(_AuthorityWorld, CountsTokens):
         monkeypatch.setattr(documents, "get_one", self.no_prior_document)
         monkeypatch.setattr(blobs, "put", self.put_blob)
         monkeypatch.setattr(chunks, "insert_chunks", self.insert_chunks)
+        monkeypatch.setattr(copy_repo, "insert_copy_rows", self.insert_copies)
         monkeypatch.setattr(documents, "insert_one", self.insert_document)
         monkeypatch.setattr(chunks, "count_matching_chunk_hashes", self.no_matching_chunks)
         monkeypatch.setattr(chunks, "retire_versions", self.retire_versions)
@@ -162,6 +165,10 @@ class _World(_AuthorityWorld, CountsTokens):
         self.assert_storage_leases()
         self.events.append("chunks")
         self.chunk_writes.extend(dict(row) for row in rows)
+
+    async def insert_copies(self, rows: list[dict[str, Any]], **_kw: Any) -> None:
+        self.assert_storage_leases()
+        self.copy_writes.extend(dict(row) for row in rows)
 
     async def insert_document(self, row: dict[str, Any], **kw: Any) -> None:
         self.assert_storage_leases()
@@ -321,7 +328,7 @@ async def test_local_stop_waits_until_the_guarded_head_commit_has_finished(world
             world.events.append("stop-acquired")
             # The registry deletion is external; this stop has no source left to retire.
             world.source = None
-            await accounts._stop_locked(world.rows[world.key])
+            await accounts._stop_locked(world.rows[world.key], revoked=True)
             world.events.append("stop-finished")
 
     try:

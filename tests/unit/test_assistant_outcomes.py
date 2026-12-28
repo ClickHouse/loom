@@ -17,6 +17,7 @@ import httpx
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api import ops as assistant_ops
 from server.assistant.app import outcomes as app_outcomes
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain import outcomes
@@ -37,11 +38,11 @@ from server.core.errors import (
     classified,
     unverified_class,
 )
-from server.llm import agent as model
+from server.llm.billing import Usage
 from server.llm.customer import ModelCallsDisabled
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.settings import settings
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, unlabelled
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -128,10 +129,23 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "input",
     ),
+    "default_namespaces": (
+        "misconfigured",
+        "This namespace's default answer set is longer than the limit of {limit}; an admin "
+        "must shorten it.",
+        False,
+        "configuration",
+    ),
     "turn_key": ("misconfigured", "The request's turn key is invalid.", False, "input"),
     "option": (
         "misconfigured",
         "The request carries an option Loom does not accept. Fix the named option and ask again.",
+        False,
+        "input",
+    ),
+    "history": (
+        "misconfigured",
+        "The request's history is not valid. Fix what the error names and ask again.",
         False,
         "input",
     ),
@@ -165,11 +179,26 @@ def test_a_wait_fills_its_sentence_and_nothing_else_does() -> None:
 
     assert step("RATE_LIMITED", "", 7) == "Too many questions right now; try again in 7 s."
     assert step("OVERLOADED", "answer_slots", 0.2) == "The assistant is busy; try again in 1 s."
+    assert step("OVERLOADED", "rollout_incomplete", 30) == (
+        "The assistant is busy; try again in 30 s."
+    )
     assert step("RATE_LIMITED", "daily_cap", 3600) == (
         "Today's answer budget is spent; try again later."
     )
     # A code or reason the table does not name reads as any other error.
     assert outcomes.outcome_row("NO_SUCH_CODE", "no_such_reason") is outcomes.ROWS["other"]
+
+
+def test_a_limit_fills_its_sentence_and_nothing_else_does() -> None:
+    row = outcomes.outcome_row("VALIDATION_FAILED", "default_namespaces_over_limit")
+    assert outcomes.next_step(row, None, 16) == (
+        "This namespace's default answer set is longer than the limit of 16; an admin "
+        "must shorten it."
+    )
+    # A limit leaves the sentence of every row without one as it is.
+    for key, current in outcomes.ROWS.items():
+        if "{limit}" not in current.next_step:
+            assert outcomes.next_step(current, 5, 16) == current.next_step.replace("{n}", "5"), key
 
 
 def _expect(detail: dict[str, Any], key: str, *, retryable: bool | None = None) -> None:
@@ -220,7 +249,7 @@ _UPSTREAM: dict[str, dict[str, Any]] = {
         "assistant_max_output_chars": 5,
     },
     "output_token_cap": {
-        "turns": [Turn(text="ok", usage=model.Usage(100, 50))],
+        "turns": [Turn(text="ok", usage=Usage(100, 50))],
         "assistant_max_output_tokens": 20,
     },
     "result_bound": {
@@ -239,6 +268,9 @@ _UPSTREAM: dict[str, dict[str, Any]] = {
     # A tool no answer is offered, as text a tool returned would ask for.
     "tool_outside_plan": {"turns": [Turn(calls=[("loom_memory_set", {"value": "x"})])]},
     "provider_refused": {"turns": [Turn(raise_=_provider_refusal())]},
+    "namespace_not_in_set": {
+        "turns": [Turn(calls=[("loom_memory_search", {"query": "x", "namespace": "elsewhere"})])]
+    },
 }
 _UPSTREAM_ROW = {
     **dict.fromkeys(ANSWER_BOUNDS, "too_broad"),
@@ -246,6 +278,7 @@ _UPSTREAM_ROW = {
     "tool_failed": "failed",
     "model_failed": "failed",
     "tool_outside_plan": "failed",
+    "namespace_not_in_set": "failed",
     "provider_refused": "misconfigured",
 }
 
@@ -374,7 +407,7 @@ _REFUSALS: dict[str, tuple[Any, list[dict[str, str]], type[LoomServerError], str
         None,
     ),
     "narrowed": (
-        _patched(runtime, "request_read_narrowed", lambda _auth: True),
+        _patched(runtime, "token_read_narrowed", lambda _auth: True),
         QUESTION,
         AuthInsufficientError,
         "narrowed",
@@ -458,7 +491,7 @@ def test_an_error_no_check_names_is_an_internal_error_naming_the_request(
     async def broken(*_: Any) -> dict[str, Any]:
         raise RuntimeError("probe-exception-text at /var/lib/loom/probe.db")
 
-    monkeypatch.setattr(tools.Tools, "_request", broken)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(broken))
     http, rows = client
     r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "stream": stream})
     if stream:
@@ -534,7 +567,19 @@ def test_every_raise_names_a_known_reason() -> None:
             raised += 1
             assert _reasons_of(call) <= known, f"{path}:{call.lineno}"
     assert raised > 40
-    access = {"subject_refused", "token_expires_soon", "narrowed", "org_wide", "no_read"}
+    access = {
+        "subject_refused",
+        "token_expires_soon",
+        "narrowed",
+        "org_wide",
+        "no_read",
+    }
+    # `assistant.feedback.close`'s refusal of an admin who does not read every namespace
+    # the answer read. The feedback ops take no outcome, so the table never reads it.
+    unannotated = {"note_unreadable"}
+    assert all(
+        op.error_detail is None for op in assistant_ops.OPERATIONS if op.name != "assistant.ask"
+    )
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):
             reasons = _reasons_of(call)
@@ -542,8 +587,9 @@ def test_every_raise_names_a_known_reason() -> None:
                 # A check that could not run (row 13) names no reason.
                 assert reasons == {None}, f"{path}:{call.lineno}"
                 continue
-            assert reasons <= access, f"{path}:{call.lineno}"
-            for reason in reasons:
+            allowed = access | (unannotated if path.name == "feedback.py" else set())
+            assert reasons <= allowed, f"{path}:{call.lineno}"
+            for reason in reasons - unannotated:
                 row = outcomes.outcome_row("AUTH_INSUFFICIENT", reason)
                 assert row.outcome in ("refused", "misconfigured")
     assert {
@@ -590,6 +636,9 @@ def test_a_refused_option_is_the_callers_and_another_field_is_not() -> None:
 
     assert reason(["answer_chars"]) == "option_invalid"
     assert reason(["org"]) == ""
+    # A refused earlier message is the history's, as the chat route refuses it.
+    assert reason(["history", 0, "name"]) == "history_invalid"
+    assert reason(["history"]) == "history_invalid"
     # Without the options named, no field reads as one.
     assert outcomes.infer_reason("VALIDATION_FAILED", {"errors": [{"loc": ["answer_chars"]}]}) == ""
     over = {"code": "VALIDATION_FAILED", "errors": [{"loc": ["answer_chars"]}]}
@@ -728,6 +777,10 @@ def test_the_op_hook_runs_on_both_transports(monkeypatch: pytest.MonkeyPatch, vi
     assert (option["code"], option["reason"]) == ("VALIDATION_FAILED", "option_invalid")
     assert "answer_chars" in json.dumps(option)
     _expect(option, "option")
+    # A list past the wire's bound reads as a request over the namespace limit.
+    over = ask({"namespace": "n", "question": "q", "namespaces": ["docs-public"] * 101})
+    assert (over["code"], over["reason"]) == ("VALIDATION_FAILED", "namespaces_over_limit")
+    _expect(over, "namespaces")
     _refused_rate(monkeypatch)
     rate = ask({"namespace": "n", "question": "q"})
     assert (rate["code"], rate["retry_after_s"]) == ("RATE_LIMITED", 7)

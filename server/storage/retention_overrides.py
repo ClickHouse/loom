@@ -25,15 +25,23 @@ lengthened and whose rows still carry the shorter stamp.
 `loom.memory_usage_events` takes one global window and no namespace's: its readers sum
 credits across namespaces under one bound (`server/memory/store/usage.py::USAGE_WINDOW`),
 so its clause is `ts + INTERVAL N DAY DELETE` whatever the overrides, and it carries no
-stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) take one
-window the same way: `retention_read_receipts_days`, the same for every namespace.
+stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) and the
+citation credits read against them (`loom.citation_credits`) take one window the same way:
+`retention_read_receipts_days`, the same for every namespace.
 
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
 time stops serving them (`server/memory/app/past_time.py::aged_out`). The
 history has no warm tier. The search documents' window reaches their vector copies
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
-warm tier either.
+warm tier either. It reaches the index build's staging table the same way: the parts a
+build moves into `loom.memory_vectors` keep the TTL they were written under. It reaches
+`loom.memory_ivf`, the coded copy of the vectors of `ivf` memory scopes, the same way;
+`loom.memory_chunk_ivf` keeps no window, as `loom.memory_chunks` keeps none. The
+chunks' window reaches the coded copy of their vectors in `loom.chunk_ivf` the same
+way, with no warm tier, and their copies in the four document graph tables and their
+staging table (`_CHUNK_TABLES`); the index build rebuilds a namespace whose rows outlive
+their expiry by the time a TTL merge may take to remove them (`ttl_days`).
 """
 
 from __future__ import annotations
@@ -51,6 +59,7 @@ from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
+from server.core.vectors.index.classes import graph_tables
 from server.settings import settings
 from server.storage import retention_state
 from server.storage.retention_state import RETENTION, WARM, Hold
@@ -128,6 +137,24 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_memory_embeddings_days,
         lambda s: 0,
     ),
+    # Its staging table, where a build writes the parts it then moves into the index
+    # table: a moved part keeps the TTL it was written under, and one written under none
+    # would keep its expired rows until a merge.
+    RetentionTarget(
+        "loom.memory_vectors_staging",
+        "created_at",
+        lambda s: s.retention_memory_embeddings_days,
+        lambda s: 0,
+    ),
+    # The coded copy of the vectors of the namespace's `ivf` memory scopes, as the index
+    # table's: its source row's `created_at`, the same window and namespace overrides, no
+    # warm tier.
+    RetentionTarget(
+        "loom.memory_ivf",
+        "created_at",
+        lambda s: s.retention_memory_embeddings_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.conversations",
         "ts",
@@ -139,6 +166,28 @@ TARGETS: tuple[RetentionTarget, ...] = (
         "created_at",
         lambda s: s.retention_chunks_days,
         lambda s: s.tiering_chunks_warm_days,
+    ),
+    # The coded copy of each chunk's vector carries its chunk's `created_at` and
+    # stamps, so it leaves with it: the same window, the same namespace overrides. No
+    # warm tier: a vector scan reads it from the hot volume.
+    RetentionTarget(
+        "loom.chunk_ivf",
+        "created_at",
+        lambda s: s.retention_chunks_days,
+        lambda s: 0,
+    ),
+    # The document vector index's copy of each chunk's vector, in each of its graph
+    # tables, and its staging table, as the memory index's are of the search documents':
+    # the chunk's `created_at`, the same window and namespace overrides, no warm tier.
+    *(
+        RetentionTarget(table, "created_at", lambda s: s.retention_chunks_days, lambda s: 0)
+        for table in graph_tables("documents")
+    ),
+    RetentionTarget(
+        "loom.chunk_vectors_staging",
+        "created_at",
+        lambda s: s.retention_chunks_days,
+        lambda s: 0,
     ),
     RetentionTarget(
         "loom.documents",
@@ -170,15 +219,33 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: 0,
         per_namespace=False,
     ),
+    # Citation credits are read against the receipts, so they leave with them: the same
+    # window, by the same monthly partition key.
+    RetentionTarget(
+        "loom.citation_credits",
+        "ts",
+        lambda s: s.retention_read_receipts_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
 )
 
 # Tables whose one window covers every namespace.
 _GLOBAL_ONLY = frozenset(t.table for t in TARGETS if not t.per_namespace)
 
 
-# Tables a namespace's warm_days never moves: no history and no index graph (their
-# `warm_days` setting is 0). The ALTER would fail where the warm volume is absent.
-_NO_WARM_TIER = ("loom.memory_versions", "loom.memory_vectors")
+# Tables a namespace's warm_days never moves: no history, no index graph and no coded
+# copy (their `warm_days` setting is 0). The ALTER would fail where the warm volume is
+# absent, and a moved graph would be read from the warm disk.
+_NO_WARM_TIER = (
+    "loom.memory_versions",
+    "loom.memory_vectors",
+    "loom.memory_vectors_staging",
+    "loom.memory_ivf",
+    "loom.chunk_ivf",
+    *graph_tables("documents"),
+    "loom.chunk_vectors_staging",
+)
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
 # ClickHouse's copy of rows Postgres still serves, or the vectors of live memories.
@@ -187,7 +254,18 @@ _PG_HELD = (
     "loom.memory_versions",
     "loom.memory_embeddings",
     "loom.memory_vectors",
+    "loom.memory_vectors_staging",
+    "loom.memory_ivf",
     "loom.documents",
+)
+# The chunks and their vector copies, whose clauses delete a row at the same instant (a
+# copy's has no tiering part). Under the Postgres authority a namespace's window reaches
+# none of them: the document purge removes its documents' chunks and their copies.
+_CHUNK_TABLES = (
+    "loom.chunks",
+    "loom.chunk_ivf",
+    *graph_tables("documents"),
+    "loom.chunk_vectors_staging",
 )
 
 
@@ -480,7 +558,7 @@ def compute_alters(
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
         if not target.per_namespace:
             overrides = []
-        if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
+        if target.table in (*_PG_HELD, *_CHUNK_TABLES) and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
             # ClickHouse's copy (or only its vectors, leaving live memories search no
             # longer finds), and the text would stay in Postgres. A namespace's
@@ -528,18 +606,32 @@ def compute_alters(
 
 
 # Where a namespace's retention applies only under the ClickHouse authority.
-_CH_ONLY_RETENTION = (*_PG_HELD, "loom.chunks")
+_CH_ONLY_RETENTION = (*_PG_HELD, *_CHUNK_TABLES)
 
 
 def namespace_retention_applies(table: str) -> bool:
     """Whether a namespace's `retention_days` reaches `table`'s TTL. Mirrors
     `compute_alters`: never on audit_log or a table with one global window, and not on
-    memory, its history, its vectors, documents or chunks under the Postgres authority."""
+    memory, its history, its vectors, documents, chunks or their vector copies under the
+    Postgres authority."""
     from server.core import pg
 
     if table == "loom.audit_log" or table in _GLOBAL_ONLY:
         return False
     return not (table in _CH_ONLY_RETENTION and pg.enabled())
+
+
+def ttl_days(table: str, settings_obj: Any, own_or_org_days: int) -> int:
+    """The days after `created_at` a row of `table` expires in a namespace whose own
+    retention, else its org's default, is `own_or_org_days` (0: neither), as the TTL
+    `compute_alters` gives the table decides it; 0: never. Under the Postgres authority
+    a table Postgres holds the rows of takes no TTL."""
+    if table in _PG_HELD and pg.enabled():
+        return 0
+    if own_or_org_days and namespace_retention_applies(table):
+        return own_or_org_days
+    target = next(t for t in TARGETS if t.table == table)
+    return max(0, target.retention_days(settings_obj) or 0)
 
 
 def _shortens(settings_obj: Any, before: tuple[int, int], after: tuple[int, int]) -> bool:
@@ -957,5 +1049,6 @@ __all__ = [
     "reading_stamps",
     "retention_case",
     "stamp_targets",
+    "ttl_days",
     "warm_volume_tables",
 ]

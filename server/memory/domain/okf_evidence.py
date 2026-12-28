@@ -21,13 +21,16 @@ re-hashed.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 import yaml
 
+from server.core import ifc
 from server.core.hashing import sha256_text
 from server.memory.domain.okf_bundle import slugify, split_frontmatter
+from server.memory.domain.provenance import OKF_TRACE_PREFIX, class_from_trace
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 
 EVIDENCE_DIR = "evidence"
@@ -53,6 +56,12 @@ class ChunkRecord:
     line_end: int = 0
     created_at: str = ""
     source_url: str = ""
+    # `imported` when the text was copied from outside Loom, '' for Loom's own
+    # (`evidence_class`); None when the export named no class. It tells a reader of the
+    # bundle; an import does not send it.
+    source_class: str | None = None
+    # The bundle file the record was read from; empty for one an export builds.
+    file: str = field(default="", compare=False)
 
     @property
     def path(self) -> str:
@@ -63,12 +72,16 @@ class ChunkRecord:
 class DigestRecord:
     session_id: str
     summary_text: str
-    agent: str = "-"
+    agent: str = ""
     user_id: str = "-"
     key_facts: list[str] = field(default_factory=list)
     derived_from: list[str] = field(default_factory=list)
     valid_at: str = ""
     created_at: str = ""
+    # As `ChunkRecord.source_class`.
+    source_class: str | None = None
+    # The bundle file the record was read from; empty for one an export builds.
+    file: str = field(default="", compare=False)
 
     @property
     def path(self) -> str:
@@ -97,6 +110,36 @@ def evidence_keys(item: ChunkLike | DigestLike) -> list[str]:
     if isinstance(item, DigestLike):
         return list(item.derived_from)
     return [item.parent_memory_key, *item.memory_keys]
+
+
+# The class evidence names when what it rests on does not show its text Loom's own: the
+# one `provenance.fenced_class` gives a row stored with no class.
+COPIED_EVIDENCE: Final = "imported"
+
+
+def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trace: str = "") -> str:
+    """The class of the text `item` holds, as a record names it so a reader fences copied
+    text (`ifc.copied_class`): '' for Loom's own when it is linked to a key, every key it
+    is linked to is one every version of which holds Loom's own class (`own_keys`,
+    `evidence_marks`), and a chunk's source trace (`trace`, its `source_url`) implies no
+    copied class; else `COPIED_EVIDENCE`. The chunk and digest tables keep no class, and
+    the text of either is cut from the rows it is linked to, so it is as copied as any of
+    them."""
+    keys = {k for k in evidence_keys(item) if k}
+    if keys and keys <= set(own_keys) and not ifc.copied_class(class_from_trace(trace)):
+        return ""
+    return COPIED_EVIDENCE
+
+
+def imported_trace(source_url: str) -> str:
+    """The source an import stores on a chunk: `source_url` when it starts with
+    `OKF_TRACE_PREFIX`, as `okf:<file>` does, else `source_url` behind it. The chunk table
+    keeps no class, so its source is what names an imported chunk copied, whatever class
+    the request names: `provenance.class_from_trace` reads the prefix as imported, and an
+    own export (`loom export --own`) leaves a chunk that carries it home."""
+    if source_url.startswith(OKF_TRACE_PREFIX):
+        return source_url
+    return f"{OKF_TRACE_PREFIX}{source_url}"
 
 
 def evidence_is_high(item: ChunkLike | DigestLike, held_keys: set[str]) -> bool:
@@ -137,6 +180,19 @@ def _render(fm: dict[str, Any], body: str) -> str:
     return f"---\n{head}\n---\n{body}\n"
 
 
+def _class_field(source_class: str | None) -> dict[str, str]:
+    """The `loom:` block's class of the text: '' for Loom's own, and none when the record
+    names none."""
+    return {} if source_class is None else {"source_class": source_class}
+
+
+def class_named(fields: Mapping[str, Any]) -> str | None:
+    """The class an item's fields name (a `loom:` block, `_class_field`, or an exported
+    item's JSON), None when they name none."""
+    found = fields.get("source_class")
+    return None if found is None else str(found)
+
+
 def chunk_to_file(c: ChunkRecord) -> str:
     loom: dict[str, Any] = {
         "kind": "chunk",
@@ -150,6 +206,7 @@ def chunk_to_file(c: ChunkRecord) -> str:
         "line_end": int(c.line_end or 0),
         "created_at": c.created_at or "",
         "source_url": c.source_url or "",
+        **_class_field(c.source_class),
     }
     fm = {
         "type": EVIDENCE_TYPE,
@@ -165,16 +222,21 @@ def digest_to_file(d: DigestRecord, concept_paths: dict[str, str] | None = None)
     carries `relates_to: [{path, kind: derived_from}]` for every key in its
     `derived_from` that is in the bundle: the one evidence
     file that is a claim about concepts — it compressed them — and so the one
-    that links. Raw chunks still link to nothing."""
+    that links. Raw chunks still link to nothing.
+
+    `derived_from` keeps the order the digest holds its keys in: an import sends the
+    keys as the file names them, and the importing server compares the row of each key
+    with the key fact at the same position."""
     loom: dict[str, Any] = {
         "kind": "digest",
         "session_id": d.session_id,
-        "agent": d.agent or "-",
+        "agent": d.agent,
         "user_id": d.user_id or "-",
         "key_facts": list(d.key_facts or []),
-        "derived_from": sorted({k for k in d.derived_from if k}),
+        "derived_from": list(d.derived_from),
         "valid_at": d.valid_at or "",
         "created_at": d.created_at or "",
+        **_class_field(d.source_class),
     }
     fm: dict[str, Any] = {
         "type": DIGEST_TYPE,
@@ -247,17 +309,23 @@ def parse_file(rel_path: str, text: str) -> ChunkRecord | DigestRecord | None:
             line_end=int(loom.get("line_end") or 0),
             created_at=str(loom.get("created_at") or ""),
             source_url=str(loom.get("source_url") or ""),
+            source_class=class_named(loom),
+            file=rel_path,
         )
     if kind == "digest":
         return DigestRecord(
             session_id=str(loom.get("session_id") or ""),
             summary_text=body,
-            agent=str(loom.get("agent") or "-"),
+            # '' for a file that names no agent, which an import sends under its own; a
+            # file that names `-` holds the digest of rows written under `-`.
+            agent=str(loom.get("agent") or ""),
             user_id=str(loom.get("user_id") or "-"),
             key_facts=[str(k) for k in (loom.get("key_facts") or [])],
             derived_from=[str(k) for k in (loom.get("derived_from") or []) if str(k)],
             valid_at=str(loom.get("valid_at") or ""),
             created_at=str(loom.get("created_at") or ""),
+            source_class=class_named(loom),
+            file=rel_path,
         )
     return None
 

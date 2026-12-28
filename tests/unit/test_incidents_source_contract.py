@@ -85,7 +85,7 @@ async def test_a_failing_card_probe_is_one_incident_with_the_probes_line(
 
     assert [i.detail for i in out.incidents] == [
         "deletion_lag: no complete listing within twice its 259200 s deletion bound",
-        "card_probe_failing: 1 of 2 examples found nothing; fields missing: severity",
+        "card_probe_failing: 1 of 2 examples failed; fields missing: severity",
     ]
     [read] = ch.statements("loom.knowledge_source_stats")
     assert "'card_probe_failing'" in read.sql and "JSONExtractBool(body, 'failing')" in read.sql
@@ -126,10 +126,12 @@ async def test_the_read_runs_the_callers_collection_scope(monkeypatch, active) -
 
     await _incidents()
 
-    # The two state reads: the failing sources and the sources waiting for a notice.
+    # The four state reads: the failing sources, the sources waiting for a notice, the
+    # entity catalogues that hold a partition and the worker sources that hold a
+    # partition's absent documents.
     states = ch.statements("loom.code_index_state")
     [read] = ch.statements("loom.knowledge_source_stats")
-    assert len(states) == 2
+    assert len(states) == 4
     for statement in [read, *states]:
         assert statement.params["col_readable"] == ["col-board"]
         assert "startsWith(namespace, {col_prefix:String})" in statement.sql
@@ -163,7 +165,9 @@ async def test_a_source_of_a_deactivated_namespace_raises_none(monkeypatch, acti
     out = await _incidents()
 
     assert [i.subject for i in out.incidents] == ["ops/runbooks"]
-    inactive.assert_awaited_once_with([("acme", "ops"), ("acme", "team")])
+    # The failed imports' read asks the directory too, about no namespace when none failed.
+    asked = [call.args[0] for call in inactive.await_args_list if call.args[0]]
+    assert asked == [[("acme", "ops"), ("acme", "team")]]
     catalog.source_store.coverage_sources_in.assert_awaited_once_with(
         "acme", ["ops", "team"], limit=catalog.catalog_store.STATS_SOURCES_READ_MAX
     )

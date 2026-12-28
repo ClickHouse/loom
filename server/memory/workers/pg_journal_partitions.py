@@ -30,9 +30,10 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
-from server.core import idempotency, settings_overrides
+from server.core import governance_journal, hourly_partitions, idempotency, settings_overrides
+from server.core.hourly_partitions import LOCK_TIMEOUT
+from server.core.restore_horizon import effective_horizon_minutes
 from server.memory.store import pg_journal
-from server.memory.store.payload_horizon import effective_horizon_minutes
 from server.observability import pg_pipeline
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -53,12 +54,16 @@ def keep() -> timedelta:
 async def run_pass() -> dict[str, int]:
     """The partitions this pass added and dropped, and 1 in `refused` when a lock refused
     one."""
-    found = await pg_journal.existing()
-    due = pg_journal.missing(found)
+    found = await hourly_partitions.existing(pg_journal.TABLE)
+    due = hourly_partitions.missing(pg_journal.TABLE, found)
     kept = keep()
     # The horizon's settings are LIVE: until this process adopted the deployment's
     # overrides, it reads the values it started with, so nothing is dropped yet.
-    past = pg_journal.behind(found.now, found.tables, kept) if settings_overrides.adopted() else []
+    past = (
+        hourly_partitions.behind(found.now, found.tables, kept)
+        if settings_overrides.adopted()
+        else []
+    )
     outcome = {"added": 0, "dropped": 0, "refused": 0}
     added: set[str] = set()
     if not due and not past:
@@ -67,16 +72,18 @@ async def run_pass() -> dict[str, int]:
         return outcome
     try:
         with record_pass(WORKER) as rec:
-            refused = await pg_journal.add_due(due, added)
+            refused = await hourly_partitions.add_due(pg_journal.TABLE, due, added)
             outcome["added"] = len(added)
             if past and not refused:
-                outcome["dropped"], refused = await pg_journal.drop_past(past, kept)
-                await pg_journal.trim_redactions(kept)
+                # Journal rows and redaction rows past the horizon: copies ClickHouse holds.
+                with governance_journal.not_journalled("pg.retention_sweep"):
+                    outcome["dropped"], refused = await pg_journal.drop_past(past, kept)
+                    await pg_journal.trim_redactions(kept)
             if refused:
                 log.warning(
                     "journal partition %s: a lock was not taken within %s; retried next pass",
                     refused,
-                    pg_journal.LOCK_TIMEOUT,
+                    LOCK_TIMEOUT,
                 )
                 outcome["refused"] = 1
             rec.outcome = outcome
@@ -85,14 +92,16 @@ async def run_pass() -> dict[str, int]:
     return outcome
 
 
-def _report(found: pg_journal.Partitions, added: set[str], kept: timedelta) -> None:
+def _report(found: hourly_partitions.Partitions, added: set[str], kept: timedelta) -> None:
     """The gauges' reading of the tables the pass found and the partitions it added, past
     the journal's horizon `kept`. Its drops show at the next pass, 10 seconds later."""
-    end = pg_journal.oldest_end(found.tables | added)
+    end = hourly_partitions.oldest_end(found.tables | added)
     horizon_s = kept.total_seconds()
     pg_pipeline.set_journal(
         pg_pipeline.Journal(
-            ahead_s=pg_journal.ahead(found.now, found.attached | added).total_seconds(),
+            ahead_s=hourly_partitions.ahead(
+                pg_journal.TABLE, found.now, found.attached | added
+            ).total_seconds(),
             past_horizon_s=None if end is None else (found.now - end).total_seconds() - horizon_s,
         )
     )

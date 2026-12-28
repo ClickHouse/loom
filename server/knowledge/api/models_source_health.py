@@ -6,15 +6,30 @@ source's health)."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_source_progress import (
+    LAST_GOOD_DESCRIPTION,
+    PROGRESS_DESCRIPTION,
+    KnowledgeSourcePass,
+    KnowledgeSourceProgress,
+)
+from server.knowledge.api.models_sources import (
+    DependencyHoldOut,
+    FailedCountsOut,
+    KnowledgeSourceDisabled,
+    ProbeOut,
+)
+from server.knowledge.domain.source_containers import CONTAINER_NAME_MAX
 
 # The most rows one page holds.
 LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
+# The most kinds one call filters by.
+LIST_ORG_KINDS_MAX = 16  # not a setting: a wire bound clients validate against
 
 
 class SourceListOrgInput(BaseModel):
@@ -30,8 +45,29 @@ class SourceListOrgInput(BaseModel):
     rows: Literal["synced", "live"] = "synced"
     # Rows a page holds, at most 200.
     page_size: int = Field(default=50, ge=1, le=LIST_ORG_PAGE_MAX)
-    # The cursor of the answer's `next`; it reads back only for the same org and rows.
+    # The cursor of the answer's `next`; it reads back only for the same org, rows and
+    # filters.
     cursor: str | None = Field(default=None, max_length=1024)
+    states: list[SourceState] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=len(get_args(SourceState)),
+        description="Synced rows only: list the sources in these states; a page may then "
+        "hold fewer rows than page_size, or none, and still carry `next`.",
+    )
+    kinds: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=LIST_ORG_KINDS_MAX,
+        description="Synced rows only: list the sources of these kinds, as rows name them "
+        "(gdrive, slack, mcp for a worker's registration, ...).",
+    )
+
+    @model_validator(mode="after")
+    def _filters_synced_rows(self) -> Self:
+        if self.rows == "live" and (self.states or self.kinds):
+            raise ValueError("states and kinds filter the synced rows; rows=live takes neither")
+        return self
 
 
 class OrgSourceRow(BaseModel):
@@ -57,6 +93,76 @@ class OrgSourceRow(BaseModel):
     rate: KnowledgeSourceRate | None = None
     # Whether the caller administers the row's namespace.
     can_retry: bool = False
+    failed_counts: FailedCountsOut | None = Field(
+        default=None,
+        description="The source's failed items by class, as knowledge.source.list shows "
+        "them; null for a source a worker syncs, a mirrored source, and before a turn "
+        "that read its waits.",
+    )
+    status: str = Field(
+        "",
+        description="The last turn's sync status, as knowledge.source.list shows it: ok, "
+        "failed, rate_limited, upstream_disabled and the others; empty before any turn.",
+    )
+    disabled: KnowledgeSourceDisabled | None = Field(
+        None,
+        description="With status upstream_disabled: the reason, the admin action and when "
+        "it was recorded.",
+    )
+    dependency_hold: DependencyHoldOut | None = Field(
+        None,
+        description="With status dependency_hold: the dependency the sync waits for, as "
+        "knowledge.source.list shows it.",
+    )
+    probe: ProbeOut | None = Field(
+        default=None,
+        description="The source's last probe, as knowledge.source.list shows it; null "
+        "before one, and for a source not shown to every reader of its namespace "
+        "(mirrored, connected, crawl or a worker's).",
+    )
+    last_success_age_s: int | None = Field(
+        default=None,
+        ge=0,
+        description="Seconds since the source's last successful sync pass, or since it was "
+        "registered when none has succeeded: a failing source's age runs from its last "
+        "successful pass. Null when no time is known.",
+    )
+    first_full_at: str = Field(
+        default="",
+        description="When the source's first complete listing ended, ISO UTC, as "
+        "knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a "
+        "source whose `sync` the caller is not shown there.",
+    )
+    last_full_at: str = Field(
+        default="",
+        description="When a listing of every document last completed, ISO UTC, as "
+        "knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a "
+        "source whose `sync` the caller is not shown there.",
+    )
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
+    lagging_container: str = Field(
+        default="",
+        max_length=CONTAINER_NAME_MAX,
+        description="The channel, project or repository past the row's bound longest, as "
+        "knowledge.source.list's `sync.lagging_container` names it, a Linear project by its "
+        "id; empty when none is, and for a source whose containers the namespace's readers "
+        "are not shown.",
+    )
+
+
+class OrgSourceTotals(BaseModel):
+    """The sources of every page of the caller's scope together, whatever the filters."""
+
+    sources: int = Field(default=0, ge=0, description="The active sources in the caller's scope.")
+    failing: int = Field(
+        default=0,
+        ge=0,
+        description="Of those shown to every reader of their namespace, the ones whose last "
+        "sync pass failed.",
+    )
 
 
 class OrgLiveRow(BaseModel):
@@ -84,3 +190,12 @@ class SourceListOrgOutput(Envelope):
     live: list[OrgLiveRow] = Field(default_factory=list)
     # The call that reads the next page; null on the last.
     next: NextCall | None = None
+    totals: OrgSourceTotals | None = Field(
+        default=None,
+        description="On the first page of synced rows (no cursor): the sources of every page "
+        "together; null on any other page, and when they could not be read (noted "
+        "totals_unread).",
+    )
+    # Sync turns run at once on each pod that runs sync turns
+    # (knowledge_source_sync_concurrency); null when this server does not report it.
+    sync_concurrency: int | None = None

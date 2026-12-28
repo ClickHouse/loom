@@ -143,6 +143,20 @@ async def test_writer_drops_untrusted_projections_even_without_the_transport(wri
 
 
 @pytest.mark.asyncio
+async def test_writer_keeps_the_listing_label_and_drops_an_unknown_one(writer):
+    """The MCP listing a request came from is a closed label, so a marked row keeps it
+    beside its numeric work; a value that names no listing is dropped."""
+    with private_work():
+        for toolset in ("coding+context", "vault-acme"):
+            args = {"toolset": toolset, "out_ch_statements": "3", "out_tags": "tag-canary"}
+            await events.write_marked_request_event(captured_event(args=args))
+    assert [rows[0]["args"] for _, rows, _ in writer.rows] == [
+        {"toolset": "coding+context", "out_ch_statements": "3"},
+        {"out_ch_statements": "3"},
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "kind,marker,private",
     [

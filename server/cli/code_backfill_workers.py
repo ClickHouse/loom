@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import math
 import multiprocessing
 import signal
 import sys
@@ -41,11 +42,14 @@ from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from server.cli._proc import cancel_for_shutdown
+from server.cli._proc import TERMINATED_EXIT, cancel_for_shutdown
 from server.cli.dispatch import run_parsed
 from server.code.app.index.ingest_headers import HEADER_EXTS
+
+if TYPE_CHECKING:
+    from server.embedding.local_models import PinnedModel
 
 _SPAWN = multiprocessing.get_context("spawn")  # a fresh interpreter: no copy of the parent's loop
 
@@ -54,6 +58,9 @@ Done = tuple[int, list[str], dict[str, int], str]
 # The batch group whose edge batches a worker reads sequentially: the backfill's second
 # resolution of subclasses, right after the pass's writes from other connections
 SEQUENTIAL_EDGES = "edges-sequential"
+# A worker's exit when a Ctrl-C or SIGTERM stopped it: `_worker_main`'s 130, the
+# command's own 143, or killed by a SIGTERM that landed outside the command
+_INTERRUPTED = (130, TERMINATED_EXIT, -signal.SIGTERM)
 
 
 @dataclass(frozen=True)
@@ -172,7 +179,7 @@ def _groups(batches: list[tuple[int, list[str]]]) -> list[tuple[str, list[tuple[
     return [(g, part) for g, part in (("headers", headers), ("sources", sources)) if part]
 
 
-def sized(files: int, *, hosted: bool, local: bool) -> int:
+def sized(files: int, *, hosted: bool, model: PinnedModel | None, reused: bool) -> int:
     """The worker processes of a run that names no count.
 
     One for every two CPUs the process may use: a worker extracts at about one core,
@@ -181,8 +188,9 @@ def sized(files: int, *, hosted: bool, local: bool) -> int:
     `web_workers.MAX_WORKERS`. One per 50 files: a smaller run stays in this process,
     which starts nothing.
 
-    One for every eight CPUs when a local model embeds the run's chunks inline
-    (`local`). Embedding is then nearly all of the work, and one process's model
+    One for every eight CPUs when the run's local model (`model`, the pin of the model
+    that embeds inline) embeds its chunks, unless the run copies most of their vectors
+    (`reused`). Embedding is then nearly all of the work, and one process's model
     already runs it on every CPU, as one-thread streams. A worker adds one core of
     extraction and divides those streams, and a worker's share idles whenever its batch
     has less to embed than another's. So each worker started has at least eight
@@ -190,13 +198,31 @@ def sized(files: int, *, hosted: bool, local: bool) -> int:
 
     One when a hosted embedder embeds inline (`hosted`): each worker sends its own
     provider calls and nothing bounds them across processes, so N workers would send
-    N times the calls of one."""
+    N times the calls of one.
+
+    The pin bounds the count whether the run embeds many of its chunks or few: each
+    worker that embeds a chunk loads a copy of the model. One when the model has a token
+    budget per inference (`PinnedModel.max_batch_tokens`): it takes no streams and runs
+    one inference at a time on every CPU the process has, and each worker would hold
+    another copy of the model and of one budget's activations (about 2.6 GB for
+    `local:qwen3-0.6b` in a bare process) where one GiB is counted. A model whose
+    process outgrows that GiB on streams (`PinnedModel.footprint`, 2.25 GB a copy for
+    `local:arctic-m-v2`) has no more workers than the memory still free holds a copy for
+    each, beside the activations of one stream per CPU: the workers share the CPUs'
+    streams, so the run holds those whatever its count."""
     from server.core import web_workers
 
-    if hosted:
+    if hosted or (model is not None and model.max_batch_tokens is not None):
         return 1
-    cpus = web_workers.cpu_limit() // (8 if local else 2)
-    return max(1, min(web_workers.default_workers(free=True), cpus, files // 50))
+    cpus = web_workers.cpu_limit()
+    embeds = model is not None and not reused
+    n = min(web_workers.default_workers(free=True), cpus // (8 if embeds else 2), files // 50)
+    if model is not None and model.footprint is not None:
+        free = web_workers.free_memory()
+        if free != math.inf:  # where it cannot be read, `default_workers` counted one
+            room = free - cpus * model.footprint.stream
+            n = min(n, int(room // model.footprint.loaded))
+    return max(1, n)
 
 
 def side_by_side(batches: list[tuple[int, list[str]]]) -> bool:
@@ -209,8 +235,13 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     """N workers running `args` at `head`, each ready (its run opened) when this yields.
     On a normal exit their pipes close and each one retires; a worker that exits
     non-zero then (its drain or retirement failed) fails the run, so the caller keeps
-    its own durable end inside the block. On an exception or a cancellation the pipes
-    close too, and each worker leaves its batch at once."""
+    its own durable end inside the block. A cancellation while they retire (a lost
+    lease, or a Ctrl-C or SIGTERM to the process group) still waits for their exits, and
+    stands when each one exited 0 or was interrupted (`_INTERRUPTED`); any other exit
+    fails the run. An interrupted worker may not have drained its writes: one signalled
+    on its own as the lease is lost leaves the run's exit standing all the same, an
+    accepted edge. On an exception or a cancellation in the block the pipes close too,
+    and each worker leaves its batch at once."""
     workers = [_start(i, n, args, head) for i in range(1, n + 1)]
     try:
         for worker in workers:
@@ -224,7 +255,12 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     except BaseException:  # stop every worker, then raise the run's own failure
         await _close(workers)
         raise
-    codes = await _close(workers)
+    try:
+        codes = await _close(workers)
+    except asyncio.CancelledError:
+        codes = await _close(workers)
+        if all(code == 0 or code in _INTERRUPTED for code in codes):
+            raise
     failed = [(w.number, code) for w, code in zip(workers, codes, strict=True) if code]
     if failed:
         raise SystemExit(

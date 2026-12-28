@@ -197,6 +197,7 @@ def participant_of(value: object, path: str) -> Participant:
     if not name:
         raise _invalid(f"{path}.name", f"a name of 1 to {MAX_NAME_CHARS} characters is required")
     email = _text(p.get("email"), f"{path}.email", limit=MAX_EMAIL_CHARS).lower()
+    # Unverified: a file's email is its uploader's claim, so it keys no one.
     return Participant(name, email, "")
 
 
@@ -300,7 +301,7 @@ def _people(upload: TranscriptUpload) -> tuple[Participant, ...]:
     for t in upload.turns:
         if t.speaker_email and t.speaker_email not in known:
             known.add(t.speaker_email)
-            people.append(Participant(t.speaker, t.speaker_email, ""))
+            people.append(Participant(t.speaker, t.speaker_email, ""))  # unverified, as above
     return tuple(people)
 
 

@@ -804,9 +804,9 @@ def test_a_process_off_the_workers_lease_reports_no_reading(
     from server.workers import leader
 
     metrics_gauges.set_compaction_due(0.0, fresh_for=60.0)
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=False))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: False))
     assert metrics_gauges._compaction_overdue(None) == []
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=True))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: True))
     assert len(metrics_gauges._compaction_overdue(None)) == 1
 
 
@@ -1038,58 +1038,6 @@ def test_the_newest_finished_mask_is_one_of_the_whole_table() -> None:
         "GROUP BY mutation_id HAVING min(is_done) = 1 AND count() = 1 ORDER BY created DESC LIMIT 1"
     )
     assert params == {"db": "loom", "t": "memory"}
-
-
-class _Database(_One):
-    """system.databases says whether the Loom database is Replicated, and how many servers
-    system.clusters lists for LOOM_CH_CLUSTER."""
-
-    def __init__(self, *, replicated: bool, n: int) -> None:
-        super().__init__()
-        self.row = {"replicated": int(replicated), "n": n}
-
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
-        await super().query_one(sql, params)
-        return self.row
-
-
-@pytest.mark.parametrize(
-    ("storage", "replicated", "cluster", "n", "reads"),
-    [
-        # a Replicated database: the cluster it is named after lists each of its replicas
-        ("clickhouse", True, "default", 1, "loom"),
-        ("clickhouse", True, "", 0, "loom"),
-        # ClickHouse Cloud, or a cluster LOOM_CH_CLUSTER lists
-        ("clickhouse", False, "default", 3, "default"),
-        # one server
-        ("clickhouse", False, "default", 1, ""),
-        ("clickhouse", False, "", 0, ""),
-        ("chdb", False, "default", 3, ""),
-    ],
-)
-def test_the_reads_ask_every_replica_of_a_replicated_database_else_of_the_cluster(
-    monkeypatch: pytest.MonkeyPatch,
-    storage: str,
-    replicated: bool,
-    cluster: str,
-    n: int,
-    reads: str,
-) -> None:
-    """A Replicated database's own cluster, whatever LOOM_CH_CLUSTER names, which a
-    replicated deployment need not point at its replicas. chDB sends no statement."""
-    monkeypatch.setattr(settings, "storage", storage)
-    monkeypatch.setattr(settings, "ch_cluster", cluster)
-    ch = _Database(replicated=replicated, n=n)
-    assert asyncio.run(reclaim_store.cluster(ch)) == reads
-    if storage == "chdb":
-        assert ch.sent == []
-        return
-    [(sql, params)] = ch.sent
-    assert sql == (
-        "SELECT engine = 'Replicated' AS replicated, (SELECT count() FROM system.clusters "
-        "WHERE cluster = {c:String}) AS n FROM system.databases WHERE name = {db:String}"
-    )
-    assert params == {"db": "loom", "c": cluster}
 
 
 def test_on_a_cluster_a_mask_is_done_once_every_server_it_lists_lists_it_done() -> None:

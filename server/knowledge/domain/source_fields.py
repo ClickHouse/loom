@@ -27,6 +27,9 @@ MAX_DATE_CHARS = 40  # not a setting: the wire's bound on an ISO 8601 time with 
 CREATED_KEY = "source_created_at"
 AUTHOR_KEY = "source_author"
 ITEM_TYPE_KEY = "source_item_type"
+# The SHA-256 of the file a source worker's copy was read from (a batch's document type,
+# a put's original): the same bytes put again are not read again.
+BYTES_KEY = "source_bytes_sha256"
 # What a native write may also stamp of an item (`stamped`).
 STATUS_KEY = "source_status"  # `current` or `archived`
 TERMS_KEY = "source_terms"  # the terms a copy was kept under
@@ -34,6 +37,21 @@ TERMS_KEY = "source_terms"  # the terms a copy was kept under
 # second (`server.knowledge.domain.rolling`).
 DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
+# The host's stable id of the item a copy holds, which a move or rename upstream keeps.
+DOCUMENT_ID_KEY = "source_document_id"
+# The partition a source worker put the copy with, a container or region the upstream
+# names, in which the absent share judges it; absent for none.
+PARTITION_KEY = "source_partition"
+# What a tracker team's turn records of a copy: the team its issue belongs to, or the data
+# set it came from, how many comments its issue held when it was written, and the newest
+# change among them, archived ones included ('' for none), which a fresh read compares.
+SOURCE_CONTAINER = "source_container"
+SOURCE_COMMENT_COUNT = "source_comment_count"
+SOURCE_COMMENTED_AT = "source_commented_at"
+# The embedded parts a mirrored copy's text holds, placed for the list it was written with
+# (`parts.inline`), by part id joined with commas; absent for none. A list refresh
+# reads it to keep such a copy from readers who may not read a part.
+PARTS_INLINE_KEY = "source_parts_inline"
 # The card's admin and item tags a write stamped on a copy and its writer did not give it
 # itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
 CATALOG_TAGS_KEY = "source_catalog_tags"
@@ -95,6 +113,14 @@ def stored_author(value: str) -> str:
     holding an email address anywhere, which is dropped, never masked."""
     name = " ".join(_CONTROL_RE.sub(" ", value).split())
     return "" if _EMAIL_RE.search(name) else name[:MAX_AUTHOR_CHARS].rstrip()
+
+
+def created_sql(metadata: str) -> str:
+    """The SQL of an item's creation time at its source, read from the JSON column
+    `metadata`: NULL when the source records none."""
+    return (
+        f"parseDateTime64BestEffortOrNull(JSONExtractString({metadata}, '{CREATED_KEY}'), 0, 'UTC')"
+    )
 
 
 def stamped(
@@ -196,6 +222,7 @@ __all__ = [
     "CREATED_KEY",
     "DATE_KEY",
     "DERIVED_AT_KEY",
+    "DOCUMENT_ID_KEY",
     "IMPORTED_FROM_KEY",
     "ITEM_TYPE_KEY",
     "LINK_KEY",
@@ -203,9 +230,15 @@ __all__ = [
     "MAX_DATE_CHARS",
     "MAX_LINK_CHARS",
     "MCP_COPY_KIND",
+    "PARTITION_KEY",
+    "PARTS_INLINE_KEY",
     "REPO_FILE_KIND",
+    "SOURCE_COMMENTED_AT",
+    "SOURCE_COMMENT_COUNT",
+    "SOURCE_CONTAINER",
     "STATUS_KEY",
     "TERMS_KEY",
+    "created_sql",
     "dated_at",
     "display_link",
     "fold",

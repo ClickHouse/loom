@@ -78,10 +78,12 @@ async def test_cancelled_unanswered_send_keeps_keeper_key_until_its_safe_expiry(
 
 async def test_handled_lost_reply_cannot_turn_an_unsettled_claim_into_success(monkeypatch):
     keeper = Keeper(monkeypatch)
-    with pytest.raises(leases.LeaseUnavailable, match="unanswered"):
+    with pytest.raises(leases.LeaseUnavailable, match="sent and not answered") as unsettled:
         async with leases.holding("claim", ttl_s=60, settle_writes=True):
             keeper.send("lost-reply")
     assert "claim" in keeper.keys
+    assert unsettled.value.extra["outcome_unknown"] is True, "the send may have landed"
+    assert unsettled.value.extra["retry_after_s"] == 60, "the key is left to expire"
 
 
 async def test_nested_claim_cannot_move_outer_send_deadline_or_release_its_unknown_send(
@@ -109,10 +111,11 @@ async def test_impossible_receiver_bound_refuses_before_body_without_retaining_e
     monkeypatch,
 ):
     keeper = Keeper(monkeypatch)
-    with pytest.raises(leases.ClaimExpired):
+    with pytest.raises(leases.ClaimExpired) as refused:
         async with leases.holding("claim", ttl_s=10, settle_writes=True):
             pytest.fail("no work fits before the receiver's completion barrier")
     assert keeper.keys == {}
+    assert refused.value.extra["outcome_unknown"] is False, "the block never ran"
 
 
 async def test_default_write_timeout_still_leaves_a_full_claim_work_window(monkeypatch):

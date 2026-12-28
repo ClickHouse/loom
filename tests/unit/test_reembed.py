@@ -83,3 +83,33 @@ def test_a_width_the_coded_tables_do_not_take_is_refused_before_any_read(monkeyp
     embedder = SimpleNamespace(model_name="fake-ngram-512", dim=512)
     with pytest.raises(CodedWidthMismatchError, match="stores 3072-dim vectors"):
         asyncio.run(reembed_all(_NoQueries(), embedder))
+
+
+def test_the_old_models_vectors_go_on_the_re_embeds_delete_path(census_guard):
+    """Under the strict guard a delete from a content table outside its journal path
+    raises: the deletes of `--delete-old` name the path that covers their three tables."""
+    import asyncio
+
+    import pytest
+
+    from server.core import governance_journal
+    from server.memory.app.reembed import REEMBED_TABLES, delete_off_model
+
+    class _Statements:
+        def __init__(self) -> None:
+            self.executed: list[str] = []
+
+        async def execute(self, sql: str, **kw: object) -> None:
+            self.executed.append(sql)
+
+    ch = _Statements()
+    census_guard(ch)
+    with pytest.raises(governance_journal.GovernanceBypass):  # the guard sees these deletes
+        asyncio.run(ch.execute("DELETE FROM loom.memory_embeddings WHERE org = 'o'"))
+    ch.executed.clear()
+    for table in REEMBED_TABLES:
+        asyncio.run(delete_off_model(ch, table, "new-model", org="o"))
+    assert ch.executed == [
+        f"DELETE FROM loom.{table} WHERE embedding_model != 'new-model' AND org = {{org:String}}"
+        for table in ("memory_embeddings", "entity_vectors", "conversation_embeddings")
+    ]

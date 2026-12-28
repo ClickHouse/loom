@@ -97,17 +97,17 @@ async def test_a_worker_turn_reads_its_sources_controls_once_for_all_its_puts(
         return Controls(src.source_id, secret_policy="hold", secret_allow_patterns=("acme-\\d+",))
 
     monkeypatch.setattr(source_worker_turns.source_controls, "controls_of", controls_of)
-    source_worker_turns._turn_policies.clear()
+    source_worker_turns._turn_controls.clear()
     src = SimpleNamespace(org="acme", namespace="eng", name="decks", source_id="s1")
     turn = SimpleNamespace(src=src, holder="h1")
-    first = await source_worker_turns._screen_policy(turn)  # type: ignore[arg-type]
-    again = await source_worker_turns._screen_policy(turn)  # type: ignore[arg-type]
+    first = await source_worker_turns.screen_policy(turn)  # type: ignore[arg-type]
+    again = await source_worker_turns.screen_policy(turn)  # type: ignore[arg-type]
     assert first is again and read == ["decks"]
     assert (first.policy, first.source_name) == ("hold", "decks")
     # another turn of the source reads them again
-    await source_worker_turns._screen_policy(SimpleNamespace(src=src, holder="h2"))  # type: ignore[arg-type]
+    await source_worker_turns.screen_policy(SimpleNamespace(src=src, holder="h2"))  # type: ignore[arg-type]
     assert read == ["decks", "decks"]
-    source_worker_turns._turn_policies.clear()
+    source_worker_turns._turn_controls.clear()
 
 
 async def test_a_refused_call_counts_no_value_of_the_entries_before_it(
@@ -137,7 +137,7 @@ def test_a_worker_put_its_policy_refuses_answers_a_code_every_worker_goes_past(
         return Controls(s.source_id, secret_policy="refuse")
 
     monkeypatch.setattr(source_worker_turns.source_controls, "controls_of", refusing)
-    source_worker_turns._turn_policies.clear()
+    source_worker_turns._turn_controls.clear()
     writes_before = library.writes
     refused = ops._refused(
         lambda: ops._put(claim, ops._upload(text=f"{ops.TEXT} {CLOUD}")), "VALIDATION_FAILED"
@@ -146,7 +146,7 @@ def test_a_worker_put_its_policy_refuses_answers_a_code_every_worker_goes_past(
     assert refused.extra["reason"] == "secret_refused" and refused.extra["kinds"] == ["cloud_key"]
     assert CLOUD not in str(refused.to_detail())
     assert library.writes == writes_before and not library.docs
-    source_worker_turns._turn_policies.clear()
+    source_worker_turns._turn_controls.clear()
 
 
 async def test_a_connected_sources_turn_screens_under_its_own_controls(

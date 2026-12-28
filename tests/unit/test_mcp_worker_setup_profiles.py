@@ -4,10 +4,19 @@ from uuid import UUID
 
 import pytest
 
-from server.knowledge.api.models_worker_setup import WorkerProfilesInput
+from server.knowledge.api.models_worker_setup import WorkerProfilesInput, WorkerSpecSummary
 from server.knowledge.app import mcp_worker_setup_profiles as setup
 from server.knowledge.app.mcp_worker_routes import ProfileFields, WorkerProfile, open_worker_routes
+from server.observability import degradations
 from tests.unit.test_mcp_worker_routes import _PROFILE, _route
+
+
+@pytest.fixture(autouse=True)
+def no_reports(monkeypatch) -> AsyncMock:
+    """The collection's qualification reports: none, unless a test answers some."""
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr(setup, "spec_summaries", read)
+    return read
 
 
 @pytest.mark.asyncio
@@ -68,6 +77,50 @@ async def test_admin_read_does_not_expose_routes_or_unprovisioned_approval(monke
     body = result.model_dump_json()
     assert '"approval_generation":"9007199254740993"' in body
     assert "worker.example" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_profile_shows_its_spec_from_the_collections_reports(monkeypatch, no_reports):
+    """Fails when the summary is read for another collection, or a profile shows the
+    summary of another digest."""
+    route = _route()
+    _admin(monkeypatch)
+    monkeypatch.setattr(setup.approvals, "page_after", AsyncMock(return_value={}))
+    summary = WorkerSpecSummary(transport="http", ceiling="index", data_sets=[])
+    no_reports.return_value = {_PROFILE: summary, "9" * 64: summary}
+    async with open_worker_routes((route,)) as routes:
+        monkeypatch.setattr(setup, "current_routes", lambda: routes)
+        result = await setup.handle_worker_profiles(
+            WorkerProfilesInput(org="org", namespace="docs")
+        )
+    no_reports.assert_awaited_once_with("org", "docs", {_PROFILE})
+    (profile,) = result.profiles
+    assert profile.spec == summary
+
+
+@pytest.mark.asyncio
+async def test_a_failed_spec_read_leaves_the_profiles_and_their_approvals(monkeypatch, no_reports):
+    """Fails when the advisory spec read takes the list down with it, the list being where
+    an administrator finds the approval generation to revoke, or when the answer does not
+    say the summaries went unread."""
+    route = _route()
+    _admin(monkeypatch)
+    approval = setup.approvals.WorkerApproval(7, setup.approvals.LIVE, False, True)
+    load = AsyncMock(return_value={(route.worker_id, _PROFILE): approval})
+    monkeypatch.setattr(setup.approvals, "page_after", load)
+    no_reports.side_effect = TimeoutError("sources read timed out")
+    with degradations.scoped():
+        async with open_worker_routes((route,)) as routes:
+            monkeypatch.setattr(setup, "current_routes", lambda: routes)
+            result = await setup.handle_worker_profiles(
+                WorkerProfilesInput(org="org", namespace="docs")
+            )
+        notes = degradations.current()
+    assert result.status == "ok"
+    (profile,) = result.profiles
+    assert profile.spec is None and profile.approval_generation == "7"
+    assert profile.approved_modes == ["live"]
+    assert notes == ["knowledge.source.worker_profiles: spec_unread (TimeoutError)"]
 
 
 @pytest.mark.asyncio

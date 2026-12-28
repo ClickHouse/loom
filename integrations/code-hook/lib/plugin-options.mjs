@@ -16,7 +16,14 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
+import { automaticPerItemSetting } from "./automatic-reads.mjs";
+import {
+  claudeEndpoint,
+  claudeEndpointOrNull,
+  EndpointError,
+  INVALID_PER_ITEM,
+  parseEndpoint,
+} from "./mcp-endpoint.mjs";
 
 import { hookClient } from "./hook-client.mjs";
 import {
@@ -70,17 +77,12 @@ export function sessionContextOn(env = process.env) {
   return claudeEntryInUse(env) && planeEnabled("code", env) && envSwitch("LOOM_MCP_CODE_SCOPE", true, env);
 }
 
-/** Whether the headers helper names the checkout's repository (X-Loom-Repo):
- *  Claude Code's plugin entry with the memory plane on, whatever the code
- *  scope says. Code mode lists no memory tool, so nothing would be hidden. */
-export function repoContextOn(env = process.env) {
-  return claudeEntryInUse(env) && planeEnabled("memory", env);
-}
-
-/** Whether SessionStart publishes the checkout context and the headers helper
- *  waits for it: for the code scope or for the repository header. */
+/** Whether SessionStart publishes the checkout context, the headers helper
+ *  waits for it and names the checkout's repository (X-Loom-Repo): for the
+ *  memory plane, whatever the code scope says, and for the code scope, so the
+ *  server can answer that a checkout has no index. */
 export function projectContextOn(env = process.env) {
-  return sessionContextOn(env) || repoContextOn(env);
+  return sessionContextOn(env) || (claudeEntryInUse(env) && planeEnabled("memory", env));
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which
@@ -126,9 +128,9 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
  *  prompt's context off leaves the answer as it is), the `prompt_context`,
- *  `prompt_recall`, `native_memory`, `capture_review`, `local_first` and
- *  `pr_decisions` options as written, and whether Claude Code ran the hook as
- *  its plugin's.
+ *  `prompt_recall`, `error_recall`, `no_recall_agents`, `native_memory`,
+ *  `capture_review`, `local_first`, `pr_decisions` and `working_tree` options as
+ *  written, and whether Claude Code ran the hook as its plugin's.
  *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
@@ -151,10 +153,13 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+    errorRecall: String(env.CLAUDE_PLUGIN_OPTION_ERROR_RECALL || ""),
+    noRecallAgents: String(env.CLAUDE_PLUGIN_OPTION_NO_RECALL_AGENTS || ""),
     native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
     review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
     localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
     prDecisions: String(env.CLAUDE_PLUGIN_OPTION_PR_DECISIONS || ""),
+    workingTree: String(env.CLAUDE_PLUGIN_OPTION_WORKING_TREE || ""),
   });
 }
 
@@ -173,6 +178,32 @@ export function endpointModeNotice(env = process.env) {
   return (
     `Loom: LOOM_MODE=${asked} does not change this Claude Code install, whose MCP endpoint selects ${mode}; ` +
     "set the mode in server_url instead (`schema_profile=plugin&mode=memory` or `mode=code`, no mode for both)."
+  );
+}
+
+/** The line of a Claude Code install whose MCP endpoint asks other per-item
+ *  content than its `automatic_per_item` setting, or names a value that reads as
+ *  none of `own`, `false` and `true` (the words parseEndpoint takes for each):
+ *  the plugin cannot change the URL the client connects to, so the person sets it
+ *  there. A URL that names none asks `own`. "" where they agree, for an invalid
+ *  endpoint and for any other entry. */
+export function endpointPerItemNotice(env = process.env, config = loomConfig()) {
+  if (!claudeEntryInUse(env)) return "";
+  const endpoint = claudeEndpointOrNull(env);
+  if (!endpoint) return "";
+  const { value } = automaticPerItemSetting(env, config);
+  const fix = `set include_per_item=${value} in server_url`;
+  if (endpoint.includePerItem === INVALID_PER_ITEM)
+    return (
+      "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true " +
+      "(on, yes or 1 for true; off, no or 0 for false); " +
+      `${fix}, as automatic_per_item asks.`
+    );
+  const asked = endpoint.includePerItem ?? "own";
+  if (asked === value) return "";
+  return (
+    `Loom: automatic_per_item is ${value}, but this install's MCP endpoint asks ${asked}; ` +
+    `${fix} so the MCP connection asks the same.`
   );
 }
 
@@ -205,6 +236,16 @@ export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
 }
 
+/** The saved `error_recall` option, "" when no session saved one. */
+export function installErrorRecall({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).errorRecall || "");
+}
+
+/** The saved `no_recall_agents` option, "" when no session saved one. */
+export function installNoRecallAgents({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).noRecallAgents || "");
+}
+
 /** The saved `native_memory` option, "" when no session saved one. */
 export function installNative({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).native || "");
@@ -223,6 +264,11 @@ export function installLocalFirst({ tmp } = {}) {
 /** The saved `pr_decisions` option, "" when no session saved one. */
 export function installPrDecisions({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).prDecisions || "");
+}
+
+/** The saved `working_tree` option, "" when no session saved one. */
+export function installWorkingTree({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).workingTree || "");
 }
 
 /** Whether the coding plugins offer a PR's decisions block after `gh pr

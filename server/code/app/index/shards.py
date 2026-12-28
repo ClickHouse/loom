@@ -7,7 +7,10 @@ workers whose work is per entry and reads the entry's mirror, and the shipment a
 which claims the `code_paths` jobs of the namespaces of its shard group (`claim_scope`,
 `WorkerSpec.sharded`). An entry's owner is the rendezvous-hash winner of its mirror key
 (`git_dir`, else `git_remote`) among the members, so the branches of one repository land on
-one pod, and a pod that joins or leaves moves only the entries it wins or won.
+one pod, and a pod that joins or leaves moves only the entries it wins or won. The document
+source sync is sharded too but owns no entry here: each pod, of any group, starts the
+sources in the order of its own `rank` of them (its `host`) and leases each turn
+(`server.knowledge.app.source_sync`).
 
 A member is a host whose presence row `code_shard/<host>` in `loom.leases` was renewed
 within `code_shard_grace_s`. A pod takes its row once its mirror warm-up has cloned the
@@ -123,13 +126,14 @@ def claim_scope() -> jobs.Namespaces | None:
     return jobs.Namespaces(tuple(sorted(ns for ns, g in listed.items() if g)), False)
 
 
+def rank(member: str, key: str) -> bytes:
+    """`member`'s rendezvous hash for `key`: the highest among the members wins it."""
+    return hashlib.sha256(f"{member}\n{key}".encode()).digest()
+
+
 def owner(key: str, members: Iterable[str]) -> str | None:
     """The rendezvous-hash winner of `key` among `members`; None with no member."""
-    return max(
-        members,
-        key=lambda m: hashlib.sha256(f"{m}\n{key}".encode()).digest(),
-        default=None,
-    )
+    return max(members, key=lambda m: rank(m, key), default=None)
 
 
 async def _member_rows() -> dict[str, float]:

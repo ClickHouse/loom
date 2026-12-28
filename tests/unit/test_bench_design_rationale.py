@@ -29,6 +29,7 @@ from bench.design_rationale.llm import (
 from bench.design_rationale.loom import EXTRACT_TIMEOUT_S, PRE_EDIT_BUDGET, Loom
 from bench.design_rationale.taskset import Document, TaskSetError, load, parse_key, parse_sample
 from server.knowledge.app.writes import chunk_text
+from server.llm import traits
 from server.memory.app.decision_extract import source_windows
 from server.memory.app.for_file import render_block
 from server.memory.domain import decision_extract as dx
@@ -37,6 +38,13 @@ from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "bench" / "design_rationale" / "example"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_traits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model call here can teach its model a reserve, which lives in the process's
+    learned traits: each test has its own."""
+    monkeypatch.setattr(traits, "_TRAITS", {})
 
 
 # ---------------------------------------------------------------- task set
@@ -477,6 +485,37 @@ async def test_every_provider_request_is_checked_and_recorded(tmp_path):
     raised = httpx.Request("POST", "https://x/v1", json={"max_completion_tokens": 100_000})
     with pytest.raises(CapReached):
         await client._before(raised)
+
+
+def test_a_provider_call_returns_the_tokens_of_every_billed_reply(tmp_path, monkeypatch):
+    """A reply cut inside its reasoning and its re-send are two billed requests: the call
+    returns both requests' tokens, and the ledger holds a row for each."""
+    replies = [
+        {
+            "choices": [{"message": {"content": "<think>weigh the"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 40, "completion_tokens": 8},
+        },
+        {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 41, "completion_tokens": 5},
+        },
+    ]
+    real = httpx.AsyncClient
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=replies.pop(0))
+
+    monkeypatch.setattr(
+        llm.httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    ledger = Ledger(tmp_path / "ledger.jsonl", max_usd=0.01)
+    client = ProviderComplete("gpt-4o-mini", ledger)
+    client.stage = "judge"
+    assert client("s", "u", 8) == Reply("ok", 81, 13)
+    assert [(r["in"], r["out"]) for r in ledger.rows()] == [(40, 8), (41, 5)]
 
 
 def test_a_task_filter_naming_no_task_is_refused(tmp_path, capsys):
@@ -1345,7 +1384,8 @@ def test_a_resume_with_another_extraction_model_is_refused(tmp_path):
 def test_the_pre_edit_bound_covers_a_block_at_its_margin():
     # Decisions filling the whole-row ceiling to within a few characters (each line is
     # its 28-character head, the value and a newline), six past it (the left-out line
-    # prints), and facts past the budget (the "… more" line prints).
+    # prints), and facts past the budget (the "… more" line prints). Every row is written
+    # in Loom: a row that stores no class prints fenced as copied text, a longer line.
     whole = settings.memory_for_file_whole_tokens
     decisions = [
         {
@@ -1354,6 +1394,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "d" * 1170,
             "tags": ["decision"],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(5)
     ]
@@ -1367,6 +1408,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "x" * 7000,
             "tags": ["decision"],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(6)
     ]
@@ -1377,6 +1419,7 @@ def test_the_pre_edit_bound_covers_a_block_at_its_margin():
             "value": "f" * 300,
             "tags": [],
             "namespace": "ns",
+            "source_class": "asserted",
         }
         for i in range(40)
     ]

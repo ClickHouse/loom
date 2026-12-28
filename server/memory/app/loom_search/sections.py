@@ -47,6 +47,7 @@ from server.core.read_envelope import (
     TrimmedReason,
     WithheldReason,
 )
+from server.memory.domain.search_types import Looked
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from server.core.past_time import Instants
     from server.knowledge.api.models_docset import LiteralOutcome
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app.knowledge_search import SearchScope
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
     from server.knowledge.app.source_filter import SourceSelection
@@ -71,14 +73,12 @@ SEARCH_RESERVE_S = 0.3
 # spent the budget still serves the sections that answer at once.
 # not a setting: the op's latency budget is the knob; this only keeps the sections a window
 SECTION_MIN_WINDOW_S = 0.5
-# not a setting: how often the wait reads the deadline again, which provider waits extend
-_RECHECK_S = 0.25
 # not a setting: how long a cancelled section gets to unwind before the answer leaves
 _CANCEL_WAIT_S = 0.1
 
 
-# A literal or document filter of the request (`plan_filters`), which a section either
-# honours or reports itself skipped for (`filter_skip`).
+# A literal, document, facet or link filter of the request (`plan_filters`), which a section
+# either honours or reports itself skipped for (`filter_skip`).
 PlanFilter = Literal[
     "contains",
     "contains_whole",
@@ -88,12 +88,15 @@ PlanFilter = Literal[
     "source_classes",
     "formats",
     "block_types",
+    "facets",
+    "linked_to",
+    "not_linked",
 ]
 
 
 def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
-    """The literal and document filters `input` sets. `contains_whole` without
-    `contains` sets none."""
+    """The literal, document, facet and link filters `input` sets. `contains_whole`
+    without `contains` sets none, and neither does an empty `facets`."""
     on: dict[PlanFilter, bool] = {
         "contains": input.contains is not None,
         "contains_whole": input.contains is not None and input.contains_whole,
@@ -103,6 +106,10 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
         "source_classes": bool(input.source_classes),
         "formats": bool(input.formats),
         "block_types": bool(input.block_types),
+        # Only knowledge items carry facets.
+        "facets": bool(input.facets),
+        "linked_to": input.linked_to is not None,
+        "not_linked": input.not_linked is not None,
     }
     return frozenset(name for name, set_ in on.items() if set_)
 
@@ -110,13 +117,15 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
 @dataclass(frozen=True)
 class Seen:
     """The refs a request's `exclude` names, by the section that serves them: document
-    hit refs, conversation turn refs, memory keys and catalogue card addresses."""
+    hit refs, conversation turn refs, memory keys, and catalogue card addresses and hit
+    refs."""
 
     documents: tuple[str, ...] = ()
     turns: frozenset[str] = frozenset()
     keys: tuple[str, ...] = ()
-    # The `catalog://` addresses a catalogue hit's `next` reads: a hit whose card the
-    # caller has read is left out.
+    # The `catalog://` addresses a catalogue hit's `next` reads and the refs of catalogue
+    # hits (`card_ref`): a hit whose card the caller has read, or whose ref it names, is
+    # left out.
     cards: frozenset[str] = frozenset()
 
 
@@ -173,11 +182,15 @@ class SearchPlan:
     listing: bool = False
     # `order` as the rule served it otherwise than sent; None when served as sent.
     order_applied: Applied | None = None
-    # The sources `sources` and `kinds` select, resolved once for the sections that
-    # honour them; None when the request sends neither.
-    selection: SourceSelection | None = None
-    # The refs `exclude` names, which the knowledge, conversation and memory sections
-    # leave out.
+    # `recheck_permissions` as the clamp served it (`permission_recheck.clamp`); None
+    # when served as sent.
+    recheck_applied: Applied | None = None
+    # The knowledge scope under `sources` and `kinds` (`resolve_scope`): the namespaces
+    # that hold the sources they select, and those sources. Resolved once for the
+    # sections that honour them; None when the request sends neither.
+    source_scope: SearchScope | None = None
+    # The refs `exclude` names, which the knowledge, conversation, memory and catalogue
+    # sections leave out.
     exclude: Seen = Seen()
     # The readable names of the request's `namespaces`, which every section reads instead
     # of its fan-out, each up to its own cap (`named_scope`); None when it names none.
@@ -190,6 +203,14 @@ class SearchPlan:
     # The `knowledge.search` input the knowledge section sends at the request's record
     # time, checked before any section starts; None when it does not read then.
     knowledge_at: KnowledgeSearchInput | None = None
+    # The request's audience cut the code scope's repository namespace, which
+    # `repo_namespace` then leaves out: no leg counts its documents or decisions.
+    repo_cut: bool = False
+
+    @property
+    def selection(self) -> SourceSelection | None:
+        """The sources `sources` and `kinds` select; None when the request sends neither."""
+        return None if self.source_scope is None else self.source_scope.sources
 
 
 def filter_skip(
@@ -201,9 +222,12 @@ def filter_skip(
 ) -> LegCoverage | None:
     """The skipped leg of section `name` when the request sets a literal or document
     filter outside `honours`, the ones the section applies, or a source filter the
-    section does not honour (`sources`): it serves no hit the filter leaves out. None
-    when it honours every one the request sets."""
-    if plan.filters - honours or (plan.selection is not None and not sources):
+    section does not honour: with `sources` it honours a filter's names and source kinds,
+    never its key kinds, which keep the knowledge chunks that hold a key. It serves no
+    hit the filter leaves out. None when it honours every one the request sets."""
+    selection = plan.selection
+    unsourced = selection is not None and (not sources or bool(selection.key_kinds))
+    if plan.filters - honours or unsourced:
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     return None
 
@@ -280,7 +304,9 @@ class SectionResult:
     sources: list[SourceCoverage] = field(default_factory=list)
     # The error the section raised: some are the call's answer rather than a leg's state.
     error: BaseException | None = None
-    # Legs the section ran besides its own, listed after it: one per live source.
+    # Legs the section ran besides its own, listed after it: one per live source, or the
+    # knowledge section's facet counts when they left items out, could not be read or ran
+    # past the section's cut.
     legs: list[LegCoverage] = field(default_factory=list)
     # What those live legs served, for the answer's read receipts.
     live_legs: tuple[LegResult, ...] = ()
@@ -297,6 +323,16 @@ class SectionResult:
     # The past-time block of a section read at the request's time, which the answer's
     # coverage merges; None for a read of the present.
     past: Coverage | None = None
+    # Whether part of what the request's audience cost the section went uncounted, for a
+    # section that counted it (`withheld`): its leg reads partly searched for the audience
+    # then alone. None for a section that counted nothing, whose leg reads so whenever the
+    # request lost a namespace to its audience.
+    audience_lost: bool | None = None
+    # What of its namespaces a section that answered did not read (`searched`).
+    looked: Looked = field(default_factory=Looked)
+    # The knowledge hits an open mark ranked lower, by (namespace, source_uri, chunk_idx):
+    # the citation prior keeps their slots.
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
 
 
 class Section(Protocol):
@@ -308,7 +344,8 @@ class Section(Protocol):
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         """The section's answer and its leg: searched, or partly searched with the
-        readable namespaces a limit left unread."""
+        readable namespaces a limit left unread or, on memory, the vector search of the
+        question ended before at a tier."""
         ...
 
 
@@ -422,14 +459,11 @@ async def finish_section(
 async def _wait_until(
     tasks: Collection[asyncio.Task[SectionResult]], deadline: Deadline
 ) -> set[asyncio.Task[SectionResult]]:
-    """Wait for `tasks` until `deadline`, read again every `_RECHECK_S`, then stop the
+    """Wait for `tasks` until `deadline` (`cut_deadline.wait_before_cut`), then stop the
     ones still running and return them. A caller's cancellation stops every task and is
-    raised: `wait` leaves its tasks running."""
-    # A step started eagerly may be done already, deadline or not.
-    pending = {task for task in tasks if not task.done()}
+    raised: the wait leaves its tasks running."""
     try:
-        while pending and (left := deadline.left()) > 0:
-            _, pending = await asyncio.wait(pending, timeout=min(left, _RECHECK_S))
+        pending = await cut_deadline.wait_before_cut(tasks, left=deadline.left)
     except BaseException:
         await _stop(tasks)
         raise

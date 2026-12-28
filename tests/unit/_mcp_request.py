@@ -3,8 +3,11 @@ without the endpoint's `loom_op` routing and screen."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
+from server.operations.toolsets import resolve_toolset
+from server.settings import settings
 from server.transport import mcp
 
 
@@ -15,10 +18,17 @@ async def handle_request(
     mcp_session_id: str = "",
     schema_profile: str | None = None,
     toolset: str | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
     async def dispatch(req: Any) -> dict[str, Any] | None:
         return await mcp._dispatch_request(
             req, auth, client_name, mcp_session_id, schema_profile, toolset
         )
 
-    return await mcp._gate_and_observe(payload, headers={}, dispatch=dispatch, auth=auth)
+    return await mcp._gate_and_observe(
+        payload,
+        headers=headers or {},
+        dispatch=dispatch,
+        auth=auth,
+        toolset=resolve_toolset(toolset, settings.mcp_toolset),
+    )

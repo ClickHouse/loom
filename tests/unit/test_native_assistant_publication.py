@@ -14,9 +14,12 @@ from starlette.responses import JSONResponse
 
 from server.assistant.api.models import AssistantCompletion, AssistantUsage
 from server.assistant.app import routes, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core import request_tail
+from server.observability import invocation
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._assistant_script import citations_of
 
 # What the runtime's stream sets before `[DONE]` (`completion.build`), which the whole
 # response carries and names its model from.
@@ -84,9 +87,14 @@ def publication(monkeypatch):
     async def authorize(*args):
         return None
 
-    ticket = SimpleNamespace(mirrored=True, release=lambda: None)
+    async def end_turn():
+        return None
 
-    async def admitted(*args):
+    ticket = SimpleNamespace(
+        mirrored=True, release=lambda: None, end_turn=end_turn, answer_set=AnswerSet("n", ("n",))
+    )
+
+    async def admitted(*args, **kwargs):
         return ticket
 
     async def stream(ticket, messages, answer, **kwargs):
@@ -113,17 +121,17 @@ async def _whole_response(state, surface):
         if state.stage == "accounting":
             state.current = False
 
-    def close(error):
+    async def close(error):
         assert error is None
         request_tail.defer_required(accounting)
 
     messages = [{"role": "user", "content": "our policy"}]
     if surface == "chat":
-        answer = runtime.Answer(mirrored=True)
+        answer = runtime.Answer(state.ticket.answer_set, mirrored=True)
         held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id="r"))
         return await routes._whole(runtime.stream(state.ticket, messages, answer), held)
     answer = await runtime.ask(state.auth, "acme", "n", messages)
-    close(None)
+    await close(None)
     return JSONResponse({"answer": "".join(answer.text)})
 
 
@@ -171,7 +179,6 @@ def test_whole_answer_renews_tool_proof_after_accounting_and_headers(publication
 
 @pytest.mark.parametrize("whole_page", [False, True])
 def test_help_receipts_preserve_the_verified_section_anchor(whole_page):
-    from server.assistant.app import evidence
     from server.assistant.app.tools import Receipt
 
     section = {"section": "Sharing > Collections", "anchor": "collections"}
@@ -185,7 +192,7 @@ def test_help_receipts_preserve_the_verified_section_anchor(whole_page):
     if whole_page:
         result.update(section="", anchor="", sections=[section])
     receipt = Receipt("help.get", {}, result, "model_tool", 1)
-    (citation,) = evidence.verify("[help:features/sharing.md § Sharing > Collections]", [receipt])
+    (citation,) = citations_of("[help:features/sharing.md § Sharing > Collections]", [receipt])
     assert citation.verified and citation.ref == "features/sharing.md"
     assert citation.anchor == "collections"
 
@@ -211,16 +218,18 @@ def test_stream_terminal_renews_nested_proofs_after_accounting(
         if stage == "accounting":
             state.current = False
 
-    def close(error):
+    async def close(error):
         if error is None:
             request_tail.defer_required(accounting)
 
     held = SimpleNamespace(
         ticket=state.ticket,
-        answer=runtime.Answer(mirrored=mirrored),
+        answer=runtime.Answer(state.ticket.answer_set, mirrored=mirrored),
         close=close,
         finished=False,
-        row=SimpleNamespace(request_id="stream-publication"),
+        row=SimpleNamespace(
+            request_id="stream-publication", call=invocation.OpenCall(None, None, {})
+        ),
     )
 
     async def app(scope, receive, send):
@@ -284,7 +293,7 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
     async def accounting():
         accounted.append(True)
 
-    def close(error):
+    async def close(error):
         if not released:
             released.append(error)
             assert request_tail.defer_required(accounting)
@@ -293,7 +302,10 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
         ticket=state.ticket,
         close=close,
         finished=False,
-        row=SimpleNamespace(request_id="stream-source-proof"),
+        row=SimpleNamespace(
+            request_id="stream-source-proof", call=invocation.OpenCall(None, None, {})
+        ),
+        answer=SimpleNamespace(ignored_args=[]),
     )
 
     async def app(scope, receive, send):

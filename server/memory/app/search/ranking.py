@@ -5,19 +5,21 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
 from server.llm import endpoint_posture
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
-from server.memory.app.search.knobs import _mention_boost_weight, _resolve_prior_cap
+from server.memory.app.search.context import SearchContext, reached_namespaces
+from server.memory.app.search.knobs import _mention_boost_weight, _resolve_prior_cap, can_promote
 from server.memory.app.search.scoring import (
     _effective_ann_boosts,
     _effective_arm_boosts,
     _record_rerank_trail,
 )
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, hit_sort_key
 from server.observability import degradations
 from server.settings import settings
@@ -38,16 +40,20 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
     entities_by_key: dict[str, list[str]] = {}
     missing = [h.memory_key for h in ctx.all_hits if not getattr(h, "entities", None)]
     if missing:
+        params: dict[str, Any] = {"org": ctx.input.org, "keys": missing}
         try:
+            names = await label_scope.where(
+                params, org=ctx.input.org, targets=reached_namespaces(ctx), table=EMBEDDINGS
+            )
             _rows = await get_client().query_all(
-                """
+                f"""
                 SELECT memory_key, any(entities) AS entities
                 FROM loom.memory_embeddings FINAL
-                WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-                  AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+                WHERE org = {{org:String}} AND {names}
+                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
                 GROUP BY memory_key
                 """,
-                {"org": ctx.input.org, "nss": list(ctx.namespaces), "keys": missing},
+                params,
             )
             entities_by_key = {
                 str(r["memory_key"]): [str(e) for e in (r["entities"] or []) if e] for r in _rows
@@ -113,14 +119,44 @@ def _apply_global_fusion(ctx: SearchContext) -> None:
         h.rank_score = float(fused)
     _defer_citing_rows(all_hits)  # a digest that cites a fact defers to it
     all_hits.sort(key=hit_sort_key)
-    # An exact identifier match outranks every neighbour.
-    from server.memory.domain.query_planner import identifier_tokens, pin_identifier_hits
+
+
+def _pin_identifiers(ctx: SearchContext, calibration: Any = None) -> None:
+    """Lift matching facts above neighbours after all relevance boosts."""
+    all_hits = ctx.all_hits
+    if not all_hits:
+        return
+    from server.memory.app.search.key_match import search_lookup
+    from server.memory.domain.query_planner import (
+        identifier_tokens,
+        is_lookup_key,
+        pin_identifier_hits,
+    )
 
     _idents = identifier_tokens(str(getattr(ctx.input, "query", "") or ""))
-    if _idents:
-        pinned = pin_identifier_hits(all_hits, _idents)
+    lookup = search_lookup(ctx.input)
+    if _idents or lookup:
+        from server.memory.app.embedder_calibration import effective_abstain_threshold
+
+        threshold = effective_abstain_threshold(
+            settings.memory_search_abstain_threshold, calibration
+        )
+
+        def allowed(hit: _MemorySearchHit, by_name: bool) -> bool:
+            return can_promote(ctx.input, hit, by_name=by_name, abstain=threshold)
+
+        pinned = pin_identifier_hits(all_hits, _idents, lookup=lookup, allowed=allowed)
         if pinned:
             ctx.actual_work["identifier_pinned"] = int(pinned)
+            if lookup:
+                basis = (
+                    "phrase"
+                    if lookup.verified_only
+                    else ("key" if is_lookup_key(ctx.input.query.strip()) else "symbol")
+                )
+                for h in all_hits[:pinned]:
+                    if h.score_components.get("named_match"):
+                        h._named_basis = basis
 
 
 def _apply_chronological_sort(ctx: SearchContext) -> None:
@@ -158,7 +194,7 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
     """Pluggable rerank: if the request or namespace names a reranker, send the pool's rows
     that no identifier pin holds to it; it returns a permutation of them (the input order
     when it fails). Yields to chronological_intent (the date-sort above owns the order)."""
-    from server.memory.app.rerank import RerankCandidate, rerank
+    from server.memory.app.rerank import RerankCandidate, endpoint_timeout_s, rerank
 
     input = ctx.input
     if not (ctx.endpoint and ctx.all_hits and not ctx.chronological_intent):
@@ -167,7 +203,11 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
     # An exact identifier match is the answer (`pin_identifier_hits`) and the reranker never
     # reads the key it may have matched on: pinned rows keep their slots, the reranker
     # orders the rows in the others.
-    slots = [i for i, h in enumerate(before) if not h.score_components.get("identifier_match")]
+    slots = [
+        i
+        for i, h in enumerate(before)
+        if not (h.score_components.get("identifier_match") or h.score_components.get("named_match"))
+    ]
     rest = [before[i] for i in slots]
     if len(rest) < 2:
         return  # nothing the reranker could reorder: no model call
@@ -191,7 +231,7 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
             query=input.query,
             candidates=candidates,
             org=input.org,
-            timeout_s=settings.memory_search_rerank_timeout_s,
+            timeout_s=endpoint_timeout_s(ctx.endpoint, settings.memory_search_rerank_timeout_s),
         )
     # Candidates map back to their hits by identity: extraction writes a key once per
     # session, so a key names several hits.

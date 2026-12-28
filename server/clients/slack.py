@@ -45,6 +45,8 @@ from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 
 SLACK_URL = "https://slack.com/api"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = SLACK_URL
 REQUIRED_SCOPES = frozenset({"channels:history", "channels:read"})
 # Names for people, matching people by email, and the opt-out reaction; nothing that
 # reads a private channel or a direct message, or writes.
@@ -67,6 +69,7 @@ _DOCUMENTED: Mapping[str, Declared] = MappingProxyType(
     {
         "conversations.info": Declared(50 / 60, burst=1),
         "conversations.history": Declared(50 / 60, burst=1),
+        "conversations.list": Declared(20 / 60, burst=1),
         "conversations.members": Declared(100 / 60, burst=1),
         "conversations.replies": Declared(50 / 60, burst=1),
         "users.conversations": Declared(50 / 60, burst=1),
@@ -211,7 +214,7 @@ def parse_credential(credential: str) -> str:
     if text.startswith("{"):
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             data = None
         if not isinstance(data, dict) or set(data) != {"bot_token"}:
             raise _not_a_bot_token()
@@ -306,6 +309,22 @@ async def app_channels(
     return found, _next_cursor("users.conversations", body, cursor)
 
 
+async def public_channels(token: str, *, cursor: str = "") -> tuple[list[ChannelInfo], str]:
+    """One page of the workspace's public channels, archived ones left out, each with
+    whether the app is in it, and the cursor of the next page ('' at the end). Nothing
+    joins a channel: the stored token may not (`ALLOWED_SCOPES`)."""
+    params: dict[str, Any] = {"types": "public_channel", "exclude_archived": "true", "limit": 1000}
+    if cursor:
+        params["cursor"] = cursor
+    body, _ = await _call(token, "conversations.list", params)
+    found = [
+        _channel(c, member=bool(c.get("is_member")))
+        for c in body.get("channels") or []
+        if isinstance(c, dict)
+    ]
+    return found, _next_cursor("conversations.list", body, cursor)
+
+
 async def channel_members(token: str, channel: str, *, cursor: str = "") -> tuple[list[str], str]:
     """One page of a channel's member ids, and the cursor of the next page ('' at the
     end). A value that is no member id is left out."""
@@ -358,6 +377,14 @@ async def replies(token: str, channel: str, ts: str, *, cursor: str = "", limit:
     return await _page(token, "conversations.replies", params, cursor, limit)
 
 
+def member_name(*names: object) -> str:
+    """The first of `names` that is not blank, its whitespace collapsed and cut at
+    `_MAX_NAME`: a member's name as a lookup answers it, and as an archive import shows
+    one its export lists. '' when every name is blank."""
+    found = next((" ".join(str(n).split()) for n in names if str(n or "").strip()), "")
+    return found[:_MAX_NAME]
+
+
 async def user_info(token: str, user: str) -> SlackUser:
     """A member's name, and email when the token holds users:read.email."""
     _checked(_USER_RE, user, "user")
@@ -392,16 +419,15 @@ def _user(raw: dict[str, Any], user: str) -> SlackUser:
     answer names none."""
     found = raw.get("profile")
     profile: dict[str, Any] = found if isinstance(found, dict) else {}
-    names = (
+    name = member_name(
         profile.get("display_name_normalized"),
         profile.get("display_name"),
         raw.get("real_name"),
         raw.get("name"),
     )
-    name = next((" ".join(str(n).split()) for n in names if str(n or "").strip()), "")
     return SlackUser(
         id=str(raw.get("id") or user),
-        name=name[:_MAX_NAME],
+        name=name,
         email=str(profile.get("email") or "").strip().lower(),
         is_bot=bool(raw.get("is_bot")),
         deleted=bool(raw.get("deleted")),
@@ -538,6 +564,7 @@ __all__ = [
     "ALLOWED_SCOPES",
     "CHANNEL_ID_RE",
     "METHOD_CLASSES",
+    "ORIGIN",
     "PRIVATE_ALLOWED_SCOPES",
     "PRIVATE_REQUIRED_SCOPES",
     "REQUIRED_SCOPES",
@@ -565,6 +592,7 @@ __all__ = [
     "history",
     "lookup_by_email",
     "parse_credential",
+    "public_channels",
     "replies",
     "user_info",
     "workspace_members",

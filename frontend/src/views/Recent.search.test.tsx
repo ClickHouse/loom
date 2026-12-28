@@ -7,10 +7,19 @@ import { SENSITIVE_LABEL } from "../lib/format";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { Recent } from "./Recent";
+import {
+  TYPE_IGNORED,
+  TYPE_PARTIAL,
+  TYPE_PAST_TIME,
+  typeRankedOnlyLine,
+  typeRefusedLine,
+} from "./recent/EntityTypeSelect";
 import { must } from "../test/must";
+import { axeViolations } from "../test/axe";
+import { NO_TYPES, TYPES_UNREAD } from "./explorer/useEntityTypes";
 
 // While a search is active the Memories view asks memory.search with `explain: true` (so
-// the per-hit evidence rides above the excerpt k) and puts each ranked hit's similarity and
+// the per-hit evidence rides on the wire) and puts each ranked hit's similarity and
 // score in its row's meta line and a "Why this result" button after it, whose popover holds
 // the breakdown. The count is the toolbar's alone: no summary line, no "Results" heading.
 
@@ -55,6 +64,12 @@ vi.mock("../api", async (importOriginal) => {
       throw new Error("no preview was expected");
     }),
     getMemory: vi.fn(),
+    // The Entity type select's options.
+    entityTypes: vi.fn(async () => ({
+      types: [{ kind: "entity_type", name: "account", parent_type: "" }],
+      counts: null,
+      countsApplied: true,
+    })),
     listConflicts: vi.fn(async () => ({ rows: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
@@ -78,7 +93,15 @@ vi.mock("../api", async (importOriginal) => {
     })),
   };
 });
-import { applyMemories, bulkGetMemories, conflictKeys, getMemory, listMemories, searchMemory } from "../api";
+import {
+  applyMemories,
+  bulkGetMemories,
+  conflictKeys,
+  entityTypes,
+  getMemory,
+  listMemories,
+  searchMemory,
+} from "../api";
 
 const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace,
@@ -1990,6 +2013,264 @@ describe("Recent search under Verified by another person", () => {
     expect(await screen.findByText(RERANK)).toBeInTheDocument();
     await waitFor(() => expect(toolbar()).toHaveTextContent("0 matches"));
     expect(screen.queryByText("No memory here was verified by another person")).toBeNull();
+  });
+});
+
+// The Entity type select: the page asks the search for the type and shows that answer's rows
+// alone, as under "Verified by another person".
+describe("Recent search under an entity type", () => {
+  const hit = (memory_key: string) => ({
+    ...writer,
+    memory_key,
+    memory_type: "semantic",
+    content_excerpt: `excerpt of ${memory_key}`,
+    distance: 0.3,
+    similarity: 0.7,
+    rank_score: 0.8,
+    confidence: 0.9,
+  });
+  const answer = (over: Record<string, unknown> = {}) =>
+    ({ results: [hit("coffee_pref")], embedding_model: "fake", ...over }) as never;
+  const keywordReads = () => vi.mocked(listMemories).mock.calls.filter(([, , opts]) => opts?.contains);
+  const lastSearch = () => must(vi.mocked(searchMemory).mock.calls.at(-1), "last searchMemory call")[2];
+  const typeSelect = () => within(toolbar()).getByRole("button", { name: "Entity type" });
+  async function pickType(value: string) {
+    await userEvent.click(typeSelect());
+    await waitFor(() => expect(item(value)).not.toBeNull());
+    await userEvent.click(item(value) as HTMLElement);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    window.history.replaceState(null, "", "/");
+    // The keyword read holds a row the typed search does not: it must never show.
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [entry("tea_pref")], total: 1, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    vi.mocked(searchMemory).mockImplementation(async () => answer());
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  it("sends entity_type, keeps it in the address and hides keyword rows", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    expect(new URLSearchParams(window.location.search).get("entity_type")).toBe("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    expect(lastSearch()).toMatchObject({ entity_type: "account", top_k: 50, legs: ["memory"] });
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+    expect(screen.queryByText("tea_pref")).toBeNull();
+    expect(keywordReads()).toHaveLength(0);
+    expect(screen.getByText("Keyword matches are hidden while this filter is on")).toBeInTheDocument();
+    // A search at another time takes no type.
+    const another = within(toolbar()).getByRole("button", { name: "Another time" });
+    expect(another).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText(TYPE_PAST_TIME)).toBeInTheDocument();
+  });
+
+  it("a reload with a type shows the empty state with the select set and clearable", async () => {
+    window.history.replaceState(null, "", "/?entity_type=account");
+    render(<Recent />);
+    expect(await screen.findByText("Search to see memories naming an entity of type account")).toBeInTheDocument();
+    expect(typeSelect()).toHaveTextContent("account");
+    // No listed row stands in for the search the filter needs.
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    await userEvent.click(within(toolbar()).getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText(/Search to see memories naming/)).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("entity_type")).toBeNull();
+  });
+
+  it("says the filter was not applied when the server ignored it, shows no row and retries", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ ignored_args: ["entity_type"] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const said = await screen.findByText(TYPE_IGNORED);
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    expect(toolbar()).not.toHaveTextContent("match");
+    expect(screen.queryByText(/No memory here names/)).toBeNull();
+    vi.mocked(searchMemory).mockImplementation(async () => answer());
+    const calls = vi.mocked(searchMemory).mock.calls.length;
+    await userEvent.click(within(must(said.parentElement, "notice")).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1));
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText(TYPE_IGNORED)).toBeNull();
+  });
+
+  it("says a refused type under the select, in the page's words", async () => {
+    vi.mocked(searchMemory).mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "server words",
+        detail: { reason: "entity_type_unknown" },
+      }),
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const line = await screen.findByText(typeRefusedLine("account", "alice"));
+    expect(typeSelect().getAttribute("aria-describedby")).toBe(line.id);
+    expect(screen.queryByText(/server words/)).toBeNull();
+    expect(screen.queryByText(/^Search failed/)).toBeNull();
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+  });
+
+  it("says a pending type under the select, with who accepts it", async () => {
+    vi.mocked(searchMemory).mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "server words",
+        detail: { reason: "entity_type_pending" },
+      }),
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const line = await screen.findByText("account is pending in alice; an admin accepts it in Settings → Structure.");
+    expect(line.textContent).toBe(typeRefusedLine("account", "alice", "pending"));
+    expect(typeSelect().getAttribute("aria-describedby")).toBe(line.id);
+    expect(screen.queryByText(typeRefusedLine("account", "alice"))).toBeNull();
+    expect(screen.queryByText(/server words/)).toBeNull();
+  });
+
+  it("says the type is not accepted here when the search left this namespace out", async () => {
+    const skipping = (skipped: string[]) => async () =>
+      answer({ results: [], type_check: { ranked_only: [], skipped, partial: false } });
+    vi.mocked(searchMemory).mockImplementation(skipping(["alice"]));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(await screen.findByText(typeRefusedLine("account", "alice"))).toBeInTheDocument();
+    expect(screen.queryByText(/No memory here names/)).toBeNull();
+    // Another namespace left out is not this page's.
+    vi.mocked(searchMemory).mockImplementation(skipping(["~alice"]));
+    await userEvent.type(screen.getByLabelText("Search memories"), "s");
+    expect(await screen.findByText("No memory here names an entity of type account")).toBeInTheDocument();
+    expect(screen.queryByText(typeRefusedLine("account", "alice"))).toBeNull();
+  });
+
+  it("a typed search that finds nothing names the type and clears it", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ results: [] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(await screen.findByText("No memory here names an entity of type account")).toBeInTheDocument();
+    expect(toolbar()).toHaveTextContent("0 matches");
+    await userEvent.click(screen.getByRole("button", { name: "Clear filter" }));
+    await waitFor(() => expect(lastSearch()).not.toHaveProperty("entity_type"));
+    expect(new URLSearchParams(window.location.search).get("entity_type")).toBeNull();
+  });
+
+  it("says what the type check did", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () =>
+      answer({ type_check: { ranked_only: ["alice"], skipped: [], partial: true } }),
+    );
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickType("account");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(await screen.findByText(typeRankedOnlyLine("account"))).toBeInTheDocument();
+    expect(screen.getByText(TYPE_PARTIAL)).toBeInTheDocument();
+  });
+
+  it("a failed read of the types says so under the toolbar, and Retry reads them again", async () => {
+    vi.mocked(entityTypes).mockRejectedValueOnce(new Error("down"));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.click(typeSelect());
+
+    const alert = must((await screen.findByText(TYPES_UNREAD)).closest("p"), "the alert");
+    expect(alert).toHaveAttribute("role", "alert");
+    await userEvent.keyboard("{Escape}");
+    expect(await axeViolations(alert)).toEqual([]);
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(entityTypes).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(TYPES_UNREAD)).toBeNull());
+    await userEvent.click(typeSelect());
+    await waitFor(() => expect(item("account")).not.toBeNull());
+  });
+
+  it("says no type is accepted and links Structure when the namespace has none", async () => {
+    vi.mocked(entityTypes).mockResolvedValueOnce({ types: [], counts: null, countsApplied: true } as never);
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.click(typeSelect());
+
+    const line = must((await screen.findByText(/No entity type is accepted/)).closest("p"), "the line");
+    expect(line).toHaveTextContent(NO_TYPES);
+    await userEvent.keyboard("{Escape}");
+    expect(await axeViolations(line)).toEqual([]);
+    await userEvent.click(within(line).getByRole("button", { name: "Open Structure" }));
+    expect(useStore.getState().view).toBe("setup");
+  });
+
+  // Fails when the loading state is an item: its value would be one more item beside the
+  // type the address names, which may be called "loading".
+  it("says the types are loading in a line, beside an addressed type of any name", async () => {
+    let answerTypes: (read: unknown) => void = () => {};
+    vi.mocked(entityTypes).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerTypes = resolve;
+      }) as never,
+    );
+    window.history.replaceState(null, "", "/?entity_type=loading");
+    render(<Recent />);
+    await screen.findByText("Search to see memories naming an entity of type loading");
+    await userEvent.click(typeSelect());
+
+    expect(await screen.findByText("Loading types…")).toHaveAttribute("role", "status");
+    expect(document.querySelectorAll('[cui-select-item][data-value="loading"]')).toHaveLength(1);
+    await act(async () =>
+      answerTypes({
+        types: [{ kind: "entity_type", name: "account", parent_type: "" }],
+        counts: null,
+        countsApplied: true,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByText("Loading types…")).toBeNull());
+    expect(item("account")).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(typeSelect()).toHaveTextContent("loading");
+  });
+
+  it("a search without a type sends no entity_type", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    expect(lastSearch()).not.toHaveProperty("entity_type");
+    await waitFor(() => expect(keywordReads().length).toBeGreaterThan(0));
   });
 });
 

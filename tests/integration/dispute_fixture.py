@@ -33,6 +33,7 @@ from typing import Any
 
 from tests.integration._mirror_ask_asgi import _ROOT, _environment, _stop_owned
 from tests.integration._redact import redact
+from tests.integration._session_protection import DECLARED
 
 READS = ("memory.search", "search.query", "context.pack", "memory.ask")
 SERVED_KEY, OTHER_KEY = "definition/active-user", "definition/active-user-finance"
@@ -215,9 +216,10 @@ class _Space:
         self.narrowed = token("one-user", "viewer", read_user_id="u1")
 
     async def post(self, op: str, token: str, body: dict[str, Any]) -> Any:
-        from tests.integration._resources import past_rate_limit
+        from tests.integration._resources import from_outside, past_rate_limit
 
-        sent = {"org": self.org, "namespace": self.ns, **body}
+        # A definition is the case's own text, which its token declares as from outside Loom.
+        sent = from_outside(op, {"org": self.org, "namespace": self.ns, **body})
         headers = {"Authorization": f"Bearer {token}"}
         return await past_rate_limit(
             lambda: self.client.post(f"/v1/{op}", json=sent, headers=headers)
@@ -495,7 +497,11 @@ async def _main(payload: dict[str, Any]) -> None:
     async with app.router.lifespan_context(app):
         set_query_tag("test.dispute_fixture")
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test", timeout=60) as c:
+        # Declared here: the suite's wrapper is installed in the test process alone, and the
+        # definitions are written through `memory.set`, a session-content op.
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test", timeout=60, headers=DECLARED
+        ) as c:
             health = (await c.get("/v1/health")).json()
             assert health["ch_ok"] is True
             assert health["fake_embedding"] is health["fake_llm"] is True

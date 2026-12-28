@@ -9,9 +9,11 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.knowledge.domain.attribution_optout import EMAIL_MAX_CHARS, MAX_CHANGES
+from server.operations.base import LEDGER_HIDDEN
 
 OptOutAddField = Annotated[
     list[Annotated[str, Field(min_length=3, max_length=400)]] | None,
+    LEDGER_HIDDEN,
     Field(
         default=None,
         max_length=MAX_CHANGES,
@@ -27,6 +29,7 @@ OptOutAddField = Annotated[
 ]
 OptOutRemoveField = Annotated[
     list[Annotated[str, Field(min_length=3, max_length=EMAIL_MAX_CHARS)]] | None,
+    LEDGER_HIDDEN,
     Field(
         default=None,
         max_length=MAX_CHANGES,
@@ -43,7 +46,7 @@ DryRunField = Annotated[
         default=False,
         description=(
             "Answer the preview of the call's previewed changes (the attribution opt-out "
-            "list) with its `preview_sha256`, and write nothing."
+            "list, `default_label`, `working_for`) with its `preview_sha256`; write nothing."
         ),
     ),
 ]
@@ -106,7 +109,7 @@ OptOutReadField = Annotated[
         default=None,
         description=(
             "The attribution opt-out list, oldest first; null unless the caller administers "
-            "the namespace."
+            "the namespace, and under an audience that narrows the request."
         ),
     ),
 ]

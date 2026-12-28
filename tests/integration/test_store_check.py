@@ -6,7 +6,9 @@ no longer has, and the decision cascade the decision mined from it alone; nothin
 refused to answer about goes, nor its decision. The transcripts and decisions are written
 in-process as the sync worker and the extractor write them; the check's start, both
 workers and the cascade run in-process, with Zoom's answers (`recording.zoom_token`,
-`zoom_instances`, `recording_state`) patched there."""
+`zoom_instances`, `get_user`, `recording_state`) patched there. A source that reads one
+person's meetings holds the deletions its sync records over the absent share until
+following is turned off, checked and turned on again."""
 
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ ORG = unique_org("store-check")
 NAME = "board-calls"
 OP = "knowledge.source.set_retention"
 MEETING = "84512345678"
+PERSON = "ada@acme.com"
 
 
 def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -44,9 +47,10 @@ def _live(url: str, token: str, ns: str, uri: str) -> bool:
     return bool(body.get("found")) and not body.get("superseded")
 
 
-def _seed(ch_client: Any, ns: str, source_id: str) -> None:
-    """A shared recording source, as an add stores it (an add needs a reachable store)."""
-    config = {"provider": "zoom", "ids": [MEETING]}
+def _seed(ch_client: Any, ns: str, source_id: str, config: dict[str, Any] | None = None) -> None:
+    """A shared recording source, as an add stores it (an add needs a reachable store):
+    one meeting id unless `config` says otherwise."""
+    config = config or {"provider": "zoom", "ids": [MEETING]}
     put_source(
         ch_client,
         {
@@ -78,9 +82,10 @@ def _due_now(ch_client: Any, ns: str, change_id: str) -> None:
     ch_client.insert("loom.knowledge_source_changes", [list(row.values())], column_names=list(row))
 
 
-async def _write(ns: str, uuid_: str, at: datetime) -> str:
+async def _write(ns: str, uuid_: str, at: datetime, host_key: str = "") -> str:
     """One transcript as a recording turn writes it: its instance uuid in
-    `metadata.ingested_from`, its meeting's start as its item time."""
+    `metadata.ingested_from`, its meeting's start as its item time, and the key of the
+    person a scope by user listed it for."""
     from server.knowledge.app import source_sync
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import sources as store
@@ -97,7 +102,38 @@ async def _write(ns: str, uuid_: str, at: datetime) -> str:
             uri,
             f"Speaker 1: the board reviewed item {uuid_}.",
             ingested_format="transcript",
-            extra_metadata={"source_item_type": "meeting_transcript"},
+            extra_metadata={
+                "source_item_type": "meeting_transcript",
+                **({"source_host_key": host_key} if host_key else {}),
+            },
+            source_date=at.isoformat(),
+        )
+    assert written
+    return uri
+
+
+async def _write_summary(ns: str, transcript: str, at: datetime) -> str:
+    """The store's summary of the meeting at `transcript`, at its summary address, as a
+    recording turn writes it."""
+    from server.knowledge.app import source_sync
+    from server.knowledge.domain.recording_copies import SUMMARY_FORMAT, summary_address
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import sources as store
+    from server.memory.domain.provenance import pipeline_actor
+
+    src = await store.get_source(ORG, ns, NAME)
+    uri = summary_address(transcript)
+    assert src is not None and uri is not None
+    meeting = transcript.rsplit("/", 2)[-2]
+    item = {"id": f"{meeting}/summary", "name": uri, "modifiedTime": at.isoformat()}
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        written = await source_sync.write_document(
+            src,
+            item,
+            uri,
+            f"The board reviewed the items of {transcript}.",
+            ingested_format=SUMMARY_FORMAT,
+            extra_metadata={"source_transcript_uri": transcript},
             source_date=at.isoformat(),
         )
     assert written
@@ -133,20 +169,24 @@ async def _cascaded(ns: str, key: str) -> dict[str, dict[str, Any]]:
 
 @pytest.fixture
 def zoom(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Zoom's answers by instance uuid, in this process."""
+    """Zoom's answers by instance uuid, and the users it knows, in this process."""
     from server.clients import recording
     from server.knowledge.app import sources as source_ops
 
     answers: dict[str, Any] = {}
     asked: list[str] = []
+    users: set[str] = set()
 
     async def zoom_token(credential: str) -> recording.ZoomToken:
         return recording.ZoomToken("tok", frozenset())
 
+    async def get_user(token: str, user: str) -> recording.RecordingUser | None:
+        return recording.RecordingUser(user, user, "active") if user in users else None
+
     async def zoom_instances(token: str, meeting_id: str) -> list[dict[str, Any]]:
         return [{"uuid": u} for u in answers]
 
-    async def recording_state(token: str, uuid_: str) -> str:
+    async def recording_state(token: str, uuid_: str, **_: Any) -> str:
         asked.append(uuid_)
         found = answers[uuid_]
         if isinstance(found, Exception):
@@ -156,8 +196,9 @@ def zoom(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(recording, "zoom_token", zoom_token)
     monkeypatch.setattr(recording, "zoom_instances", zoom_instances)
     monkeypatch.setattr(recording, "recording_state", recording_state)
+    monkeypatch.setattr(recording, "get_user", get_user)
     monkeypatch.setattr(source_ops, "credential_of", lambda src, warn=True: '{"k": "v"}')
-    return {"answers": answers, "asked": asked}
+    return {"answers": answers, "asked": asked, "users": users}
 
 
 async def _start(
@@ -186,6 +227,21 @@ async def _start(
     return 200, out.model_dump(mode="json")
 
 
+async def _checked(url: str, token: str, at: dict[str, str]) -> dict[str, Any]:
+    """The started check once the `knowledge_store_check` worker, run in this process,
+    has taken it out of `running`, or after a minute."""
+    from server.knowledge.workers import store_check as worker
+
+    deadline = time.monotonic() + 60
+    shown: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        await worker.run_pass()
+        shown = _post(url, token, "knowledge.source.inspect", at).json()["store_check"]
+        if shown["state"] != "running":
+            break
+    return shown
+
+
 @pytest.mark.asyncio
 async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
     control_plane_url: str,
@@ -198,7 +254,6 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
     from server.clients import recording
     from server.core.ch import get_client
     from server.knowledge.workers import source_governance as governance
-    from server.knowledge.workers import store_check as worker
 
     ns = f"sc-{uuid.uuid4().hex[:8]}"
     url = control_plane_url
@@ -235,13 +290,7 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
     assert status == 200, started
     assert (started["store_check"]["state"], started["store_check"]["total"]) == ("running", 3)
 
-    deadline = time.monotonic() + 60
-    shown: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        await worker.run_pass()
-        shown = _post(url, admin, "knowledge.source.inspect", at).json()["store_check"]
-        if shown["state"] != "running":
-            break
+    shown = await _checked(url, admin, at)
     assert shown["state"] == "done", shown
     assert (shown["checked"], shown["missing_at_store"]) == (3, 1)
     assert shown["usable_until"] and sorted(zoom["asked"]) == sorted(zoom["answers"])
@@ -284,3 +333,143 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
 
     off = _post(url, admin, OP, {**at, "follow_store": False})
     assert off.status_code == 200 and off.json()["follow_store"] is False
+
+
+async def _following(ns: str) -> Any:
+    """The stored source, with follow-the-store on as an applied change leaves it."""
+    from dataclasses import replace
+
+    from server.knowledge.app import source_controls
+    from server.knowledge.app import sources as source_ops
+    from server.knowledge.domain.source_controls import defaults
+    from server.knowledge.store import sources as store
+
+    src = await store.get_source(ORG, ns, NAME)
+    assert src is not None
+    controls = replace(defaults("recording", src.source_id), follow_store=True)
+    async with source_ops.sources_lease(ORG, ns):
+        await source_controls.write_controls(
+            src, controls, actor="human:ana@acme.com", raw_scope=""
+        )
+    return src
+
+
+async def _store_deleted(src: Any, uris: list[str]) -> int:
+    """What a sync turn records of the meetings the store answered deleted or trashed:
+    the meetings it counted."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app.source_sync_recording import record_store_deleted
+
+    source = SimpleNamespace(deleted_to_record=set(uris), follows_store=True, store_deleted_count=0)
+    await record_store_deleted(src, source)
+    return int(source.store_deleted_count)
+
+
+def _open_follow_candidates(ch_client: Any, ns: str, source_id: str) -> int:
+    rows = ch_client.query(
+        "SELECT count() FROM loom.document_removals FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND change_id = {id:String} AND state = 'candidate'",
+        parameters={"org": ORG, "ns": ns, "id": f"follow_store:{source_id}"},
+    )
+    return int(rows.result_rows[0][0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [1, 4], ids=["within_the_share", "over_the_share"])
+async def test_the_store_deletions_a_sync_records_are_held_over_the_share_until_checked(
+    control_plane_url: str,
+    ch_client: Any,
+    mint_test_token: Any,
+    zoom: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    deleted: int,
+) -> None:
+    """A source that reads one person's meetings follows the store with 25 transcripts,
+    and a summary of each meeting its sync found Zoom deleted. One meeting's two copies
+    are within a tenth of the 26 copies: the next governance pass removes them. Four
+    meetings' eight copies are more than a tenth of 29: they are held and counted on the
+    source, a store check is refused while it follows, turning following off cancels them
+    and keeps every copy, a check then finds the four transcripts missing by the person
+    they name, and turning following on again from it retires the four transcripts and
+    their summaries once the change's hour has passed."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client
+    from server.knowledge.domain.recording_scope import user_key
+    from server.knowledge.workers import source_governance as governance
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    ns = f"sd-{uuid.uuid4().hex[:8]}"
+    url = control_plane_url
+    admin = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="ana@acme.com")
+    at = {"org": ORG, "namespace": ns, "name": NAME}
+    source_id = str(uuid.uuid4())
+    config = {"provider": "zoom", "scope": "users", "users": [PERSON], "summaries": True}
+    _seed(ch_client, ns, source_id, config)
+    await get_client().connect()
+    old = datetime.now(UTC) - timedelta(days=400)
+    host = user_key(source_id, PERSON)
+    uuids = [f"m{i:02}-{ns}" for i in range(25)]
+    transcripts = [await _write(ns, u, old, host_key=host) for u in uuids]
+    gone, kept = transcripts[:deleted], transcripts[deleted:]
+    copies = [*gone, *[await _write_summary(ns, u, old) for u in gone]]
+    src = await _following(ns)
+    assert await _store_deleted(src, gone) == deleted  # meetings, each with two copies
+    assert _open_follow_candidates(ch_client, ns, source_id) == len(copies)
+
+    sync: dict[str, Any] = {}
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        await governance.run_pass()
+        sync = _post(url, admin, "knowledge.source.inspect", at).json()["sync"]
+        if sync.get("store_deleted_held") or not _live(url, admin, ns, gone[0]):
+            break
+    if deleted == 1:
+        assert not any(_live(url, admin, ns, u) for u in copies)
+        assert not sync.get("store_deleted_held")
+        assert all(_live(url, admin, ns, u) for u in kept)
+        # Left following, its sweeps would ask the next case's Zoom about it.
+        assert _post(url, admin, OP, {**at, "follow_store": False}).status_code == 200
+        return
+    assert sync["store_deleted_held"] == len(copies) == 8
+    assert all(_live(url, admin, ns, u) for u in [*copies, *kept])
+    # A source that follows the store takes no check.
+    status, following = await _start(url, admin, ns, monkeypatch)
+    assert (status, following["reason"]) == (422, "follow_store_on"), following
+
+    # The way out: following off cancels the held deletions and keeps every copy, ...
+    off = _post(url, admin, OP, {**at, "follow_store": False})
+    assert off.status_code == 200 and off.json()["follow_store"] is False
+    assert _open_follow_candidates(ch_client, ns, source_id) == 0
+    after = _post(url, admin, "knowledge.source.inspect", at).json()["sync"]
+    assert not after.get("store_deleted_held")
+    assert all(_live(url, admin, ns, u) for u in [*copies, *kept])
+    # ... a check finds the transcripts Zoom deleted while it still knows their person, ...
+    zoom["users"].add(PERSON)
+    zoom["answers"].update(
+        {u: "not_found" if i < deleted else "present" for i, u in enumerate(uuids)}
+    )
+    status, started = await _start(url, admin, ns, monkeypatch)
+    assert status == 200, started
+    shown = await _checked(url, admin, at)
+    assert (shown["state"], shown["missing_at_store"]) == ("done", deleted), shown
+    # ... and following turned on from it retires those transcripts and their summaries.
+    preview = _post(url, admin, OP, {**at, "follow_store": True, "dry_run": True})
+    assert preview.status_code == 200, preview.text[:300]
+    would = preview.json()["would_delete"]
+    assert would["documents"] == deleted  # the transcripts; each takes its summary
+    confirm = {**at, "follow_store": True, "confirm": NAME}
+    opened = _post(url, admin, OP, {**confirm, "preview_sha256": would["preview_sha256"]})
+    assert opened.status_code == 200, opened.text[:300]
+    change = opened.json()["pending_change"]
+    assert change["cause"] == "store_check", change
+    _due_now(ch_client, ns, change["id"])
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and any(_live(url, admin, ns, u) for u in copies):
+        await governance.run_pass()
+    assert not any(_live(url, admin, ns, u) for u in copies)
+    assert all(_live(url, admin, ns, u) for u in kept)
+    final = _post(url, admin, "knowledge.source.inspect", at).json()
+    assert final["follow_store"] is True and not final["sync"].get("store_deleted_held")
+    assert _post(url, admin, OP, {**at, "follow_store": False}).status_code == 200

@@ -16,6 +16,7 @@ import inspect
 import json
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from server.settings import DEV_JWT_SECRET, Settings
 def _settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
     for var in (
         "LOOM_EMBEDDING_MODEL",
+        "LOOM_EMBEDDING_PROVIDER",
         "LOOM_EMBEDDING_DIM",
         "LOOM_LLM_PROVIDER",
         "LOOM_LLM_MODEL",
@@ -66,12 +68,39 @@ def _by_code(problems: list[Problem], code: str) -> Problem:
     return next(p for p in problems if p.code == code)
 
 
+def _assert_fix_names_a_knob(p: Problem) -> None:
+    assert p.fix[0].isupper() and p.fix.endswith("."), p.fix
+    assert re.search(
+        r"LOOM_[A-Z_]+|[A-Z]+_API_KEY|`loom [a-z-]+`|loom-<colour>-workers|openssl", p.fix
+    ), p.fix
+
+
 # --- collect_problems: each condition -> code / severity / fix -------------
 
 
-def test_stock_dev_stack_has_two_warns_and_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stock.env (fake embedder + fake LLM) must stay
-    `status: ok`: both fakes are warns, and each fix names the env var."""
+def test_stock_dev_stack_has_one_warn_and_no_error(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None]
+) -> None:
+    """The stock .env (local embedder + fake LLM) must stay `status: ok`: the fake LLM
+    is a warn whose fix names the env var, and the local embedder needs no key, only the
+    local-embedder extra `make install` installs."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_EMBEDDING_DIM="384",
+        LOOM_LLM_PROVIDER="fake",
+    )
+    fastembed_installed(True)
+    problems = collect_problems(s, HealthState(env={}))
+    assert _codes(problems) == ["fake_llm"]
+    assert _by_code(problems, "fake_llm").severity == "warn"
+    assert "LOOM_LLM_PROVIDER=openai" in _by_code(problems, "fake_llm").fix
+    assert derive_status(True, problems) == "ok"
+
+
+def test_fake_providers_are_two_warns_and_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake embedder and fake LLM the tests and CI run stay `status: ok`: both fakes
+    are warns, and each fix names the env var."""
     s = _settings(
         monkeypatch,
         LOOM_EMBEDDING_MODEL="fake-ngram-1024",
@@ -98,6 +127,61 @@ def test_require_real_providers_escalates_fakes_to_error(monkeypatch: pytest.Mon
     assert derive_status(True, problems) == "degraded"
 
 
+def test_no_server_llm_is_no_problem_even_when_real_providers_are_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LOOM_LLM_PROVIDER=none is the operator's choice of no server LLM: no fake runs and
+    no key is missing, so nothing is reported, whatever LOOM_REQUIRE_REAL_PROVIDERS says."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="fake-ngram-1024",
+        LOOM_LLM_PROVIDER="none",
+        LOOM_REQUIRE_REAL_PROVIDERS="true",
+    )
+    codes = _codes(collect_problems(s, HealthState(env={})))
+    assert "fake_embedder" in codes  # the embedder still counts
+    assert not [code for code in codes if code.startswith("llm") or code == "fake_llm"]
+
+
+@pytest.mark.parametrize(
+    ("served", "saved"),
+    [
+        (False, "the configuration saved in Settings → Models & keys serves instead"),
+        (None, "whether a configuration saved in Settings → Models & keys serves instead"),
+    ],
+    ids=["saved-configuration-serves", "not-read"],
+)
+def test_the_fake_embedder_is_a_warn_where_a_saved_configuration_serves_or_may(
+    monkeypatch: pytest.MonkeyPatch, served: bool | None, saved: str
+) -> None:
+    """The doctor grades the environment's settings, and no saved configuration names the
+    fake: with one active (or unread) the server embeds with the saved model, so the
+    environment's fake is a warn whatever LOOM_REQUIRE_REAL_PROVIDERS says, and its fix
+    keeps a reset to the environment's settings on the saved model."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="fake-ngram-1024",
+        LOOM_EMBEDDING_DIM="1024",
+        LOOM_LLM_PROVIDER="openai",
+        LOOM_REQUIRE_REAL_PROVIDERS="true",
+    )
+    problems = collect_problems(s, HealthState(env={"OPENAI_API_KEY": "sk"}, models_served=served))
+    p = _by_code(problems, "fake_embedder")
+    assert p.severity == "warn"
+    assert saved in p.message
+    assert "after a reset to the environment's settings" in p.message
+    assert "LOOM_EMBEDDING_MODEL" in p.fix and "the saved configuration serves" in p.fix
+    if served is False:
+        assert "Models & keys" not in p.fix  # the saved configuration already serves
+    else:  # unread: the fake may serve, so the fix also says how to replace it
+        from server.embedding.embedder import FAKE_EMBEDDER_FIX
+
+        assert p.fix.endswith(f" If none is saved: {FAKE_EMBEDDER_FIX}")
+    assert derive_status(True, problems) == "ok"
+    served_fake = collect_problems(s, HealthState(env={"OPENAI_API_KEY": "sk"}))
+    assert _by_code(served_fake, "fake_embedder").severity == "error"
+
+
 def test_keyed_llm_without_key_is_reported_with_the_key_as_the_fix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -112,15 +196,476 @@ def test_keyed_llm_without_key_is_reported_with_the_key_as_the_fix(
     )
 
 
+_RESOLVER_NO_KEY = "job_model_key_missing:conflict_resolver_model"
+
+
+def _job_problems(problems: list[Problem]) -> list[Problem]:
+    codes = ("job_model_key_missing", "conflict_resolver_off")
+    return [p for p in problems if p.code.partition(":")[0] in codes]
+
+
+@pytest.mark.parametrize("require_real", ["false", "true"])
+def test_a_job_whose_model_has_no_key_is_a_warn_that_never_degrades(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    require_real: str,
+) -> None:
+    fastembed_installed(True)
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_LLM_PROVIDER="anthropic",
+        LOOM_REQUIRE_REAL_PROVIDERS=require_real,
+    )
+    problems = collect_problems(s, HealthState(env={"ANTHROPIC_API_KEY": "sk"}))
+    assert _by_code(problems, _RESOLVER_NO_KEY).severity == "warn"
+    assert {p.severity for p in _job_problems(problems)} == {"warn", "info"}
+    assert derive_status(True, problems) == "ok"
+    for p in _job_problems(problems):
+        _assert_fix_names_a_knob(p)
+
+
+def test_the_key_a_job_lacks_is_read_as_its_client_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.llm import gateway
+
+    s = _settings(monkeypatch, LOOM_LLM_PROVIDER="anthropic")
+
+    def jobs(**state: Any) -> list[Problem]:
+        return _job_problems(collect_problems(s, HealthState(**state)))
+
+    anthropic = {"ANTHROPIC_API_KEY": "sk"}
+    assert jobs(env=anthropic, saved_keys={"openai": True}) == []
+    # A key saved empty is served over the environment's.
+    both = {**anthropic, "OPENAI_API_KEY": "sk"}
+    assert jobs(env=both) == []
+    assert _RESOLVER_NO_KEY in _codes(jobs(env=both, saved_keys={"openai": False}))
+    # The main model's own missing key comes first.
+    alone = collect_problems(s, HealthState(env={}))
+    assert _by_code(alone, "llm_key_missing") and _job_problems(alone) == []
+    monkeypatch.setattr(gateway, "keyless", lambda: True)  # a workload token is every key
+    assert jobs(env=anthropic) == []
+
+
+def test_a_conflict_resolver_a_saved_llm_left_off_is_a_warn(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None]
+) -> None:
+    fastembed_installed(True)
+    s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="local", LOOM_LLM_PROVIDER="fake")
+    s.llm_provider, s.llm_model = "anthropic", "claude-haiku-4-5"  # as the save applies it
+    problems = collect_problems(s, HealthState(env={"ANTHROPIC_API_KEY": "sk"}))
+    off = _by_code(problems, "conflict_resolver_off")
+    assert off.severity == "warn" and _RESOLVER_NO_KEY not in _codes(problems)
+    _assert_fix_names_a_knob(off)
+    assert derive_status(True, problems) == "ok"
+
+
+@pytest.mark.parametrize("served", [False, None], ids=["saved-configuration-serves", "not-read"])
+@pytest.mark.parametrize("environment", ["fake", "anthropic"])
+def test_no_job_is_graded_while_other_settings_may_serve(
+    monkeypatch: pytest.MonkeyPatch, environment: str, served: bool | None
+) -> None:
+    """The doctor grades the environment's models, which a saved configuration replaces."""
+    s = _settings(monkeypatch, LOOM_LLM_PROVIDER=environment)
+    s.llm_provider = "anthropic"
+    state = {"env": {"ANTHROPIC_API_KEY": "sk"}}
+    assert _job_problems(collect_problems(s, HealthState(**state)))
+    assert _job_problems(collect_problems(s, HealthState(**state, models_served=served))) == []
+
+
 def test_keyed_embedder_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No embedder stands in for a missing key, so where the graded settings are the ones
+    served (a server process; the doctor with no saved configuration) it is an error."""
     s = _settings(
         monkeypatch, LOOM_EMBEDDING_MODEL="text-embedding-3-small", LOOM_LLM_PROVIDER="fake"
     )
-    p = _by_code(collect_problems(s, HealthState(env={})), "embedder_key_missing")
-    assert "OPENAI_API_KEY" in p.message and "set OPENAI_API_KEY" in p.fix
+    problems = collect_problems(s, HealthState(env={}))
+    p = _by_code(problems, "embedder_key_missing")
+    assert p.severity == "error"
+    assert "needs OPENAI_API_KEY, which is not set" in p.message
+    assert "refuses to start" in p.message and "embeds nothing" in p.message
+    assert "fake" not in p.message + p.fix  # nothing falls back
+    assert p.fix.startswith("Set OPENAI_API_KEY") and "LOOM_EMBEDDING_MODEL=local" in p.fix
+    # `loom reembed` leaves documents, code and other stores: the fix points at the guide
+    # that names the command for each, and the stores no command rebuilds.
+    assert "`loom reembed` covers memories, entities and conversations" in p.fix
+    assert "'Embedding key at boot' in docs/operations/upgrades.md" in p.fix
+    assert derive_status(True, problems) == "degraded"
     assert "embedder_key_missing" not in _codes(
         collect_problems(s, HealthState(env={"OPENAI_API_KEY": "sk"}))
     )
+
+
+@pytest.mark.parametrize(
+    ("served", "opened", "saved"),
+    [
+        (
+            False,
+            True,
+            "the configuration saved in Settings → Models & keys serves gemini-embedding-001 "
+            "instead",
+        ),
+        (
+            False,
+            False,
+            "the configuration saved in Settings → Models & keys serves instead, which does "
+            "not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS, so whether its "
+            "embedder embeds is not checked",
+        ),
+        (
+            None,
+            False,
+            "whether a configuration saved in Settings → Models & keys serves instead could "
+            "not be read (OSError: clickhouse down)",
+        ),
+    ],
+    ids=["saved-configuration-embeds", "saved-configuration-unopened", "not-read"],
+)
+def test_a_missing_environment_key_is_a_warn_where_a_saved_configuration_serves_or_may(
+    monkeypatch: pytest.MonkeyPatch, served: bool | None, opened: bool, saved: str
+) -> None:
+    """The doctor grades the environment's settings: where a saved configuration serves
+    an embedder that embeds here, the server boots on it, and where the doctor cannot open
+    it or read which serves, it cannot tell, so the environment's missing key is a warn
+    that says which, never an error that fails the doctor's exit code."""
+    from server.embedding.embedder import SavedEmbedder
+
+    s = _settings(
+        monkeypatch, LOOM_EMBEDDING_MODEL="text-embedding-3-large", LOOM_LLM_PROVIDER="fake"
+    )
+    embeds = SavedEmbedder("gemini-embedding-001", None) if opened else None
+    state = HealthState(
+        env={},
+        models_served=served,
+        saved_embedder=embeds,
+        models_unread="" if served is False else "OSError: clickhouse down",
+    )
+    problems = collect_problems(s, state)
+    p = _by_code(problems, "embedder_key_missing")
+    assert p.severity == "warn"
+    assert "needs OPENAI_API_KEY, which the environment does not set" in p.message
+    assert saved in p.message
+    assert "a reset to the environment's settings is refused" in p.message
+    assert p.fix.startswith("Set OPENAI_API_KEY") and "LOOM_EMBEDDING_MODEL=local" in p.fix
+    assert "Models & keys" not in p.fix  # the saved configuration already serves
+    assert derive_status(True, problems) == "ok"
+
+
+@pytest.mark.parametrize(
+    ("environment", "saved", "lines"),
+    [
+        (
+            "text-embedding-3-large",
+            ("text-embedding-3-large", "keys"),
+            {"embedder_key_missing": "error"},
+        ),
+        ("local", ("text-embedding-3-large", "keys"), {"embedder_key_missing": "error"}),
+        (
+            "fake-ngram-1024",
+            ("gemini-embedding-001", "keys"),
+            {"embedder_key_missing": "error", "fake_embedder": "warn"},
+        ),
+        (
+            "text-embedding-3-large",
+            ("local:bge-base", "package"),
+            {"local_embedder_extra_missing": "error", "embedder_key_missing": "warn"},
+        ),
+    ],
+    ids=["same-embedder", "environment-embeds", "environment-fake", "saved-local"],
+)
+def test_a_saved_embedder_that_cannot_embed_is_an_error_beside_the_environments(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    environment: str,
+    saved: tuple[str, str],
+    lines: dict[str, str],
+) -> None:
+    """Fails when the doctor passes a saved configuration whose embedder lacks its key or
+    the fastembed package: a process loads it and refuses to start, whatever the
+    environment names. That error names the saved configuration and is the only line of
+    its code; the environment's own problem of another code stays a warn."""
+    from server.embedding.embedder import KeysMissing, LocalExtraMissing, SavedEmbedder
+
+    s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL=environment, LOOM_LLM_PROVIDER="fake")
+    fastembed_installed(environment == "local")
+    model, lacks = saved
+    reason = (
+        KeysMissing(("GEMINI_API_KEY", "GOOGLE_API_KEY"))
+        if model.startswith("gemini")
+        else KeysMissing(("OPENAI_API_KEY",))
+        if lacks == "keys"
+        else LocalExtraMissing()
+    )
+    state = HealthState(env={}, models_served=False, saved_embedder=SavedEmbedder(model, reason))
+    problems = collect_problems(s, state)
+    found = {
+        p.code: p.severity
+        for p in problems
+        if p.code in ("embedder_key_missing", "local_embedder_extra_missing", "fake_embedder")
+    }
+    assert found == lines
+    assert len([p for p in problems if p.code in lines]) == len(lines)
+    [error] = [p for p in problems if p.severity == "error" and p.code in lines]
+    assert error.message.startswith(
+        f"The configuration saved in Settings → Models & keys serves {model}, which "
+    )
+    assert error.message.endswith(
+        "a server or workers process refuses to start once it loads that configuration, "
+        "and a running one embeds nothing."
+    )
+    assert "Settings → Models & keys" in error.fix
+    assert derive_status(True, problems) == "degraded"
+
+
+def test_a_missing_key_while_the_saved_configuration_is_refused_is_a_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gateway check refuses the saved configuration, so its keys are not installed
+    and model work is held: `model_configuration_refused` is the error, and the process
+    starts without the key check, so the line does not say it refuses to start."""
+    s = _settings(
+        monkeypatch, LOOM_EMBEDDING_MODEL="text-embedding-3-large", LOOM_LLM_PROVIDER="fake"
+    )
+    state = HealthState(env={}, refused_configuration="the saved embedding base URL is off")
+    problems = collect_problems(s, state)
+    p = _by_code(problems, "embedder_key_missing")
+    assert p.severity == "warn"
+    assert "is not applied (model_configuration_refused)" in p.message
+    assert _by_code(problems, "model_configuration_refused").severity == "error"
+    assert derive_status(True, problems) == "degraded"
+
+
+@pytest.mark.parametrize("require_real", ["false", "true"])
+def test_a_missing_embedder_key_is_an_error_whatever_require_real_says(
+    monkeypatch: pytest.MonkeyPatch, require_real: str
+) -> None:
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="gemini-embedding-001",
+        LOOM_LLM_PROVIDER="fake",
+        LOOM_REQUIRE_REAL_PROVIDERS=require_real,
+    )
+    problems = collect_problems(s, HealthState(env={}))
+    assert _by_code(problems, "embedder_key_missing").severity == "error"
+    assert _by_code(problems, "fake_llm").severity == (
+        "error" if require_real == "true" else "warn"
+    )
+
+
+@pytest.mark.parametrize("model", ["local", "local:bge-base"])
+def test_the_local_embedder_without_fastembed_is_an_error_with_the_boot_refusals_fix(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None], model: str
+) -> None:
+    """The boot refuses the local embedder without the fastembed package
+    (`embedder.served_refusal`), so where the graded settings are the ones served the problem
+    is an error, and its fix is the install step the refusal prints."""
+    s = _settings(
+        monkeypatch, LOOM_EMBEDDING_MODEL=model, LOOM_EMBEDDING_DIM="384", LOOM_LLM_PROVIDER="fake"
+    )
+    fastembed_installed(False)
+    problems = collect_problems(s, HealthState(env={}))
+    p = _by_code(problems, "local_embedder_extra_missing")
+    assert p.severity == "error"
+    assert f"LOOM_EMBEDDING_MODEL={model} runs on the local embedder's fastembed" in p.message
+    assert "refuses to start" in p.message and "embeds nothing" in p.message
+    assert "local-embedder extra" in p.fix and "LOOM_EMBEDDING_MODEL=" in p.fix
+    assert derive_status(True, problems) == "degraded"
+    from server.embedding.embedder import EmbedderExtraMissing, served_refusal
+
+    monkeypatch.setattr(boot.settings, "embedding_model", model)
+    monkeypatch.setattr(boot.settings, "embedding_provider", "")
+    refused = served_refusal()
+    assert isinstance(refused, EmbedderExtraMissing) and str(refused).endswith(p.fix)
+    fastembed_installed(True)
+    assert "local_embedder_extra_missing" not in _codes(collect_problems(s, HealthState(env={})))
+
+
+@pytest.mark.parametrize(
+    ("state", "saved"),
+    [
+        ({"models_served": False}, "serves instead"),
+        ({"models_served": None}, "could not be read"),
+        ({"refused_configuration": "the saved base URL is off"}, "is not applied"),
+    ],
+    ids=["saved-configuration-serves", "not-read", "saved-configuration-refused"],
+)
+def test_the_local_embedder_without_fastembed_is_a_warn_where_the_boot_may_start(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    state: dict[str, Any],
+    saved: str,
+) -> None:
+    """Graded as a missing key: a saved configuration that serves (or may) replaces the
+    environment's embedder, and a refused one holds model work without the check."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_EMBEDDING_DIM="384",
+        LOOM_LLM_PROVIDER="fake",
+    )
+    fastembed_installed(False)
+    p = _by_code(collect_problems(s, HealthState(env={}, **state)), "local_embedder_extra_missing")
+    assert p.severity == "warn"
+    assert saved in p.message
+    assert "refuses to start without a saved configuration, or with one that serves a local" in (
+        p.message
+    )
+    assert "a reset to the environment's settings is refused" in p.message
+
+
+@pytest.mark.parametrize("at_boot", ["", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT=builtin:local: x"])
+def test_the_rerank_default_is_graded_as_the_boot_reads_it(
+    monkeypatch: pytest.MonkeyPatch, fastembed_installed: Callable[[bool], None], at_boot: str
+) -> None:
+    """The boot refuses on a search rerank default before any runtime override applies
+    (`boot.require_local_rerank_package`), so where the state carries the refusal read from
+    the values the process started with, the problem grades that one, not the overridden
+    default `settings` holds. Fails when `settings.rerank_default_refusal()` decides
+    whatever the state says."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_EMBEDDING_DIM="384",
+        LOOM_LLM_PROVIDER="fake",
+        LOOM_LOCAL_RERANKERS="jina-v1-tiny",
+        # the override in force; the boot read the environment's value
+        LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT="" if at_boot else "builtin:local",
+    )
+    fastembed_installed(False)
+    state = HealthState(env={}, models_served=False, rerank_refusal_at_boot=at_boot)
+    p = _by_code(collect_problems(s, state), "local_embedder_extra_missing")
+    assert p.severity == ("error" if at_boot else "warn")
+    assert (f"rerank default ({at_boot})." in p.message) is bool(at_boot)
+
+
+@pytest.mark.parametrize("caller", ["health", "doctor"])
+def test_only_the_doctor_passes_the_rerank_refusal_read_as_the_process_started(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    """The doctor hands the grader the rerank refusal read from the values the process
+    started with (`settings_overrides.as_started`). A server that answers `/v1/health`
+    started, so it refused on none and passes none. Fails when the doctor leaves it out or
+    reads it from `settings`."""
+    from types import SimpleNamespace
+
+    from server import health
+    from server.cli import doctor
+    from server.core import settings_overrides
+    from server.observability import problems as problems_module
+
+    started = SimpleNamespace(rerank_default_refusal=lambda: "as started")
+    monkeypatch.setattr(settings_overrides, "as_started", lambda: started)
+    seen: list[str | None] = []
+
+    def collect(_settings: Any, state: HealthState | None = None) -> list[Problem]:
+        seen.append(state.rerank_refusal_at_boot if state else None)
+        return []
+
+    monkeypatch.setattr(problems_module, "collect_problems", collect)
+    if caller == "health":
+        health.health_problems()
+    else:
+        doctor._doctor_problems()
+    assert seen == ["" if caller == "health" else "as started"]
+
+
+@pytest.mark.parametrize(
+    "setting", ["LOOM_CODE_SEARCH_RERANK_DEFAULT", "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT"]
+)
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"models_served": False, "saved_embedder": "embeds"},
+        {"models_served": False},
+        {"models_served": None},
+        {"refused_configuration": "the saved base URL is off"},
+    ],
+    ids=["saved-configuration-serves", "not-opened", "not-read", "saved-configuration-refused"],
+)
+def test_the_local_embedder_without_fastembed_stays_an_error_beside_a_builtin_local_rerank_default(
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+    setting: str,
+    state: dict[str, Any],
+) -> None:
+    """A search rerank default of `builtin:local` runs on the same package, and the server
+    refuses it before it reads any saved configuration (`boot.require_local_rerank_package`),
+    so where a saved configuration would let the embedder pass, the problem stays an error
+    that quotes that refusal. Fails with the warn given whatever the rerank defaults say."""
+    from server.embedding.embedder import SavedEmbedder
+    from server.settings import settings
+
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="local",
+        LOOM_EMBEDDING_DIM="384",
+        LOOM_LLM_PROVIDER="fake",
+        LOOM_LOCAL_RERANKERS="jina-v1-tiny",
+        **{setting: "builtin:local"},
+    )
+    fastembed_installed(False)
+    if state.get("saved_embedder"):
+        state = {**state, "saved_embedder": SavedEmbedder("text-embedding-3-large", None)}
+    refusal = s.rerank_default_refusal()  # as both graders read it from the started values
+    graded = HealthState(env={}, rerank_refusal_at_boot=refusal, **state)
+    p = _by_code(collect_problems(s, graded), "local_embedder_extra_missing")
+    assert refusal.startswith(f"{setting}=builtin:local: ") and "fastembed" in refusal
+    assert p.severity == "error"
+    assert p.message.endswith(
+        f", but a server still refuses to start on its search rerank default ({refusal})."
+    )
+    assert "another reranker" in p.fix
+    # The boot step refuses on the same check.
+    monkeypatch.setattr(settings, setting.removeprefix("LOOM_").lower(), "builtin:local")
+    monkeypatch.setattr(settings, "local_rerankers", "jina-v1-tiny")
+    with pytest.raises(RuntimeError) as refused:
+        boot.require_local_rerank_package()
+    assert str(refused.value) == f"refusing to start: {refusal}"
+    fastembed_installed(True)
+    assert "local_embedder_extra_missing" not in _codes(collect_problems(s, HealthState(env={})))
+
+
+def test_a_compatible_embedder_needs_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its endpoint is the operator's: LOOM_EMBEDDING_API_KEY is sent when set, and an
+    endpoint that needs one answers 401 for itself."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_PROVIDER="compatible",
+        LOOM_EMBEDDING_BASE_URL="http://127.0.0.1:11435/v1",
+        LOOM_EMBEDDING_MODEL="nomic-embed-text",
+        LOOM_EMBEDDING_DIM="768",
+        LOOM_LLM_PROVIDER="fake",
+    )
+    codes = _codes(collect_problems(s, HealthState(env={})))
+    assert "embedder_key_missing" not in codes and "fake_embedder" not in codes
+
+
+@pytest.mark.parametrize(
+    ("process", "graded", "missing"),
+    [
+        ("openai", {"LOOM_EMBEDDING_PROVIDER": "compatible"}, False),
+        ("compatible", {"LOOM_EMBEDDING_MODEL": "text-embedding-3-large"}, True),
+    ],
+    ids=["graded-compatible", "graded-openai"],
+)
+def test_the_embedder_problems_resolve_the_provider_from_the_graded_settings(
+    monkeypatch: pytest.MonkeyPatch, process: str, graded: dict[str, str], missing: bool
+) -> None:
+    """The doctor and `/v1/health` grade the settings they pass, which need not be this
+    process's: the provider that decides the key check is theirs."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_provider", process)
+    monkeypatch.setattr("server.llm.gateway.keyless", lambda: False)
+    s = _settings(
+        monkeypatch,
+        **{"LOOM_EMBEDDING_MODEL": "nomic-embed-text", **graded},
+        LOOM_EMBEDDING_BASE_URL="http://127.0.0.1:11435/v1",
+        LOOM_LLM_PROVIDER="fake",
+    )
+    codes = _codes(collect_problems(s, HealthState(env={}, saved_keys={})))
+    assert ("embedder_key_missing" in codes) is missing
 
 
 def test_gemini_embedder_accepts_either_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -254,6 +799,37 @@ def test_the_key_a_problem_names_is_the_one_the_provider_reads(
         "ANTHROPIC_KEY_NEXT's quota"
         in _by_code(problems, "provider_failing:anthropic:messages").fix
     )
+
+
+@pytest.mark.parametrize(
+    ("env", "saved_keys", "behind"),
+    [
+        ({"LOOM_EMBEDDING_API_KEY": "k"}, {}, "LOOM_EMBEDDING_API_KEY's quota"),
+        ({}, {"compatible": True}, "LOOM_EMBEDDING_API_KEY's quota"),
+        ({}, {}, "the key and quota behind compatible:embeddings"),
+        ({"LOOM_EMBEDDING_API_KEY": "k"}, {"compatible": False}, "the key and quota behind"),
+    ],
+    ids=["environment-key", "saved-key", "keyless", "saved-empty-key"],
+)
+def test_a_failing_compatible_endpoint_names_its_optional_key_where_one_is_set(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], saved_keys: dict[str, bool], behind: str
+) -> None:
+    """`compatible` embeds without a key, so a missing one is no problem; a failing call
+    names the key it sent, saved or in the environment, and an endpoint called without
+    one is named itself."""
+    s = _settings(
+        monkeypatch,
+        LOOM_EMBEDDING_MODEL="my-embedder",
+        LOOM_EMBEDDING_PROVIDER="compatible",
+        LOOM_EMBEDDING_BASE_URL="https://embed.example.com/v1",
+        LOOM_LLM_PROVIDER="fake",
+    )
+    status = {"providers": {"compatible:embeddings": {"failing": True, "last_error": "429"}}}
+    problems = collect_problems(
+        s, HealthState(provider_status=status, env=env, saved_keys=saved_keys)
+    )
+    assert "embedder_key_missing" not in _codes(problems)
+    assert behind in _by_code(problems, "provider_failing:compatible:embeddings").fix
 
 
 def test_dev_jwt_secret_with_auth_on_is_a_warn(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -465,6 +1041,43 @@ def test_a_branch_server_without_a_lease_read_is_told_to_run_its_own_workers(
     assert p.severity == "info" and "set LOOM_BACKGROUND_WORKERS=on to run them here" in p.fix
 
 
+def test_a_rerank_entry_naming_no_endpoint_is_a_warn_naming_the_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token or options entry of an endpoint the URL map lacks, or a default
+    naming no endpoint, goes unreported, when the finding prints the token, or when it
+    stays once the map names the endpoint. A builtin default names no endpoint to lack."""
+    s = _settings(
+        monkeypatch,
+        LOOM_RERANK_ENDPOINTS_JSON='{"acme": "https://rerank.example/v1"}',
+        LOOM_RERANK_ENDPOINT_TOKENS_JSON=(
+            '{"https://rerank.example/v1": "tok-one", "https://g.example": "tok-canary"}'
+        ),
+        LOOM_RERANK_ENDPOINT_OPTIONS_JSON='{"gone": {"shape": "common"}}',
+        LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT="gone",
+        LOOM_CODE_SEARCH_RERANK_DEFAULT="builtin:openai",
+    )
+    found = _by_code(collect_problems(s, HealthState(env={})), "rerank_endpoint_unmatched")
+    assert found.severity == "warn"
+    assert found.message == (
+        "LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT: 'gone' names no endpoint of "
+        "LOOM_RERANK_ENDPOINTS_JSON, so it reranks nothing; LOOM_RERANK_ENDPOINT_OPTIONS_JSON: "
+        "'gone' names no endpoint of LOOM_RERANK_ENDPOINTS_JSON, so its options are not used; "
+        "LOOM_RERANK_ENDPOINT_TOKENS_JSON: entry 2 names no URL of LOOM_RERANK_ENDPOINTS_JSON, "
+        "so its token is sent nowhere."
+    )
+    assert "tok-" not in found.message + found.fix
+    assert "example" not in found.message + found.fix
+    matched = s.model_copy(
+        update={
+            "rerank_endpoints_json": (
+                '{"acme": "https://rerank.example/v1", "gone": "https://g.example"}'
+            )
+        }
+    )
+    assert "rerank_endpoint_unmatched" not in _codes(collect_problems(matched, HealthState(env={})))
+
+
 def test_problems_are_sorted_worst_first_and_serialise(monkeypatch: pytest.MonkeyPatch) -> None:
     s = _settings(monkeypatch, LOOM_EMBEDDING_MODEL="fake-ngram-1024", LOOM_LLM_PROVIDER="fake")
     problems = collect_problems(
@@ -502,10 +1115,7 @@ def test_every_fix_is_one_imperative_sentence_naming_a_knob(
     problems = collect_problems(s, state)
     assert len(problems) >= 8
     for p in problems:
-        assert p.fix[0].isupper() and p.fix.endswith("."), p.fix
-        assert re.search(
-            r"LOOM_[A-Z_]+|[A-Z]+_API_KEY|`loom [a-z-]+`|loom-<colour>-workers|openssl", p.fix
-        ), p.fix
+        _assert_fix_names_a_knob(p)
 
 
 def test_derive_status_ch_down_wins() -> None:
@@ -601,7 +1211,29 @@ def test_health_carries_problems_and_stays_ok_on_the_stock_stack(
     ):
         assert key in body, key
     assert body["fake_llm"] is True and body["fake_embedding"] is True
+    assert body["llm_jobs_enabled"] is True  # a fake LLM still runs the jobs
     assert body["version"] == __version__
+
+
+def test_health_says_the_llm_jobs_are_off_under_none(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr(settings, "embedding_dim", 1536)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk")
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(settings, "llm_model", "")
+    monkeypatch.setattr(settings, "require_real_providers", True)
+    body = health_client.get("/v1/health").json()
+    assert (body["llm_provider"], body["llm_jobs_enabled"], body["fake_llm"]) == (
+        "none",
+        False,
+        False,
+    )
+    assert body["providers_degraded"] is False
+    assert not [p for p in body["problems"] if p["code"] in ("fake_llm", "llm_key_missing")]
 
 
 def test_a_clickhouse_outage_answers_503_naming_it_first(
@@ -656,10 +1288,10 @@ def test_health_likely_cause_depends_on_the_embedder_only(
 
     monkeypatch.setattr(embedder_calibration, "get_calibration", lambda: None)
     body = health_client.get("/v1/health").json()
-    assert body["adaptive_thresholds"]["likely_cause"] == "fake embedder"
+    assert body["adaptive_thresholds"]["likely_cause"] == "no embedder that embeds by meaning"
 
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
-    # The embedder's key is set (without it the fake would be served).
+    # The embedder's key is set (without it nothing embeds).
     monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "key")
     body = health_client.get("/v1/health").json()
     assert body["fake_embedding"] is False
@@ -667,10 +1299,11 @@ def test_health_likely_cause_depends_on_the_embedder_only(
     assert body["adaptive_thresholds"]["likely_cause"] == "probe error — check boot logs"
 
 
-def test_a_keyed_embedder_without_its_key_is_a_degraded_fake(
+def test_a_keyed_embedder_without_its_key_is_degraded_with_no_semantic_embedder(
     health_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The process serves the fake n-gram embedder then, and health says so."""
+    """Nothing embeds then: `fake_embedding` (no search by meaning, which the plugins'
+    gap line reads) and `providers_degraded` are true, and the problem is an error."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
@@ -678,6 +1311,152 @@ def test_a_keyed_embedder_without_its_key_is_a_degraded_fake(
     monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
     body = health_client.get("/v1/health").json()
     assert body["fake_embedding"] is True and body["providers_degraded"] is True
+    assert body["status"] == "degraded"
+    missing = next(p for p in body["problems"] if p["code"] == "embedder_key_missing")
+    assert missing["severity"] == "error"
+
+
+def test_a_local_embedder_without_fastembed_is_degraded_with_no_semantic_embedder(
+    health_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    fastembed_installed: Callable[[bool], None],
+) -> None:
+    """Building it raises ImportError, so nothing embeds, as for a missing key."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "local")
+    fastembed_installed(False)
+    body = health_client.get("/v1/health").json()
+    assert body["fake_embedding"] is True and body["providers_degraded"] is True
+    lacking = next(p for p in body["problems"] if p["code"] == "local_embedder_extra_missing")
+    assert lacking["severity"] == "error"
+
+
+@pytest.mark.parametrize("llm", [True, False], ids=["with-llm", "embedding-only"])
+def test_a_saved_configuration_that_saves_its_key_empty_is_named_on_health(
+    health_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    apply_saved_configuration: Callable[..., None],
+    llm: bool,
+) -> None:
+    """A server that applied a saved configuration, with an LLM or without one, names that
+    configuration, with the fix `loom doctor` prints: the environment's key does not
+    replace one it saves empty, so setting it there would change nothing. Fails with the
+    problem graded as if the environment had set the served embedder, and in its
+    embedding-only case with a saved configuration told apart by the LLM's source."""
+    from server.embedding.embedder import KeysMissing, SavedEmbedder, saved_embedder_gap
+
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-not-real")
+    apply_saved_configuration(
+        {"provider": "openai", "model": "text-embedding-3-large", "dimensions": 3072},
+        {"openai": ""},
+        llm=llm,
+    )
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    gap = saved_embedder_gap(
+        SavedEmbedder("text-embedding-3-large", KeysMissing(("OPENAI_API_KEY",)), saved_empty=True)
+    )
+    assert gap is not None
+    assert missing["severity"] == "error" and missing["fix"] == gap[2]
+    assert missing["message"].startswith(
+        "The configuration saved in Settings → Models & keys serves text-embedding-3-large, "
+        "which needs OPENAI_API_KEY, and that configuration saves an empty OPENAI_API_KEY"
+    )
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
+def test_a_configuration_held_sealed_grades_the_environments_embedder_as_unread(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """A server whose committed configuration is held sealed, as the key manager has not
+    unwrapped its sealing root, started without the embedder check, and that configuration
+    may serve another embedder once it opens: the environment's missing key is a warn
+    naming why which serves is not known, as `loom doctor` grades that answer, not the
+    error of a process that refuses to start. Fails with the hold left out of the graded
+    state."""
+    from server.auth import sealing
+    from server.core.secrets_at_rest import SealingUnavailable
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", held)
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: "")
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    assert missing["severity"] == ("warn" if held else "error")
+    unread = (
+        "whether a configuration saved in Settings → Models & keys serves instead could not "
+        f"be read ({SealingUnavailable()})"
+    )
+    assert (unread in missing["message"]) == held
+
+
+def test_a_configuration_held_behind_a_refused_root_names_the_refusal(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the root the key manager answered is refused (one equal to LOOM_JWT_SECRET),
+    the configuration stays held sealed, and the warn names that refusal, as the
+    `sealing_root` problem does, not a key manager that did not answer. Fails with the
+    unread reason left at `SealingUnavailable`'s."""
+    from server.auth import sealing
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    refusal = "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", True)
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    assert missing["severity"] == "warn"
+    assert f"could not be read ({refusal})" in missing["message"]
+
+
+def test_a_held_configuration_no_root_opens_is_graded_as_one_that_does_not_open(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A configuration held sealed whose envelope the root the key manager answered does
+    not open keeps model work held and serves nothing of the environment's: the missing
+    key is a warn naming the saved configuration that does not open, as `loom doctor`
+    grades it, not an error whose fix is a key that would not help. Fails with the
+    environment's embedder graded as the one served."""
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_held_unopened", True)
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    assert missing["severity"] == "warn"
+    assert "serves instead, which does not open with" in missing["message"]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
+def test_a_configuration_held_sealed_grades_the_environments_fake_as_a_warn(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """With LOOM_REQUIRE_REAL_PROVIDERS=true the environment's fake embedder is an error
+    where it serves. While the committed configuration is held sealed, that configuration
+    may serve instead once its root opens, so the fake is a warn that says so, as a missing
+    key is. Fails with the hold left out of the graded state."""
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "require_real_providers", True)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", held)
+    body = health_client.get("/v1/health").json()
+    [fake] = [p for p in body["problems"] if p["code"] == "fake_embedder"]
+    assert fake["severity"] == ("warn" if held else "error")
+    assert ("could not be read" in fake["message"]) == held
 
 
 def test_health_lists_out_of_date_gaps_as_counts_at_info(
@@ -729,6 +1508,16 @@ def test_health_lists_out_of_date_gaps_as_counts_at_info(
 # --- loom doctor -----------------------------------------------------------
 
 
+def _journal_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The governance journal line of a deployment whose journal answers. The doctor reads
+    the journal through a ClickHouse client these tests do not connect, and a journal it
+    could not check fails the doctor."""
+    from server.cli import doctor
+
+    line = ("governance_journal", doctor.PASS, "journal on Postgres")
+    monkeypatch.setattr(doctor, "_doctor_governance_journal_check", lambda: line)
+
+
 def test_doctor_prints_the_same_problem_list(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -737,6 +1526,7 @@ def test_doctor_prints_the_same_problem_list(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "embedding_model", "fake-ngram-1024")
     monkeypatch.setattr(settings, "llm_provider", "fake")
@@ -763,6 +1553,7 @@ def test_doctor_fails_on_an_error_problem(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(settings, "require_real_providers", True)
@@ -780,6 +1571,7 @@ def test_doctor_json_emits_checks_and_problems(
     from tests.unit.test_cli_doctor import _passing_httpx_client
 
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _journal_answered(monkeypatch)
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(settings, "require_real_providers", False)
@@ -1005,14 +1797,20 @@ def test_document_anchors_behind_is_a_warning_naming_where_to_look(
     assert "of 1 repository have" in one.message
 
 
-_AUDIT_TAIL = ": each operation succeeded and its row may be missing from the audit log."
+_AUDIT_TAIL = (
+    ": each row may be missing from the audit log. Under the ClickHouse authority a memory "
+    "write that failed with 503 (memory.set.audit) stored its memory and is counted under "
+    "memory.set; every other operation succeeded."
+)
 
 
 def test_audit_rows_a_process_could_not_write_are_a_warn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A fail-open audit write that raised leaves only this process's count: without the
-    problem, nothing on the banner or in the doctor says the audit log may lack a row."""
+    """An audit write that raised leaves only this process's count: without the problem,
+    nothing on the banner or in the doctor says the audit log may lack a row. The message
+    says which write failed: under the ClickHouse authority the write of a counted
+    `memory.set` receipt answered 503 with its memory stored."""
     s = _settings(monkeypatch)
     problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
     assert _codes(problems).count("audit_writes_dropped") == 1
@@ -1023,7 +1821,9 @@ def test_audit_rows_a_process_could_not_write_are_a_warn(
         + _AUDIT_TAIL
     )
     assert "`audit.emit`" in p.fix and "system.asynchronous_insert_log" in p.fix
-    # The operations succeeded and the deployment serves: a past loss fails no health gate.
+    # The log line of a receipt that was not acknowledged, as `memory.set` writes it.
+    assert "`memory.set: audit receipt was not acknowledged`" in p.fix
+    # Every caller was answered and the deployment serves: a past loss fails no health gate.
     assert derive_status(True, [p]) == "ok"
 
 
@@ -1068,6 +1868,41 @@ def test_the_audit_problem_names_five_event_types_and_counts_them_all(
     ).message
     assert "7 audit rows" in message
     assert "(skill.save 3, grants.create 2, memory.set 2)" in message
+
+
+def test_no_trace_orphan_problem_without_a_census_or_an_orphan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _settings(monkeypatch)
+    for state in (HealthState(env={}), HealthState(trace_orphans=0, env={})):
+        assert "trace_orphans" not in _codes(collect_problems(s, state))
+
+
+def test_orphan_trace_roots_are_a_warn_that_names_only_their_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/v1/health` answers anyone: the problem names a count, never a span, scope or
+    tenant, and every request it counts was served, so it never degrades the status."""
+    s = _settings(monkeypatch)
+    problems = collect_problems(s, HealthState(trace_orphans=3, env={}))
+    assert _codes(problems).count("trace_orphans") == 1
+    p = _by_code(problems, "trace_orphans")
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "This process exported 3 trace roots in the last hour that no request, worker pass "
+        "or registered origin opened: their spans show apart from the work that caused them."
+    )
+    assert p.fix == (
+        "Find them in the trace store your exporter writes to (otel_exporter: the ClickHouse "
+        "otel_traces table or the OTLP endpoint), by the span attribute `loom.trace.orphan` = "
+        "true; the span name and instrumentation scope name the code that opened them, which "
+        "needs a root or to run untraced. The count is this process's; LoomTraceOrphans "
+        "fires on it above the chart's traceOrphansThreshold and clears an hour after the "
+        "last one."
+    )
+    one = _by_code(collect_problems(s, HealthState(trace_orphans=1, env={})), "trace_orphans")
+    assert one.message.startswith("This process exported 1 trace root in the last hour")
+    assert derive_status(True, [p]) == "ok"
 
 
 _EMB = "http://emb.internal:8080/v1"
@@ -1161,14 +1996,59 @@ def test_a_host_called_with_no_key_is_a_runtime_problem(monkeypatch: pytest.Monk
     assert len(_endpoint_problems(s, model_endpoints_seen=other, endpoint_names="hosts")) == 2
 
 
-def test_a_closed_sql_surface_is_a_warning_that_names_its_cause(
+def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = _settings(monkeypatch)
     for closed in (None, ""):
-        problems = collect_problems(s, HealthState(env={}, sql_surface_closed=closed))
-        assert "sql_surface_unprovisioned" not in _codes(problems)
-    state = HealthState(env={}, sql_surface_closed="the role holds CREATEROLE")
-    problem = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
-    assert problem.severity == "warn" and problem.message.endswith("the role holds CREATEROLE")
-    assert "`loom migrate`" in problem.fix
+        for shown in (False, True):
+            state = HealthState(env={}, sql_surface_closed=closed, sql_surface_cause_shown=shown)
+            assert "sql_surface_unprovisioned" not in _codes(collect_problems(s, state))
+    cause = "the role holds CREATEROLE"
+    hidden = _by_code(
+        collect_problems(s, HealthState(env={}, sql_surface_closed=cause)),
+        "sql_surface_unprovisioned",
+    )
+    assert (hidden.severity, hidden.message) == ("warn", "The SQL surface's views admit no row.")
+    assert hidden.fix.startswith("Run `loom migrate`") and "`loom doctor`" in hidden.fix
+    state = HealthState(env={}, sql_surface_closed=cause, sql_surface_cause_shown=True)
+    shown = _by_code(collect_problems(s, state), "sql_surface_unprovisioned")
+    assert (shown.severity, shown.message) == (
+        "warn",
+        f"The SQL surface's views admit no row: {cause}",
+    )
+    assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")
+
+
+def test_an_unready_answer_judge_is_a_warning_naming_what_clears_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every reason the judge gives is a warning in words with a fix; the calibration
+    fixes lead with the docs section that says how to calibrate, which exists."""
+    from pathlib import Path
+
+    from server.assistant.app import answer_judge
+    from server.observability import problems as problems_mod
+
+    s = _settings(monkeypatch)
+    assert "answer_judge_unready" not in _codes(collect_problems(s, HealthState(env={})))
+    assert set(problems_mod._JUDGE_WHY) == set(problems_mod._JUDGE_FIX) == set(answer_judge.UNREADY)
+    found = _by_code(
+        collect_problems(s, HealthState(env={}, answer_judge_unready="no_calibration")),
+        "answer_judge_unready",
+    )
+    assert (found.severity, found.source) == ("warn", "runtime")
+    assert (
+        found.message == "The online answer judge judges nothing: it has no calibration snapshot."
+    )
+    assert "--mode online-judge" in found.fix and "answer_judge_calibration" in found.fix
+    no_key = problems_mod._JUDGE_FIX["no_key"]
+    assert "API key" in no_key and "answer_judge_model" in no_key
+    doc = (Path(__file__).resolve().parents[2] / "docs/architecture/assistant.md").read_text()
+    headings = set(re.findall(r"^#+ (.+)$", doc, re.MULTILINE))
+    assert {"Online answer judge", "Calibrate the judge"} <= headings
+    for reason in ("no_calibration", "calibration_mismatch", "calibration_failing"):
+        fix = problems_mod._JUDGE_FIX[reason]
+        assert fix.startswith("Follow docs/architecture/assistant.md#calibrate-the-judge")
+    for fix in problems_mod._JUDGE_FIX.values():
+        assert fix[0].isupper() and fix.endswith("."), fix

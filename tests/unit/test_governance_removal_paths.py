@@ -51,6 +51,7 @@ ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 
 # "<module>:<function>" -> the path its deletes belong to.
 DELETE_SITES: dict[str, str] = {
+    "server.cli.authority_mover:abort": "authority.abort",
     "server.code.store.coverage_watches:clear_watches": "store.settled",
     "server.code.store.index.answers:delete_answer_entry": "code.answer_cache",
     "server.code.store.index.base:delete_state_keys": "store.settled",
@@ -70,6 +71,8 @@ DELETE_SITES: dict[str, str] = {
     "server.core.jobs:withdraw": "store.settled",
     "server.erasure.store.hold_waits:delete_done": "store.settled",
     "server.erasure.store.org_scope:_batch_sql": "org.delete",
+    "server.erasure.store.outside_rows:delete_namespace": "erasure.request",
+    "server.erasure.store.outside_rows:delete_user": "erasure.request",
     "server.erasure.store.speaker_code_rows:strip_text_rows": "erasure.request",
     "server.erasure.store.speaker_suppressions:delete_entries_by_namespace": "erasure.request",
     "server.erasure.store.stamped:_delete_user_stamped": "erasure.fence",
@@ -79,28 +82,33 @@ DELETE_SITES: dict[str, str] = {
     "server.identity.store.instance_transfers:drop_transfers": "store.settled",
     "server.identity.store.ontology_refs:delete_code_namespace": "code.repo.remove",
     "server.identity.store.skills:remove_below": "skill.delete",
+    "server.insights.store.provider_index:reset_derived_index": "provider.index_reset",
     "server.knowledge.app.conversations:_unsave_message": "conversation.unsave",
     "server.knowledge.app.state_restore:_remove_released": "conversation.state_reconcile",
     "server.knowledge.app.state_restore:_undo_lost_compactions": "conversation.state_reconcile",
     "server.knowledge.app.state_retention:_finish": "conversation.state_retention",
     "server.knowledge.store.blobs:_delete_in_postgres": "knowledge.document_purge",
     "server.knowledge.store.blobs:delete": "knowledge.document_purge",
-    "server.knowledge.store.blobs:forget_uploads": "knowledge.document_purge",
-    "server.knowledge.store.blobs:free_bytes": "knowledge.document_purge",
+    "server.knowledge.store.blobs:forget_uploads": "knowledge.blob_gc",
+    "server.knowledge.store.blobs:free_bytes": "knowledge.blob_gc",
     "server.knowledge.store.blobs:unwrite": "knowledge.reingest",
     "server.knowledge.store.catalog:delete_namespaces": "erasure.request",
     "server.knowledge.store.catalog:purge_index_tombstones": "knowledge.catalog_index_purge",
-    "server.knowledge.store.chunk_terms:delete_version_ids": "knowledge.retired_purge",
+    "server.knowledge.store.chunk_terms:delete_version_ids": "knowledge.chunk_terms",
     "server.knowledge.store.chunks:delete_versions": "erasure.fence",
     "server.knowledge.store.connected_accounts:erase": "connected_account.remove",
+    "server.knowledge.store.content_vectors:delete_space": "knowledge.model_switch",
     "server.knowledge.store.conversations:unsave_message": "conversation.unsave",
     "server.knowledge.store.datasets:forget": "knowledge.reingest",
     "server.knowledge.store.datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
-    "server.knowledge.store.document_drafts:delete": "erasure.request",
+    "server.knowledge.store.decision_mining:forget": "knowledge.decision_mining",
+    "server.knowledge.store.document_drafts:delete": "knowledge.retired_purge",
     "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
+    "server.knowledge.store.document_purge:_retire_item_sets": "knowledge.document_purge",
+    "server.knowledge.store.document_purge:purge_revisions": "knowledge.document_purge",
     "server.knowledge.store.gaps:delete_build": "erasure.fence",
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",
     "server.knowledge.store.gaps:delete_miss": "erasure.fence",
@@ -109,10 +117,12 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.held_items:restore": "knowledge.reingest",
     "server.knowledge.store.held_items:retire_absent": "knowledge.reingest",
     "server.knowledge.store.ingestions:clear_uploads": "store.settled",
+    "server.knowledge.store.item_links:delete_owned_keys": "store.derived",
     "server.knowledge.store.legal_holds:delete_older_versions": "store.superseded",
+    "server.knowledge.store.link_checks:delete_keys": "erasure.fence",
     "server.knowledge.store.pg_blobs:delete": "knowledge.document_purge",
     "server.knowledge.store.pg_blobs:delete_uploads": "knowledge.document_purge",
-    "server.knowledge.store.pg_blobs:forget_uploads": "knowledge.document_purge",
+    "server.knowledge.store.pg_blobs:forget_uploads": "knowledge.blob_gc",
     "server.knowledge.store.pg_blobs:unwrite": "knowledge.reingest",
     "server.knowledge.store.pg_conversation_states:delete_keys": "conversation.state_reconcile",
     "server.knowledge.store.pg_conversation_states:delete_landed": "store.settled",
@@ -122,11 +132,13 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_datasets:forget_published": "knowledge.delete",
     "server.knowledge.store.pg_documents:_purge_by_uris": "knowledge.document_purge",
     "server.knowledge.store.pg_documents:complete_own": "store.settled",
-    "server.knowledge.store.pg_documents:drop_unbacked": "erasure.fence",
+    "server.knowledge.store.pg_documents:delete_revisions": "knowledge.document_purge",
+    "server.knowledge.store.pg_documents:drop_purged": "knowledge.document_purge",
+    "server.knowledge.store.pg_documents:drop_unbacked": "knowledge.reconcile",
     "server.knowledge.store.pg_documents:drop_version": "knowledge.reingest",
     "server.knowledge.store.pg_documents:sweep_settled": "pg.retention_sweep",
     "server.knowledge.store.pg_jobs:expire": "pg.retention_sweep",
-    "server.knowledge.store.pg_mcp_worker_enrollment:_delete_subject": "erasure.request",
+    "server.knowledge.store.pg_mcp_worker_enrollment:_delete_subject": "source_worker.owner_delete",
     "server.knowledge.store.pg_mcp_worker_enrollment:delete_accounts": "erasure.request",
     "server.knowledge.store.pg_mcp_worker_enrollment:drop_link": "store.settled",
     "server.knowledge.store.pg_mcp_worker_enrollment:issue_challenge": "store.settled",
@@ -136,28 +148,46 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_uploads:expire": "pg.retention_sweep",
     "server.knowledge.store.restore:delete_row": "knowledge.restore_undo",
     "server.knowledge.store.retired_purge:delete_chunks": "knowledge.retired_purge",
+    "server.knowledge.store.retired_purge:delete_copies": "knowledge.retired_purge",
     "server.knowledge.store.source_controls:delete_namespaces": "erasure.request",
     "server.knowledge.store.source_rules:delete_namespaces": "erasure.request",
+    "server.knowledge.store.source_unread:delete_namespaces": "erasure.request",
     "server.knowledge.store.sources:erase_connected_owner": "connected_account.remove",
     "server.knowledge.store.sources:erase_worker_accounts": "connected_account.remove",
-    "server.knowledge.store.sources:erase_worker_owner": "connected_account.remove",
+    "server.knowledge.store.sources:erase_worker_owner": "source_worker.owner_delete",
+    "server.core.vectors.index.vector_centroids:delete_generation": "knowledge.vector_upkeep",
+    "server.core.vectors.index.vector_centroids:delete_generations_below": "vector_index.ivf_build",
+    "server.core.vectors.index.vector_centroids:delete_other_generations": "knowledge.vector_upkeep",
+    "server.knowledge.store.access_sets:_delete_orphans": "knowledge.mirror_access_sets",
+    "server.knowledge.store.access_sets:restamp": "knowledge.mirror_access_sets",
+    "server.knowledge.store.vector_copy:_delete_gone": "knowledge.shadow_copy",
+    "server.knowledge.store.vector_copy:delete_copies": "knowledge.vector_upkeep",
+    "server.knowledge.store.vector_copy:delete_moved": "knowledge.vector_upkeep",
+    "server.knowledge.store.vector_copy:delete_rewritten": "vector_index.ivf_build",
+    "server.knowledge.store.vector_copy:restamp_shadow": "knowledge.shadow_copy",
     "server.memory.app.code_links:sweep_unlinkable": "store.derived",
     "server.memory.app.entity_communities:retire_passes": "store.derived",
     "server.memory.app.extraction_queue:clear_queue": "store.settled",
     "server.memory.app.facts:handle_facts_expire_by_adapter": "facts.expire_by_adapter",
     "server.memory.app.projection_failures:clear_failures": "store.settled",
+    "server.memory.app.reembed:reembed_all": "reembed.delete_old",
     "server.memory.domain.pg_followers:delete_deliveries_sql": "decision.purge",
     "server.memory.domain.pg_followers:delete_followers_sql": "decision.purge",
+    "server.memory.store.capture_inbox:delete": "store.settled",
+    "server.memory.store.change_requests:purge_keys": "memory.redact",
     "server.memory.store.code_links:_drop_unlinkable": "store.derived",
     "server.memory.store.code_links:insert": "erasure.fence",
     "server.memory.store.code_links:sweep_page": "store.derived",
     "server.memory.store.decision_purge:delete_after_graph": "decision.purge",
+    "server.memory.store.decision_purge:delete_derived": "decision.purge",
     "server.memory.store.decision_purge:delete_embeddings": "decision.purge",
-    "server.memory.store.decision_purge:delete_entity_rows": "decision.purge",
     "server.memory.store.decision_purge:delete_heads": "decision.purge",
+    "server.memory.store.decision_purge:delete_key_derived": "decision.purge",
     "server.memory.store.decision_purge:delete_links": "decision.purge",
+    # A person erasure's kept decision: its pending proposals that quote or link them.
+    "server.memory.store.decision_purge:delete_proposals": "erasure.request",
     "server.memory.store.decision_purge:delete_rows": "decision.purge",
-    "server.memory.store.decision_purge:delete_versions": "decision.purge",
+    "server.memory.store.decision_purge:send_mutations": "decision.purge",
     "server.memory.store.decision_reviews:delete_by_memory_ids": "decision.purge",
     "server.memory.store.decision_reviews:delete_by_review_ids": "erasure.fence",
     "server.memory.store.decision_sources:_delete_keys": "store.derived",
@@ -165,6 +195,8 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.decision_sources:set_edge_state": "store.derived",
     "server.memory.store.edge_row_links:delete_links": "store.derived",
     "server.memory.store.edge_row_links:delete_links_outside": "store.derived",
+    "server.memory.store.entity_pairs:delete_suggestions": "entity.suggestion_expiry",
+    "server.memory.store.entity_records:delete_up_to": "entity.record_expiry",
     "server.memory.store.entity_repair:delete_ends": "store.derived",
     "server.memory.store.event_refs:insert": "erasure.fence",
     "server.memory.store.instructions:_drop_refs_of_erased": "erasure.fence",
@@ -183,18 +215,21 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.pg_memory:redact": "memory.redact",
     "server.memory.store.pg_memory:sweep_staged": "pg.retention_sweep",
     "server.memory.store.pg_records:_delete_orphan_heads_sql": "record.retire",
-    "server.memory.store.pg_records:purge_decision_heads": "decision.purge",
+    "server.memory.store.pg_records:purge_writer_heads": "decision.purge",
     "server.memory.store.pg_records:purge_records": "memory.redact",
     "server.memory.store.pg_records:restamp_heads": "store.superseded",
     "server.memory.store.pg_records:write": "record.write",
+    "server.memory.store.read_receipts:delete_for_addresses": "knowledge.revocation_receipts",
+    "server.memory.store.read_receipts:delete_for_source": "knowledge.revocation_receipts",
     "server.memory.store.record_rewrites:delete_below": "store.superseded",
     "server.memory.store.pg_shared:commit": "memory.promote",
     "server.memory.store.pg_shared:delete_below": "pg.delivery",
     "server.memory.store.pg_shared:delete_off_heads": "shared.reconcile",
+    "server.memory.store.pg_working_memory:_drop_other": "working_memory.write",
     "server.memory.store.pg_working_memory:write": "working_memory.delete",
     "server.memory.store.redaction:delete_ask_precedents_by_key": "memory.redact",
     "server.memory.store.redaction:delete_code_answers_by_key": "memory.redact",
-    "server.memory.store.redaction:delete_code_answers_quoting": "memory.redact",
+    "server.memory.store.redaction:delete_code_answers_quoting": "code.answer_cache",
     "server.memory.store.redaction:delete_llm_response_cache_by_key": "memory.redact",
     "server.memory.store.redaction:key_derivative_scrubs": "memory.redact",
     "server.memory.store.redaction:kind_record_scrubs": "memory.redact",
@@ -202,6 +237,9 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.redaction:scrub_shared_copies": "memory.redact",
     "server.memory.store.refusals:_delete_old_shared": "memory.demote",
     "server.memory.store.refusals:_delete_old_vector": "erasure.fence",
+    "server.memory.store.run_reads_pg:record": "pg.retention_sweep",
+    "server.memory.store.run_reads_pg:sweep_expired": "pg.retention_sweep",
+    "server.memory.store.run_reads_pg:sweep_expired_items": "pg.retention_sweep",
     "server.memory.store.term_freq:_rebuild_spellings": "store.derived",
     "server.memory.store.term_freq:rebuild": "store.derived",
     "server.memory.store.webhooks:clear_outbox": "store.settled",
@@ -325,7 +363,8 @@ class Module(NamedTuple):
     """A parsed module. `strings`: each module-level name bound to a string (`_text`);
     `listed`: each bound to a tuple, list, set or dict, or a call on one (`frozenset({...})`),
     with the strings it holds; `deleting`: the names of either whose strings hold a delete
-    statement; `imports`: each imported name and what it names, dotted."""
+    statement; `imports`: each imported name and what it names, dotted; `shard`: whether it
+    names a content shard's client, whose statements' bare tables are the shard's."""
 
     name: str
     functions: list[Function]
@@ -334,6 +373,7 @@ class Module(NamedTuple):
     deleting: frozenset[str]
     imports: Mapping[str, str]
     postgres: bool
+    shard: bool
 
 
 def _parse(name: str, path: Path, source: str) -> Module:
@@ -382,6 +422,7 @@ def _parse(name: str, path: Path, source: str) -> Module:
         deleting,
         imports,
         is_postgres_module(path),
+        "ContentShardClient" in source,
     )
 
 
@@ -400,13 +441,16 @@ def _calls(text: str, names: Collection[str]) -> bool:
 
 
 class Helper(NamedTuple):
-    """A function that deletes from the table one of its parameters names (`position`
+    """One table parameter of a function that deletes from the table it names (`position`
     among the positional ones, None for a keyword-only one): each call deletes from the
-    table its argument there names."""
+    table its argument there names, after the `prefix` the statement writes before it
+    (`loom.{table}`), on a content shard when `shard` (`Module.shard`)."""
 
     position: int | None
     keyword: str
     store: bool | None
+    prefix: str
+    shard: bool
 
 
 class Site(NamedTuple):
@@ -432,13 +476,17 @@ def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[list[str], set[
 
 
 def _helper(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, param: str, store: bool | None
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    param: str,
+    store: bool | None,
+    prefix: str,
+    shard: bool,
 ) -> Helper | None:
     """`fn` as a helper on `param`, when `param` is one of its parameters."""
     positional, keyword_only = _params(fn)
     if param in positional:
-        return Helper(positional.index(param), param, store)
-    return Helper(None, param, store) if param in keyword_only else None
+        return Helper(positional.index(param), param, store, prefix, shard)
+    return Helper(None, param, store, prefix, shard) if param in keyword_only else None
 
 
 def _defaults(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.expr]:
@@ -505,12 +553,14 @@ class _Scan:
             return (store,)
         return (module.postgres, not module.postgres)
 
-    def census_name(self, table: str, stores: tuple[bool, ...]) -> str:
+    def census_name(self, table: str, stores: tuple[bool, ...], shard: bool) -> str:
         """`table` by its census name in the first of `stores` that holds it as a content
-        table; '' for none."""
+        table; '' for none. A bare table on ClickHouse in a statement on a content shard is
+        the shard's, `content.<table>`, as the guard names it."""
         for store in stores:
-            if table in self.by_store[store]:
-                return f"pg:{table}" if store else table
+            name = f"content.{table}" if shard and not store and "." not in table else table
+            if name in self.by_store[store]:
+                return f"pg:{name}" if store else name
         return ""
 
     def functions(
@@ -528,28 +578,31 @@ class _Scan:
             self.codes[id(fn)] = _own_code(fn)
         return self.codes[id(fn)]
 
-    def helpers(self, modules: Iterable[Module]) -> dict[str, Helper]:
-        """Each function whose delete statement takes its table from a parameter, by name."""
-        found: dict[str, Helper] = {}
-        for _module, fn in self.functions(modules):
+    def helpers(self, modules: Iterable[Module]) -> dict[str, set[Helper]]:
+        """name -> each `Helper` of the functions of that name. A call is resolved by name
+        alone, so two functions of one name, and one with two table parameters, each add
+        one."""
+        found: dict[str, set[Helper]] = {}
+        for module, fn in self.functions(modules):
             for statement in self.code(fn).strings:
                 for prefix, ref in _statement_tables(statement):
-                    if not prefix and (helper := _helper(fn, ref, _store(statement))):
-                        found[fn.name] = helper
+                    if helper := _helper(fn, ref, _store(statement), prefix, module.shard):
+                        found.setdefault(fn.name, set()).add(helper)
         return found
 
     def forwarders(
-        self, modules: Iterable[Module], helpers: Mapping[str, Helper]
-    ) -> dict[str, Helper]:
+        self, modules: Iterable[Module], helpers: Mapping[str, Collection[Helper]]
+    ) -> dict[str, set[Helper]]:
         """Each function that passes one of its parameters to a helper as its table."""
-        found: dict[str, Helper] = {}
+        found: dict[str, set[Helper]] = {}
         for _module, fn in self.functions(modules, helpers):
             for call in self.code(fn).calls:
-                called = helpers.get(_called(call))
-                arg = _argument(call, called) if called else None
-                if called and isinstance(arg, ast.Name):
-                    if forwarder := _helper(fn, arg.id, called.store):
-                        found[fn.name] = forwarder
+                for called in helpers.get(_called(call), ()):
+                    arg = _argument(call, called)
+                    if isinstance(arg, ast.Name):
+                        forwarder = _helper(fn, arg.id, called.store, called.prefix, called.shard)
+                        if forwarder:
+                            found.setdefault(fn.name, set()).add(forwarder)
         return found
 
     def sites(self) -> dict[str, Site]:
@@ -564,9 +617,10 @@ class _Scan:
                 if name not in modules and _calls(source, helpers):
                     modules[name] = self.parse(name)
             more = self.forwarders(modules.values(), helpers)
-            if more.keys() <= helpers.keys():
+            if all(ways <= helpers.get(name, set()) for name, ways in more.items()):
                 break
-            helpers = {**more, **helpers}
+            for name, ways in more.items():
+                helpers.setdefault(name, set()).update(ways)
         found = {}
         for module, fn in self.functions(modules.values(), helpers):
             if site := self.site(module, fn, helpers):
@@ -577,7 +631,7 @@ class _Scan:
         self,
         module: Module,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
-        helpers: Mapping[str, Helper],
+        helpers: Mapping[str, Collection[Helper]],
     ) -> Site | None:
         code = self.code(fn)
         named = [v for n in code.names if (v := self.constant(module, n))]
@@ -599,27 +653,28 @@ class _Scan:
                 if ref and not value and ref in params:  # a helper: its callers name it
                     continue
                 names = {prefix + value} if value or not ref else {prefix + t for t in bare}
-                held = {self.census_name(t, stores) for t in names} - {""}
+                held = {self.census_name(t, stores, module.shard) for t in names} - {""}
                 unresolved = unresolved or bool(ref and not value and not held)
                 targets |= held
         for call in code.calls:
-            helper = helpers.get(_called(call))
-            arg = _argument(call, helper) if helper else None
-            if helper is None or arg is None:
-                continue
-            arg = defaults.get(_ref(arg), arg)  # a forwarded parameter: its default table
-            if _ref(arg) in params:  # a forwarder: its callers name the table
-                continue
-            value = _text(arg) or self.constant(module, _ref(arg))
-            names = {value} if value else bare if _ref(arg) else set()
-            stores = self.stores(helper.store, module)
-            targets |= {self.census_name(t, stores) for t in names} - {""}
+            for helper in helpers.get(_called(call), ()):
+                arg = _argument(call, helper)
+                if arg is None:
+                    continue
+                arg = defaults.get(_ref(arg), arg)  # a forwarded parameter: its default table
+                if _ref(arg) in params:  # a forwarder: its callers name the table
+                    continue
+                value = _text(arg) or self.constant(module, _ref(arg))
+                names = {value} if value else bare if _ref(arg) else set()
+                stores = self.stores(helper.store, module)
+                names = {helper.prefix + t for t in names}
+                targets |= {self.census_name(t, stores, helper.shard) for t in names} - {""}
         tables = set(targets)
         if unresolved:
             for statement in pool:
                 for store in self.stores(_store(self.expanded(module, statement)), module):
                     tables |= {
-                        self.census_name(t, (store,))
+                        self.census_name(t, (store,), module.shard)
                         for t in self.mentions[store].findall(statement)
                     }
         tables.discard("")
@@ -760,10 +815,43 @@ def test_the_checks_catch_a_seeded_miss():
     assert path_literals("governance_journal.not_journalled('seeded.path')") == {"seeded.path"}
 
 
+def test_a_content_shards_bare_table_is_the_shards():
+    """A module that names a content shard's client sends its bare tables to the shard, so the
+    scan names them `content.<table>`, as the guard does, through a helper too; a bare table
+    elsewhere names no shard's."""
+    shard = (
+        "async def drop(c: ch.ContentShardClient):\n"
+        "    await c.execute('DELETE FROM vectors WHERE ns_id = {ns_id:UInt64}')\n"
+        "\n"
+        "async def by_table(c: ch.ContentShardClient, table):\n"
+        "    await c.execute(f'DELETE FROM {table} WHERE ns_id = {{ns_id:UInt64}}')\n"
+        "\n"
+        "async def segments(c):\n"
+        "    await by_table(c, 'segments')\n"
+    )
+    cell = (
+        "async def drop(ch):\n"
+        "    await ch.execute('DELETE FROM vectors WHERE org = {org:String}')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.core.seeded_shard", Path("seeded_shard.py"), shard),
+            ("server.core.seeded_cell", Path("seeded_cell.py"), cell),
+        ],
+        census.content_tables(),
+    )
+    assert found == {
+        f"server.core.seeded_shard:{fn}": Site([table], frozenset({table}))
+        for fn, table in (("drop", "content.vectors"), ("segments", "content.segments"))
+    }
+
+
 def test_the_scan_follows_constants_loops_and_helpers():
     """A delete through a module constant, an imported one, a loop over a module tuple, or
     a delete helper given the table is a site of the function that names it; the helper is
-    not, and a Postgres statement in a module with no `pg` part counts on Postgres."""
+    not, nor is a function that passes its own parameter on to one, and a helper's
+    statement may write `loom.` before the table. A Postgres statement in a module with no
+    `pg` part counts on Postgres."""
     helpers = (
         "_PURGE = 'DELETE FROM loom.memory_chunks'\n"
         "TABLE = 'loom.memory_records'\n"
@@ -773,6 +861,12 @@ def test_the_scan_follows_constants_loops_and_helpers():
         "\n"
         "async def by_key(table, where, ch):\n"
         "    await ch.execute(f'ALTER TABLE {table} DELETE WHERE {where}')\n"
+        "\n"
+        "async def off_model(table, ch):\n"
+        "    await ch.execute(f'DELETE FROM loom.{table} WHERE org = 1')\n"
+        "\n"
+        "async def each_off_model(table, ch):\n"
+        "    await off_model(table, ch)\n"
         "\n"
         "async def purge(ch):\n"
         "    await ch.execute(_PURGE)\n"
@@ -793,6 +887,9 @@ def test_the_scan_follows_constants_loops_and_helpers():
         "\n"
         "async def kinds(ch):\n"
         "    return await seeded.by_key(TABLE, 'org = 1', ch)\n"
+        "\n"
+        "async def vectors(ch):\n"
+        "    return await seeded.each_off_model('memory_embeddings', ch)\n"
     )
     found = delete_sites(
         [
@@ -810,6 +907,100 @@ def test_the_scan_follows_constants_loops_and_helpers():
         ],
         "server.memory.app.seeded:cache": ["loom.llm_response_cache"],
         "server.memory.app.seeded:kinds": ["loom.memory_records"],
+        "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
+    }
+
+
+def test_the_scan_follows_each_helper_of_one_name_and_each_table_parameter():
+    """A call is resolved by the name it calls, so two helpers of one name in two modules,
+    whose table sits at another position and after another prefix, and a helper with two
+    table parameters, called itself or through one of two functions of one name that pass
+    both on, are each followed: none hides a table the other deletes from."""
+    first = (
+        "from server.memory.store import seeded_second\n"
+        "\n"
+        "async def drop(table, ch):\n"
+        "    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+        "\n"
+        "async def both_of(ch, old, new):\n"
+        "    await seeded_second.both(old, new, ch)\n"
+    )
+    second = (
+        "async def drop(ch, table):\n"
+        "    await ch.execute(f'DELETE FROM loom.{table} WHERE org = 1')\n"
+        "\n"
+        "async def both(old, new, ch):\n"
+        "    await ch.execute(f'DELETE FROM {old} WHERE org = 1')\n"
+        "    await ch.execute(f'DELETE FROM {new} WHERE org = 1')\n"
+        "\n"
+        "async def both_of(old, new, ch):\n"
+        "    await both(old, new, ch)\n"
+    )
+    callers = (
+        "from server.memory.store import seeded_first, seeded_second\n"
+        "\n"
+        "async def chunks(ch):\n"
+        "    await seeded_first.drop('loom.memory_chunks', ch)\n"
+        "\n"
+        "async def vectors(ch):\n"
+        "    await seeded_second.drop(ch, 'memory_embeddings')\n"
+        "\n"
+        "async def pair(ch):\n"
+        "    await seeded_second.both('loom.memory_records', 'loom.llm_response_cache', ch)\n"
+        "\n"
+        "async def pair_of(ch):\n"
+        "    await seeded_second.both_of('loom.memory_chunks', 'loom.memory_embeddings', ch)\n"
+        "\n"
+        "async def pair_first(ch):\n"
+        "    await seeded_first.both_of(ch, 'loom.memory_records', 'loom.llm_response_cache')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.memory.store.seeded_first", Path("seeded_first.py"), first),
+            ("server.memory.store.seeded_second", Path("seeded_second.py"), second),
+            ("server.memory.app.seeded", Path("seeded.py"), callers),
+        ],
+        census.content_tables(),
+    )
+    assert {site: sorted(s.targets) for site, s in found.items()} == {
+        "server.memory.app.seeded:chunks": ["loom.memory_chunks"],
+        "server.memory.app.seeded:vectors": ["loom.memory_embeddings"],
+        "server.memory.app.seeded:pair": ["loom.llm_response_cache", "loom.memory_records"],
+        "server.memory.app.seeded:pair_of": ["loom.memory_chunks", "loom.memory_embeddings"],
+        "server.memory.app.seeded:pair_first": ["loom.llm_response_cache", "loom.memory_records"],
+    }
+
+
+def test_the_scan_follows_a_forwarder_named_as_the_helper_it_calls():
+    """A function that passes its table on to a helper of its own name is a helper of that
+    name too, with its own position for the table: its caller is a site."""
+    helper = (
+        "async def drop(table, ch):\n    await ch.execute(f'DELETE FROM {table} WHERE org = 1')\n"
+    )
+    forwarder = (
+        "from server.memory.store import seeded_first\n"
+        "\n"
+        "async def drop(ch, table):\n"
+        "    await seeded_first.drop(table, ch)\n"
+    )
+    # The caller passes no parameter of its own: as a forwarder under a new name it would
+    # keep a loop that stops on names running, and this case would pass.
+    callers = (
+        "from server.memory.store import seeded_second\n"
+        "\n"
+        "async def chunks():\n"
+        "    await seeded_second.drop(client(), 'loom.memory_chunks')\n"
+    )
+    found = delete_sites(
+        [
+            ("server.memory.store.seeded_first", Path("seeded_first.py"), helper),
+            ("server.memory.store.seeded_second", Path("seeded_second.py"), forwarder),
+            ("server.memory.app.seeded", Path("seeded.py"), callers),
+        ],
+        census.content_tables(),
+    )
+    assert {site: sorted(s.targets) for site, s in found.items()} == {
+        "server.memory.app.seeded:chunks": ["loom.memory_chunks"]
     }
 
 
@@ -820,4 +1011,4 @@ def test_the_outbox_reasons_bound_how_long_ids_stay_plain():
         census.NO_MEMORY_CONTENT["loom.governance_outbox"],
         PG_NO_MEMORY_CONTENT["loom.governance_outbox"],
     ):
-        assert "keep period (the longest backup interval plus 7 days)" in reason
+        assert "ended 8 days ago and the journal holds each of its rows" in reason

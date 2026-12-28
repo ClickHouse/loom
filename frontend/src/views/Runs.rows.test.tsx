@@ -157,7 +157,7 @@ describe("Runs rows", () => {
   });
 
   // A coding plugin withholds the goal of a session while it is off the record and marks the
-  // run; it relied on and wrote nothing, and is drawn as neither hollow nor folded.
+  // run; it used and wrote nothing, and is drawn as neither hollow nor folded.
   it("off-the-record run shows the badge and withheld goal", async () => {
     const off = run("r-off", "(off the record)", "s-1", {
       memories_used: [],
@@ -209,8 +209,8 @@ describe("Runs rows", () => {
     expect(await wrote("unknown")).toHaveTextContent(/^3$/);
   });
 
-  // Fails when an open run reads as having relied on nothing, or its lists count in its
-  // session's sums: its close names what it relied on and counts what it wrote.
+  // Fails when an open run reads as having used nothing, or its lists count in its
+  // session's sums: its close names what it used and counts what it wrote.
   it("draws no figure for an open run and leaves it out of its session's sums", async () => {
     listRunsPage.mockResolvedValue({
       runs: [
@@ -224,7 +224,7 @@ describe("Runs rows", () => {
     const row = (await screen.findByRole("button", { name: "open" })).closest("tr") as HTMLElement;
     expect(within(row).getAllByRole("cell")[4]).toHaveTextContent(/—$/);
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
-    expect(await screen.findByText(/^2 runs · 2 relied on · 1 written/)).toBeInTheDocument();
+    expect(await screen.findByText(/^2 runs · 2 used · 1 written/)).toBeInTheDocument();
   });
 
   it("put each session under its own heading when grouped", async () => {
@@ -238,6 +238,6 @@ describe("Runs rows", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by session" }));
     const headings = await screen.findAllByRole("heading", { level: 2 });
     expect(headings.map((h) => h.textContent)).toEqual(["s-1", "s-2"]);
-    expect(screen.getByText(/^2 runs · 2 relied on/)).toBeInTheDocument();
+    expect(screen.getByText(/^2 runs · 2 used/)).toBeInTheDocument();
   });
 });

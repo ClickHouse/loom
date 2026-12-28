@@ -34,10 +34,22 @@ Rule = Literal[
 
 # The placeholders of version 1.
 _V1_PLACEHOLDERS: Final = frozenset({"document_id", "cursor", "since", "scope"})
-# The path keys that read a list of strings, through `[*]` or not; every other path
-# reads one value and holds no `[*]`.
+# The path keys that read a list of strings, through `[*]` or not, and the paths of an
+# issue or email thread's lists; every other path reads one value and holds no `[*]`.
 _MANY_VALUED: Final = frozenset(
     {"tags_path", "access_emails_path", "access_groups_path", "access_domains_path"}
+)
+_THREAD_LISTS: Final = frozenset(
+    {
+        "fetch.thread.labels_path",
+        "fetch.thread.comments.items_path",
+        "fetch.thread.events.items_path",
+        "fetch.thread.messages.items_path",
+        "fetch.thread.messages.references_path",
+        "fetch.thread.messages.to.items_path",
+        "fetch.thread.messages.cc.items_path",
+        "fetch.thread.messages.attachments.items_path",
+    }
 )
 # The calls a follow-up's `$from` may name: a follow-up is one hop from them.
 _ONE_HOP: Final = frozenset({"fetch", "listing"})
@@ -107,7 +119,7 @@ def _items(value: Any) -> list[Any]:
 
 def _calls(document: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Every call the mapping declares, as (key path, kind, call): kind is `fetch`,
-    `listing`, `level`, `follow_up` or `live_op`. A fetch or listing call is the object
+    `listing`, `level`, `follow_up`, `live_op` or `mailbox`. A fetch or listing call is the object
     itself, its tool keys beside its other keys, or its `http` member."""
     for name, kind in (("fetch", "fetch"), ("list", "listing")):
         owner = _at(document, name)
@@ -123,6 +135,9 @@ def _calls(document: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, Any]]
             call = _at(entry, "call")
             if isinstance(call, dict):
                 yield f"{where}[{n}].call", kind, call
+    mailbox = _at(document, "mailboxes", "call")
+    if isinstance(mailbox, dict):
+        yield "mailboxes.call", "mailbox", mailbox
 
 
 def _templates(call: dict[str, Any], where: str) -> Iterator[tuple[str, Any]]:
@@ -172,6 +187,23 @@ def _paths(document: dict[str, Any]) -> Iterator[tuple[str, Any]]:
             (f"list.levels[{n}].pagination", _at(level, "pagination")),
         ]
     owners += [(f"live_ops[{n}]", op) for n, op in enumerate(_items(_at(document, "live_ops")))]
+    owners += [("mailboxes", _at(document, "mailboxes"))]
+    # An issue or email thread's block, its lists and the people it names.
+    thread = _at(document, "fetch", "thread")
+    for where, keys in (
+        ("fetch.thread", ()),
+        ("fetch.thread.author", ("author",)),
+        ("fetch.thread.comments", ("comments",)),
+        ("fetch.thread.comments.author", ("comments", "author")),
+        ("fetch.thread.events", ("events",)),
+        ("fetch.thread.events.actor", ("events", "actor")),
+        ("fetch.thread.messages", ("messages",)),
+        ("fetch.thread.messages.sender", ("messages", "sender")),
+        ("fetch.thread.messages.to", ("messages", "to")),
+        ("fetch.thread.messages.cc", ("messages", "cc")),
+        ("fetch.thread.messages.attachments", ("messages", "attachments")),
+    ):
+        owners.append((where, _at(thread, *keys)))
     for where, owner in owners:
         if isinstance(owner, dict):
             for key, value in owner.items():
@@ -296,7 +328,8 @@ def _expressions(document: dict[str, Any]) -> None:
                 segments = jsonpath.parse(value)
             except ValueError:
                 raise MappingRefused("expressions", where) from None
-            if jsonpath.Star in segments and where.rpartition(".")[2] not in _MANY_VALUED:
+            many = where.rpartition(".")[2] in _MANY_VALUED or where in _THREAD_LISTS
+            if jsonpath.Star in segments and not many:
                 raise MappingRefused("expressions", where)
     for where, kind, value in sent_values(document):
         if isinstance(value, str) and any(mark in value for mark in _TEMPLATE_MARKS):

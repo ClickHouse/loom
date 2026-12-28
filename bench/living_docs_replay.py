@@ -304,8 +304,8 @@ def part_row(
 ) -> dict[str, Any]:
     """A marks.jsonl row. `change_kind` is the part's signature or body for a `changed`
     part, else its state (moved, missing, unresolved). `diff_url` and `revs` span the whole
-    unit: `commit` is the newest of its commits that changed the part's file, which in a
-    series of several need not be the one that changed the symbol."""
+    unit: `commit` is the first of its commits that changed the part's code, which in a
+    series of several need not be the only one."""
     from server.knowledge.domain.marks import closer_of
 
     row = {

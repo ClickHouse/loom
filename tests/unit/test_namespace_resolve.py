@@ -8,12 +8,14 @@ index that does not exist (which sends the model off to `gh`).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth.bot_flags import NO_FLAGS
 from server.transport import namespace_resolve as nr
 
 KNOWN = {
@@ -57,8 +59,28 @@ def test_suggestions_prefer_substrings_then_close_names() -> None:
     assert nr.suggest("clickhous", readable)[:2] == ["code-clickhouse", "qa-clickhouse"]
 
 
+@pytest.mark.parametrize(
+    ("name", "near"),
+    [
+        ("code-ap", ["code-app", "code-app-2b4afb6cd0a7"]),
+        ("acme/appp", ["code-app", "code-app-2b4afb6cd0a7"]),
+        ("code-app-c559a8421ac4", ["code-app", "code-app-2b4afb6cd0a7"]),  # another commit
+        ("code-payments", []),  # the prefix alone is no likeness
+        ("acme/payments", []),
+        ("code", []),
+        ("code-", []),
+        ("co", []),
+        ("2b4afb6cd0a7", ["code-app-2b4afb6cd0a7"]),
+    ],
+)
+def test_suggestions_that_fill_no_list_are_near_names_alone(name: str, near: list[str]) -> None:
+    readable = ["code-main", "code-app", "code-app-2b4afb6cd0a7"]
+    assert nr.suggest(name, readable, fill=False) == near
+    assert set(nr.suggest(name, readable)) == set(readable)
+
+
 def test_the_unknown_result_never_carries_the_claim_text() -> None:
-    body = nr.unknown_result("clickhouse", ["code-clickhouse"])["structuredContent"]
+    body = nr.unknown_result("clickhouse", ["code-clickhouse"], "o")["structuredContent"]
     assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == ["code-clickhouse"]
     assert "claim" not in body["error"] and "self-signup" not in body["error"]
 
@@ -92,6 +114,54 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
     assert "code-secret" in nr.suggestable("clickhouse", lambda org, ns: ns == "code-secret")
 
 
+def test_a_restricted_repository_is_suggested_to_a_sign_in_holding_a_grant_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The restricted gate counts a person's own sign-in as naming each restricted namespace
+    it holds a live grant on, so a near miss offers it the name; any other token, a grant
+    that is not live and a grant map that cannot be read offer only what the claim names."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
+
+    repos = [
+        SimpleNamespace(
+            org="clickhouse",
+            namespace=ns,
+            classification="restricted",
+            repo=f"ClickHouse/{ns}",
+            git_branch="main",
+        )
+        for ns in ("code-secret", "code-other")
+    ]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: [])
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
+    down = False
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        if down:
+            raise BackendUnavailableError("grants could not be read")
+        return grant_cache.GrantMap(ranks={"code-secret": 1, "code-other": 0})
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    minted = AuthInfo(
+        subject="mia", org="clickhouse", namespaces=("mia",), roles=(), is_service_account=False
+    )
+    sign_in = dataclasses.replace(minted, sign_in_client="dashboard")
+
+    def offered(auth: AuthInfo) -> list[str]:
+        return nr.suggestable("clickhouse", asyncio.run(authz.naming_predicate(auth, "clickhouse")))
+
+    assert offered(sign_in) == ["code-secret"]
+    assert offered(minted) == []
+    down = True
+    assert offered(sign_in) == []
+
+
 def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,6 +186,34 @@ def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
     assert sorted(named) == ["tracker-docs", "tracker-ops"]
 
 
+def test_past_the_stale_bound_only_a_named_namespace_is_suggested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, once the org's classification snapshot was read longer ago than the
+    stale bound, a suggestion still names a namespace that snapshot held as open."""
+    import server.identity.app.namespace_classification as nc
+    from server.settings import settings
+
+    trackers = [
+        SimpleNamespace(org="clickhouse", namespace="tracker-ops", restricted=False),
+        SimpleNamespace(org="clickhouse", namespace="tracker-docs", restricted=False),
+    ]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [])
+    monkeypatch.setattr(
+        "server.tracker.domain.namespaces.org_namespaces",
+        lambda org: {t.namespace: t for t in trackers if t.org == org},
+    )
+    now = [1000.0]
+    monkeypatch.setattr(nc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(nc, "_closed", {"clickhouse": frozenset()})
+    monkeypatch.setattr(nc, "_read_began", {"clickhouse": now[0]})
+    nobody = nr.suggestable("clickhouse", lambda org, ns: False)
+    assert sorted(nobody) == ["tracker-docs", "tracker-ops"]
+    now[0] += settings.jwt_revocation_max_stale_seconds
+    assert nr.suggestable("clickhouse", lambda org, ns: False) == []
+    assert nr.suggestable("clickhouse", lambda org, ns: ns == "tracker-ops") == ["tracker-ops"]
+
+
 # ---- the MCP gate ------------------------------------------------------------------
 
 
@@ -125,6 +223,9 @@ class _Auth:
     # What a refusal reads to say whether a role is held without being wielded: none is.
     roles = wielded_roles = ()
     ns_roles = ()
+    # A token without the bot flags claim, as `AuthorizationClaims` defaults it.
+    bot_flags = NO_FLAGS
+    own_sign_in = False  # an agent's token, never a person's sign-in
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable
@@ -150,7 +251,7 @@ def _claim_gate(monkeypatch: pytest.MonkeyPatch, unchecked: Iterable[str] = ()) 
 def _known(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(nr, "known_namespaces", lambda org: dict(KNOWN))
     monkeypatch.setattr(nr, "default_branches", lambda org: {"code-clickhouse", "code-loom"})
-    monkeypatch.setattr(nr, "suggestable", lambda org, can: ["code-clickhouse", "qa-clickhouse"])
+    monkeypatch.setattr(nr, "suggestable", lambda *_a, **_k: ["code-clickhouse", "qa-clickhouse"])
     _claim_gate(monkeypatch)
 
 
@@ -378,7 +479,7 @@ def test_two_readable_indexes_of_the_commit_keep_the_refusal(
     repos = [_index(SHORTER), _index(INDEXED)]
     got, note = _gate(monkeypatch, repos, {SHORTER, INDEXED}, FULL)
     body = got["structuredContent"]
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and note is None
+    assert body["abstain_code"] == "unknown_namespace" and note is None
     assert set(body["did_you_mean"]) == {SHORTER, INDEXED}
 
 
@@ -392,8 +493,8 @@ def test_a_near_miss_of_an_index_the_caller_cannot_read_is_answered_as_no_namesp
     absent, _ = _gate(monkeypatch, [_index(OTHER_COMMIT)], set(), FULL)
     assert got == absent and note is None
     body = got["structuredContent"]
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == [OTHER_COMMIT]
-    assert f"{INDEXED!r}" not in body["error"]
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [OTHER_COMMIT]
+    assert f"`{INDEXED}`" not in body["source_note"]
 
 
 def test_an_index_the_caller_cannot_read_does_not_change_which_one_resolves(
@@ -404,7 +505,7 @@ def test_an_index_the_caller_cannot_read_does_not_change_which_one_resolves(
     assert got == INDEXED and note == {"from": FULL, "to": INDEXED}
     # the same two indexes read by a caller that holds both: ambiguous, so refused
     got, _ = _gate(monkeypatch, [_index(INDEXED), hidden], {INDEXED, SHORTER}, FULL)
-    assert got["structuredContent"]["code"] == nr.UNKNOWN_NAMESPACE
+    assert got["structuredContent"]["abstain_code"] == "unknown_namespace"
 
 
 # ---- a near miss whose read check could not run -------------------------------------
@@ -465,7 +566,7 @@ def test_one_unchecked_match_keeps_the_call_off_the_other_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body, ran_on, note, rows = _screened(monkeypatch, [SHORTER, INDEXED], unchecked={SHORTER})
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == [INDEXED]
+    assert body["abstain_code"] == "unknown_namespace" and body["did_you_mean"] == [INDEXED]
     assert (ran_on, note) == (FULL, None)
     assert rows == [(nr.UNKNOWN_NAMESPACE, "server")]
     # both checks ran: the same refusal, the caller's
@@ -514,5 +615,4 @@ def test_the_gates_own_read_check_decides_which_near_miss_counts(
     )
     got, unverified, note = asyncio.run(gate())
     assert unverified and note is None
-    body = got["structuredContent"]
-    assert body["code"] == nr.UNKNOWN_NAMESPACE and body["did_you_mean"] == []
+    assert got["structuredContent"]["abstain_code"] == "repo_not_indexed"  # no name to offer

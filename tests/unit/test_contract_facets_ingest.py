@@ -86,6 +86,9 @@ class _Store:
     async def live_call_misses_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return []
 
+    async def live_registrations_for_path(self, org: str, ns: str, path: str) -> list[Any]:
+        return []
+
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return [{"org": "o", "namespace": "n", "path": path, "version": 1, "tombstoned_at": None}]
 

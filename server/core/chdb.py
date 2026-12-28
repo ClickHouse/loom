@@ -26,6 +26,7 @@ import contextvars
 import functools
 import io
 import logging
+import re
 import shutil
 import tempfile
 import threading
@@ -45,9 +46,16 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The first chdb-core release with the embedded Keeper and, on macOS, the ICU and
+# The oldest chdb-core release Loom runs on, the floor Lite requires: the first on PyPI
+# with the embedded Keeper, a server UUID and, on macOS and Linux aarch64, the ICU and
 # stemming functions the schema uses (lowerUTF8, stem).
-MIN_CHDB_CORE = "26.11.2"
+MIN_CHDB_CORE = "26.12.0"
+
+# The clickhouse-connect release uv.lock holds, which Lite installs: its chDB client has the
+# summaries `_count_rows_written` replaces (tests/unit/test_lite_dependencies.py checks the
+# installed driver and ties the two).
+LOCKED_CLICKHOUSE_CONNECT = "1.14.0"
+_DRIVER_SUMMARIES = ("_summary", "_insert_summary")
 
 # The system logs Loom reads (system.query_log, system.part_log), kept as long as the
 # server keeps them (deploy/clickhouse-config/system_logs.xml). chDB enables none
@@ -89,8 +97,12 @@ _temp_dir: Path | None = None
 
 
 class ChdbUnavailable(RuntimeError):
-    """The installed chDB cannot run Loom: missing, or older than `MIN_CHDB_CORE`.
-    `reason` is the message, in Loom's words: it quotes no engine text."""
+    """chDB cannot do what Loom asks: it is missing or older than `MIN_CHDB_CORE`, a release
+    at or above it lacks what Loom uses (`stem()`, the Keeper, a server UUID), another
+    process holds the data directory, the clickhouse-connect release lacks the summaries
+    Loom replaces or the backend it reaches them through, or a statement names a login,
+    which its one user would ignore. `reason` is the message, in Loom's words: it quotes no
+    engine text."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -150,8 +162,52 @@ def sync_client(
         raise
     # UTC whatever the host's zone, as server.core.ch pins the HTTP client.
     client.server_tz = UTC
+    try:
+        _count_rows_written(client)
+    except ChdbUnavailable:
+        client.close()  # nothing else holds it, and it holds the engine open
+        raise
     _keep_temporary_files_in(path)
     return client
+
+
+def _count_rows_written(client: Any) -> None:
+    """Report the rows and bytes each statement wrote in its summary, as a server's
+    `X-ClickHouse-Summary` carries them. clickhouse-connect's chDB client maps only the
+    engine's read counts and time for a query or command, so
+    `server.core.ch.CHClient.execute` would return 0 for every write. The driver's insert
+    summary, for an insert sent as data (`client.insert`, which `execute` never sends),
+    reports the rows the engine read as written, 0 on chdb-core 26.12, so its replacement
+    reports the engine's written counts too. The engine's counts include the rows its
+    materialized views wrote, as a server's do. This replaces the driver's private
+    `ChdbBackend._summary` and `_insert_summary`, reached through `ChdbClient._backend`,
+    so a driver release that lacks any of them is refused here, at the first connection,
+    naming each one it lacks and the release to install."""
+    backend: Any = getattr(client, "_backend", None)
+    if backend is None:
+        missing = ["ChdbClient._backend"]
+    else:
+        missing = [
+            f"ChdbBackend.{name}"
+            for name in _DRIVER_SUMMARIES
+            if not callable(getattr(backend, name, None))
+        ]
+    if missing:
+        raise ChdbUnavailable(
+            f"this clickhouse-connect's chDB client lacks {' and '.join(missing)}, which "
+            "Loom uses to count the rows a statement wrote: "
+            f"pip install 'clickhouse-connect=={LOCKED_CLICKHOUSE_CONNECT}'"
+        )
+    summary = backend._summary
+
+    def with_written(result: Any) -> dict[str, Any]:
+        return {
+            **summary(result),
+            "written_rows": str(result.rows_written()),
+            "written_bytes": str(result.bytes_written()),
+        }
+
+    backend._summary = backend._insert_summary = with_written
 
 
 def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
@@ -159,15 +215,11 @@ def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
     None. The text is read here and kept nowhere."""
     text = str(e)
     if f"Code: {DIRECTORY_LOCKED}." in text:
-        return ChdbUnavailable(
-            f"another process has {path} open: Loom Lite is already running there"
-        )
+        return ChdbUnavailable(f"another process (such as Loom Lite) has {path} open")
     # The driver includes the connection string, with embedded_keeper=1, in every
     # open failure. Only an unrecognized option points to an older engine.
     if "Unknown option" in text:
-        return ChdbUnavailable(
-            f"the installed chDB has no embedded Keeper: pip install 'chdb-core>={MIN_CHDB_CORE}'"
-        )
+        return ChdbUnavailable(f"the installed chDB has no embedded Keeper: {_engine_fix()}")
     return None
 
 
@@ -205,21 +257,56 @@ def require_capabilities(client: Any) -> None:
         log.error("chDB refused stem() or lowerUTF8(): %s", str(e)[:300])
         raise ChdbUnavailable(
             f"the installed chDB lacks stem() or lowerUTF8() ({caller_text(e)}; the line logged "
-            f"before this has the engine's text): pip install 'chdb-core>={MIN_CHDB_CORE}'"
+            f"before this has the engine's text): {_engine_fix()}"
         ) from None
     rows = client.query(
         "SELECT count() FROM system.tables "
         "WHERE database = 'system' AND name = 'zookeeper_connection'"
     ).result_rows
     if not rows or not rows[0][0]:
-        raise ChdbUnavailable(
-            f"the chDB engine started without its Keeper: pip install 'chdb-core>={MIN_CHDB_CORE}'"
-        )
+        raise ChdbUnavailable(f"the chDB engine started without its Keeper: {_engine_fix()}")
     server_uuid = client.query("SELECT serverUUID()").result_rows[0][0]
     if not uuid.UUID(str(server_uuid)).int:
-        raise ChdbUnavailable(
-            f"the installed chDB reports no server UUID: pip install 'chdb-core>={MIN_CHDB_CORE}'"
-        )
+        raise ChdbUnavailable(f"the installed chDB reports no server UUID: {_engine_fix()}")
+
+
+def _engine_fix() -> str:
+    """The fix for an engine that lacks what Loom uses, for the release installed. Lite
+    takes the newest release at or above `MIN_CHDB_CORE`, so a release above the floor can
+    be the one that lacks it: that release is named, with the way to run on another."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    upgrade = f"pip install 'chdb-core>={MIN_CHDB_CORE}'"
+    try:
+        installed = version("chdb-core")
+    except PackageNotFoundError:
+        # An older `chdb` wheel, or a build from source.
+        return f"the chdb module here is not chdb-core's: {upgrade}"
+    # A pre-release of the floor (`26.12.0rc1`) is told to upgrade; one of a later
+    # release (`26.12.1rc1`) is above the floor.
+    if _release_key(installed) < _release_key(MIN_CHDB_CORE):
+        return f"chdb-core {installed} is installed: {upgrade}"
+    return (
+        f"chdb-core {installed} is installed, and that release breaks Loom: install one "
+        "that works ('chdb-core==<release>'), as the Loom Lite architecture page's "
+        "Packaging section shows for uvx, pipx and npx"
+    )
+
+
+# What follows a pre-release's or a dev release's numbers: `rc1`, `b2`, `.dev0`.
+_PRE_RELEASE = re.compile(r"[.-]?(a|b|c|rc|alpha|beta|pre|preview|dev)\d*", re.IGNORECASE)
+
+
+def _release_key(release: str) -> tuple[tuple[int, ...], int]:
+    """`release` in pip's order: by its numbers, trailing zeros aside, then a pre-release
+    or dev release below the release of its numbers, and anything else after them (a
+    post-release, a local build) at it."""
+    numbers = re.match(r"\d+(?:\.\d+)*", release)
+    key = [int(n) for n in numbers.group().split(".")] if numbers else []
+    while key and key[-1] == 0:
+        key.pop()
+    rest = release[numbers.end() :] if numbers else release
+    return tuple(key), 0 if _PRE_RELEASE.match(rest) else 1
 
 
 def _as_its_one_user(kwargs: dict[str, Any]) -> None:

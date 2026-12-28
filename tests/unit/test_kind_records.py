@@ -1,6 +1,7 @@
 """`hypothesis.record`, `requirement.record` and `experiment.record` over stubbed planes:
-the row, then the writer's own record, then the watched edges, in that order; a re-record
-that states no status names no stated field, which the record write keeps; reserved caller
+the row, then the writer's own record, then the watched edges, in that order; the record
+carries the removals of the writer's row; a re-record that states no status names no
+stated field, which the record write keeps; reserved caller
 tags dropped; the gate and a key of another type refused before any write; and a
 hypothesis's status recomputed when it was stated, or when the writer's row was not live
 and assessed before. An experiment's evidence edges: one insert for every change, a
@@ -18,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,14 +79,25 @@ class _World:
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
         self.flags: list[tuple[bool, bool]] = []  # each record write's retire and raise
+        self.removals: list[str] = []  # the removals memory.set stores on the row
+        self.restated = False  # memory.set stores no row: the head stays as it was
+        self.record_removals: list[list[str]] = []  # each record write's removals
         self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
 
 
 def _row(
-    tags: list[str], *, status: str = "active", memory_type: str = "hypothesis"
+    tags: list[str],
+    *,
+    status: str = "active",
+    memory_type: str = "hypothesis",
+    reach_removed: tuple[str, ...] = (),
 ) -> SimpleNamespace:
     return SimpleNamespace(
-        memory_type=memory_type, status=status, tombstoned_at=None, tags=list(tags)
+        memory_type=memory_type,
+        status=status,
+        tombstoned_at=None,
+        tags=list(tags),
+        reach_removed=list(reach_removed),
     )
 
 
@@ -100,7 +113,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def kinds_open() -> bool:
         return True
 
-    async def writer_heads(org: str, ns: str, recs: dict[str, Any]) -> dict[str, Any]:
+    async def held_writer_heads(org: str, ns: str, recs: dict[str, Any]) -> dict[str, Any]:
         w.head_reads += [(rec["_identity"], sequential_reads_active()) for rec in recs.values()]
         return {} if w.head is None else {key: w.head for key in recs}
 
@@ -120,15 +133,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         # What memory.set stores over the writer's head.
         tags = rk.carry_state(inp.tags, w.head.tags if w.head is not None else ())
         w.stored_tags.append(tags)
-        w.head = _row(tags, memory_type=inp.memory_type)
-        return SimpleNamespace(memory_id="m-1")
+        if w.restated:
+            return SimpleNamespace(memory_id="m-1", _row={})
+        w.head = _row(tags, memory_type=inp.memory_type, reach_removed=tuple(w.removals))
+        return SimpleNamespace(memory_id="m-1", _row={"reach_removed": list(w.removals)})
 
     async def record_write(
-        inp: Any, *, retire_unless_live: bool = False, raise_pending: bool = True
+        inp: Any,
+        *,
+        retire_unless_live: bool = False,
+        raise_pending: bool = True,
+        removals: Sequence[str] = (),
     ) -> Any:
         w.events.append("record")
         w.records.append(inp)
         w.flags.append((retire_unless_live, raise_pending))
+        w.record_removals.append(list(removals))
         fields = {name: f.value for name, f in inp.fields.items()}
         return SimpleNamespace(
             record_id="rec-1",
@@ -190,7 +210,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return []
 
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
-    monkeypatch.setattr(kind_records, "writer_heads", writer_heads)
+    monkeypatch.setattr(kind_records, "held_writer_heads", held_writer_heads)
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
@@ -314,6 +334,21 @@ def test_the_record_is_closed_after_its_write_when_the_writers_row_went_first(
     _hypothesis()
     assert world.flags == [(True, False)]  # read only under Postgres
     assert world.closings == [[KEY]]
+
+
+@pytest.mark.parametrize("restated", [False, True])
+def test_the_record_carries_the_removals_of_the_writers_row(world: _World, restated: bool) -> None:
+    """The record holds the row's text, so it carries the row's removals: those of the row
+    memory.set stored, or of the head a restatement left as it was. Fails when the record
+    is written without them: on ClickHouse a read judges a record by its own label
+    columns, so it would serve the record to the readers the removal leaves out."""
+    removal = "hr#3:default_label"
+    if restated:
+        world.head, world.restated = _row([], reach_removed=(removal,)), True
+    else:
+        world.removals = [removal]
+    _hypothesis()
+    assert world.record_removals == [[removal]]
 
 
 def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(

@@ -835,6 +835,73 @@ def test_the_callers_own_fanout_error_in_another_org_answers_as_a_tool_error(
     assert rows == [raised.code]
 
 
+@pytest.mark.parametrize("error", ["unread", "driver"])
+def test_a_failed_fanout_in_another_org_answers_the_error_a_gates_503_gets(
+    monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """A fan-out that cannot be read in an org the search names is the server's failure,
+    whatever raised it: the tool call answers a JSON-RPC error with the code its row has,
+    never an unframed exception that loses a batch's other answers, and never the text of
+    an error that is not Loom's."""
+    import dataclasses
+
+    import server.auth.fanout as fanout_mod
+    import server.transport.mcp_call as mcp_call
+    from server.settings import settings
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+    from tests.unit.ch_fake import RecordingCH
+
+    raised: Exception = (
+        BackendUnavailableError("grants could not be read", operation="grant_map")
+        if error == "unread"
+        else RuntimeError("Code: 241. Memory limit exceeded")
+    )
+    ran: list[Any] = []
+    rows: list[tuple[str, str]] = []
+
+    async def _down(org: str, *a: Any, **k: Any) -> Any:
+        raise raised
+
+    async def _handler(inp: Any) -> Any:
+        ran.append(inp)
+
+    async def _defaults(auth: Any, client_name: Any = None) -> dict[str, Any]:
+        return {"org": "o", "namespace": "alice", "agent": "a"}
+
+    tool = "loom_search"
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=_handler),
+    )
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _down)
+    monkeypatch.setattr(
+        mcp_call,
+        "emit_token_refusal",
+        lambda op, auth, *, error_code, **k: rows.append((op, error_code)),
+    )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    RecordingCH(strict=False).install(monkeypatch)
+    args = {"org": "acme", "query": "q"}
+    answer = asyncio.run(
+        mcp_call._call_tool(7, {"name": tool, "arguments": args}, auth=_platform_admin())
+    )
+    assert "result" not in answer and not ran, answer
+    failure = answer["error"]
+    assert (answer["id"], failure["code"]) == (7, TOOL_EXEC_FAILED)
+    assert failure["message"].startswith("search.query did not run. BACKEND_UNAVAILABLE")
+    data = failure["data"]
+    assert (data["code"], data["status"], data["op"]) == (
+        "BACKEND_UNAVAILABLE",
+        503,
+        "search.query",
+    )
+    assert "Memory limit" not in str(answer)
+    assert rows == [("search.query", "BACKEND_UNAVAILABLE")]
+
+
 def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1294,6 +1361,7 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)
     )
     monkeypatch.setattr(pg, "fetchval", _fetchval)
+    monkeypatch.setattr(pg, "fetchval_in_transaction", _fetchval)
     monkeypatch.setattr(scim, "refuses_auth", _deactivated)
     _grants(monkeypatch, {"team": 2})
     _inputs["kinds"].update({"team": "memory"})
@@ -1389,6 +1457,40 @@ def test_an_org_admins_search_home_stands_only_where_it_reads_without_its_reach(
     writer = dataclasses.replace(admin, roles=(Role.WRITER,))
     assert asyncio.run(home.search_home(writer, "o", ["alice", "team"], "team")) == "alice"
     assert asked == ["alice"]
+
+
+@pytest.mark.parametrize(("admitted", "expected"), [({"team"}, "team"), (set(), "")])
+def test_an_admins_first_home_is_the_first_name_it_reads_without_its_reach(
+    monkeypatch: pytest.MonkeyPatch, admitted: set[str], expected: str
+) -> None:
+    """With no default to fall back to, an admin's search home is its own namespace, else
+    the first of the fan-out the gate admits it to without its reach, else none; a
+    writer's is its own namespace, else the first, with no gate asked."""
+    import dataclasses
+
+    from server.auth.authz import CachedGate
+
+    asked: list[str] = []
+
+    async def _admits(self: Any, namespace: str, required_role: Role) -> bool:
+        asked.append(namespace)
+        return namespace in admitted
+
+    monkeypatch.setattr(CachedGate, "admits_without_reach", _admits)
+    admin = AuthInfo(
+        subject="alice@example.com",
+        org="o",
+        namespaces=("team",),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+    )
+    fanout = ["col-a", "alice", "team"]
+    assert asyncio.run(home.first_home(admin, "o", fanout)) == expected
+    assert asked == ["alice", "col-a", "team"]
+    writer = dataclasses.replace(admin, roles=(Role.WRITER,))
+    assert asyncio.run(home.first_home(writer, "o", fanout)) == "alice"
+    assert asyncio.run(home.first_home(writer, "o", ["col-a", "team"])) == "col-a"
+    assert asked == ["alice", "col-a", "team"]
 
 
 @pytest.mark.parametrize("role", [Role.WRITER, Role.PLATFORM_ADMIN])

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
 from typing import Final
 
 FOLD_VERSION: Final = 1
@@ -173,6 +174,26 @@ def key_text(name: str) -> str:
     """A name in the comparison space: its `fold_tokens` joined by `_`
     (`SalesOrders` -> 'sale_order')."""
     return "_".join(fold_tokens(name))
+
+
+@lru_cache(maxsize=65_536)
+def stored_key(name: str) -> str:
+    """`key_text` of a name or alias a register stored. Memoised: every snapshot build
+    folds the same names again. The cache keeps each argument, so it takes only stored
+    spellings (at most 200 characters); text a caller sends is folded with `key_text`.
+    Not a fold rule: no port needs it."""
+    return key_text(name)
+
+
+def char_mask(key: str) -> int:
+    """The characters of `key` as a bit mask, a character at bit `ord(c) % 64`. One edit
+    adds or removes at most two characters, so the masks of two keys `n` edits apart
+    differ in at most `2 * n` bits: a note's suggestion rules most keys out with one XOR
+    before it counts edits. Not a fold rule: no port needs it."""
+    mask = 0
+    for c in key:
+        mask |= 1 << (ord(c) & 63)
+    return mask
 
 
 COMMON_WORDS_VERSION: Final = 1

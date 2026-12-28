@@ -15,7 +15,7 @@ import pytest
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.api.models_discussion import DiscussionHit, TranscribedByOut
 from server.knowledge.api.models_knowledge import _CitedChunk, _SearchHit
-from server.knowledge.app import discussion_hits, document_reads
+from server.knowledge.app import discussion_hits, document_reads, hit_evidence
 from server.knowledge.domain.discussion import CitedSpan, Turn, TurnMap
 
 WHEN = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
@@ -140,7 +140,9 @@ def _attach(hits: list[Any], *, include_turns: bool = False, narrow: bool = Fals
 async def _document_discussion(row: Any) -> Any:
     """`knowledge.get`'s discussion fields of `row`, without its turns."""
     tm = await discussion_hits.turn_map_of("acme", row, with_turns=False)
-    return await discussion_hits.document_discussion("acme", row, tm, include_turns=False)
+    return await discussion_hits.document_discussion(
+        "acme", row, tm, include_turns=False, persons=True
+    )
 
 
 # ------------------------------------------------------------------ which turns a hit names
@@ -191,6 +193,59 @@ def test_a_narrowed_hit_names_the_turns_of_its_sentence_window(stored: dict[str,
     again = _hit(50, 200, span="ok", span_start=70, span_end=120)
     _attach([again])
     assert again.discussion is not None and [t.turn_id for t in again.discussion.turns] == [1, 3]
+
+
+def _snipped(needle_at: int, chars: int, **over: Any) -> _SearchHit:
+    """A 400-character hit from the document's start whose snippet of `chars` characters
+    holds a literal at `needle_at`, its part placed before the discussion is read."""
+    words = ("lorem ipsum dolor sit amet " * 20)[:400]
+    hit = _hit(0, 400, **over)
+    hit.content = words[:needle_at] + "kestrel" + words[needle_at + 7 :]
+    hit_evidence.place_snippets([hit], chars=chars, contains="kestrel", whole=False, terms=())
+    return hit
+
+
+def test_a_snipped_hit_names_only_the_turns_of_the_part_it_serves(
+    stored: dict[str, Any],
+) -> None:
+    """Fails when a hit `snippet_chars` cut names a turn, a speaker, an offset or a
+    low-confidence span of its passage outside the part it serves."""
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(
+        _speakers("Ben", "Ana", "Cy", "Dee"),
+        low_confidence=((120, 130, 0.3, -1), (250, 260, 0.2, -1)),
+    )
+    hit = _snipped(240, 50)
+    assert hit._snippet is not None
+    lo, hi = hit._snippet
+    assert 200 <= lo <= 250 and 260 <= hi <= 300
+    _attach([hit])
+    hit_evidence.snip([hit])
+    d = hit.discussion
+    assert d is not None and "kestrel" in hit.content
+    assert d.turn_count == 1 and d.speakers == ["Cy"] and [t.turn_id for t in d.turns] == [3]
+    assert d.offset_text == "3:00 into the recording"
+    assert [(t.char_start, t.char_end) for t in d.turns] == [(0, len(hit.content))]
+    assert [(s.char_start, s.char_end) for s in d.low_confidence_spans] == [(250 - lo, 260 - lo)]
+    assert hit.locator is not None and hit.locator["authors_total"] == 1
+
+
+def test_a_snippet_over_two_turns_names_both_and_its_own_part_over_a_sentence_window(
+    stored: dict[str, Any],
+) -> None:
+    stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben", "Ana", "Cy", "Dee"))
+    # The sentence window lies in turn 1, outside the part the snippet serves.
+    hit = _snipped(195, 60, span="ok", span_start=20, span_end=80)
+    assert hit._snippet is not None
+    lo, hi = hit._snippet
+    assert 100 < lo < 200 < hi < 300
+    _attach([hit], narrow=True)
+    hit_evidence.snip([hit])
+    d = hit.discussion
+    assert d is not None and d.turn_count == 2 and d.speakers == ["Ana", "Cy"]
+    assert [(t.turn_id, t.char_start, t.char_end) for t in d.turns] == [
+        (2, 0, 200 - lo),
+        (3, 200 - lo, hi - lo),
+    ]
 
 
 def test_a_revision_with_no_map_reads_section(stored: dict[str, Any]) -> None:
@@ -610,6 +665,11 @@ def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
+        "disclosure": "",
         "version": 1,
     }
 
@@ -884,11 +944,11 @@ def test_a_decision_quote_s_facts_carry_the_link_only_while_the_switch_is_on(
     async def item_rows(org: str, namespace: str, uris: Any) -> dict[str, Any]:
         return {u: turns[u] for u in uris}
 
-    async def head_labels(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+    async def head_columns(org: str, namespace: str, uris: Any, *_a: Any, **_k: Any) -> Any:
         return {u: heads[u] for u in uris}
 
     monkeypatch.setattr(discussion_reads.discussion_turns, "item_rows", item_rows)
-    monkeypatch.setattr(discussion_reads.documents_repo, "head_labels", head_labels)
+    monkeypatch.setattr(discussion_reads.documents_repo, "head_columns", head_columns)
     facts = asyncio.run(discussion_reads.item_facts("acme", "team", list(heads)))
     assert facts["zoom://m/1"].recording_link == REC
     switch["rows"]["weekly"] = _controls_row(on=False)

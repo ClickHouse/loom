@@ -52,13 +52,13 @@ flowchart LR
 
 Embedders and LLMs are clients chosen by settings.
 
-**An embedder** goes in `server/embedding/` beside `openai.py`, `gemini.py`, `local.py` and `fake.py`. It states the most tokens one input may hold and counts them its own way (`max_input_tokens`, `count_tokens`: `TokenCounter` in `server/core/token_counter.py`); `embed_many` refuses an input past the limit, and `embed` cuts a query to it ([input limits](../architecture/llm-architecture.md#input-limits)). It shares the HTTP plumbing in `server/embedding/_provider.py`:
+**An embedder** goes in `server/embedding/` beside `openai.py`, `gemini.py`, `local.py` and `fake.py`. It states the most tokens one input may hold and counts them its own way (`max_input_tokens`, `count_tokens`: `TokenCounter` in `server/core/token_counter.py`); `embed_many` refuses an input past the limit, and `embed` cuts a query to it ([input limits](../architecture/llm-architecture.md#input-limits)). `embed` is the query path and `embed_many` the document path: an asymmetric model sends a query its instruction there, and a stored vector goes through `embed_many` unless a search compares it as a query ([protocol and paths](../architecture/llm-architecture.md#protocol-and-paths)). It shares the HTTP plumbing in `server/embedding/_provider.py`:
 
 - retries a retryable failure within `LOOM_EMBEDDING_RETRY_TOTAL_S` and the provider's retry share, through `retrying(<provider id>)`, with the id the client passes to `unavailable_after_retries`;
 - `EmbedderInputTooLarge` instead of a silent provider truncation;
 - `MalformedEmbedding` for an empty, wrong-width or non-finite vector.
 
-Wire it in `server/embedding/embedder.py`: provider inference from `LOOM_EMBEDDING_MODEL` (`_inferred_provider`), the `LOOM_EMBEDDING_PROVIDER` values, and the key variables in `KEY_ENVS`. A missing key falls back to the fake embedder and logs an error.
+Wire it in `server/embedding/embedder.py`: provider inference from `LOOM_EMBEDDING_MODEL` (`_inferred_provider`), the `LOOM_EMBEDDING_PROVIDER` values, and the key variables in `KEY_ENVS` of a provider that needs a key. A missing key raises `EmbedderKeyMissing`, and the server and workers refuse to start (`boot.require_embedder`).
 
 **An LLM** goes in `server/llm/` beside `openai.py`, `anthropic.py` and `fake.py` and implements `LLMClient` (`server/llm/client.py`). Wire it in `_build_llm_client` and in `DEFAULT_MODEL_BY_PROVIDER`, `KEY_ENV_BY_PROVIDER` and `resolve_llm_provider` (`server/core/llm_provider.py`).
 

@@ -10,8 +10,10 @@ import functools
 import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import replace
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import get_client, statement_timeout
 from server.core.errors import EmbedTimeoutError
 from server.core.llm_free import reads_llm_free
@@ -27,8 +29,9 @@ from server.settings import settings
 
 log = logging.getLogger(__package__)
 
-# A cached answer's key: the read bounds and the words.
-_Key = tuple[str, tuple[str, ...]]
+# A cached answer's key: the read bounds, the label scope's `cache_key` (None for the
+# roll-up, whose counts depend on the namespace alone) and the words.
+_Key = tuple[str, tuple[Any, ...] | None, tuple[str, ...]]
 
 # After a respelled embed times out, how long the text as typed may take:
 # long enough for an embedding-cache hit, not for a provider call.
@@ -57,7 +60,7 @@ _failed: TtlCache[tuple[str, str], tuple[int, float]] = TtlCache(
 )
 
 
-def _lookup_for(
+async def _lookup_for(
     input: MemorySearchFields, embedding_model: str
 ) -> tuple[_Key, Callable[[], Awaitable[dict[str, str] | None]]] | None:
     """The cache key of a lookup and the lookup itself; None when the query has no
@@ -66,8 +69,9 @@ def _lookup_for(
 
     A caller that may read every row of the namespace, whatever its body's filters,
     takes the roll-up's counts, which depend on the namespace alone. A narrowed caller
-    (`own_user`, `own_session`, or a token bound below the namespace) counts over its
-    own rows."""
+    (`own_user`, `own_session`, a token bound below the namespace, or a label scope that
+    leaves rows of the namespace out, `LabelScope.narrows`) counts over the rows it may
+    read, an answer kept per label scope."""
     from server.settings import settings
 
     if reads_llm_free():
@@ -77,8 +81,9 @@ def _lookup_for(
     )
     if not tokens:
         return None
-    if input.read_scope == "namespace" and not request_narrowed():
-        key = (repr((input.org, input.namespace)), tuple(tokens))
+    label = await label_scope.scope(input.org, [input.namespace])
+    if input.read_scope == "namespace" and not request_narrowed() and not label.narrows:
+        key: _Key = (repr((input.org, input.namespace)), None, tuple(tokens))
         return key, functools.partial(_read_rollup, input.org, input.namespace, tokens)
     q = SearchQuery(
         org=input.org,
@@ -88,7 +93,8 @@ def _lookup_for(
         query_vec=[],
         top_k=0,
     )
-    return (repr(q), tuple(tokens)), functools.partial(_scan_own_rows, q, tokens)
+    key = (repr(q), label.cache_key, tuple(tokens))
+    return key, functools.partial(_scan_own_rows, replace(q, label=label), tokens)
 
 
 async def _bounded(read: Awaitable[dict[str, int]]) -> dict[str, int]:
@@ -114,8 +120,9 @@ async def _read_rollup(org: str, namespace: str, tokens: list[str]) -> dict[str,
 
 
 async def _scan_own_rows(q: SearchQuery, tokens: list[str]) -> dict[str, str] | None:
-    """As `_read_rollup`, from a scan of the rows `q` may read: a narrowed caller's own.
-    The namespace backs off after failures in a row, and answers None while it does."""
+    """As `_read_rollup`, from a scan of the rows `q`, which carries its label scope, may
+    read: a narrowed caller's own. The namespace backs off after failures in a row, and
+    answers None while it does."""
     started = time.monotonic()
     where = (q.org, q.namespace)
     if _failed.get(where, (0, 0.0))[1] > started:
@@ -169,7 +176,7 @@ async def embed_query(
     embeds only the text it names, and as typed only if that fails (after a
     timeout, only as long as an embedding-cache hit takes). The search fails
     only when every embed it tried failed."""
-    found = _lookup_for(input, embedding_model)
+    found = await _lookup_for(input, embedding_model)
     if found is None:
         return await embed(text), {}
     key, lookup = found

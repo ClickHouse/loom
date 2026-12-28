@@ -54,7 +54,6 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
-from server.observability.audit import digest
 from server.operations.base import Role
 
 
@@ -270,8 +269,9 @@ async def handle_code_repo_group_delete(
 
 def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
     """A set's or a delete's audit row: the group, its members, what changed and the
-    version written. The description is recorded as a digest, never as text. A reader
-    gets only the members `code.repos` lists to it named (`groups.listed_members`)."""
+    version written. The description is recorded as its length, never as text or a hash,
+    which would confirm a guess of a short one. A reader gets only the members
+    `code.repos` lists to it named (`audit_names.listed_namespaces`)."""
     group = response.get("group") or {}
     description = getattr(input, "description", "")
     return {
@@ -283,7 +283,7 @@ def group_audit_subject(input: Any, response: Any) -> dict[str, Any]:
         "created": bool(response.get("created", False)),
         "deleted": bool(response.get("deleted", False)),
         "version": int(group.get("version") or 0),
-        **({"description": digest(description)} if description else {}),
+        **({"description": {"chars": len(description)}} if description else {}),
     }
 
 

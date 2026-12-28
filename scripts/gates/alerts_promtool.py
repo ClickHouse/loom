@@ -35,6 +35,7 @@ OBJECTIVES = "objectives.test.yaml"
 RENDER = (
     *("-f", str(CHART / "values-kind.yaml")),
     *("--set", "secrets.jwtSecret=" + "j" * 40),
+    *("--set", "secrets.sealingSecret=" + "s" * 40),
     *sets("alerts.prometheusRule.enabled=true", *POSTGRES),
 )
 

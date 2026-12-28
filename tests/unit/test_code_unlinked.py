@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 
 from server.memory.app import code_unlinked
+from server.memory.app.code_link_cursors import SeqCursor
 from server.memory.app.code_link_reads import memory_inputs
+from server.memory.domain.code_link_keys import seq_key
 from server.memory.store import code_links as store
 from tests.unit import clickhouse_local
 
@@ -40,7 +42,9 @@ def _memory(key: str, text: str, *, tags: list[str], files: list[str] | None = N
 
 
 def _link(memory: dict, name: str, state: str, cns: str = "code-a") -> dict:
+    """A link made from `memory`, stored under the name its row lives in."""
     return {
+        "namespace": memory["namespace"],
         "mid": memory["mid"],
         "code_namespace": cns,
         "qualified_name": name,
@@ -62,9 +66,9 @@ class _World:
             self.asked["served"] = (org, namespace, keys, limit)
             return [m for m in self.memories if keys is None or m["memory_key"] in keys]
 
-        async def link_states(org: str, namespace: str, ids: list[str]) -> list:
+        async def link_states(org: str, namespaces: list[str], ids: list[str]) -> list:
             self.asked["links"] = sorted(ids)
-            return [a for a in self.links if a["mid"] in ids]
+            return [a for a in self.links if a["mid"] in ids and a["namespace"] in namespaces]
 
         async def readable(org: str, namespaces: set[str]) -> set[str]:
             return namespaces - {"code-secret"}
@@ -182,6 +186,64 @@ async def test_only_the_keys_asked_for_are_read(world: _World) -> None:
     assert world.asked["served"][2] == ["k2"]
 
 
+async def test_a_shadow_rows_links_and_pass_are_read_under_the_shadows_name(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A served row of the namespace's derived shadow (the caller's own labelled memory) is
+    linked, and under Postgres read by the link pass, under the shadow's name. Fails when
+    its links are read under the namespace's, where its linked row reads as unlinked, or
+    the pass's progress is, where its unlinked row waits for a pass that has read it."""
+    shadow = "ns~derived"
+    linked = _memory("linked", "`Reader.read_rows` retries twice.", tags=["repo:a"])
+    unlinked = _memory("unlinked", "`Reader.seek` rewinds.", tags=["repo:a"])
+    plain = _memory("plain", "`Reader.close` flushes.", tags=["repo:a"])
+    linked["namespace"] = unlinked["namespace"] = shadow
+    world.memories = [linked, unlinked, plain]
+    world.links = [_link(linked, "Reader.read_rows", "fresh")]
+    assert await world.causes() == {"name_unresolved": ["unlinked", "plain"]}
+    # Under Postgres the pass has read the shadow to seq 4 and the namespace to none.
+    cursors = {seq_key("o", shadow): SeqCursor(4, 1.0).to_json(), "backfill": '{"done": true}'}
+
+    async def named_cursors(names: list[str], *, namespace: str) -> dict[str, str]:
+        return {n: cursors[n] for n in names if n in cursors}
+
+    asked: dict[str, list[str]] = {}
+
+    async def head_seqs(org: str, namespace: str, mids: list[str]) -> dict[str, int]:
+        asked[namespace] = mids
+        seqs = {shadow: {unlinked["mid"]: 2}, "ns": {plain["mid"]: 3}}[namespace]
+        return {mid: seq for mid, seq in seqs.items() if mid in mids}
+
+    monkeypatch.setattr(code_unlinked.pg, "enabled", lambda: True)
+    monkeypatch.setattr(code_unlinked.code, "named_worker_cursors", named_cursors)
+    monkeypatch.setattr(code_unlinked.pg_memory, "head_seqs", head_seqs)
+    assert await world.causes() == {"name_unresolved": ["unlinked"], "pending": ["plain"]}
+    # each name's progress binds the ids of its own rows alone
+    assert asked == {shadow: [linked["mid"], unlinked["mid"]], "ns": [plain["mid"]]}
+
+
+async def test_an_untagged_row_of_a_code_namespaces_shadow_names_no_repository(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link pass resolves a row's repository from the name the row lives in, and a
+    code namespace's derived shadow indexes none: an untagged row there is never linked.
+    Fails when its repository is resolved from the namespace's name, where it reads as a
+    memory the pass read and found no definition for."""
+    from server.memory.app import code_link_reads
+
+    plain = _memory("plain", "`Reader.close` flushes.", tags=[])
+    shadowed = _memory("shadowed", "`Reader.seek` rewinds.", tags=[])
+    shadowed["namespace"] = "ns~derived"
+    world.memories = [plain, shadowed]
+    # `ns` indexes a repository, by its exact name, as `memory_links.repo_for_namespace` reads it
+    monkeypatch.setattr(code_unlinked, "code_namespace_for", code_link_reads.code_namespace_for)
+    monkeypatch.setattr(
+        code_link_reads.code, "trunk_namespace", lambda org, ns: "code-a" if ns == "ns" else ""
+    )
+    monkeypatch.setattr(code_link_reads.code, "namespace_for_tags", lambda org, tags: "")
+    assert await world.causes() == {"no_repository": ["shadowed"], "name_unresolved": ["plain"]}
+
+
 # ---- the statements, on clickhouse-local ------------------------------------------------
 
 
@@ -250,13 +312,17 @@ def _links_ch() -> clickhouse_local.LocalCH:
 
 @local_sql
 async def test_link_states_are_the_live_links_of_the_memories_asked_for() -> None:
-    got = await store.link_states("o", "ns", [_id(1), _id(2), _id(3), _id(4)], ch=_links_ch())
+    ids = [_id(1), _id(2), _id(3), _id(4)]
+    got = await store.link_states("o", ["ns"], ids, ch=_links_ch())
     assert sorted((a["mid"], a["code_namespace"], a["state"], a["inputs_hash"]) for a in got) == [
         (_id(1), "code-a", "fresh", "h1"),
         (_id(2), "code-a", "missing", "h2"),
     ]
     assert set(got[0]) == {"mid", "code_namespace", "qualified_name", "state", "inputs_hash"}
-    assert await store.link_states("o", "ns", [], ch=_links_ch()) == []
+    # each memory's links under the name its row lives in
+    both = await store.link_states("o", ["ns", "other"], ids, ch=_links_ch())
+    assert sorted(a["mid"] for a in both) == [_id(1), _id(2), _id(4)]
+    assert await store.link_states("o", ["ns"], [], ch=_links_ch()) == []
 
 
 @local_sql

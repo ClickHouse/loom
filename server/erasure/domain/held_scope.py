@@ -6,16 +6,22 @@ hashes: a document by `cityHash64(namespace, source_uri)`, a row an item asserts
 or an alias) by its owner's `cityHash64(namespace, owner_uri)`, a chunk version by its
 `version_id`, an original by `(namespace, sha)`. A filter is one of three modes:
 `exclude` skips the held documents (a saga step whose held lists fit `HELD_PARAMS`
-parameters), `outside` skips every held namespace (the first run of a step whose held
-lists do not fit), and `include` keeps to the documents it names (a page of a held
-namespace's erasable documents after the `outside` run, or the release runner's
-documents once their holds are released). docs/architecture/legal-holds.md,
-"Erasures and legal holds", has the design.
+parameters, or a Postgres statement by address whatever their number, `by_address`),
+`outside` skips every held namespace (the first run of a step whose held lists do not
+fit), and `include` keeps to what it names: after the `outside` run a page of a user's
+erasable originals of the held namespaces, with no document, or a page of a held
+namespace's erasable documents; or the release runner's documents once their holds are
+released. A filter by address, which a replay after a Postgres restore runs its document
+steps under, says so (`by_address`): no step erases an original under it, and it names
+no erasable original. One statement under it reaches into the held namespaces all the
+same: the delete of a user's upload records, which keeps only those of the originals in
+`held_blobs`. docs/architecture/legal-holds.md, "Erasures and legal holds", has the
+design.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -52,19 +58,42 @@ def _ors(terms: Sequence[str]) -> str:
 @dataclass(frozen=True, slots=True)
 class DocFilter:
     """What a document table's statements skip (`exclude`), keep to (`include`) or leave
-    out by namespace (`outside`)."""
+    out by namespace (`outside`), but for the delete of a user's upload records under a
+    filter by address, which keeps only those of the originals in `held_blobs`."""
 
     mode: Mode
     doc_keys: tuple[tuple[int, ...], ...] = ()  # chunks of cityHash64(namespace, source_uri)
     # Chunks of loom.chunk_terms version ids, sipHash64(namespace, source_uri, doc_version).
     version_ids: tuple[tuple[int, ...], ...] = ()
     # Chunks of (namespace, sha): under `exclude` the erasable originals of held
-    # namespaces, under `include` exactly the filter's documents' originals.
+    # namespaces, under `include` exactly the filter's originals: its documents', or with
+    # no document a page of a user's erasable originals. The filter of a user's release
+    # runner holds each original its documents name but those a document still held,
+    # another document of the user's or a write of the user's not yet stored as a
+    # document version names (`steps_held._filter_of`, `steps_held.release_keys`).
     blobs: tuple[tuple[tuple[str, str], ...], ...] = ()
     # (namespace, source_uri): Postgres, bucket keys and anchor cursors; every include
     # filter carries its documents.
     docs: tuple[tuple[str, str], ...] = ()
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
+    # (namespace, sha) of the originals the held documents name that an upload record of
+    # the erased user names (`HeldScope.held_uploads`): Postgres alone, where a replay's
+    # delete of the user's upload records keeps those of them. The filter by address sets
+    # it, and no other: it names no erasable original, so one built without the list
+    # keeps no upload record. A run beside a hold needs none: under `exclude` its delete
+    # takes, in a held namespace, the records of the erasable originals alone, and under
+    # `outside` it leaves the held namespaces' records to the pages of originals. It is
+    # not cut to fit as the lists above are: the statement binds it whole with every page
+    # of its delete, and Postgres anti-joins the user's records with it. It holds at most
+    # one pair per upload record of the user in the held namespaces. A list the store
+    # refuses, as one past what a message carries, fails the step with no record deleted.
+    held_blobs: tuple[tuple[str, str], ...] = ()
+    # The filter by address (`HeldScope.by_address`): a replay after a Postgres restore
+    # runs its Postgres document steps under it, and a name rewrite its Postgres
+    # statements. It holds no key, chunk version or erasable original for a ClickHouse
+    # statement, and after a restore ClickHouse holds what was written after the erasure:
+    # a step erases no original under it.
+    by_address: bool = False
     # `blobs` as one set: a bucket listing asks `keeps_object` once per key.
     _blob_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 
@@ -117,15 +146,30 @@ class DocFilter:
 class HeldScope:
     """The held documents of an erasure's scope, read once per step."""
 
-    namespaces: tuple[str, ...]  # namespaces of the scope with an active hold
-    # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
+    # Namespaces of the scope with an active hold, and in a replay after a ClickHouse
+    # restore those of the heads its erasure covered (`steps_held.covered_heads`).
+    namespaces: tuple[str, ...]
+    # (copy, namespace) of each mirror or derived shadow of `namespaces`, which its
+    # namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
-    docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)
+    # (namespace, source_uri, source_name) of the held documents of the scope: those with
+    # a row in it, and for a user's scope also those that name an original of the user's
+    # upload records that the erasure keeps, whoever wrote them.
+    docs: tuple[tuple[str, str, str], ...] = ()
     doc_keys: tuple[int, ...] = ()  # cityHash64(namespace, source_uri) of `docs`, read with them
     version_ids: tuple[int, ...] = ()  # chunk versions of the held documents
-    blobs: tuple[tuple[str, str], ...] = ()  # originals the held heads name
-    # Originals in held namespaces an erasable head names and no held head does: the only
-    # originals of a held namespace the erasure deletes.
+    # Of the originals the held documents name, in a stored version, at a head not yet
+    # published or in a version stored or not yet settled at such a head's address,
+    # those an upload record of the erased user names, under the Postgres
+    # authority: the list a replay's delete of the user's upload records binds
+    # (`by_address`). Empty for a namespace's scope and under the ClickHouse authority.
+    held_uploads: tuple[tuple[str, str], ...] = ()
+    # The only originals of a held namespace the erasure deletes. A namespace's scope:
+    # those an erasable head names and no held head does. A user's: the user's own that
+    # no stored version of a held document names, whether a head names them or not.
+    # Neither holds an original a held head not yet published names, one a delivery not
+    # yet settled at such a head's address names, or one a version stored there names:
+    # for a user any stored version, for a namespace the stored head.
     erasable_blobs: tuple[tuple[str, str], ...] = ()
     _erasable_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 
@@ -137,14 +181,15 @@ class HeldScope:
 
     def keeps_object(self, namespace: str, sha: str) -> bool:
         """Whether the erasure keeps a bucket object of the original (namespace, sha):
-        in a held namespace, every original but those only erasable documents name."""
+        in a held namespace, every original but the erasable ones."""
         return namespace in self.namespaces and (namespace, sha) not in self._erasable_set
 
     def exclusion(self, chunk: Chunker) -> DocFilter | None:
         """The `exclude` filter of the held documents, each list cut into bound parameters
         by `chunk` (`ch_params.chunks`); None when a list needs more than HELD_PARAMS of
-        them (about 10,000 held documents or 2,800 erasable originals): the step then runs
-        `outside` and a page at a time."""
+        them (about 10,000 held documents or 2,800 erasable originals, which for a user
+        are their own in the held namespaces that no held version names): the step then
+        runs `outside` and a page at a time."""
         keys = _fitting(chunk, sorted(set(self.doc_keys)))
         versions = _fitting(chunk, sorted(set(self.version_ids)))
         blobs = _fitting(chunk, sorted(set(self.erasable_blobs)))
@@ -159,6 +204,27 @@ class HeldScope:
             namespaces=self.namespaces,
         )
 
+    def by_address(self, kept: Collection[tuple[str, str]]) -> DocFilter:
+        """The `exclude` filter, by address alone, of the held documents at the
+        addresses `kept` (the ones an erasure waits on and, for a name rewrite, the ones
+        ClickHouse still names the user on), however many they are, for a
+        Postgres statement: it binds the addresses as two arrays of any length. The
+        filter holds no key, chunk version or erasable original, so a ClickHouse
+        statement on documents takes no predicate from it, and one on originals leaves
+        out the held namespaces: the read of a scope's document ids under it leaves its
+        addresses out itself (`steps_pg.documents_in_clickhouse`). It carries the held
+        originals the user's upload records name, read with the held scope, so the
+        delete of a user's upload records under it keeps those of every held original,
+        of a document kept by address or not, and takes every other. It is marked
+        `by_address`: a user's catalog step under it erases no original."""
+        return DocFilter(
+            mode="exclude",
+            docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in kept),
+            namespaces=self.namespaces,
+            held_blobs=self.held_uploads,
+            by_address=True,
+        )
+
     def outside(self) -> DocFilter:
         return DocFilter(mode="outside", namespaces=self.namespaces)
 
@@ -171,7 +237,9 @@ def include(
     blobs: Sequence[tuple[str, str]],
 ) -> DocFilter | None:
     """The `include` filter of exactly `docs`, with their keys, chunk versions and the
-    originals only they name; None when a list needs more than HELD_PARAMS parameters."""
+    originals the caller found erasable for them (`steps_held._filter_of`), or with no
+    document a page of a user's erasable originals; None when a list needs more than
+    HELD_PARAMS parameters."""
     keys = _fitting(chunk, sorted(set(doc_keys)))
     versions = _fitting(chunk, sorted(set(version_ids)))
     parts = _fitting(chunk, sorted(set(blobs)))

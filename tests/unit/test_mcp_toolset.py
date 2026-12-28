@@ -179,17 +179,18 @@ def test_the_plugin_profile_on_a_toolset_with_no_coding_part_changes_no_listing(
         assert set(_connection(toolset, "plugin")[1]) == {"tools", "prompts", "resources"}
 
 
-def test_the_codex_plugins_entry_keeps_every_tool():
-    """The Codex plugin's URL names no profile, so its listing keeps every tool and its
-    connection its resources."""
+def test_the_codex_plugins_entry_uses_the_plugin_listing():
+    """The plugin's hooks supply the omitted tools and primer."""
     entry = json.loads((REPO_ROOT / "integrations/codex-plugin/.mcp.json").read_text())
     query = parse_qs(urlsplit(entry["mcpServers"]["loom"]["url"]).query)
     request = SimpleNamespace(query_params={key: value[0] for key, value in query.items()})
     selectors = mcp._listing_params(request)
-    assert selectors["schema_profile"] is None
-    names, capabilities, resources = _connection(selectors["toolset"], None)
-    assert _PLUGIN_UNLISTED | {"loom_decision_record"} <= names
-    assert set(capabilities) == {"tools", "prompts", "resources"} and resources
+    assert selectors["schema_profile"] == "plugin"
+    names, capabilities, resources = _connection(selectors["toolset"], selectors["schema_profile"])
+    assert names == _connection("coding", None)[0] - _PLUGIN_UNLISTED
+    assert "loom_decision_record" in names
+    assert set(capabilities) == {"tools", "prompts"}
+    assert resources == []
 
 
 def test_shape_schema_applies_the_three_node_fixes():
@@ -214,3 +215,16 @@ def test_shape_schema_applies_the_three_node_fixes():
     assert props["nested"]["properties"]["n"]["type"] == ["integer", "string"]  # recursive
     # Pure: the input dict is not mutated in place.
     assert schema["properties"]["count"] == {"type": "integer"}
+
+
+@pytest.mark.parametrize("toolset", ["core", "coding"])
+@pytest.mark.parametrize("profile", [None, "full"])
+def test_loom_search_lists_bodies_with_no_default_and_no_body_budget(toolset, profile):
+    """`loom_search` lists `bodies` with no default, since unset serves each section's
+    stored unit, and leaves `body_budget_tokens` out of the listing, though a call that
+    sends it is served."""
+    tools = asyncio.run(mt._tools_descriptor(schema_profile=profile, toolset=toolset))
+    (search,) = [t for t in tools if t["name"] == "loom_search"]
+    properties = search["inputSchema"]["properties"]
+    assert "default" not in properties["bodies"]
+    assert "body_budget_tokens" not in properties

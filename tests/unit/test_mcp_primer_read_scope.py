@@ -24,8 +24,11 @@ import pytest
 import server.core.ch as core_ch
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
+from server.auth import namespace_labels
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import ShadowSet, ShadowSets
+from server.core import label_scope, naming
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 from server.transport import mcp_primer
 from tests.unit._mcp_request import handle_request
@@ -187,10 +190,14 @@ async def test_without_a_token_only_the_prompt_the_resource_and_the_tool_render_
     assert filed == ([] if probe else SURFACES[surface][2])
 
 
-# ---- the render's statement, over a recording client ----
+# ---- the render's statements, over a recording client ----
 
 
 USER_PREDICATE = "AND (user_id = {uid:String} OR user_id = '-')"
+# The default namespace as the render's label scope binds it: its name alone in the key
+# subquery (`label_scope.key_sql`), and the whole condition after the merge
+# (`label_scope.namespaces_sql`).
+SCOPE_PARAMS = {"lk_n": ["ns"], "ls_t0": "ns"}
 
 
 def _selects_naming_the_user(sql: str) -> list[bool]:
@@ -205,9 +212,24 @@ def ran_as() -> list[Any]:
     return []
 
 
+@pytest.fixture(params=[False, True], ids=["plain", "per-item"])
+def carries_items(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    """Only a shadow with per-item labels needs a read of the sets on profile sections."""
+    carries = bool(request.param)
+
+    async def sets(org: str, shadows: list[str]) -> dict[str, ShadowSets]:
+        held = (ShadowSet(1, ("source#1",), 7, 1),) if carries else ()
+        return {shadow: ShadowSets(held) for shadow in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", sets)
+    return carries
+
+
 @pytest.fixture
-def recording(monkeypatch: pytest.MonkeyPatch, filed: list[str], ran_as: list[Any]) -> RecordingCH:
-    """A client that answers the render's read with no row."""
+def recording(
+    monkeypatch: pytest.MonkeyPatch, filed: list[str], ran_as: list[Any], carries_items: bool
+) -> RecordingCH:
+    """A client that answers each profile read with no row."""
 
     def no_row(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
         ran_as.append(current_auth())
@@ -216,19 +238,40 @@ def recording(monkeypatch: pytest.MonkeyPatch, filed: list[str], ran_as: list[An
     return RecordingCH().on("FROM loom.memory", no_row).install(monkeypatch)
 
 
+def _check_reads(recording: RecordingCH, carries_items: bool, *, pinned: bool) -> None:
+    """Both the lookup of section labels and the render must respect the user's scope."""
+    params = {"org": "o", "uid": "user-a"} if pinned else {"org": "o"}
+    if carries_items:
+        labels, sent = recording.calls
+        assert "FROM loom.memory" in labels.sql
+        assert "SELECT DISTINCT label_set_id" in labels.sql
+        assert labels.params == {
+            **params,
+            "shadow": naming.shadow_of("ns"),
+            "sets": label_scope.SHADOW_IDS_BOUND_MAX,
+        }
+        assert _selects_naming_the_user(labels.sql) == [pinned]
+    else:
+        (sent,) = recording.calls
+    assert "FROM loom.memory" in sent.sql
+    assert sent.params == {**params, **SCOPE_PARAMS}
+    assert _selects_naming_the_user(sent.sql) == [pinned, pinned]
+
+
+async def _render(auth: AuthInfo | None) -> str:
+    """The profile section under `auth`, bound as `mcp._dispatch_request` binds the token
+    of every request before a surface renders."""
+    with acting_as(auth):
+        return await mcp_primer._profile_section(auth, DEFAULTS)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("caller", ["pinned", "pinned with the own_user claim"])
-async def test_a_pinned_tokens_render_names_its_user_and_runs_as_the_token(
-    caller: str, recording: RecordingCH, ran_as: list[Any]
+async def test_a_pinned_tokens_render_names_its_user(
+    caller: str, recording: RecordingCH, carries_items: bool
 ) -> None:
-    auth = CALLERS[caller][0]
-    assert await mcp_primer._profile_section(auth, DEFAULTS) == ""  # the client answers no row
-    (sent,) = recording.calls
-    assert sent.params == {"org": "o", "ns": "ns", "uid": "user-a"}
-    assert _selects_naming_the_user(sent.sql) == [True, True]
-    (bound,) = ran_as
-    assert bound is auth
-    assert current_auth() is None
+    assert await _render(CALLERS[caller][0]) == ""  # the client answers no row
+    _check_reads(recording, carries_items, pinned=True)
 
 
 @pytest.mark.asyncio
@@ -236,37 +279,30 @@ async def test_a_pinned_tokens_render_names_its_user_and_runs_as_the_token(
 async def test_a_token_whose_scope_names_no_user_or_session_sends_no_statement(
     caller: str, recording: RecordingCH
 ) -> None:
-    assert await mcp_primer._profile_section(CALLERS[caller][0], DEFAULTS) == ""
+    assert await _render(CALLERS[caller][0]) == ""
     assert recording.calls == []
-    assert current_auth() is None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth", [WHOLE, None], ids=["namespace-wide", "no token"])
 async def test_a_read_of_the_whole_namespace_carries_no_user(
-    auth: AuthInfo | None, recording: RecordingCH, ran_as: list[Any]
+    auth: AuthInfo | None, recording: RecordingCH, carries_items: bool
 ) -> None:
-    await mcp_primer._profile_section(auth, DEFAULTS)
-    (sent,) = recording.calls
-    assert sent.params == {"org": "o", "ns": "ns"}
-    assert _selects_naming_the_user(sent.sql) == [False, False]
-    (bound,) = ran_as
-    assert bound is auth
-    assert current_auth() is None
+    await _render(auth)
+    _check_reads(recording, carries_items, pinned=False)
 
 
 @pytest.mark.asyncio
-async def test_the_principal_bound_before_the_render_is_bound_again_after_it(
-    recording: RecordingCH, ran_as: list[Any]
+@pytest.mark.parametrize("surface", SURFACES)
+async def test_each_surface_renders_as_the_token_its_request_carries(
+    surface: str, recording: RecordingCH, ran_as: list[Any], carries_items: bool
 ) -> None:
-    """The render runs as the token it was handed, and the request context then holds
-    the principal it held before."""
-    with acting_as(_token("other")) as other:
-        await mcp_primer._profile_section(PINNED, DEFAULTS)
-        (sent,) = recording.calls
-        (bound,) = ran_as
-        assert sent.params["uid"] == "user-a" and bound is PINNED
-        assert current_auth() is other
+    """Each surface's render runs as the token its request carries, which the dispatch
+    binds, though the task held another principal before the request."""
+    with acting_as(_token("other")):
+        await _ask(surface, PINNED)
+    _check_reads(recording, carries_items, pinned=True)
+    assert ran_as == ([PINNED, PINNED] if carries_items else [PINNED])
 
 
 # ---- through the endpoint ----

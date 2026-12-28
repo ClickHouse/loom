@@ -167,7 +167,7 @@ async def test_one_live_row_is_updated_through_the_shared_write_path(wired) -> N
     # The resolver asked namespace-wide: no identity predicate without a caller value.
     sql, params = ch.queries[0]
     assert "memory_key = {key:String}" in sql and "agent =" not in sql
-    assert params == {"org": "test", "ns": "personal", "key": "deploy_day"}
+    assert params == {"org": "test", "key": "deploy_day", "ls_t0": "personal"}
     assert "status IN ('active', 'duplicate', 'conflicted')" in sql
 
 

@@ -391,7 +391,9 @@ def test_operator_endpoints_defer_a_short_identity_wait(wire, monkeypatch, sende
                     endpoint="gw",
                     prompt_template="",
                     query="q",
-                    candidates=[rerank.RerankCandidate("k", "ns", "v", "fact", 1.0)],
+                    candidates=[
+                        rerank.RerankCandidate(k, "ns", "v", "fact", 1.0) for k in ("k1", "k2")
+                    ],
                     org="o",
                 )
             )
@@ -530,7 +532,7 @@ def test_a_job_leaves_a_refused_identitys_rows_for_the_cooldown(wire, clock, mon
         return dict.fromkeys(pairs, False)
 
     monkeypatch.setattr(ee, "namespaces_over_cap", under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
 
     def run() -> Any:
         repo.applied.clear()
@@ -668,7 +670,7 @@ def test_identity_headers_go_only_to_the_gateways_hosts(wire, monkeypatch) -> No
     )
     monkeypatch.setenv("COHERE_API_KEY", "c-key")
     _as("agent-b")
-    candidates = [rerank.RerankCandidate("k", "ns", "v", "fact", 1.0)]
+    candidates = [rerank.RerankCandidate(k, "ns", "v", "fact", 1.0) for k in ("k1", "k2")]
     for endpoint in ("gw", "ops", "builtin:cohere"):
         asyncio.run(
             rerank.rerank(
@@ -702,7 +704,7 @@ def test_a_reranker_or_classifier_refusal_is_an_error_not_a_kept_order(wire, mon
         settings, "rerank_endpoints_json", '{"gw": "https://gateway.example/rerank"}'
     )
     _as("agent-a")
-    candidates = [rerank.RerankCandidate("k", "ns", "v", "fact", 1.0)]
+    candidates = [rerank.RerankCandidate(k, "ns", "v", "fact", 1.0) for k in ("k1", "k2")]
     with pytest.raises(ModelCallRefused):
         asyncio.run(
             rerank.rerank(

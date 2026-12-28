@@ -117,6 +117,21 @@ async def test_a_read_that_may_call_no_model_serves_no_rewrite(
     assert model.calls == 0
 
 
+async def test_a_deployment_with_no_model_serves_no_rewrite_and_notes_nothing(
+    world: tuple[_Model, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search under `LOOM_LLM_PROVIDER=none` asks for the model's answer,
+    notes the refused call as a dropped rewrite, or does not name the setting."""
+    model, embedded = world
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    with degradations.scoped():
+        vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+        noted = degradations.current()
+    assert vector == () and off is not None
+    assert (off.served, off.setting, off.reason) == ("off", "llm_provider", None)
+    assert (model.calls, embedded, noted) == (0, [], [])
+
+
 @pytest.mark.parametrize("error", [TimeoutError(), RuntimeError("provider down")])
 async def test_a_model_that_fails_or_outlasts_its_bound_serves_the_search_without_it(
     world: tuple[_Model, list[str]], error: Exception, caplog: pytest.LogCaptureFixture
@@ -165,8 +180,9 @@ def test_applied_names_a_leg_served_off_and_one_whose_statement_failed() -> None
 
 
 class _Chunks:
-    """A ClickHouse whose vector scan answers `rows`; records each statement and the
-    query tag it ran under."""
+    """A ClickHouse whose vector scan answers `rows`, from the copy's ranking and the read
+    of the ranked rows at their keys; records each statement and the query tag it ran
+    under."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows, self.asked, self.tags = rows, [], []
@@ -174,7 +190,7 @@ class _Chunks:
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> Any:
         self.asked.append((sql, params or {}))
         self.tags.append(current_query_tag())
-        return self.rows if "ORDER BY distance ASC" in sql else []
+        return self.rows if "ORDER BY distance ASC" in sql or "{keys:" in sql else []
 
 
 def _row(uri: str, distance: float, query_distance: float) -> dict[str, Any]:

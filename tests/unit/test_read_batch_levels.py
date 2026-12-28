@@ -63,7 +63,7 @@ def test_the_age_reads_the_start_once_while_the_send_clears_it(
 async def test_a_drop_past_the_bound_counts_its_rows(
     drops: list[tuple[str, int]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 2)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 2)
     table = read_receipts.PRIVATE
     table.queued.extend([{"n": 1}, {"n": 2}])
     table.enqueue([{"n": 3}, {"n": 4}, {"n": 5}])

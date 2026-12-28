@@ -39,7 +39,10 @@
         "repo_id": "e1dcaa3496",
         "repo_slug": "acme/api",
         "cwd": "/work/api",
-        "tags": ["project:api"]
+        "tags": ["project:api"],
+        "plugin_version": "0.0.0",
+        "recall_mode": "first",
+        "recall_arm": "on"
       },
       "branch": "fix/parser",
       "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -63,6 +66,9 @@
         "repo_slug": "acme/api",
         "cwd": "/work/api",
         "tags": ["project:api"],
+        "plugin_version": "0.0.0",
+        "recall_mode": "first",
+        "recall_arm": "on",
         "off_record": true,
         "off_record_spans": 1
       }

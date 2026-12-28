@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
@@ -27,7 +28,7 @@ from server.knowledge.domain.check_rules import (
     SECTION_BUDGET_BYTES,
 )
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 InspectSeverity = Literal["info", "warning"]
 # not a setting: the wire bound of `decisions_of`, the addresses one removal preview reads
@@ -79,7 +80,7 @@ class CheckTextIn(BaseModel):
     content: str = Field(max_length=CHECK_TEXTS_BYTES_MAX)
 
 
-class KnowledgeInspectInput(ReplyChars, PerItemInput):
+class KnowledgeInspectInput(ReplyResume, PerItemInput, AudienceInput):
     """Report a namespace's documents, read-only.
 
     Counts by format, source and revision; the newest live documents with their live chunks,
@@ -342,6 +343,9 @@ class InspectDocument(BaseModel):
 
     source_uri: str
     title: str
+    # Its source class: `imported` or `external` for text copied from outside Loom, whose
+    # title, change notes and repository path an MCP reply fences.
+    source_class: str = ""
     # The format the row records, else the format a source sync converted it from, else
     # the stored content type, else the file extension; "(none)" when none is known.
     format: str
@@ -450,9 +454,10 @@ class SourceJobs(BaseModel):
     current: IngestJob
     # No job is open and the source's document row was written or deleted after the newest
     # ended (a text write or a delete, which write no job row): that job's outcome no longer
-    # says what search serves, and no finding counts the source. A metadata edit without
-    # reindex keeps the row's ingested_at and replaces nothing; a reindex rewrites the
-    # document and counts as a write.
+    # says what search serves, and no finding counts the source. A metadata edit, with or
+    # without reindex, and a write of the text the document holds with no new original
+    # keep the row's ingested_at and replace nothing; a draft's publish stores its own
+    # time, whatever its text.
     replaced: bool = False
 
 
@@ -471,6 +476,12 @@ class ExtractionCoverage(BaseModel):
     lost: list[str] = Field(default_factory=list)
     # Every unit extracted, none failed and nothing lost.
     complete: bool
+
+
+# `InspectDocument` names `SourceJobs` and `ExtractionCoverage`, defined below it. Built
+# here, a reader of its fields finds their types and tags before the first call
+# validates one.
+InspectDocument.model_rebuild()
 
 
 class DecisionTotals(BaseModel):
@@ -833,7 +844,7 @@ class CheckTextResult(BaseModel):
     links_broken: list[CheckTextLink] = Field(default_factory=list)
 
 
-class KnowledgeInspectOutput(BaseModel):
+class KnowledgeInspectOutput(AudienceEcho):
     org: str
     namespace: str
     # When the report started (UTC).

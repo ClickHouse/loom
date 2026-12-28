@@ -99,7 +99,7 @@ def test_a_reported_rate_limit_pauses_every_caller_of_the_budget(
     assert paused["rps"] == 0.0 and 25 < paused["paused_for_s"] <= 30, paused
     assert paused["ends_in_s"] >= paused["paused_for_s"] - 1, paused
 
-    drawn = in_process({}, "sync_draw", _key(org))
+    drawn = in_process({}, "draw", _key(org))
     assert (drawn["granted"], drawn["reason"]) == (False, "paused"), drawn
     assert 0 < drawn["retry_after_s"] <= 30, drawn
     admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)

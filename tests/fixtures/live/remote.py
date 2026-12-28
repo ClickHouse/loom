@@ -77,6 +77,8 @@ class FakeTarget:
     codes: dict[str, int] = field(default_factory=dict)
     # Seconds each object read takes.
     object_delay_s: float = 0.0
+    # The row count the catalogue reports for every table.
+    total_rows: int = 10
     # What every statement after the login raises: a target lost mid-run.
     lost: BaseException | None = None
     statements: list[tuple[str, dict[str, Any] | None]] = field(default_factory=list)
@@ -137,7 +139,7 @@ class FakeTarget:
                     "sorting_key": "id",
                     "primary_key": "id",
                     "partition_key": "",
-                    "total_rows": 10,
+                    "total_rows": self.total_rows,
                 }
                 for o in self._listed(params)
             ]

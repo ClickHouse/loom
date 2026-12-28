@@ -85,16 +85,17 @@ async def test_render_run_blocks_scopes_by_run_and_formats_newest_first() -> Non
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             self.calls.append((sql, params or {}))
             return [
-                {"block_key": "scratchpad", "content": "Goal: fix CI"},
-                {"block_key": "plan", "content": " step 2 "},
-                {"block_key": "empty", "content": "  "},
+                {"namespace": "ns", "block_key": "scratchpad", "content": "Goal: fix CI"},
+                {"namespace": "ns", "block_key": "plan", "content": " step 2 "},
+                {"namespace": "ns", "block_key": "empty", "content": "  "},
             ]
 
     ch = _CH()
     text = await render_run_blocks("o", "ns", "run-1", ch=ch)
     assert text == "## scratchpad\nGoal: fix CI\n\n## plan\nstep 2"
     sql, params = ch.calls[0]
-    assert "run_id = {run:String}" in sql and "agent" not in sql and params["run"] == "run-1"
+    assert "run_id = {run:String}" in sql and params["run"] == "run-1"
+    assert not {"agent", "uid", "sid"} & params.keys()  # the run id is the scope
     assert await render_run_blocks("o", "ns", "-", ch=ch) == "" and len(ch.calls) == 1
     assert (await render_run_blocks("o", "ns", "run-1", ch=ch, max_chars=8)) == "## scrat"
 
@@ -107,6 +108,7 @@ class _RunCH:
         {"block_key": "u1-plan", "content": "u1 note", "user_id": "u1", "session_id": "s1"},
         {"block_key": "u2-plan", "content": "u2 note", "user_id": "u2", "session_id": "s2"},
     )
+    rows = tuple({"namespace": "ns", **r} for r in rows)
 
     def __init__(self) -> None:
         self.calls = 0

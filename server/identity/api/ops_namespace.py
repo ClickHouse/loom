@@ -4,6 +4,7 @@ server/identity/app/namespace*.py."""
 
 from __future__ import annotations
 
+from server.core import per_item_scope
 from server.identity.api.models import (
     NamespaceBrowseInput,
     NamespaceBrowseOutput,
@@ -55,6 +56,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterCategoryOutput,
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
+    NamespaceRemoveCategoryInput,
+    NamespaceRemoveCategoryOutput,
     NamespaceSearchCategoriesInput,
     NamespaceSearchCategoriesOutput,
     NamespaceSummaryInput,
@@ -79,21 +82,23 @@ from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
 )
 from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
-from server.identity.app.attribution_settings import audit_subject as attribution_audit_subject
-from server.identity.app.attribution_settings import person_fields as attribution_person_fields
+from server.identity.app.label_settings import person_fields as settings_person_fields
 from server.identity.app.namespace import (
     handle_namespace_browse,
     handle_namespace_delete,
     handle_namespace_get,
     handle_namespace_list,
     handle_namespace_register,
+    registration_audit_subject,
 )
 from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.namespace_catalog import (
     handle_namespace_list_categories,
     handle_namespace_register_category,
+    handle_namespace_remove_category,
     handle_namespace_search_categories,
     handle_namespace_taxonomy,
+    remove_category_audit_subject,
 )
 from server.identity.app.namespace_findings_history import handle_namespace_findings_history
 from server.identity.app.namespace_guide import (
@@ -117,12 +122,16 @@ from server.identity.app.namespace_membership import (
 from server.identity.app.namespace_ontology import (
     handle_namespace_list_ontology,
     handle_namespace_register_ontology,
-    register_audit_subject,
+)
+from server.identity.app.namespace_ontology import (
+    register_audit_subject as register_ontology_audit_subject,
 )
 from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.identity.app.namespace_snapshot import (
     handle_namespace_restore,
     handle_namespace_snapshot,
+    restore_audit_namespace,
+    restore_audit_subject,
 )
 from server.identity.app.namespace_summary import handle_namespace_summary
 from server.identity.app.namespace_tune import handle_namespace_tune
@@ -133,13 +142,16 @@ from server.identity.app.namespace_tune_apply import handle_namespace_tune_apply
 from server.identity.app.namespace_validate import handle_namespace_validate
 from server.identity.app.namespace_worklist import handle_namespace_worklist
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 
 def _register_person_fields(input: NamespaceRegisterInput) -> tuple[str, ...]:
     """The fields of a register only a person sends, which MCP refuses: the attribution
-    opt-out lists, and a restriction, which a person who keeps access makes."""
-    restrict = ("classification",) if input.classification is not None else ()
-    return attribution_person_fields(input) + restrict
+    opt-out lists and label settings, a restriction by a person who keeps access, memory
+    protection and the requirement for writers to submit proposals."""
+    person = ("classification", "memory_protection", "writer_proposals")
+    sent = tuple(name for name in person if getattr(input, name) is not None)
+    return settings_person_fields(input) + sent
 
 
 namespace_register = Operation(
@@ -153,7 +165,7 @@ namespace_register = Operation(
     # writes, one with a write claim only a name the claim covers.
     required_role=Role.VIEWER,
     audit=True,
-    audit_subject=attribution_audit_subject,
+    audit_subject=registration_audit_subject,
     person_fields=_register_person_fields,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
@@ -170,8 +182,8 @@ namespace_list = Operation(
     # No replay: the answer depends on what the calling token may read.
     replays=False,
     # The org's namespaces, private ones included, for an org admin; the handler leaves
-    # out the collections and the restricted namespaces the caller cannot read. A
-    # member uses namespace.list_mine.
+    # out the collections, the restricted namespaces and the namespaces with a default
+    # label the caller cannot read. A member uses namespace.list_mine.
     required_role=Role.ORG_ADMIN,
     skip_namespace_authz=True,
     audit=False,
@@ -326,6 +338,8 @@ namespace_restore = Operation(
     # new name, an existing one for its admin only.
     required_role=Role.VIEWER,
     audit=True,
+    audit_subject=restore_audit_subject,
+    audit_namespace=restore_audit_namespace,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )
@@ -376,6 +390,20 @@ namespace_register_category = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+)
+
+
+namespace_remove_category = Operation(
+    name="namespace.remove_category",
+    maturity="experimental",
+    input_model=NamespaceRemoveCategoryInput,
+    output_model=NamespaceRemoveCategoryOutput,
+    handler=handle_namespace_remove_category,
+    # A repeat finds no live category of the name and answers `removed: false`.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=True,
+    audit_subject=remove_category_audit_subject,
 )
 
 
@@ -431,7 +459,7 @@ namespace_validate = Operation(
     session_content=True,
     input_model=NamespaceValidateInput,
     output_model=NamespaceValidateOutput,
-    handler=handle_namespace_validate,
+    handler=per_item_scope.counted(handle_namespace_validate),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -458,6 +486,17 @@ namespace_tune = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Cut where the reply is largest, with no continuation: with `draft_entity_types` a
+    # call drafts entity types with a model, which a replay would pay for and draft again.
+    reply_shape=ReplyShape(
+        kind="items",
+        narrow=(
+            "sample_limit",
+            "max_category_proposals",
+            "max_ontology_proposals",
+            "max_code_proposals",
+        ),
+    ),
 )
 
 
@@ -483,7 +522,7 @@ namespace_register_ontology = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
-    audit_subject=register_audit_subject,
+    audit_subject=register_ontology_audit_subject,
 )
 
 
@@ -579,6 +618,7 @@ OPERATIONS: list[Operation] = [
     namespace_history_coverage,
     namespace_taxonomy,
     namespace_register_category,
+    namespace_remove_category,
     namespace_list_categories,
     namespace_search_categories,
     namespace_summary,

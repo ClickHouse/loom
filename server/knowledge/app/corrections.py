@@ -359,7 +359,7 @@ async def _open(
         if newest is not None and rules.resumable(newest):
             # The opener wrote the references and reads them as stored.
             return KnowledgeCorrectionsOpenOutput(
-                correction=await served_to(newest, caller), resumed=True
+                correction=await served_to(newest, caller, written=True), resumed=True
             )
         try:
             attempt = rules.next_attempt(newest)
@@ -369,7 +369,9 @@ async def _open(
         row = _first_version(input, caller, rules.correction_id(base, attempt), attempt, reads)
         row = record_writes.stamped(row, caller.opener)
         await write_version(row, started_s, set(row["people"]), read=None)
-    return KnowledgeCorrectionsOpenOutput(correction=await served_to(row, caller), resumed=False)
+    return KnowledgeCorrectionsOpenOutput(
+        correction=await served_to(row, caller, written=True), resumed=False
+    )
 
 
 async def newest_attempt(
@@ -425,7 +427,9 @@ async def read_correction(
     row = await corrections_store.latest(org, namespace, correction_id)
     if row is None or not _reads(row, caller):
         return KnowledgeCorrectionsGetOutput(found=False)
-    return KnowledgeCorrectionsGetOutput(found=True, correction=await served_to(row, caller))
+    return KnowledgeCorrectionsGetOutput(
+        found=True, correction=await served_to(row, caller, written=False)
+    )
 
 
 def _reads(row: dict[str, Any], caller: Caller) -> bool:
@@ -491,6 +495,8 @@ async def served_to(
     row: dict[str, Any],
     caller: Caller,
     checks: Sequence[Sequence[citation_passage.Passage]] | None = None,
+    *,
+    written: bool,
 ) -> Correction:
     """The correction as `caller`, who reads it, is served it. Every distinct reference
     of the inputs, the stages and the plan is read once under the caller's token,
@@ -499,7 +505,10 @@ async def served_to(
     input is read as it is stored, a document's address whole; only a stage's reference
     names a document's revision after its address. A plan's items are served as
     `plans.served` computes them for this reader; `checks` is the quote check this
-    request already made of the plan on `row` for `caller`, which is not made again."""
+    request already made of the plan on `row` for `caller`, which is not made again.
+    `written` is whether the op may have written: a read refuses where the field classes
+    of its passages cannot be read, and an op that may have written serves them masked
+    whole instead."""
     inputs: list[dict[str, Any]] = json.loads(row["inputs"])
     stages: list[dict[str, Any]] = json.loads(row["stages"])
     items = plan_rules.stored_items(row["plan"])
@@ -520,7 +529,7 @@ async def served_to(
         row,
         [rules.shown(i, now[i["ref"]], own=own) for i in inputs],
         [{**stage, "inspected": [read(i) for i in stage["inspected"]]} for stage in stages],
-        await plans.served(row, items, now, checks) if items else [],
+        await plans.served(row, items, now, checks, written=written) if items else [],
         await accept_refusal(row, caller),
     )
 
@@ -662,7 +671,7 @@ async def cancel_correction(
             people = {*ended["people"], ended["decided_by"]}
             await write_version(ended, started_s, people, read=row)
             row = ended
-    return KnowledgeCorrectionsCancelOutput(correction=await served_to(row, caller))
+    return KnowledgeCorrectionsCancelOutput(correction=await served_to(row, caller, written=True))
 
 
 async def _own(
@@ -786,7 +795,9 @@ async def _checkpoint(
             staged = _with_stage(row, asked, found, cost_source, caller)
             await write_version(staged, started_s, set(staged["people"]), read=row)
             row = staged
-    return KnowledgeCorrectionsCheckpointOutput(correction=await served_to(row, caller))
+    return KnowledgeCorrectionsCheckpointOutput(
+        correction=await served_to(row, caller, written=True)
+    )
 
 
 def _with_plan(row: dict[str, Any], submitted: plans.Submitted) -> dict[str, Any]:
@@ -850,7 +861,9 @@ async def close_correction(
     # Only the close that stored the plan serves it from its own check: a repeat is
     # answered with the stored plan, which another request checked.
     checks = submitted.checks if fresh and submitted is not None else None
-    return KnowledgeCorrectionsCloseOutput(correction=await served_to(row, caller, checks))
+    return KnowledgeCorrectionsCloseOutput(
+        correction=await served_to(row, caller, checks, written=True)
+    )
 
 
 async def redact_item(

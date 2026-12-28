@@ -90,6 +90,8 @@ def test_lookalike_durable_facts_survive(text: str) -> None:
 def test_read_side_rules_apply_only_to_capture_rows() -> None:
     # An asserted row with the same words is the namespace owner's own claim.
     assert fq.junk_class("k", "The pinned value won.", tags=[]) is None
+    # A client's tag matches by prefix, as at the write.
+    assert fq.junk_class("k", "The pinned value won.", tags=["source:codex-cli"]) == "tool_outcome"
 
 
 # --- echoes of a code-tool result and of a row inside a search result -------

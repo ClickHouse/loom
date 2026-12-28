@@ -766,7 +766,7 @@ def _text(text: object) -> str:
     return _shown(str(text or "").removesuffix("\n"), keep="\n\t")
 
 
-_UNSERVED = "Not published: the text below was not reviewed. Read it to review it."
+_UNSERVED = "Unpublished revision. Read the text below for review only."
 
 
 def _history_line(entry: dict[str, Any]) -> str:

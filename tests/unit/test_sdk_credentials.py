@@ -19,7 +19,13 @@ import httpx
 import pytest
 from loom import cli, cli_output, credentials
 from loom._address import server_shown
-from loom.errors import AuthInvalid, BackendUnavailable, LoomError
+from loom.errors import (
+    AuthInvalid,
+    BackendUnavailable,
+    DelegationRequired,
+    LoomError,
+    from_response,
+)
 
 from tests.unit.cli_commands import parsed
 from tests.unit.clock_fake import ManualClock
@@ -385,6 +391,57 @@ def test_an_explicit_profile_wins_and_keeps_to_its_server(server, monkeypatch) -
         Agent("acme", "a", "n", profile="work", base_url="https://elsewhere.example")
     with pytest.raises(AuthInvalid):
         Agent("acme", "a", "n", profile="never-signed-in")
+
+
+def _bearer_sent(server: _Server, transport: Any) -> str:
+    """The bearer a request carries through the credential the transport's client sends."""
+    assert "Authorization" not in transport._client.headers
+    with httpx.Client(transport=httpx.MockTransport(server)) as c:
+        answer = c.get(f"{_SERVER}/v1/whoami", auth=transport._client.auth)
+    return str(answer.json()["bearer"])
+
+
+def test_a_login_given_as_auth_is_the_only_credential_an_agent_sends(server, monkeypatch) -> None:
+    from loom import Agent
+
+    credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    monkeypatch.setenv("LOOM_API_KEY", "from-the-environment")
+    monkeypatch.setenv("LOOM_CLIENT_ID", "another-bot")
+    login = credentials.StoredLogin("default", _SERVER)
+    agent = Agent("acme", "a", "n", base_url=_SERVER, auth=login)
+    assert agent.transport.base_url == _SERVER and "login:default" in repr(agent.transport)
+    assert _bearer_sent(server, agent.transport) == "Bearer a1"
+    monkeypatch.setenv("LOOM_BASE_URL", _SERVER)
+    assert Agent("acme", "a", "n", auth=login).transport.base_url == _SERVER
+
+
+@pytest.mark.parametrize(
+    "given",
+    [{"api_key": "explicit"}, {"profile": "default"}, {"base_url": "https://elsewhere.example"}],
+)
+def test_a_login_given_as_auth_beside_another_credential_or_server_is_refused(
+    server, given: dict[str, str]
+) -> None:
+    from loom import Agent
+
+    credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    sent = len(server.sent)
+    login = credentials.StoredLogin("default", _SERVER)
+    with pytest.raises(ValueError, match="auth"):
+        Agent("acme", "a", "n", **{"base_url": _SERVER, **given}, auth=login)
+    assert len(server.sent) == sent
+
+
+def test_a_sync_agent_and_a_datapack_send_the_login_given_as_auth(server) -> None:
+    from loom import Datapack, SyncAgent
+
+    credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    login = credentials.StoredLogin("default", _SERVER)
+    with SyncAgent("acme", "a", "n", base_url=_SERVER, auth=login) as agent:
+        assert _bearer_sent(server, agent.transport) == "Bearer a1"
+    packed = Datapack("acme", "a", base_url=_SERVER, auth=login).agent("n")
+    assert _bearer_sent(server, packed.transport) == "Bearer a1"
+    asyncio.run(packed.close())
 
 
 def test_a_refresh_that_never_reached_the_server_is_tried_again(server, monkeypatch) -> None:
@@ -2036,6 +2093,40 @@ async def test_a_stored_login_s_token_is_sent_with_its_ends_stripped_and_still_r
 
 
 @pytest.mark.parametrize("how", ["post", "blocking"])
+async def test_a_stored_login_renews_nothing_for_a_consent_only_the_person_gives(
+    server, how: str
+) -> None:
+    """Fails when a 401 whose reason is `delegation_required` leads a stored login, in its
+    async or its blocking flow, to refresh the session or resend the request: no fresh
+    token passes a consent only the person gives. The answer reaches the caller as
+    `DelegationRequired`."""
+    link = "https://loom.example/consent/abc"
+    detail = {"code": "AUTH_INVALID", "message": "m", "reason": "delegation_required"}
+    bearers: list[str] = []
+
+    def op(request: httpx.Request) -> httpx.Response:
+        bearers.append(request.headers.get("authorization", ""))
+        return httpx.Response(401, json={"detail": {**detail, "consent_link": link}})
+
+    auth = _signed_in("a0")
+    if how == "blocking":
+
+        def get() -> httpx.Response:
+            with httpx.Client(base_url=_SERVER, transport=httpx.MockTransport(op)) as client:
+                return client.get("/v1/ping", auth=auth)
+
+        answer = await asyncio.to_thread(get)
+        refused = from_response(answer.json(), answer.status_code)
+    else:
+        with pytest.raises(DelegationRequired) as raised:
+            await _send(how, auth, op)
+        refused = raised.value
+    assert isinstance(refused, DelegationRequired) and refused.consent_link == link
+    assert bearers == ["Bearer a0"]
+    assert server.sent == []  # no refresh
+
+
+@pytest.mark.parametrize("how", ["post", "blocking"])
 async def test_a_refreshed_token_that_is_not_printable_ascii_is_refused_after_the_401(
     server, caplog, how: str
 ) -> None:
@@ -2588,7 +2679,9 @@ def test_whoami_asks_with_a_bot_after_the_key_and_before_the_session(server, mon
     another order than a call: LOOM_API_KEY, then the bot, then the stored session."""
     from loom import machine
 
-    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+    def post(
+        url: str, *, data: dict[str, str], headers: dict[str, str], timeout: float
+    ) -> httpx.Response:
         assert (url, data["client_id"]) == (f"{_SERVER}/oauth/token", "deploy")
         return httpx.Response(200, json={"access_token": "bot-token", "expires_in": 3600})
 

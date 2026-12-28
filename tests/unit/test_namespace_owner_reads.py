@@ -167,3 +167,21 @@ async def test_the_transports_gate_admits_the_owners_get_and_nothing_else(
     await authorize_op(_rae(), OPS["namespace.get"], org=ORG, namespace="rae-team")
     with pytest.raises(PermissionError):
         await authorize_op(_rae(), OPS["memory.search"], org=ORG, namespace="rae-team")
+
+
+async def test_under_a_narrowed_audience_the_owners_get_is_refused(
+    world: dict[str, Any],
+) -> None:
+    """The row is read for its owner alone: an audience that narrows the request is no
+    reader of it, so the transports' gate refuses the get, and an audience that is the
+    reading person narrows nothing."""
+    from server.auth import reach
+    from server.code.app.member_writes import authorize_op
+    from server.operations.registry import OPERATIONS_BY_NAME as OPS
+
+    group = reach.Reach(org=ORG, audience=reach.Audience("group", "g", "group:g"))
+    with reach.bound(group), pytest.raises(PermissionError):
+        await authorize_op(_rae(), OPS["namespace.get"], org=ORG, namespace="rae-team")
+    person = reach.Reach(org=ORG, person=RAE, audience=reach.Audience("user", RAE, f"user:{RAE}"))
+    with reach.bound(person):
+        await authorize_op(_rae(), OPS["namespace.get"], org=ORG, namespace="rae-team")

@@ -272,6 +272,18 @@ line cannot be kept. The middle it leaves out of a longer transcript may hold th
 transcript, up to 64 MiB, and stays open past that. Once later turns push the line out of
 what the hook reads, the span still stops the note.
 
+### What the server leaves out of a session's text
+
+A session that stays on the record may still write or read a
+[private note](security.md#private-notes), and its hooks then send turns, commands and
+reports that repeat it. The hooks send them as they are: a hook does not know the person's
+notes. The server cuts the sentences that restate one before it stores or queues anything in
+another namespace than the person's own (`server/memory/app/private_echo.py`): what a
+capture and an observed step hold, the session brief, the working-memory notes and the run's
+texts. The facts it distils later from the observed steps leave out a note saved since. While
+it cannot read the notes it answers 503 `OVERLOADED` with
+`reason: "private_notes_unread"` and stores no memory of the call.
+
 ### Lineage at session start
 
 `startSession` in `lib/session-lineage.mjs` resolves the record before the start hook
@@ -434,6 +446,8 @@ no model is called on the client. The body:
 - `tags` are a capture's (`captureTags` in `lib/session-memory.mjs`: `source:<client>`,
   the scope's and the line of work's), `work:<name>` when the session is bound,
   `source_role:user`, so the server reads the row as said by the person, and `save:<id>`;
+- `wait_for_verdict` is true, so the reply says whether another key already holds the text
+  or a pinned memory refuses it;
 - no `proposed`, `pinned` or `sensitivity`: the server's blacklist, sensitivity check and
   the namespace's review rule decide.
 
@@ -489,6 +503,15 @@ memory.extraction_status_mine once for their queue ids. When one is pending, run
 held, the save posts with `defer: true`, joins the queue behind them in the session's
 order, and reports through the deferred path. A session with no queued window makes no
 extra request. The check runs on the client, so it also holds against an earlier server.
+A window that the session's per-item reads attribute is extracted in the request whatever
+`defer` asks, so the server holds the order for it: sent with `defer: true` while an
+earlier window the token queued for the session still waits in the queue, it answers 503
+`windows_queued` with `retry_after_s`. The flusher takes it as refused, so the cursor
+rolls back as for any refusal. At SessionEnd the cursor is already gone, so the flusher
+sends the window again after that wait, while the wait ends within the post's 2-minute
+bound (`resendRefused` in `lib/flush-job.mjs`). It does the same for any 503 that names
+`retry_after_s` and is not marked final, such as `derivation_pending` and
+`rollout_incomplete`.
 
 ### Outcomes
 
@@ -500,21 +523,25 @@ for at most 10 minutes from the post's answer (`SAVE_POLL_MS`), each request bou
 - **Refused or unreached** (a 3xx or 4xx, a 5xx with a Loom error code, or no request
   reached the server): the cursor rolls back, so the turns go again at the session's next
   capture, and the line says the save failed, with the reason, and offers `loom: save` to
-  retry now. After a 401 or 403 it says this token cannot save here, so nothing was kept,
-  and promises no retry, since the same token fails again.
+  retry now. After a 401, or a 403 other than `review_required`, it says this token cannot
+  save here, so nothing was kept, and promises no retry, since the same token fails again.
 - **Unknown** (no answer in time, a reset, a 5xx without a Loom error body,
   `EXTRACTION_QUEUE_UNAVAILABLE` or `outcome_unknown`): the cursor stays moved and the
   window is never resent, since a resend could extract it twice. The flusher lists the
   rows tagged `save:<id>` every 30 seconds (`LIST_POLL_MS`) and reports the first list
   that finds any; with none by the deadline, the line says Loom could not confirm what
-  the save kept.
+  the save kept. With no answer to name where a row was kept, those lists read the
+  window's own scope alone, so a save whose rows were all kept in the person's own
+  memories reads as could not confirm.
 - **Deferred** (a reply with a queue id, as after the order check): the flusher asks
   memory.extraction_status_mine every 15 seconds (`STATUS_POLL_MS`) and lists the rows
   once the batch is done. A batch that failed, that the server does not know for the
   token, or that is not done by the deadline reads as could not confirm.
 - **Inline** (an answer with no queue id): the flusher lists the rows at once, and the line names
   what was kept, what waits for review, or that nothing was new; a list that fails reads
-  as could not confirm.
+  as could not confirm. A row the answer names as kept in the person's own memories alone
+  (`withheld.kept_in`) is stored under that person's user id, so the flusher lists that
+  namespace and user id too (`keptHomes` in `lib/save-report.mjs`).
 - **Pending**: a save with no outcome yet is said to be still being processed, once,
   and its outcome comes with a later prompt. A flusher that died writes no outcome, so
   its save reads as could not confirm 60 seconds (`UNCONFIRMED_GRACE_MS`) past the
@@ -566,6 +593,18 @@ stale, and a stale header would serve memories outside their scope. The agent's 
 on its own branch; the hook surfaces (the startup primer, prompt recall, file context,
 `context.pack`) do. The plugin's server instructions tell the agent to pass
 `include_scoped: true` when the user refers to this task, session or branch.
+
+A save with `only_for` needs the line that the connection leaves out. Its session is the
+connection's `X-Loom-Conversation-Id`, which equals the hooks' lineage after a start, a
+`--resume` and a compaction. It does not after a `/clear` or a `/resume` typed in a running
+session, which both keep the open connection, or in a fork, which recalls by its parent's
+lineage, and Codex's connection names no conversation. There the start hook prints the
+lineage for the agent to pass as `session_id` (`onlyForLine` in `lib/run-progress.mjs`), and
+an agent that ignores the line keeps the memory for the session its connection opened with.
+The hook knows a typed `/resume` by the session that the client process published before it
+(`hostContext`). A compaction gets the line too: it drops the one printed earlier. The
+branch is the save's own `branch:<name>` tag, since the agent knows its branch and the
+connection does not ([direct saves](memory-architecture.md#scoped-memories)).
 
 **End of a task.** The `loom-memory` skill lists the session's scoped memories, names the
 ones from this task to the person and asks whether any should apply everywhere, which
@@ -769,8 +808,9 @@ person, once per server, org and namespace, that Loom counts corrections there, 
 while its own switch is on (`LOOM_USER_CORRECTIONS`, the plugin option `user_corrections`,
 `user_corrections` in `~/.loom/config.json`; `lib/user-corrections.mjs`,
 `captureDeclaration`). The keys it sends are the ones the session recalled, read from the
-recalled stash before the session end removes it. Its file-context lookups send the
-session's run in `X-Loom-Run-Id`, so the rows they print are among the run's receipt keys.
+recalled stash before the session end removes it. Its file-context lookups and its recalls
+send the session's run in `X-Loom-Run-Id`, so the rows they print are among the run's
+receipt keys.
 
 **Offers and the mark.** The session start asks for the person's open offers
 (`memory.user_corrections.list` with `offers_only`) and gives them to the agent in the
@@ -841,7 +881,8 @@ so a token that reads the whole namespace decides it. The queue compares
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
 `memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
 session primer's conflicts line reads, and `total` beside the Review queue's
-`open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+`open_conflicts`, cached per read scope, credential and principal set for
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and
 its audit row run in a task after it (`after_write.schedule`), at most
@@ -1140,8 +1181,9 @@ tested with.
 
 Every turn one run writes carries `metadata.import_batch` (`imp_` and 16 hex). The server's
 `conversation.undo_import` (`server/knowledge/app/conversation_undo.py`) reads the caller's
-live, unsaved turns of the batch (`my_writer_list`), takes the next page of at most 10
-threads and the keys one 64 KiB bound parameter carries, holds each page thread's
+live, unsaved turns of the batch (`my_writer_list`), takes the next page of whole turns of
+at most 10 threads, 20 page keys (a thread under each name and label set that holds its
+turns) and the keys one 64 KiB bound parameter carries, holds each page thread's
 saved-state lease in thread order, reconciles the page's embeddings, tombstones the page
 with one `ALTER TABLE … UPDATE` it waits for, inserts a version of the
 `loom.conversation_threads` row of each page thread left with no live turn with its title

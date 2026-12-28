@@ -50,8 +50,9 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.per_item import warn_kept
 from loom.session_protection import require_automatic_allowed
-from loom.tools import AgentTools
+from loom.tools import ToolSource, framework_tools
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -65,18 +66,23 @@ def loom_tools(
     session_id: str | None = None,
     run_id: str | None = None,
     only: Iterable[str] | None = None,
-    max_result_chars: int = 8_000,
+    max_result_chars: int | None = None,
+    tools: ToolSource | None = None,
 ) -> list[FunctionTool]:
     """Loom's agent verbs as ``FunctionTool``s, bound to one scope.
 
     ``only`` keeps a subset by name, e.g. ``["loom_remember",
-    "loom_recall"]``; ``max_result_chars`` caps the string each call returns
+    "loom_recall"]``; ``max_result_chars`` (8,000 by default) caps the string each call returns
     to the model (``loom_recall`` leaves out its lowest-ranked memories whole
-    to fit, counted in ``omitted``). A call Loom refuses returns its error
-    message to the model instead of failing the run.
+    to fit, counted in ``omitted``). ``tools`` replaces the verbs with tools built
+    elsewhere, such as a loaded ``agent.tools(toolset="context")``, which carries its
+    own scope and limits: the scope, ``only`` or ``max_result_chars`` beside it raises.
+    A call Loom refuses returns its error message to the model instead of failing the
+    run.
     """
-    tools = AgentTools(
+    tools = framework_tools(
         agent,
+        tools,
         user_id=user_id,
         session_id=session_id,
         run_id=run_id,
@@ -86,7 +92,7 @@ def loom_tools(
     return [_function_tool(tools, spec) for spec in tools.definitions()]
 
 
-def _function_tool(tools: AgentTools, spec: dict[str, Any]) -> FunctionTool:
+def _function_tool(tools: ToolSource, spec: dict[str, Any]) -> FunctionTool:
     name = spec["name"]
 
     async def invoke(_ctx: Any, arguments: str) -> str:
@@ -131,6 +137,15 @@ class LoomSession:
     session retains constructor and callback contributors across client rebinding;
     native user/session ids only route history. Native reads and additions are
     automatic work; explicit pop/clear keep observing without capture suppression.
+
+    Every read of the items is a read the client makes on its own
+    (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
+    (``loom.per_item``): an item that carries per-item content, one Loom kept or
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it.
+    So do the reads behind ``pop_item`` and ``clear_session``, which at ``"own"`` pop or
+    clear only the token's own such items and at ``False`` none.
+    An addition Loom kept where the session does not read it back, in another namespace
+    or anywhere at ``False``, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -174,15 +189,18 @@ class LoomSession:
         seen: set[str] = set()
         offset = 0
         while True:
-            page = await self._agent.memory.list(
-                prefix=self._prefix,
-                memory_type="episodic",
-                limit=_PAGE,
-                offset=offset,
-                fields=["memory_key", "value", "value_truncated"],
+            page = await self._agent.automatic_read(
+                "memory.list",
+                {
+                    "prefix": self._prefix,
+                    "memory_type": "episodic",
+                    "limit": _PAGE,
+                    "offset": offset,
+                    "fields": ["memory_key", "value", "value_truncated"],
+                },
                 **self._scope(),
             )
-            entries = page["entries"]
+            entries: list[MemoryListEntry] = page["entries"]
             # The server may cap a viewer's page or filter stale projected rows.
             offset += max(1, len(entries))
             for row in entries:
@@ -199,8 +217,10 @@ class LoomSession:
         """A row's item: the listed value, or the whole one by key when the list cut it
         (or, for a row Loom labels sensitive, sent none)."""
         if row.get("value_truncated") or row.get("value") is None:
-            full = await self._agent.memory.get(str(row["memory_key"]), **self._scope())
-            if full is None or full.get("value") is None:
+            full = await self._agent.automatic_read(
+                "memory.get", {"memory_key": str(row["memory_key"])}, **self._scope()
+            )
+            if not full.get("found") or full.get("value") is None:
                 raise LoomError("Session item is unavailable; retry reading history")
             return _item(full["value"])
         return _item(row["value"])
@@ -231,8 +251,11 @@ class LoomSession:
                         "value": value,
                     }
                 )
-            await self._agent.call("memory.append_batch", {"entries": entries}, **self._scope())
+            answer = await self._agent.call(
+                "memory.append_batch", {"entries": entries}, **self._scope()
+            )
             require_automatic_allowed(self._agent.transport.session_protection)
+            warn_kept(self, answer, self._agent.namespace, self._agent.transport.automatic_per_item)
 
     async def pop_item(self) -> TResponseInputItem | None:
         with self._protection.observing(self._agent.transport.session_protection):

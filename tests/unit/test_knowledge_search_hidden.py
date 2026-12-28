@@ -10,6 +10,7 @@ before it reads as another request's. CH-free.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from server.core.cursor_envelope import filters_digest
@@ -31,19 +32,19 @@ def _q(**over: Any) -> HybridSearchQuery:
 
 
 def test_a_default_search_reads_visible_chunks_only() -> None:
-    where, _params = search._common_where(_q())
+    where, _params = asyncio.run(search._common_where(_q()))
     assert "hidden = 0" in where
 
 
 def test_a_search_with_include_hidden_reads_hidden_chunks_too() -> None:
-    where, _params = search._common_where(_q(include_hidden=True))
+    where, _params = asyncio.run(search._common_where(_q(include_hidden=True)))
     assert not any("hidden" in clause for clause in where)
 
 
 def test_include_hidden_is_scope_not_a_filter() -> None:
-    """A filter sends the request to the scan for the index's sake; the index
-    refuses an `include_hidden` request on its own (`vector_index_read`)."""
-    assert not search.filtered(_q(include_hidden=True))
+    """A filter is counted against an index's rows; the index refuses an
+    `include_hidden` request on its own (`vector_index_read`)."""
+    assert not search._filters(_q(include_hidden=True))[0]
 
 
 def test_a_hit_is_read_with_the_reason_the_original_hid_it() -> None:

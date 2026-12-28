@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 from loom_source_worker.field_profile import FieldCounts
 from loom_source_worker.mapping import digest, load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import McpBinder
 from loom_source_worker.sync_types import ReaderError, SyncDocument, ToolResult
 from test_mapped_v2_reader import _deadline, _listed, _raw, _reader, _Upstream
 from test_sync_engine import _NO_COUNTS, _Backend, _Server, _turn
@@ -185,19 +186,21 @@ async def test_a_record_the_profile_cannot_be_applied_to_is_refused() -> None:
     assert reader.field_counts == FieldCounts()
 
 
-async def test_a_removal_check_counts_nothing_for_the_turn() -> None:
-    """Fails when a removal check, which reads the record through the profile to tell
-    that it is present, adds what the profile did to the counts of the turn's fetches."""
+async def test_a_removal_check_reads_and_counts_nothing_for_the_turn() -> None:
+    """Fails when a removal check of a profiled mapping adds to the counts of the turn's
+    fetches: the record it reads is no document of the turn."""
     raw = _profiled()
     gone = {"is_error": True, "text_prefix": "gone"}
     raw["removed"] = {"mode": "fetch_not_found", "not_found": gone}
-    reader = _reader(_upstream(), raw)
+    upstream = _upstream()
+    reader = _reader(upstream, raw)
     await _listed(reader)
     await reader.fetch("d1", deadline=_deadline())
     fetched = copy.deepcopy(reader.field_counts)
     assert fetched == FieldCounts(fields_dropped=2, redactions=Counter(domain=1))
+    calls = len(upstream.calls)
     assert await reader.removed("d2", deadline=_deadline()) == "present"
-    assert reader.field_counts == fetched
+    assert reader.field_counts == fetched and len(upstream.calls) == calls + 1
 
 
 def _engine(fields: dict[str, Any] | None = None) -> tuple[_Upstream, MappedReader]:
@@ -230,7 +233,7 @@ async def test_nothing_the_profile_keeps_out_reaches_a_put() -> None:
         "profile_refused": 0,
     }
     assert report.counts == counts
-    assert server.commits[-1]["counts"] == counts
+    assert server.commits[-1]["counts"] == {**counts, "pages": 1, "passed": 2}
     # Each copy's revision names the profile it was read through.
     tail = "~f" + reader.fields_digest[:16]
     assert all(put["revision"].endswith(tail) for put in puts)
@@ -395,7 +398,8 @@ class _Elsewhere(MappedReader):
 
 async def test_a_document_read_through_another_profile_is_not_put() -> None:
     upstream = _upstream()
-    reader = _Elsewhere(_load(_profiled()), upstream, items=[], scope="space")
+    mapping = _load(_profiled())
+    reader = _Elsewhere(mapping, McpBinder(mapping, upstream), items=[], scope="space")
     server = _Server()
     report = await _turn(server, _Backend(reader))
     assert server.sent("put") == []

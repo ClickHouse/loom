@@ -13,6 +13,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from server.live.domain.model import Operation
+
 _SENTENCE: Final = re.compile(r"(.+?[.!?])(?:\s|$)", re.S)
 # The characters a column's name or type cell keeps at most.
 _NAME_CHARS: Final = 128
@@ -87,6 +89,21 @@ def objects_from_json(text: str) -> tuple[ObjectSchema, ...]:
     return tuple(out)
 
 
+def declared_names(objects_json: str, op: Operation | None) -> frozenset[str]:
+    """The names a target's error may be reported by: the operation's columns and
+    parameters, and the allowed objects (as `objects_json` describes them) and their
+    columns."""
+    names: set[str] = set()
+    if op is not None:
+        names.update(name for name, _ in op.columns)
+        names.update(p.name for p in op.params)
+    for obj in objects_from_json(objects_json):
+        names.update((obj.object, obj.object.rpartition(".")[2]))
+        names.update(c.name for c in obj.columns)
+    names.discard("")
+    return frozenset(names)
+
+
 def _flat(text: str, chars: int) -> str:
     """`text` on one line, cut to `chars` with an ellipsis."""
     flat = " ".join(text.split())
@@ -124,10 +141,12 @@ def first_sentence(comment: str, chars: int) -> str:
     return _flat(found.group(1) if found else comment, chars)
 
 
-def excerpt(obj: ObjectSchema, *, max_columns: int, comment_chars: int) -> str:
-    """`Table <db>.<table>: <the first sentence of its comment>`, then its columns
-    (`column_table`)."""
+def excerpt(obj: ObjectSchema, *, max_columns: int, comment_chars: int, card: str = "") -> str:
+    """`Table <db>.<table>: <the first sentence of its comment>`, then `Schema card:
+    <card>` when one is named, then its columns (`column_table`)."""
     sentence = first_sentence(obj.comment, comment_chars)
     head = f"Table {obj.object}: {sentence}" if sentence else f"Table {obj.object}"
+    if card:
+        head += f"\nSchema card: {card}"
     table = column_table(obj.columns, max_columns=max_columns, comment_chars=comment_chars)
     return f"{head}\n{table}" if table else head

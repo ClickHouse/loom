@@ -174,7 +174,11 @@ def test_an_import_reports_refused_entries_and_a_dry_run_agrees(queue: _Queue) -
     when a dry run answers differently from the write."""
     kept = "The fiscal year starts in February."
     queue.publish(required=True, keys=(import_key(TEXT),), prefixes=())
-    body = {"agent": AGENT, "entries": [{"value": TEXT}, {"value": kept}]}
+    # Text from outside Loom, as a bot's import declares it.
+    body = {
+        "agent": AGENT,
+        "entries": [{"value": TEXT, "labels": []}, {"value": kept, "labels": []}],
+    }
 
     dry = queue.call("memory.import", {**body, "dry_run": True}, "writer")
     out = queue.call("memory.import", body, "writer")

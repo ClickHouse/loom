@@ -20,104 +20,11 @@ from server.knowledge.app import writes as kh
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import HeadMoved
-from tests.unit.test_bulk_add_replace import _Store
+from tests.unit.document_store_fake import DocumentWrites
 
 pytestmark = pytest.mark.overtaken_check
 
 URI = "doc-a"
-
-
-class _Writes(_Store):
-    """`_Store` with the single-document seams an add and an upsert use, a log of what
-    each write read and wrote, and a restore."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
-        self.log: list[str] = []
-        self.check_fails = False
-        super().__init__(monkeypatch, postgres=postgres)
-
-        async def none(*a: Any, **kw: Any) -> None:
-            return None
-
-        async def zero(*a: Any, **kw: Any) -> int:
-            return 0
-
-        monkeypatch.setattr(documents_repo, "get_one", self.get_one)
-        monkeypatch.setattr(documents_repo, "insert_one", self.insert_one)
-        monkeypatch.setattr(knowledge_repo, "find_doc_by_content_sha256", none)
-        monkeypatch.setattr(knowledge_repo, "count_active_for_doc", zero)
-        monkeypatch.setattr(knowledge_repo, "count_matching_chunk_hashes", zero)
-
-    async def get_one(
-        self,
-        org: str,
-        namespace: str,
-        uri: str,
-        *,
-        include_superseded: bool = False,
-        own_write: bool = False,
-    ) -> documents_repo.DocumentRow | None:
-        found = await documents_repo.get_many_by_uris(
-            org, namespace, [uri], include_superseded=include_superseded, own_write=own_write
-        )
-        return found[0] if found else None
-
-    async def insert_one(
-        self,
-        row: Any,
-        *,
-        admission: Any,
-        over: int,
-        retire_older: bool = False,
-        built_from: str = "",
-        chunked: bool = False,
-    ) -> None:
-        await documents_repo.insert_many(
-            [row],
-            admission=admission,
-            over={row["source_uri"]: over},
-            retire_older={row["source_uri"]} if retire_older else frozenset(),
-            chunked=chunked,
-        )
-
-    async def get_many_by_uris(
-        self,
-        org: str,
-        namespace: str,
-        uris: list[str],
-        *,
-        include_superseded: bool = False,
-        own_write: bool = False,
-    ) -> list[documents_repo.DocumentRow]:
-        if uris:  # the store reads nothing for no source
-            self.log.append("rows read")
-        return await super().get_many_by_uris(
-            org, namespace, uris, include_superseded=include_superseded, own_write=own_write
-        )
-
-    async def document_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
-        self.log.append("versions read")
-        if self.check_fails:
-            raise RuntimeError("the read was cut off")
-        live = await super().get_many_by_uris(org, namespace, uris)
-        return {d.source_uri: d.version for d in live}
-
-    async def insert_many(self, rows: list[Any], **kw: Any) -> int:
-        self.log.append("row written")
-        return await super().insert_many(rows, **kw)
-
-    def restore(self, uri: str) -> None:
-        """A restore of `uri`: its delete's retirement of the chunks is taken back, a
-        write's retirement of its own chunks stays, and the row is live again."""
-        self.retired = {r for r in self.retired if r[0] != uri or r in self.own_retirements}
-        held = self.documents[uri]
-        live = {"version": held.version + 1, "superseded_at": None}
-        self.documents[uri] = held.model_copy(update=live)
-
-    def after_the_row(self) -> list[str]:
-        """What the last write did once its document row was in."""
-        last = len(self.log) - self.log[::-1].index("row written")
-        return self.log[last:]
 
 
 def _add(content: str) -> Any:
@@ -147,10 +54,10 @@ def _other_chunk() -> dict[str, Any]:
     return {"source_uri": "doc-other", "doc_version": 1, "content": "another document"}
 
 
-def _overtaken(monkeypatch: pytest.MonkeyPatch, write: Callable[[str], Any]) -> _Writes:
+def _overtaken(monkeypatch: pytest.MonkeyPatch, write: Callable[[str], Any]) -> DocumentWrites:
     """`write` at an address whose delete lands, on another replica, once the write has
     stamped its version and before its chunks are in."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     write("first text")
     insert_chunks = store.insert_chunks
 
@@ -199,7 +106,7 @@ def test_a_delete_after_the_row_is_the_only_retirement(
     """Fails when a write retires its chunks again at an address a delete took after
     the write's row: a restore takes back the delete's retirement alone, so a second one
     would leave the restored document with no searchable chunk."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     insert_many = store.insert_many
 
     async def deleted_after(rows: list[Any], **kw: Any) -> int:
@@ -221,7 +128,7 @@ def test_a_write_that_raced_no_delete_reads_versions_only(
 ) -> None:
     """Fails when a write no delete raced reads a full document row, or more than its
     addresses' versions, once its row is in, or retires any of its chunks."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     write("first text")
     assert store.after_the_row() == ["versions read"]
     assert store.own_retirements == []
@@ -234,7 +141,7 @@ def test_the_postgres_authority_path_is_unchanged(
 ) -> None:
     """Fails when a write under the Postgres authority reads anything once its row is
     in, or when one a delete overtook is not refused with its own chunks dropped."""
-    store = _Writes(monkeypatch, postgres=True)
+    store = DocumentWrites(monkeypatch, postgres=True)
     write("first text")
     assert store.after_the_row() == []
     insert_chunks = store.insert_chunks
@@ -257,7 +164,7 @@ def test_a_failed_check_answers_older_not_retired(
     """Fails when a write whose check could not read its addresses answers as if it
     had, or answers that an earlier version still serves: the row is in, the address
     held no earlier version, and an add retires none."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     store.check_fails = True
     with pytest.raises(documents_repo.OlderNotRetired) as refused:
         write("first text")
@@ -273,7 +180,7 @@ def test_an_add_repeated_after_a_failed_check_leaves_one_live_version(
     """Fails when the repeat of an add whose check failed leaves the first attempt's
     chunks live beside its own: an add replaces the document at its address, as an
     upsert does, so the address serves the repeat's version alone."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     store.check_fails = True
     with pytest.raises(documents_repo.OlderNotRetired):
         _add("first text")
@@ -291,7 +198,7 @@ def test_a_write_at_an_address_that_holds_a_document_retires_the_older_version(
     """Fails when an add, an upsert or a load's entry leaves the earlier version's
     chunks live under the ClickHouse authority: the address would serve two documents,
     and one of them could not be read back."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     write("first text")
     first = store.documents[URI].version
     write("second text")
@@ -307,7 +214,7 @@ def test_a_write_at_a_new_address_retires_nothing(
 ) -> None:
     """Fails when a first write of an address retires a chunk: there is no older
     version, and another address's chunks are not this write's to retire."""
-    store = _Writes(monkeypatch)
+    store = DocumentWrites(monkeypatch)
     asyncio.run(knowledge_repo.insert_chunks([_other_chunk()]))
     write("first text")
     assert store.retired == set()

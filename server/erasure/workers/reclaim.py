@@ -65,6 +65,7 @@ from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code, no_answer
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.past_time import CLOCK_MARGIN_S
+from server.core.replicas import cluster as replicas_cluster
 from server.erasure.app import storage_clear
 from server.erasure.store import reclaim as reclaim_store
 from server.observability import metrics_gauges
@@ -201,7 +202,7 @@ async def _cluster_and_tables(ch: Any, deadline: float) -> tuple[str, list[str]]
     """The cluster the reads ask, and the masked tables in the order the pass takes them:
     the fewest masked bytes first, and those with a mutation running last, so a slow one
     holds back no other."""
-    cluster = await _until_answered(deadline, reclaim_store.cluster, ch)
+    cluster = await _until_answered(deadline, replicas_cluster, ch)
     masked = await _until_answered(deadline, reclaim_store.masked_tables, ch, cluster)
     busy = [
         t
@@ -219,7 +220,7 @@ async def _stamp_watched(ch: Any, last: int) -> int:
     if watch is None or watch.last != last or not (watch.masks or watch.due):
         return 0
     try:
-        cluster = await reclaim_store.cluster(ch)
+        cluster = await replicas_cluster(ch)
         newest = await storage_clear.newest_masks(watch.masks, cluster, ch=ch)
         # A finished mask ClickHouse no longer lists has still finished.
         masks = {t: max(created, newest[t]) for t, created in watch.masks.items()}

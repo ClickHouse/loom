@@ -496,6 +496,23 @@ async fn metadata_carries_the_notes_of_an_op_that_declares_none() {
 }
 
 #[tokio::test]
+async fn metadata_keeps_notes_when_truncated_is_null() {
+    let mut body = noted_worklist();
+    body["truncated"] = Value::Null;
+    let server = Server::new(vec![response(200, body, "")]);
+    let result = server
+        .client()
+        .namespace_worklist_with_options(
+            clickhouse_loom::NamespaceWorklistInput::new(),
+            options("notes-null"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.metadata.degraded, [DEGRADED]);
+    assert_eq!(result.metadata.ignored_args, ["future_field"]);
+}
+
+#[tokio::test]
 async fn a_declared_note_is_on_the_data_and_on_the_metadata() {
     let server = Server::new(vec![response(
         200,

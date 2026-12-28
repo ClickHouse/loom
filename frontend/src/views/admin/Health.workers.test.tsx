@@ -566,6 +566,26 @@ describe("WorkersPanel state, mode and details", () => {
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(SETTING_OFF));
   });
 
+  it("a worker that waits for a server LLM reads Off: no server LLM, folded under Show all", async () => {
+    const LLM_OFF = "Calls an LLM, and LOOM_LLM_PROVIDER=none runs no server-side LLM job.";
+    await show({
+      embedding_worker: { ...on, state: "healthy" },
+      structured_profile: {
+        enabled: true,
+        effective: false,
+        state: "disabled",
+        disabled_reason: "llm_disabled",
+        disabled_detail: LLM_OFF,
+      },
+    });
+    expect(screen.queryByText("structured_profile")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 disabled worker" }));
+    const status = cells("structured_profile")[1];
+    expect(status).toHaveTextContent(/^StatusOff: no server LLM$/);
+    act(() => within(status).getByRole("note").focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(LLM_OFF);
+  });
+
   it("a disabled row is not dimmed and shows its pass", async () => {
     await show({
       embedding_worker: { ...on, state: "healthy" },
@@ -857,7 +877,8 @@ describe("WorkersPanel state, mode and details", () => {
 describe("Health tabs", () => {
   // Two tabs, one per question a reader brings: "Is it working" holds the workers, the
   // projection failures and the repairs; "Is it good" the extraction quality, the operation
-  // mix, the namespace's memory and the consolidations. A section for the org or the platform
+  // mix, the namespace's memory and the consolidations. An org admin has a third, the
+  // threshold report of the vector index methods. A section for the org or the platform
   // follows its endpoint's gate (workers.status: PLATFORM_ADMIN; ops.health and the
   // projection failures: ORG_ADMIN) and is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
@@ -890,10 +911,19 @@ describe("Health tabs", () => {
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("has a tab per question, and Sources for whoever administers a source", () => {
+  it("has a tab per question, Sources for whoever administers a source, and an org admin's Index methods", () => {
     as(["PLATFORM_ADMIN"]);
     render(<Health />);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good", "Sources"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Is it working",
+      "Is it good",
+      "Sources",
+      "Index methods",
+    ]);
+    cleanup();
+    as(["VIEWER"]);
+    render(<Health />);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good"]);
   });
 
   // Fails when the Sources tab shows to a role that reads no source's health, or hides from
@@ -997,11 +1027,15 @@ describe("Health tabs", () => {
     render(<Health />);
     await settle();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/admin/workers.status", "/v1/ops.projection_failures.list"]));
-    const good = /learnings\.quality|ops\.health|memory\.health|consolidations\.list/;
+    const good = /learnings\.quality|memory\.health|consolidations\.list/;
     expect(paths().filter((u) => good.test(u))).toEqual([]);
+    // The workers' governance journal row reads ops.health once; the operation mix waits.
+    const opsHealth = () => paths().filter((u) => u.includes("ops.health")).length;
+    expect(opsHealth()).toBe(1);
     fireEvent.mouseDown(tab("Is it good"));
     await settle();
     expect(paths()).toEqual(expect.arrayContaining(["/v1/learnings.quality", "/v1/consolidations.list"]));
+    expect(opsHealth()).toBe(2);
   });
 
   it("with every worker healthy and no projection failure, Is it working is two one-line all-clears and folded repairs", async () => {

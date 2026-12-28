@@ -48,7 +48,7 @@ def _inp(**kw: Any) -> MemoryListInput:
 @pytest.mark.asyncio
 async def test_a_prefix_listing_names_the_keys_it_hid(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_repo(monkeypatch, visible=0, every=1)
-    out = await mq._handle_memory_list(_inp(prefix="test/x/"))
+    out = await mq._handle_memory_list(_inp(prefix="test/x/"), None)
     assert out.total == 0 and out.hidden == 1
     assert (
         "include_duplicates=true" in out.hidden_hint
@@ -61,7 +61,7 @@ async def test_a_listing_that_shows_keys_pays_no_extra_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _fake_repo(monkeypatch, visible=2, every=3)
-    out = await mq._handle_memory_list(_inp(prefix="test/x/"))
+    out = await mq._handle_memory_list(_inp(prefix="test/x/"), None)
     assert out.hidden == 0 and out.hidden_hint == ""
     assert len(calls) == 2  # total + today only
 
@@ -71,11 +71,11 @@ async def test_no_prefix_or_widened_listing_skips_the_extra_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = _fake_repo(monkeypatch, visible=0, every=5)
-    out = await mq._handle_memory_list(_inp())
+    out = await mq._handle_memory_list(_inp(), None)
     assert out.hidden == 0
     n_plain = len(calls)
     out = await mq._handle_memory_list(
-        _inp(prefix="p/", include_duplicates=True, include_superseded=True)
+        _inp(prefix="p/", include_duplicates=True, include_superseded=True), None
     )
     assert out.hidden == 0
     assert len(calls) - n_plain == 2  # total + today only: no third count
@@ -115,6 +115,17 @@ def test_other_clients_errors_and_textonly_results_are_unchanged() -> None:
     assert single_channel(plain, "codex") is plain
     img = _resp(content=[{"type": "image", "data": "..."}], structuredContent={"a": 1})
     assert single_channel(img, "codex") is img
+
+
+@pytest.mark.parametrize("name", ["codex", "Codex", "codex-mcp-client"])
+def test_an_sdk_call_keeps_its_text_whatever_agent_it_names(name: str) -> None:
+    """The SDKs' toolset helper hands its model a result's text alone, so a call that
+    declares the `sdk` caller type keeps it, from an Agent named as Codex is too."""
+    r = _resp(content=[{"type": "text", "text": "answer"}], structuredContent={"a": 1})
+    agent = _client_name_to_agent(name)
+    assert single_channel(r, agent, caller_type="sdk") is r
+    pointed = single_channel(r, agent, caller_type="agent")
+    assert pointed["result"]["content"] == [{"type": "text", "text": STRUCTURED_POINTER}]
 
 
 # ---- 4. profile.append extends the section it read ----

@@ -17,6 +17,10 @@ from pathlib import Path
 import jwt as pyjwt
 import pytest
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "dev" / "loom_init.py"
 

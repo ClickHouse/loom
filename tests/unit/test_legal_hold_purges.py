@@ -1,19 +1,22 @@
 """The purges a legal hold keeps from a held document: the retired-version purge, the
 purge of old tombstones of what documents derive, and the original-blob sweep. Each
 reads which namespaces hold anything once per batch and org, and adds the hold filter
-only in those; holds that cannot be read keep everything of their org."""
+only in those; holds that cannot be read keep everything of their org. The sweep reads
+a namespace's holds again next to each delete of its originals."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.knowledge.app import legal_holds
 from server.knowledge.domain.legal_holds import HoldsUnreadable, held_params
+from server.knowledge.store import blobs
 from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import retired_purge as store
 from server.knowledge.workers import blob_gc
@@ -260,3 +263,168 @@ def test_the_sweep_skips_a_held_namespace(monkeypatch: pytest.MonkeyPatch) -> No
         pass_context.clear()
     assert swept == [("a", "open")] and ctx.count == 1
     assert reads == [("a", ["held", "open"]), ("b", ["x"])]
+
+
+def _originals(
+    monkeypatch: pytest.MonkeyPatch,
+    orphans: dict[tuple[str, str], set[str]],
+    *,
+    at_read: Callable[[str, str], None] | None = None,
+    at_delete: Callable[[str, str], None] | None = None,
+) -> list[tuple[str, str, list[str]]]:
+    """The sweep's store over `orphans`, each namespace's originals no live document
+    names; answers the deletes it is sent. `at_read` runs when a namespace's candidates
+    are asked for, `at_delete` once a delete is recorded."""
+    deleted: list[tuple[str, str, list[str]]] = []
+
+    async def namespaces(after: tuple[str, str], limit: int, **_: Any) -> list[tuple[str, str]]:
+        return [k for k in sorted(orphans) if k > after][:limit]
+
+    async def unreferenced(
+        org: str, ns: str, min_age_s: int, limit: int, *, after: str = "", **_: Any
+    ) -> blobs.Unreferenced:
+        if at_read:
+            at_read(org, ns)
+        found = [s for s in sorted(orphans[(org, ns)]) if s > after][:limit]
+        return blobs.Unreferenced(found, found[-1] if len(found) == limit else "")
+
+    async def delete(
+        org: str, ns: str, shas: list[str], *, min_age_s: int = 0, **_: Any
+    ) -> blobs.Deleted:
+        deleted.append((org, ns, list(shas)))
+        orphans[(org, ns)] -= set(shas)
+        if at_delete:
+            at_delete(org, ns)
+        return blobs.Deleted(len(shas))
+
+    monkeypatch.setattr(blob_gc.blobs, "namespaces", namespaces)
+    monkeypatch.setattr(blob_gc.blobs, "unreferenced", unreferenced)
+    monkeypatch.setattr(blob_gc.blobs, "delete", delete)
+    return deleted
+
+
+def test_the_sweep_reads_a_namespace_s_holds_next_to_each_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace's originals are deleted on the read of the walk's page
+    alone: a hold of `later` that is active once the delete in `first` ran keeps the
+    original of `later`."""
+    answers: dict[str, Any] = {}
+    reads = _held_reads(monkeypatch, answers)
+
+    def hold_later(org: str, ns: str) -> None:
+        if ns == "first":
+            answers[org] = {"later"}
+
+    orphans = {("org-a", "first"): {"1"}, ("org-a", "later"): {"2"}}
+    deleted = _originals(monkeypatch, orphans, at_delete=hold_later)
+    assert asyncio.run(blob_gc._sweep_namespaces(3600)) == (1, 1)
+    assert deleted == [("org-a", "first", ["1"])]
+    # The page's read, then one next to the delete of each namespace.
+    assert reads == [("org-a", ["first", "later"]), ("org-a", ["first"]), ("org-a", ["later"])]
+
+
+@pytest.mark.parametrize(
+    ("pg_on", "positions"), [(True, ["1"]), (False, [])], ids=["postgres", "clickhouse"]
+)
+def test_a_namespace_with_a_hold_at_a_delete_stops_there_and_keeps_its_position(
+    monkeypatch: pytest.MonkeyPatch, pg_on: bool, positions: list[str]
+) -> None:
+    """Fails when a batch is deleted after a read that finds its namespace held, when the
+    walk of the namespace reads on, or when, under Postgres, the namespace's position
+    moves past a batch that was not deleted. What the batch before deleted stays counted;
+    under ClickHouse the walk writes no position."""
+    monkeypatch.setattr(pg, "enabled", lambda: pg_on)
+    monkeypatch.setattr(blob_gc, "_BATCH", 1)
+    answers: dict[str, Any] = {}
+    reads = _held_reads(monkeypatch, answers)
+    written: list[str] = []
+
+    async def nothing(*_: Any) -> set[str]:
+        return set()
+
+    async def put(org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
+        assert (org, consumer, ns, scope) == ("org-a", blob_gc.SWEEP_POSITIONS, "team", "")
+        written.append(row.value)
+
+    monkeypatch.setattr(blobs, "owed_originals", nothing)
+    monkeypatch.setattr(blobs, "uploads_holding", nothing)
+    monkeypatch.setattr(blob_gc.pg_cursors, "put", put)
+    orphans = {("org-a", "team"): {"1", "2", "3"}}
+    deleted = _originals(
+        monkeypatch, orphans, at_delete=lambda org, ns: answers.update({org: {ns}})
+    )
+    assert asyncio.run(blob_gc.sweep_namespace("org-a", "team", 3600)) == 1
+    assert deleted == [("org-a", "team", ["1"])] and orphans[("org-a", "team")] == {"2", "3"}
+    assert reads == [("org-a", ["team"]), ("org-a", ["team"])]
+    assert written == positions
+
+
+def test_holds_unread_at_a_delete_keep_the_namespace_and_the_walk_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace whose holds cannot be read next to its delete loses an
+    original, when the pass notes no failure for it, or when the namespaces after it are
+    not swept."""
+    answers: dict[str, Any] = {}
+    _held_reads(monkeypatch, answers)
+
+    def unreadable(org: str, ns: str) -> None:
+        if org == "org-a":
+            answers[org] = None
+
+    orphans = {("org-a", "team"): {"1"}, ("org-b", "team"): {"2"}}
+    deleted = _originals(monkeypatch, orphans, at_read=unreadable)
+    ctx = pass_context.begin("document_blob_gc")
+    try:
+        assert asyncio.run(blob_gc._sweep_namespaces(3600)) == (1, 1)
+    finally:
+        pass_context.clear()
+    assert deleted == [("org-b", "team", ["2"])]
+    noted = ctx.first()
+    assert ctx.count == 1 and noted is not None and noted[0] == "legal holds"
+
+
+def test_a_namespace_with_nothing_to_delete_reads_no_hold_of_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the walk reads a namespace's holds where it deletes nothing: before each
+    namespace's sweep, or for a batch with no candidate."""
+    reads = _held_reads(monkeypatch, {})
+    orphans: dict[tuple[str, str], set[str]] = {
+        ("org-a", "a"): set(),
+        ("org-a", "b"): set(),
+        ("org-a", "c"): {"3"},
+    }
+    deleted = _originals(monkeypatch, orphans)
+    assert asyncio.run(blob_gc._sweep_namespaces(3600)) == (1, 1)
+    assert deleted == [("org-a", "c", ["3"])]
+    assert reads == [("org-a", ["a", "b", "c"]), ("org-a", ["c"])]
+
+
+def test_a_page_whose_candidates_an_upload_holds_reads_no_hold_of_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the walk reads a namespace's holds for a page with no candidate left to
+    delete: an unexpired upload holds the page's one original."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    reads = _held_reads(monkeypatch, {})
+    written: list[str] = []
+
+    async def nothing(*_: Any) -> set[str]:
+        return set()
+
+    async def holding(org: str, ns: str, shas: list[str]) -> set[str]:
+        return set(shas)
+
+    async def put(org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
+        written.append(row.value)
+
+    monkeypatch.setattr(blobs, "owed_originals", nothing)
+    monkeypatch.setattr(blobs, "uploads_holding", holding)
+    monkeypatch.setattr(blob_gc.pg_cursors, "put", put)
+    orphans = {("org-a", "a"): {"1"}}
+    deleted = _originals(monkeypatch, orphans)
+    assert asyncio.run(blob_gc.sweep_namespace("org-a", "a", 3600)) == 0
+    assert deleted == [] and orphans[("org-a", "a")] == {"1"}
+    assert reads == [] and written == []

@@ -17,6 +17,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.store import Identity
+from server.memory.store.reads import CURRENT_ROWS, SERVED_ROWS
 
 _IDENT = Identity(org="o", namespace="n", agent="a", user_id="-", session_id="-")
 
@@ -35,7 +36,7 @@ class _CH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         self.sqls.append(sql)
         self.params.append(params)
-        return {"entities": ["lane-1", "exporter"]}
+        return {"entities": ["lane-1", "exporter"], "source_class": "imported"}
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -43,9 +44,10 @@ class _CH:
         self.sqls.append(sql)
         self.params.append(params)
         if "value_preview" in sql:
+            # The stored preview: JSON with every non-ASCII character escaped.
             return [
-                {"memory_id": "m2", "version": 5, "content_excerpt": "second"},
-                {"memory_id": "m1", "version": 9, "content_excerpt": "first"},
+                {"memory_id": "m2", "version": 5, "value_preview": '"second"'},
+                {"memory_id": "m1", "version": 9, "value_preview": '"first, caf\\u00e9"'},
             ]
         return [
             {
@@ -70,19 +72,25 @@ class _CH:
 @pytest.mark.asyncio
 async def test_related_ranks_without_the_value_then_fetches_the_winners_previews() -> None:
     ch = _CH()
-    ents, rows = await memory_repo.find_related_by_entities(
+    ents, rows, source_class = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
-    assert ents == ["lane-1", "exporter"]
+    assert ents == ["lane-1", "exporter"] and source_class == "imported"
+    # each excerpt is cut from its preview as a search excerpt is, escapes read back
     assert [(r["memory_key"], r["content_excerpt"], r["overlap_count"]) for r in rows] == [
-        ("k1", "first", 2),
-        ("k2", "second", 1),
+        ("k1", '"first, café"', 2),
+        ("k2", '"second"', 1),
     ]
     source, rank, fetch = ch.sqls
     assert "SELECT entities" in source
     assert "FROM loom.memory FINAL" in rank and "hasAny(entities" in rank
+    # what a search leaves out: a superseded, rejected, proposed or duplicate row, and one
+    # past its expires_at or valid_to
+    assert SERVED_ROWS in rank and CURRENT_ROWS in rank
     assert not re.search(r"\bvalue\b", _select_list(rank)), "the ranking scan reads no value column"
     assert "version" in _select_list(rank) and "memory_id" in _select_list(rank)
+    # each hit and the source carry the class their text is fenced by
+    assert "source_class" in _select_list(source) and "source_class" in _select_list(rank)
     # each source entity is a group a row shares once
     assert "arrayCount(g -> hasAny(entities, g)" in rank
     assert ch.params[1] is not None and ch.params[1]["groups"] == [["lane-1"], ["exporter"]]
@@ -101,37 +109,11 @@ async def test_related_with_no_candidates_issues_no_fetch() -> None:
             return []
 
     ch = _Empty()
-    ents, rows = await memory_repo.find_related_by_entities(
+    ents, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ents == ["lane-1", "exporter"] and rows == []
     assert len(ch.sqls) == 2  # source entities + the ranking scan
-
-
-@pytest.mark.asyncio
-async def test_a_client_answering_excerpts_in_the_scan_short_circuits() -> None:
-    """Older fakes answer the scan with excerpts already in place."""
-
-    class _Old(_CH):
-        async def query_all(
-            self, sql: str, params: dict[str, Any] | None = None
-        ) -> list[dict[str, Any]]:
-            self.sqls.append(sql)
-            return [
-                {
-                    "memory_key": "k1",
-                    "memory_type": "semantic",
-                    "content_excerpt": "x",
-                    "shared_entities": ["lane-1"],
-                    "overlap_count": 1,
-                }
-            ]
-
-    ch = _Old()
-    _, rows = await memory_repo.find_related_by_entities(
-        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
-    )
-    assert rows[0]["content_excerpt"] == "x" and len(ch.sqls) == 2
 
 
 @pytest.mark.asyncio
@@ -147,8 +129,8 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_excer
             self.params.append(params)
             if "value_preview" in sql:
                 return [
-                    {"memory_id": "mb", "version": 7, "content_excerpt": "agent b"},
-                    {"memory_id": "ma", "version": 7, "content_excerpt": "agent a"},
+                    {"memory_id": "mb", "version": 7, "value_preview": '"agent b"'},
+                    {"memory_id": "ma", "version": 7, "value_preview": '"agent a"'},
                 ]
             return [
                 {
@@ -163,11 +145,11 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_excer
             ]
 
     ch = _Twin()
-    _, rows = await memory_repo.find_related_by_entities(
+    _, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ch.params[2] is not None and ch.params[2]["pairs"] == [("ma", 7), ("mb", 7)]
-    assert [r["content_excerpt"] for r in rows] == ["agent a", "agent b"]
+    assert [r["content_excerpt"] for r in rows] == ['"agent a"', '"agent b"']
 
 
 @pytest.mark.asyncio
@@ -184,8 +166,8 @@ async def test_a_hit_whose_excerpt_the_fetch_did_not_return_is_left_out() -> Non
             self.params.append(params)
             if "value_preview" in sql:
                 return [
-                    {"memory_id": "m3", "version": 3, "content_excerpt": "third"},
-                    {"memory_id": "m1", "version": 9, "content_excerpt": "first"},
+                    {"memory_id": "m3", "version": 3, "value_preview": '"third"'},
+                    {"memory_id": "m1", "version": 9, "value_preview": '"first"'},
                 ]
             return [
                 {
@@ -204,15 +186,48 @@ async def test_a_hit_whose_excerpt_the_fetch_did_not_return_is_left_out() -> Non
             ]
 
     ch = _Moved()
-    ents, rows = await memory_repo.find_related_by_entities(
+    ents, rows, _ = await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ents == ["lane-1", "exporter"]
     assert ch.params[2] is not None and len(ch.params[2]["pairs"]) == 3
     assert [(r["memory_key"], r["content_excerpt"], r["overlap_count"]) for r in rows] == [
-        ("k1", "first", 3),
-        ("k3", "third", 1),
+        ("k1", '"first"', 3),
+        ("k3", '"third"', 1),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_long_preview_is_cut_to_1200_characters_once_its_escapes_read_back() -> None:
+    """The fetch reads the stored preview whole and `build_excerpt` cuts it: 1200
+    characters as a reader sees them, each escape one. Fails when the stored text is cut,
+    which keeps fewer characters of a preview that holds escapes."""
+    preview = '"' + "\\u00e9" * 100 + "x" * 1400 + '"'
+
+    class _Long(_CH):
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            self.sqls.append(sql)
+            self.params.append(params)
+            if "value_preview" in sql:
+                return [{"memory_id": "m1", "version": 9, "value_preview": preview}]
+            return [
+                {
+                    "memory_id": "m1",
+                    "memory_key": "k1",
+                    "memory_type": "semantic",
+                    "version": 9,
+                    "shared_entities": ["lane-1"],
+                    "overlap_count": 1,
+                }
+            ]
+
+    _, rows, _ = await memory_repo.find_related_by_entities(
+        _IDENT, "src", top_k=5, min_overlap=1, ch=_Long(), scope=WHOLE_NAMESPACE
+    )
+    (excerpt,) = [r["content_excerpt"] for r in rows]
+    assert excerpt == '"' + "é" * 100 + "x" * 1099 and len(excerpt) == 1200
 
 
 @pytest.mark.asyncio

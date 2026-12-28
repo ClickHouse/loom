@@ -23,6 +23,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.identity.domain.read_scope import bind_request_read_filters, resolve_read_filters
+from server.memory.app import run_reads
 from server.observability import degradations, provider_health
 from server.tasks.api.models_run import RunBeginInput
 from server.tasks.app import run as run_app
@@ -34,6 +35,11 @@ _who: contextvars.ContextVar[str] = contextvars.ContextVar("who", default="")
 
 async def _no_live_state(*args: Any, **kwargs: Any) -> None:
     return None
+
+
+async def _closed() -> str:
+    """A fleet whose replicas do not all run the run record's migration yet."""
+    return "closed"
 
 
 class _Schedule:
@@ -130,8 +136,10 @@ def ledger(monkeypatch):
     monkeypatch.setattr(run_app, "get_client", lambda: state["ch"])
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(runs_store, "insert_runs", insert_runs)
-    # The run's live state is not what these schedules order (test_run_begin_state.py).
+    # The run's live state is not what these schedules order (test_run_begin_state.py),
+    # nor its record of what it read (test_run_begin_parent.py).
     monkeypatch.setattr(run_progress, "write_begin_state", _no_live_state)
+    monkeypatch.setattr(run_reads, "gate", _closed)
     return rows, state
 
 

@@ -17,6 +17,23 @@ DEFAULT_BLOCK_KEY = "scratchpad"
 DEFAULT_CHAR_LIMIT = 4096
 
 
+def _label_fields(
+    payload: dict[str, Any],
+    derived_from_run: str,
+    labels: list[str] | None,
+    derived_from_complete: bool,
+) -> None:
+    """Add the label fields a write sends: the run it derives from, the namespaces its
+    content came from beyond its run's reads (`[]` for content from outside Loom), and a
+    registered bot's declaration that these are all."""
+    if derived_from_run:
+        payload["derived_from_run"] = derived_from_run
+    if labels is not None:
+        payload["labels"] = list(labels)
+    if derived_from_complete:
+        payload["derived_from_complete"] = True
+
+
 class WorkingMemoryClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -67,6 +84,9 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        derived_from_run: str = "",
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         payload = self._payload(
             user_id=user_id,
@@ -81,6 +101,7 @@ class WorkingMemoryClient:
                 "char_limit": char_limit,
             }
         )
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
         return await self._agent.transport.post("/v1/working_memory.set", payload)
 
     async def append(
@@ -89,10 +110,16 @@ class WorkingMemoryClient:
         *,
         block_key: str = DEFAULT_BLOCK_KEY,
         separator: str = "\n",
+        on_overflow: str = "error",
+        compact_summary: str = "",
+        ttl_seconds: int | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        derived_from_run: str = "",
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         payload = self._payload(
             user_id=user_id,
@@ -107,7 +134,51 @@ class WorkingMemoryClient:
                 "separator": separator,
             }
         )
+        if on_overflow != "error":
+            payload["on_overflow"] = on_overflow
+        if compact_summary:
+            payload["compact_summary"] = compact_summary
+        if ttl_seconds is not None:
+            payload["ttl_seconds"] = ttl_seconds
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
         return await self._agent.transport.post("/v1/working_memory.append", payload)
+
+    async def compact(
+        self,
+        *,
+        block_key: str = DEFAULT_BLOCK_KEY,
+        replace_prefix_chars: int | None = None,
+        target_text: str | None = None,
+        keep_tail_chars: int | None = None,
+        summary: str = "",
+        ttl_seconds: int | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        agent_id: str | None = None,
+        derived_from_run: str = "",
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
+    ) -> dict[str, Any]:
+        payload = self._payload(
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            agent_id=agent_id,
+        )
+        payload["block_key"] = block_key
+        if replace_prefix_chars is not None:
+            payload["replace_prefix_chars"] = replace_prefix_chars
+        if target_text is not None:
+            payload["target_text"] = target_text
+        if keep_tail_chars is not None:
+            payload["keep_tail_chars"] = keep_tail_chars
+        if summary:
+            payload["summary"] = summary
+        if ttl_seconds is not None:
+            payload["ttl_seconds"] = ttl_seconds
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
+        return await self._agent.transport.post("/v1/working_memory.compact", payload)
 
     async def replace(
         self,
@@ -119,6 +190,9 @@ class WorkingMemoryClient:
         session_id: str | None = None,
         run_id: str | None = None,
         agent_id: str | None = None,
+        derived_from_run: str = "",
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         payload = self._payload(
             user_id=user_id,
@@ -133,6 +207,7 @@ class WorkingMemoryClient:
                 "new": new,
             }
         )
+        _label_fields(payload, derived_from_run, labels, derived_from_complete)
         return await self._agent.transport.post("/v1/working_memory.replace", payload)
 
     async def delete(

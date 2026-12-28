@@ -1,0 +1,123 @@
+# promtool tests for rules/search.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: three skips in ten calls across two web pods, over a share of 0.2
+    interval: 1m
+    input_series:
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker"}
+        values: 0+5x30
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-2:12",endpoint="ranker"}
+        values: 0+5x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker",reason="timeout"}
+        values: 0+2x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-2:12",endpoint="ranker",reason="error"}
+        values: 0+1x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-2:12",endpoint="ranker",reason="too_few"}
+        values: 0+5x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0.2x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-2:12"}
+        values: 0.2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRerankSkipping
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              endpoint: ranker
+            exp_annotations:
+              summary: Rerank endpoint ranker skipped 30% of its calls in 15 minutes
+              description: "Searches served the fused order instead. Check the endpoint's latency against its timeout_s, or raise knowledge_search_rerank_skip_incident_share."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomrerankskipping
+  - name: one skip in ten calls fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker"}
+        values: 0+10x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker",reason="timeout"}
+        values: 0+1x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0.2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRerankSkipping
+        exp_alerts: []
+  - name: fifteen calls in 15 minutes, every one skipped, fire nothing
+    interval: 1m
+    input_series:
+      - series: loom_rerank_calls_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker"}
+        values: 0+1x30
+      - series: loom_rerank_skips_total{job="loom/loom.loom",instance="loom-web-1:12",endpoint="ranker",reason="error"}
+        values: 0+1x30
+      - series: loom_rerank_skip_incident_share_ratio{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0.2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRerankSkipping
+        exp_alerts: []
+  - name: a document leg over its target with enough searches fires after 15 minutes
+    interval: 1m
+    input_series:
+      - series: loom_search_leg_cpu_seconds{job="loom/loom.loom",instance="loom-workers-0:7",leg="knowledge_lexical",quantile="0.95"}
+        values: 1.4x40
+      - series: loom_search_leg_cpu_seconds{job="loom/loom.loom",instance="loom-workers-0:7",leg="knowledge_lexical",quantile="0.5"}
+        values: 0.3x40
+      - series: loom_search_leg_searches{job="loom/loom.loom",instance="loom-workers-0:7",leg="knowledge_lexical"}
+        values: 30x40
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomSearchLegCpuHigh
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomSearchLegCpuHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              leg: knowledge_lexical
+            exp_annotations:
+              summary: "The knowledge_lexical search leg spends 1.40 CPU-seconds per search at p95"
+              description: "Over the last 10 minutes the leg's statements cost more ClickHouse CPU per search than its per-search target. The runbook lists the settings that bound each leg."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsearchlegcpuhigh
+  - name: a document leg over its target with too few searches stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_search_leg_cpu_seconds{job="loom/loom.loom",instance="loom-workers-0:7",leg="knowledge_lexical",quantile="0.95"}
+        values: 1.4x40
+      - series: loom_search_leg_searches{job="loom/loom.loom",instance="loom-workers-0:7",leg="knowledge_lexical"}
+        values: 12x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomSearchLegCpuHigh
+        exp_alerts: []
+  - name: a memory leg fires over the scoped target, not under it, and a median does not count
+    interval: 1m
+    input_series:
+      - series: loom_search_leg_cpu_seconds{job="loom/loom.loom",instance="loom-workers-0:7",leg="memory_lexical",quantile="0.95"}
+        values: 0.4x40
+      - series: loom_search_leg_cpu_seconds{job="loom/loom.loom",instance="loom-workers-0:7",leg="memory_vector",quantile="0.95"}
+        values: 0.7x40
+      - series: loom_search_leg_cpu_seconds{job="loom/loom.loom",instance="loom-workers-0:7",leg="memory_lexical",quantile="0.5"}
+        values: 0.9x40
+      - series: loom_search_leg_searches{job="loom/loom.loom",instance="loom-workers-0:7",leg="memory_lexical"}
+        values: 30x40
+      - series: loom_search_leg_searches{job="loom/loom.loom",instance="loom-workers-0:7",leg="memory_vector"}
+        values: 30x40
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomSearchLegCpuHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              leg: memory_vector
+            exp_annotations:
+              summary: "The memory_vector search leg spends 0.70 CPU-seconds per search at p95"
+              description: "Over the last 10 minutes the leg's statements cost more ClickHouse CPU per search than its per-search target. The runbook lists the settings that bound each leg."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsearchlegcpuhigh

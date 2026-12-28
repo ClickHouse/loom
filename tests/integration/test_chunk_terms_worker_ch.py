@@ -129,7 +129,9 @@ async def _stored_before_the_view(ch: CHClient, org: str) -> None:  # noqa: F811
 
 async def _residue(ch: CHClient, org: str) -> tuple[int, int]:  # noqa: F811
     """What the census counts for alice in the postings and in the chunks."""
-    found = await census.table_residue(org, "user_id", "alice", ch=ch, spellings=["alice"])
+    found = await census.table_residue(
+        org, "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+    )
     return int(found["loom.chunk_terms"]), int(found["loom.chunks"])
 
 

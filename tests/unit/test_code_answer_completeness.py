@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,7 +12,9 @@ from server.code.app import answers, answers_entry
 from server.code.app.answers_entry import _AskCtx, cache_key_for
 from server.code.app.search import CodeSearchResult
 from server.code.domain.units import CodeUnit
+from server.core.errors import ModelCallDeferred, ModelEndpointInsecure
 from server.llm import customer
+from server.observability import degradations
 
 
 async def _grounded(
@@ -335,7 +338,9 @@ async def test_wire_response_keeps_incomplete_retrieval_warning(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["factory", "embedding", "synthesis"])
-@pytest.mark.parametrize("error_type", customer.HOLDS, ids=lambda cls: cls.__name__)
+@pytest.mark.parametrize(
+    "error_type", [*customer.HOLDS, ModelCallDeferred], ids=lambda cls: cls.__name__
+)
 async def test_policy_holds_never_become_provider_degradation(
     monkeypatch: pytest.MonkeyPatch, stage: str, error_type: type[Exception]
 ) -> None:
@@ -353,7 +358,7 @@ async def test_policy_holds_never_become_provider_degradation(
     monkeypatch.setattr(answers, "_answer_fresh", forbidden)
     monkeypatch.setattr(answers, "_serve_from_cache", forbidden)
     monkeypatch.setattr(answers, "_remember", forbidden)
-    with pytest.raises(error_type) as caught:
+    with degradations.scoped() as noted, pytest.raises(error_type) as caught:
         if stage == "factory":
             from server.code.api.models_search import CodeAskInput
             from server.code.app import ask as handler
@@ -378,4 +383,91 @@ async def test_policy_holds_never_become_provider_degradation(
         else:
             monkeypatch.setattr(answers, "_synthesize", held)
             await _grounded(monkeypatch, "Unused.")
-    assert caught.value is error
+    assert caught.value is error and noted == []
+
+
+async def _held_question_embedding(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> answers_entry.AskResult:
+    """code.ask whose question embedding raises `error`. The answer cache is neither read
+    nor written, and the fresh answer it goes on to is asked with no embedder and cites
+    what the lexical leg found."""
+
+    async def raises(text: str) -> list[float]:
+        raise error
+
+    async def fresh(context: _AskCtx, **kwargs: Any) -> answers_entry.AskResult:
+        assert kwargs["embedder"] is None  # nothing embeds again
+        cited = [{"path": "src/lexical.py"}]
+        return answers_entry.AskResult(
+            answer="Lexical.", coverage="full", citations=cited, memoize=True
+        )
+
+    async def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an answer without its question's vector reaches no cache")
+
+    monkeypatch.setattr(answers, "_answer_fresh", fresh)
+    monkeypatch.setattr(answers, "_serve_from_cache", forbidden)
+    monkeypatch.setattr(answers, "_remember", forbidden)
+    return await answers.ask(
+        SimpleNamespace(),
+        "test-org",
+        "test-code",
+        question="Where?",
+        embedder=SimpleNamespace(model_name="fake", embed=raises),
+        llm=None,
+        search_kwargs={},
+    )
+
+
+async def _held_synthesis(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> answers_entry.AskResult:
+    """A grounded answer over `docs/configuration.md` whose synthesis raises `error`."""
+
+    async def raises(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(answers, "_synthesize", raises)
+    return await _grounded(monkeypatch, "Unused.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held_at", "effect", "abstain_reason", "cited"),
+    [
+        pytest.param(
+            _held_question_embedding,
+            "embedder: question_vector_dropped",
+            "",
+            ["src/lexical.py"],
+            id="embedding",
+        ),
+        pytest.param(
+            _held_synthesis,
+            "llm: synthesis_skipped",
+            "synthesis_unavailable",
+            ["docs/configuration.md"],
+            id="synthesis",
+        ),
+    ],
+)
+async def test_a_call_held_for_its_endpoint_falls_back_as_a_failed_one(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    held_at: Any,
+    effect: str,
+    abstain_reason: str,
+    cited: list[str],
+) -> None:
+    """A question embedding or a synthesis held for its endpoint sent nothing, and the
+    answer goes on as when that call fails: from lexical evidence, or as the cited
+    evidence's abstain. It is partial, never stored, and logs no line of its own."""
+    error = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    with degradations.unit(), caplog.at_level(logging.DEBUG, logger=answers.logger.name):
+        result = await held_at(monkeypatch, error)
+        assert degradations.current() == [f"{effect} (MODEL_ENDPOINT_INSECURE: {error})"]
+    assert [r for r in caplog.records if r.name == answers.logger.name] == []
+    assert result.partial and not result.memoize
+    assert result.abstain_reason == abstain_reason
+    assert [c["path"] for c in result.citations] == cited

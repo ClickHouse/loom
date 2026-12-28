@@ -3,6 +3,7 @@ read from its own tags, and the SQL twins of that read are built from the same c
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -16,6 +17,7 @@ from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
     KEY_IDENTIFIED_TYPES,
     KIND_TYPES,
+    PROVEN_QUERY,
     judged_alone,
 )
 from tests.unit.kinds_rows import TAG_CASES, head, row
@@ -28,11 +30,11 @@ def test_kinds_are_the_kind_types() -> None:
 
 
 def test_key_identified_types_hold_every_kind() -> None:
-    assert KIND_TYPES | {DEFINITION} == KEY_IDENTIFIED_TYPES
+    assert KIND_TYPES | {DEFINITION, PROVEN_QUERY} == KEY_IDENTIFIED_TYPES
 
 
-def test_judged_alone_types_are_the_three_kinds_and_definition() -> None:
-    assert JUDGED_ALONE_TYPES == rk.NON_DECISION_KINDS | {DEFINITION}
+def test_judged_alone_types_include_the_non_decision_kinds_definition_and_proven_query() -> None:
+    assert JUDGED_ALONE_TYPES == rk.NON_DECISION_KINDS | {DEFINITION, PROVEN_QUERY}
     assert judged_alone(row("experiment")) and judged_alone(head("hypothesis"))
     assert not judged_alone(row("decision")) and not judged_alone({"memory_type": None})
 
@@ -403,3 +405,25 @@ def test_reaches_follows_who_reads_the_hypothesis(
     evidence: tuple[str, str], target: tuple[str, str], reached: bool
 ) -> None:
     assert rk.reaches(evidence, target) is reached
+
+
+@pytest.mark.parametrize(
+    ("experiment", "hypothesis", "counts"),
+    [
+        ((), (), True),
+        ((), ("a#0:public",), True),
+        (("a#0:public",), ("a#0:public", "b#1:everyone"), True),
+        (("a#0:public",), (), False),
+        (("a#0:public", "b#1:everyone"), ("a#0:public",), False),
+    ],
+)
+def test_an_experiment_counts_only_where_it_carries_no_entry_the_row_does_not(
+    experiment: tuple[str, ...], hypothesis: tuple[str, ...], counts: bool
+) -> None:
+    """Fails when an experiment counts for a hypothesis row that some reader of the row
+    reads without reading the experiment: one whose removal entries the row lacks."""
+    exp = dataclasses.replace(head("experiment", memory_key="exp:a"), reach_removed=experiment)
+    hyp = dataclasses.replace(head("hypothesis"), reach_removed=hypothesis)
+    assert rk.assesses(exp, hyp) is counts
+    # A row of another user is read by readers the experiment's user and session leave out.
+    assert not rk.assesses(exp, dataclasses.replace(hyp, user_id="u1"))

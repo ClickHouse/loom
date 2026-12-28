@@ -3,10 +3,10 @@ and decision. A row of a kind is a memory row whose `memory_type` is the kind; i
 and whether it was set aside are server-owned tags on the row (`kind-status:`,
 `set-aside:` and their companions), so a read that holds the row's tags holds its state.
 
-A leaf: it imports `memory_types`, `decision_schema`, `server.core.datetimes` and the
-standard library only. `state_of` reads a row's state; `state_value` and `cause_value` are
-the Python twins of `state_sql` and `cause_sql`, which a statement selects to read the same
-over stored rows.
+A leaf: it imports `memory_types`, `decision_schema`, `temporal_sql`,
+`server.core.datetimes` and the standard library only. `state_of` reads a row's state;
+`state_value` and `cause_value` are the Python twins of `state_sql` and `cause_sql`, which
+a statement selects to read the same over stored rows.
 
 Only the server writes a reserved tag: every write passes its tags through `carry_state`,
 which drops a caller's reserved tags and keeps the head's, unless the write runs inside a
@@ -29,6 +29,7 @@ from server.core.datetimes import as_aware_utc, end_of_second
 from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.temporal_sql import record_holds_sql
 
 Kind = Literal["requirement", "hypothesis", "experiment", "decision"]
 SetAsideReason = Literal["priority", "constraint", "scope", "premise", "other"]
@@ -51,8 +52,14 @@ NOTE_CHARS: Final = 300
 # A writer owns a family whole or prefix by prefix (`state_writer`); no prefix starts another.
 STATUS_FAMILY: Final = (STATUS, STATUS_BY, STATUS_ON)
 SET_ASIDE_FAMILY: Final = (SET_ASIDE, SET_ASIDE_ON, SET_ASIDE_NOTE)
+# The team a person's private note, kept in their own namespace, is about.
+PRIVATE_TO: Final = "private-to:"
+# A memory the automatic clean-up expired once (`server.memory.app.clean_up_pass`), which it
+# never takes again.
+CLEAN_UP: Final = "clean-up:"
+CLEAN_UP_TAKEN: Final = f"{CLEAN_UP}taken"
 # The decision people tags (`decision:owner:`, `decision:maker:`) are reserved too.
-RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY)
+RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY, PRIVATE_TO, CLEAN_UP)
 
 # The migration that adds `operator_edges.declared_at`. A build that runs it carries reserved
 # tags through every write, so nothing writes one until every live replica runs it.
@@ -98,6 +105,8 @@ KINDS: Final[Mapping[str, KindSpec]] = {
 }
 # The kinds whose status only `kind_state` serves; a decision's stage is served as `stage`.
 NON_DECISION_KINDS: Final = KIND_TYPES - {"decision"}
+# The schemas of the kinds' typed records.
+KIND_SCHEMAS: Final = frozenset(spec.schema for spec in KINDS.values())
 # The status each evidence relation from an experiment gives the hypothesis it points at;
 # None for `tests`, which assesses nothing.
 EVIDENCE: Final[Mapping[str, str | None]] = {
@@ -234,6 +243,9 @@ class KindHead:
     version: int
     sensitivity: str
     text: str  # the decoded value, at most 400 characters
+    # Where its text came from, as stored (`ifc`); no default, which would read as trusted.
+    source_class: str
+    reach_removed: tuple[str, ...] = ()  # the removal entries it carries (`assesses`)
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -412,6 +424,16 @@ def reaches(evidence: tuple[str, str], target: tuple[str, str]) -> bool:
     return user == "-" or (evidence[0] == user and (session == "-" or evidence[1] == session))
 
 
+def assesses(experiment: KindHead, row: KindHead) -> bool:
+    """Whether the `experiment` row counts for the hypothesis `row` of its namespace:
+    every reader of the row can read it, by user and session (`reaches`) and by label,
+    since it carries only removal entries the row carries too. Neither depends on who
+    asks."""
+    return reaches(
+        (experiment.user_id, experiment.session_id), (row.user_id, row.session_id)
+    ) and set(experiment.reach_removed) <= set(row.reach_removed)
+
+
 def slug(name: str) -> str:
     """`name` as a key: its ASCII letters and digits in lower case, each run joined by `-`,
     cut at a `-` to at most SLUG_CHARS characters; '' when it holds none."""
@@ -544,6 +566,32 @@ def not_current_sql(alias: str = "") -> str:
 
 
 NOT_CURRENT_SQL: Final = not_current_sql()
+
+
+def ends_at_valid_to(schema: str) -> bool:
+    """Whether a read with no time field stops serving a typed record of `schema` once its
+    `valid_to` passes: every schema's but a kind's, whose reads and ops serve its record
+    whatever its end. `current_record_sql` is the SQL twin, over records of any schema."""
+    return schema not in KIND_SCHEMAS
+
+
+def current_record_sql(alias: str = "") -> str:
+    """A typed record a read with no time field serves by its end, in ClickHouse and
+    Postgres alike: one that holds now (`temporal_sql.record_holds_sql`), or one of a
+    kind's schema (`ends_at_valid_to`)."""
+    kinds = ", ".join(f"'{s}'" for s in sorted(KIND_SCHEMAS))
+    return f"({record_holds_sql('now()', alias)} OR {_prefix(alias)}schema_name IN ({kinds}))"
+
+
+def private_where(asked: str | None, params: dict[str, Any], column: str = "tags") -> list[str]:
+    """What a statement asks of a row's private-note tag (`PRIVATE_TO`): nothing for None,
+    that it holds none for "", and else that it holds the tag `asked`, which it binds."""
+    if asked is None:
+        return []
+    if not asked:
+        return [f"NOT arrayExists(t -> startsWith(t, '{PRIVATE_TO}'), {column})"]
+    params["private_tag"] = asked
+    return [f"has({column}, {{private_tag:String}})"]
 
 
 def reserved_sql(alias: str = "") -> str:

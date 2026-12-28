@@ -79,7 +79,7 @@ def test_a_batch_entry_span_carries_none_of_the_previous_entrys_identity(
     # Langfuse drops batch entries, so keep every span to see what was stamped on it.
     keep_all = SimpleNamespace(keep=lambda span: True)
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(SimpleSpanProcessor(exporter), keep_all)
+        otel_langfuse._LangfuseSpanProcessor(SimpleSpanProcessor(exporter), keep_all)
     )
     monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
 
@@ -92,7 +92,9 @@ def test_a_batch_entry_span_carries_none_of_the_previous_entrys_identity(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}},
         {"jsonrpc": "2.0", "id": 2, "method": "resources/read"},
     ]
-    observed = partial(mcp._gate_and_observe, headers={}, dispatch=_dispatch, auth=None)
+    observed = partial(
+        mcp._gate_and_observe, headers={}, dispatch=_dispatch, auth=None, toolset="core"
+    )
     asyncio.run(mcp._dispatch_batch(batch, observed))
     second = next(
         sp for sp in exporter.get_finished_spans() if sp.attributes.get("batch_index") == 1

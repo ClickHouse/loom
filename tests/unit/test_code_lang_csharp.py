@@ -71,7 +71,7 @@ def test_detects_cs_as_csharp() -> None:
     assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
     root = parse_csharp("Program.cs", b"static void Log() { }\n").symbols
     assert [(s.qualified_name, qualified_name_class(s.qualified_name)) for s in root] == [
-        ("root.Program::Log", "script")
+        ("/.Program::Log", "script")
     ]
 
 
@@ -169,11 +169,11 @@ static int Helper() => 2;
 """
     names = [(s.qualified_name, s.kind) for s in parse_csharp("Program.cs", src).symbols]
     assert names == [
-        ("root.Program::Outer", "class"),
-        ("root.Program::Outer::Inner", "class"),
-        ("root.Program::Outer::Inner::Run", "function"),
-        ("root.Program::Outer::Inner::Run::Step", "function"),
-        ("root.Program::Helper", "function"),  # a local function of the top-level statements
+        ("/.Program::Outer", "class"),
+        ("/.Program::Outer::Inner", "class"),
+        ("/.Program::Outer::Inner::Run", "function"),
+        ("/.Program::Outer::Inner::Run::Step", "function"),
+        ("/.Program::Helper", "function"),  # a local function of the top-level statements
     ]
 
 
@@ -211,8 +211,8 @@ public delegate void Handler(int code);
     pf = parse_csharp("Program.cs", program)
     assert not pf.tree.root_node.has_error
     assert {s.qualified_name: s.doc_comment for s in pf.symbols} == {
-        "root.Program::Health": "// Health probe",
-        "root.Program::Handler": "/// <summary>Handles a code.</summary>",
+        "/.Program::Health": "// Health probe",
+        "/.Program::Handler": "/// <summary>Handles a code.</summary>",
     }
     # the attribute lines are the declaration's: its span starts on them
     attributed = b"class C\n{\n    [HttpGet]\n    [Obsolete]\n    public void Get() { }\n}\n"
@@ -338,8 +338,8 @@ static object Build(string[] a) => new object();
     ]
     edges = lane_edges(lang_csharp, pf)
     assert {(e.from_symbol_id, e.from_qualified_name, e.to_qualified_name) for e in edges} == {
-        (file_symbol_id("Program.cs"), "Program.cs", "root.Program::Build"),
-        (file_symbol_id("Program.cs"), "Program.cs", "root.Program::Log"),
+        (file_symbol_id("Program.cs"), "Program.cs", "/.Program::Build"),
+        (file_symbol_id("Program.cs"), "Program.cs", "/.Program::Log"),
     }
 
 

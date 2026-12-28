@@ -76,7 +76,7 @@ async def test_supersede_leaves_a_locked_victim_live_in_both_tables(monkeypatch)
     async def _mirror(rows: Any, *, ch: Any = None, **_: Any) -> None:
         embedded.extend(r["memory_key"] for r in rows)
 
-    monkeypatch.setattr(lc, "heads_by_ids", heads_from(_get))
+    monkeypatch.setattr(lc, "heads_by_ids_for_write", heads_from(_get))
     monkeypatch.setattr(lc, "reemit_embedding_rows_for_keys", _reemit)
     monkeypatch.setattr(lc, "mirror_status_to_embeddings", _mirror)
     victims = [

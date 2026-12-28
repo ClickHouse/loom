@@ -36,6 +36,7 @@ _CLOUD_PASSWORD_REFUSAL = (
 
 @pytest.fixture(autouse=True)
 def _sql_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app.settings, "ch_analysis_enabled", True)
     # ClickHouse's default config takes custom settings under SQL_.
     monkeypatch.setattr(app.store, "setting_prefix", _returns("SQL_"))
     monkeypatch.setattr(app, "_setting_names", None)
@@ -117,6 +118,17 @@ def test_clickhouse_short_of_memory_is_answered_as_overloaded(
         asyncio.run(app.handle_insights_query(_query()))
 
 
+@pytest.mark.parametrize("code", [38, 41, 72, 321, 376, 407])
+def test_report_conversion_errors_never_quote_a_row(
+    monkeypatch: pytest.MonkeyPatch, ready: None, code: int
+) -> None:
+    message = f"Code: {code}. DB::Exception: Could not convert 'private-value'"
+    monkeypatch.setattr(app.store, "run_statement", _failing(message))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"Code {code}" in str(caught.value) and "private-value" not in str(caught.value)
+
+
 def test_a_refusal_never_quotes_a_key_pad(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
     leak = "Code: 62. DB::Exception: in filter hex(SHA256(concat(unhex('" + "36" * 64 + "'), x)))"
     monkeypatch.setattr(app.store, "run_statement", _failing(leak))
@@ -134,6 +146,81 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
     assert f"{prefix}loom_sig" not in str(caught.value) and "quoting" not in str(caught.value)
+    # The name can come from the statement ClickHouse quotes: no cause is made up.
+    assert "Code 62" in str(caught.value) and "must not set" not in str(caught.value)
+    assert "Syntax error" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        (
+            "Code: 452. DB::Exception: Setting SQL_loom_analyst_version should not be changed. "
+            "(SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+            "Code 452 (SETTING_CONSTRAINT_VIOLATION)",
+        ),
+        (
+            "Code: 452. DB::Exception: loom_analyst: Setting SQL_loom_exp shouldn't be greater "
+            "than 1. (SETTING_CONSTRAINT_VIOLATION) (version 26.5.1.882 (official build))",
+            "Code 452 (SETTING_CONSTRAINT_VIOLATION)",
+        ),
+        (
+            "Code: 164. DB::Exception: loom_analyst: Cannot modify 'SQL_loom_org' setting in "
+            "readonly mode. (READONLY) (version 26.5.1.882 (official build))",
+            "Code 164 (READONLY)",
+        ),
+    ],
+)
+def test_a_refusal_names_only_the_error_code_and_name(
+    monkeypatch: pytest.MonkeyPatch, ready: None, message: str, shown: str
+) -> None:
+    code = message.removeprefix("Code: ").split(".")[0]
+    refused = f"Received ClickHouse exception, code: {code}, server response: {message}"
+    monkeypatch.setattr(app.store, "run_statement", _failing(refused))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"ClickHouse refused the report with {shown}" in str(caught.value)
+    assert "SQL_loom_" not in str(caught.value)
+
+
+def test_a_type_error_does_not_quote_the_query_or_values(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    failed = (
+        "Code: 43. DB::Exception: Illegal types of arguments (String, UInt8) of function "
+        "plus: In scope SELECT unhex('4142') + 1. (ILLEGAL_TYPE_OF_ARGUMENT) "
+        "(version 26.5.1.882 (official build))"
+    )
+    monkeypatch.setattr(app.store, "run_statement", _failing(failed))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    answer = str(caught.value)
+    assert "Illegal types of arguments" not in answer
+    assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
+    assert "SELECT" not in answer and "4142" not in answer
+
+
+def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # The 400-character cut falls inside the literal.
+    leak = "Code: 62. DB::Exception: " + "x" * 360 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app.store, "run_statement", _failing(leak))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert "x" * 360 not in str(caught.value) and "3636" not in str(caught.value)
+
+
+@pytest.mark.parametrize("code", [62, 209])
+def test_a_probe_error_cut_short_logs_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, ready: None, caplog: pytest.LogCaptureFixture, code: int
+) -> None:
+    # The log's 200-character cut falls inside the literal: a 62 is a finding, a 209 no answer.
+    leak = f"Code: {code}. DB::Exception: " + "x" * 160 + " unhex('" + "36" * 64 + "')"
+    monkeypatch.setattr(app, "_unreached_kind", "")
+    monkeypatch.setattr(app, "_unreached_since", 0.0)
+    app._probe_failed("probing loom_analyst failed", RuntimeError(leak))
+    assert "x" * 160 in caplog.text and "3636" not in caplog.text
 
 
 def test_a_namespace_with_a_comma_is_refused(ready: None) -> None:
@@ -157,6 +244,26 @@ def test_a_leak_count_refused_for_want_of_grants_is_repairable(
     problem, repairable, _ = asyncio.run(app._probe())
     assert "lacks its grants on" in problem
     assert repairable
+
+
+@pytest.mark.parametrize(
+    "table", [t for t in boundary.TABLES if t.removed_at], ids=lambda t: t.name
+)
+def test_a_missing_removal_column_stops_reports_until_repaired(
+    monkeypatch: pytest.MonkeyPatch, ready: None, table: boundary.Table
+) -> None:
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "own_version", _returns(boundary.ENTITY_VERSION - 1))
+    monkeypatch.setattr(app.store, "count_rows", _returns(0))
+    monkeypatch.setattr(app.store, "read_refused", _failing("Code: 497. DB::Exception: denied"))
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    grants = boundary.allowed_columns() - {(table.name, table.removed_at)}
+    monkeypatch.setattr(app.store, "own_grants", _returns(grants))
+    problem, repairable, detail = asyncio.run(app._probe())
+    assert repairable and "lacks its grants" in problem and table.name in problem
+    assert table.removed_at in detail
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    assert asyncio.run(app._probe()) == ("", False, "")
 
 
 def test_a_foreign_permissive_policy_stops_the_repair(
@@ -478,6 +585,90 @@ def test_rewrite_before_the_first_boot_says_to_run_again(
         asyncio.run(app.rewrite())
 
 
+@pytest.mark.parametrize(
+    ("enabled", "storage", "runs"),
+    [(True, "clickhouse", True), (False, "clickhouse", False), (True, "chdb", False)],
+)
+def test_analysis_runs_where_it_is_on_and_a_statement_can_run_as_the_analyst(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, storage: str, runs: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", enabled)
+    monkeypatch.setattr(settings, "storage", storage)
+    assert settings.analysis_runs() is runs
+
+
+def test_the_probe_loop_starts_only_where_insights_query_runs() -> None:
+    # The loop is the one writer and prober of the analyst user at a server's start, and
+    # health reads the state it leaves.
+    import ast
+
+    from tests.unit.lifespan_calls import lifespan_calls, lifespan_node
+
+    assert lifespan_calls().count("_analysis.start_probe_loop") == 1
+    guards = [
+        ast.unparse(node.test)
+        for node in ast.walk(lifespan_node())
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(stmt, ast.Expr) and "start_probe_loop" in ast.unparse(stmt)
+            for stmt in node.body
+        )
+    ]
+    assert guards == ["settings.analysis_runs()"]
+
+
+def test_a_switched_off_deployment_answers_unavailable_and_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No probe runs where the op is off, so the answer does not wait for one.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(app, "_ready", None)
+    with pytest.raises(AnalysisUnavailableError, match="LOOM_CH_ANALYSIS_ENABLED"):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+def test_ch_setup_writes_no_analyst_user_where_the_op_is_switched_off(monkeypatch, capsys):
+    import argparse
+
+    from server.cli import ch_setup
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    # Refused before the first statement.
+    monkeypatch.setattr(app.store, "secrets_table_exists", _failing("a statement was sent"))
+    refusal = "LOOM_CH_ANALYSIS_ENABLED is false: insights.query does not run on this deployment"
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.rstrip() == (
+        f"· loom_analyst (insights.query): not written ({refusal})"
+    )
+    args = argparse.Namespace(print_analyst_sql=False, apply_analyst_sql=True, print_sql=False)
+    assert ch_setup._cmd_ch_setup(args) == 2
+    out = capsys.readouterr()
+    assert not out.out
+    assert out.err.strip() == f"✗ {refusal}"
+
+
+def test_the_assistant_is_handed_no_sql_tool_where_the_op_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.assistant.app.agent import _named
+    from server.assistant.app.tools import Tools
+    from server.assistant.domain import context, instructions
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
+    # Nor told to call it: a model that did would fail the whole answer.
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
+
+
 def test_guarded_apply_does_not_disclose_raw_policy_or_stack_text(monkeypatch, capsys):
     import argparse
 
@@ -538,6 +729,24 @@ def test_ch_setups_analyst_line_advises_guarded_apply_only_where_no_fix_fits(
     assert line.startswith("· loom_analyst (insights.query): not written (")
     assert ("--apply-analyst-sql" in line) is advised
     assert ("DROP USER IF EXISTS loom_analyst" in line) is own_fix
+
+
+def test_ch_setups_analyst_line_leaves_no_part_of_a_key_literal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli import ch_setup
+
+    # A refused policy statement quoted in full, the 200-character cut inside the literal.
+    leak = "Code: 62. DB::Exception: Syntax error: " + "x" * 140 + " unhex('" + "36" * 64 + "')"
+
+    async def fail() -> None:
+        raise RuntimeError(leak)
+
+    monkeypatch.setattr(app, "rewrite", fail)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **_declared: asyncio.run(fn(None)))
+    ch_setup._write_analyst()
+    out = capsys.readouterr().out
+    assert "x" * 140 in out and "3636" not in out
 
 
 def test_ch_setups_analyst_step_survives_a_connect_that_fails(
@@ -879,6 +1088,7 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
 ) -> None:
     # A replica with no secrets loaded repairs by loading them; a row that does
     # not open answers with Loom's own text, which names the fix.
+
     _clean_ran(monkeypatch)
     monkeypatch.setattr(app, "_loaded", None)
     monkeypatch.setattr(app, "lease", _NoLease)
@@ -891,7 +1101,9 @@ def test_a_refusal_loom_wrote_during_a_repair_is_the_problem(
     monkeypatch.setattr(app, "opened_secrets", lambda _: None)
     asyncio.run(app.reprobe())
     ready_now, problem, _ = app.analysis_state()
-    assert ready_now is False and "does not open with LOOM_JWT_SECRET" in problem
+    assert ready_now is False
+    assert "does not open with LOOM_SEALING_SECRET or LOOM_SEALING_SECRET_PREVIOUS" in problem
+    assert "LOOM_JWT_SECRET" not in problem
 
 
 def test_a_first_boot_with_no_answer_about_the_user_is_no_finding(

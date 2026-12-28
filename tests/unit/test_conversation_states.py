@@ -23,7 +23,7 @@ import pytest
 
 from server.core import ch, jobs, pg, pg_lease
 from server.erasure.app import saga_steps
-from server.erasure.store import census, steps_pg
+from server.erasure.store import census, memory_names, steps_pg
 from server.knowledge.app import state_publish, state_restore, state_retention, thread_retention
 from server.knowledge.store import conversations as conversation_store
 from server.knowledge.store import pg_conversation_states as states
@@ -341,7 +341,7 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
 
     async def marked_within(org: str, namespaces: Sequence[str], window_s: float) -> Any:
-        asked.append((org, list(namespaces), window_s))
+        asked.append((org, sorted(namespaces), window_s))
         answer = asked[0]
         if isinstance(answer, BaseException):
             raise answer
@@ -355,10 +355,12 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 async def test_a_read_after_a_landed_publication_reads_sequentially(
     probes: list[Any], marked: bool, sequential: bool
 ) -> None:
+    """The probe names the namespace's derived shadow too: a save, an unsave or an undo of a
+    turn drawn from per-item reads publishes its mark there."""
     probes.append(marked)
     async with state_publish.conversation_reads("o", ["n"]):
         assert ch.sequential_reads_active() is sequential
-    assert probes[1] == ("o", ["n"], 21.0)
+    assert probes[1] == ("o", ["n", "n~derived"], 21.0)
 
 
 async def test_a_failed_probe_reads_sequentially(probes: list[Any]) -> None:
@@ -711,9 +713,16 @@ async def test_a_user_census_counts_the_rows_of_the_keys_its_erasure_took(
         key = ("n", "t", "a", "m1")
         return steps_pg.ErasedMessages([key], [(key, AT.replace(tzinfo=None))])
 
+    async def none_named(*args: Any, **kwargs: Any) -> memory_names.Named:
+        return memory_names.Named()
+
     monkeypatch.setattr(census, "erased_messages", erased)
+    # The memories naming the user are read from the Postgres heads this test has none of.
+    monkeypatch.setattr(memory_names, "named_memories", none_named)
     fake = _CountingCH()
-    counts = await census.table_residue("o", "user_id", "u", ch=fake, spellings=["u"])
+    counts = await census.table_residue(
+        "o", "user_id", "u", ch=fake, contact_keys=[], spellings=["u"]
+    )
     assert counts["loom.conversations"] == 4  # the saved key's rows and the released one's
     assert counts["loom.conversation_states"] == 2
     assert counts["loom.conversation_embeddings"] == 2

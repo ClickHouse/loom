@@ -22,7 +22,7 @@ import pytest
 from server.core.leases import ClaimExpired, Lease
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.tasks.api import models_task as wire
-from server.tasks.app import inboxes, transitions
+from server.tasks.app import inboxes, per_item, transitions
 from server.tasks.store import repo
 from server.tasks.store.rows import TASK_FIELDS
 from tests.integration._resources import unique_org
@@ -679,6 +679,11 @@ async def _webhook_cursor(ch: Any, org: str) -> dict[str, Any]:
     return dict(cursor)
 
 
+async def _every(rows: list[Any]) -> list[Any]:
+    """A cursor reader served every event: these tasks carry no line."""
+    return rows
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("past_window", [False, True])
 async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
@@ -693,26 +698,26 @@ async def test_a_create_cancelled_mid_insert_and_retried_logs_one_creation(
     retry = await transitions.handle_task_create(wire.TaskCreateInput(**body))
     assert not retry.created
 
-    seen = await repo.events_since(
-        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot"
+    seen, _ = await repo.events_since(
+        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot", keep=_every
     )
     assert [e["event"] for e in seen] == ["created"]
     assert await _delivered(org, None) == ["created"]
     release.set()
     await landing
 
-    history = await repo.task_history(org, retry.task.task_id, consistent=True)
-    assert [e["event"] for e in history] == ["created"]
-    assert (
-        await repo.events_since(
-            org, since_seq=int(seen[-1]["seq"]), lag_s=0, warning_scope=WHOLE_NAMESPACE
-        )
-        == []
+    history = await repo.task_history(
+        org, retry.task.task_id, inbox="bot", consistent=True, keep=per_item.every_event
     )
+    assert [e["event"] for e in history] == ["created"]
+    after, _ = await repo.events_since(
+        org, since_seq=int(seen[-1]["seq"]), lag_s=0, warning_scope=WHOLE_NAMESPACE, keep=_every
+    )
+    assert after == []
     assert await _delivered(org, await _webhook_cursor(ch, org)) == []
     # A reader that saw neither gets one.
-    fresh = await repo.events_since(
-        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot"
+    fresh, _ = await repo.events_since(
+        org, since_seq=0, lag_s=0, warning_scope=WHOLE_NAMESPACE, inbox="bot", keep=_every
     )
     assert [e["event"] for e in fresh] == ["created"]
     assert await _delivered(org, None) == ["created"]
@@ -806,7 +811,7 @@ async def test_a_create_retry_racing_an_end_leaves_no_lease_row(
     monkeypatch.setattr(transitions, "_drop_lease", drop_then_retry)
     end = transitions.handle_task_cancel if op == "cancel" else transitions.handle_task_wont_do
     out = await end(
-        wire.TaskReasonInput(
+        wire.TaskWontDoInput(
             org=org,
             namespace=body["namespace"],
             agent="poster" if op == "cancel" else "bot",

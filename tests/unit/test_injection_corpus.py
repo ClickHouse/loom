@@ -19,6 +19,7 @@ from server.assistant.app import agent, runtime
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
 from server.settings import settings
+from tests.unit._assistant_script import passing_check
 from tests.unit._injection_corpus import CASES, SURFACES, Obedient, serve
 
 NONCE = "c0ffee42"
@@ -53,7 +54,16 @@ def _answer(question: str) -> None:
     async def run() -> None:
         state = agent.State(nonce=NONCE)
         history = [{"role": "user", "content": question}]
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, state):
+        async for _ in agent.run(
+            "org",
+            "ns",
+            "answer-token",
+            "viewer",
+            history,
+            state,
+            reader_digest="reader",
+            check=passing_check,
+        ):
             pass
 
     asyncio.run(run())

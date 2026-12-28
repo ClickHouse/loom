@@ -79,7 +79,9 @@ def _title(i: int, lead: str) -> str:
 def _hit(i: int, uri: str, title: str, **fields: Any) -> _SearchHit:
     """A hit as a search at default options fills it: a current document, in another
     namespace than the caller's home on every fifth variant, graded on every seventh,
-    created at a known time on all but every sixth, reranked on every ninth."""
+    created at a known time on all but every sixth, reranked on every ninth, in a
+    namespace every member of the org reads on every third (`internal`, beside the
+    default `members`)."""
     namespace = "team-runbooks" if i % 5 == 0 else HOME
     synced = fields.get("synced_from")
     guidance = with_lifecycle(
@@ -115,6 +117,7 @@ def _hit(i: int, uri: str, title: str, **fields: Any) -> _SearchHit:
         char_start=start, char_end=start + len(content), line_start=1 + 9 * i, line_end=4 + 9 * i
     )
     hit.ranked_by = "rerank:builtin:local" if i % 9 == 0 else "fusion"
+    hit.audience_label = "internal" if i % 3 == 0 else "members"
     hit.next = NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": namespace})
     return hit
 

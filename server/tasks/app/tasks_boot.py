@@ -18,16 +18,22 @@ from the outcome's key, and `ended_at` is `updated_at` for an ended task. A page
 out, and the chunk's cursor counts:
 
 - a task in the scope of an erasure the ledger has not completed: of its namespace or org,
-  or a reminder or question that names its user under a spelling the directory ties to them,
-  as the saga's `pg_tasks.delete` matches it. The directory reads the registry head, so a
-  page raises `mode_steps.StepOpen` until the head's copy has passed;
+  or a reminder or question that names its user under one of the user's spellings
+  (`saga_steps.names_the_users`: the list the saga's `pg_tasks.delete` selects by, so the
+  copy leaves out the tasks that step deletes and, for a user erasure, no other). The
+  spellings are read from the heads of the registry, the links and the aliases, so a page
+  raises `mode_steps.StepOpen` until the registry's copy has passed and, where a user's
+  list needs the holders, until the links' and the aliases' have;
 - with `retention_ended_tasks_days` above 0, an ended task past it;
 - a task whose namespace Postgres cannot store.
 
 A question's `q_` columns are computed from its brief, as a create's are. Other text
 Postgres cannot store (a NUL, a lone surrogate) becomes U+FFFD, and such a task's key is
-blanked when its key or poster held it. Once every chunk has passed, the finish truncates
-the KeeperMap and moves `loom.task_seq` above every version and event seq ClickHouse holds,
+blanked when its key or poster held it. A key is blanked too when the task's org, inbox,
+poster and key take more than Postgres indexes (`pg.unstorable_key`), as a create refuses
+them; a task whose org, inbox and poster alone take that much can fail the copy, past
+Postgres's own index entry limit. Once every chunk has passed, the finish truncates the
+KeeperMap and moves `loom.task_seq` above every version and event seq ClickHouse holds,
 before the step's pass is recorded.
 """
 
@@ -114,7 +120,8 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Split:
         if (org, inbox) not in keepers:
             keepers[org, inbox] = await tasks_copy.duplicate_keys(ch, org, inbox)
         if org not in erased:
-            # The directory reads the registry head.
+            # The tie reads the registry head, which has no guard of its own; the readers of
+            # the links' and the aliases' heads refuse on their own.
             await mode_steps.require_passed(REGISTRY_COPIED)
             erased[org] = await names_the_users(org, [u for o, u in unfinished.users if o == org])
         rows = await tasks_copy.page(
@@ -179,6 +186,11 @@ def _copied(row: TaskRow, keepers: dict[tuple[str, str], str]) -> dict[str, Any]
     if key in keepers and keepers[key] != task_id:
         task["idempotency_key"] = ""
     if {"from_subject", "idempotency_key"} & set(replaced):
+        task["idempotency_key"] = ""
+    if task["idempotency_key"] and pg.unstorable_key(
+        [str(task.get(c) or "") for c in pg_tasks.KEY_COLUMNS]
+    ):
+        log.warning("%s: task %s: its key is longer than Postgres indexes", STEP, task_id)
         task["idempotency_key"] = ""
     task["escalated_at"] = _escalated_at(row)
     task["ended_at"] = row["updated_at"] if row["status"] in TERMINAL else None

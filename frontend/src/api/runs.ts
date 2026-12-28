@@ -10,6 +10,13 @@ import type { Coverage, DecisionOrigin, Identity } from "../api";
 
 export type RunStatus = "active" | "completed" | "failed" | "cancelled";
 
+/** PrivateSignal: what a run reported of one private note. */
+export interface PrivateSignal {
+  memory_key: string;
+  signal: "used" | "misled" | "likely_used";
+  at: string;
+}
+
 export interface RunRow {
   run_id: string;
   agent: string;
@@ -29,6 +36,11 @@ export interface RunRow {
   confidence: number;
   memories_used: string[];
   memories_written: string[];
+  /** The memories the run's client said misled the agent, and those it judged likely used. */
+  misled?: string[];
+  likely_used?: string[];
+  /** What the reader, whose run it is, reported of their own private notes. */
+  private_signals?: PrivateSignal[];
   metadata: Record<string, unknown>;
   budget_usd: number; // 0 = none
   budget_seconds: number;
@@ -197,6 +209,9 @@ export interface QuestionAnswerWire {
   decision_key: string;
   decision_namespace: string;
   decision_record_id: string;
+  /** True when the answer is kept for someone the reader does not act for, or when the
+   *  reader's check refuses the answer's items: no other field of it is served. */
+  answered_privately?: boolean;
 }
 
 /** QuestionSummary: one question the run asked a person. */
@@ -548,7 +563,7 @@ export interface RunRelianceResponse {
   coverage?: Coverage | null;
 }
 
-/** What a run was served, at which revisions, and what its agent reported relying on, in
+/** What a run was served, at which revisions, and what its agent reported using, in
  *  the run's namespace and in the other `namespaces` named. The server refuses the read
  *  (403) when the caller may not read one of them. */
 export async function getRunReliance(

@@ -134,6 +134,7 @@ def test_the_text_is_the_renderers_over_the_matched_turns() -> None:
         turn_ids=m.turn_ids,
         participants=m.participants,
         retitle_at=None,
+        unfurled=None,
     )
     assert (r.item.text, r.item.turn_map, r.item.title) == (
         expected.text,

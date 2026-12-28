@@ -8,8 +8,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseLines } from "../lib/transcript.mjs";
+import { pluginVersion } from "../lib/server-version.mjs";
 import { extractTurns, recordBody } from "../lib/usage.mjs";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 const LINE = (id, extra = {}) =>
   JSON.stringify({
@@ -69,6 +70,15 @@ test("missing TTL split treats the whole write as 5-minute", () => {
   const { turns } = extractTurns([o]);
   assert.equal(turns[0].cache_creation_5m_tokens, 500);
   assert.equal(turns[0].cache_creation_1h_tokens, 0);
+});
+
+test("recordBody says once, not on each turn, what the session ran under", () => {
+  const turns = [{ message_id: "m" }];
+  const b = withEnv({ LOOM_PROMPT_RECALL: "on", LOOM_RECALL_HOLDOUT: "100" }, () =>
+    recordBody({ org: "o", namespace: "n" }, "s1", turns),
+  );
+  assert.deepEqual([b.plugin_version, b.recall_mode, b.recall_arm], [pluginVersion(), "on", "holdout"]);
+  assert.deepEqual(b.turns, [{ message_id: "m" }]);
 });
 
 test("recordBody carries the identity tuple and the consumer", () => {

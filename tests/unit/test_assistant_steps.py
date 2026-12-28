@@ -5,12 +5,13 @@ or a result's body; a SQL query's step also carries the statement it ran, never 
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from starlette.responses import JSONResponse, Response
 
 from server.assistant.domain.steps import (
+    _CORPUS_WORDS,
     FAILED_LABEL,
     HOST_LABEL,
     LABEL_BY_OP,
@@ -22,6 +23,7 @@ from server.assistant.domain.steps import (
     step_of,
 )
 from server.insights.domain.doc_sets import statement_of
+from server.memory.api.models_loom_search import SectionName
 from server.observability import metrics
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import MCP_ASSISTANT_OPS
@@ -69,6 +71,37 @@ def test_a_search_of_no_source_and_a_page_of_hits_say_their_fixed_words() -> Non
     assert _label("memory.search", {"query": "x", "sources": ["Wiki"]}) == "Searching memories"
 
 
+def test_a_search_of_memory_and_documents_names_its_sources_as_a_document_search() -> None:
+    step = step_of(
+        "search.query",
+        {"query": "x", "sources": ["Wiki"]},
+        {"memory": {"results": []}, "knowledge": {"results": []}},
+        ok=True,
+        origin="host_context",
+        duration_ms=7,
+    )
+    assert (step.phase, step.label) == ("searching", "Searching Wiki")
+    assert _label("search.query", {"query": "x"}) == "Searching documents"
+    assert _label("search.query", {"page": "p-1", "sources": ["Wiki"]}) == "Searching documents"
+
+
+def test_a_search_that_leaves_the_documents_out_names_the_corpora_it_searched() -> None:
+    """It reads no source, so it names none, and is never labelled a document search."""
+    memory = {"query": "deploy freeze", "sections": ["memory"], "sources": ["Wiki"]}
+    assert _label("search.query", memory) == "Searching memories"
+    sections = ["tracker", "memory", "tracker", 7]
+    assert _label("search.query", {"query": "x", "sections": sections}) == (
+        "Searching trackers, memories"
+    )
+    both = {"query": "x", "sections": ["memory", "knowledge"], "sources": ["Wiki"]}
+    assert _label("search.query", both) == "Searching Wiki"
+    # A page serves the search that named it, whatever its sections say.
+    page = {"page": "p-1", "sections": ["memory"]}
+    assert _label("search.query", page) == "Searching documents"
+    # Every corpus but the documents has its words.
+    assert set(_CORPUS_WORDS) == set(get_args(SectionName)) - {"knowledge"}
+
+
 def test_repeated_names_show_once_in_order() -> None:
     sources = ["Wiki", "Issues", "Wiki", "", 7, "  Issues "]
     assert _label("knowledge.search", {"sources": sources}) == "Searching Wiki, Issues"
@@ -110,6 +143,25 @@ def test_a_read_names_the_title_it_returned() -> None:
 def test_a_title_is_cleaned_to_one_line_of_printable_text() -> None:
     read = {"title": "Release\nchecklist\t\x00v2\u200b\x1b  final\r\n"}
     assert _label("knowledge.get", {}, read) == "Reading Release checklist v2 final"
+
+
+def test_a_live_request_names_the_operations_its_calls_ran() -> None:
+    def ran(*titles: object) -> dict[str, Any]:
+        return {
+            "calls": [
+                {"op": f"acme-handbook/tickets/{i}", "title": t} for i, t in enumerate(titles)
+            ]
+        }
+
+    assert _label("live.query", {}, ran("Ticket status")) == "Running Ticket status"
+    assert _label("live.query", {}, ran("Ticket status", "Open incidents", "Ticket status")) == (
+        "Running Ticket status, Open incidents"
+    )
+    # A call that carries no title, or none that reads, names none of them.
+    for untitled in (ran("Ticket status", None), ran(" \n"), ran(), {"calls": "x"}):
+        assert _label("live.query", {}, untitled) == "Running a live operation"
+    failed = step_of("live.query", {}, ran("Ticket status"), ok=False, origin="o", duration_ms=0)
+    assert failed.label == "A live query failed"
 
 
 def test_a_failed_call_says_its_phase_and_nothing_it_asked_for() -> None:
@@ -178,6 +230,26 @@ def test_a_sql_query_with_no_set_shows_the_sql_it_sent() -> None:
     assert step.statement == sql
 
 
+def test_a_facet_query_step_carries_the_statement_its_plan_ran() -> None:
+    plan = {
+        "datasets": [{"alias": "d", "kind": "facets", "fields": ["priority"]}],
+        "aggregates": [{"fn": "count", "name": "n"}],
+    }
+    ran = "SELECT count() AS n FROM facets_d"
+    result = {"rows": [[6]], "receipt": {"sql": ran, "plan": plan, "params": {}}}
+    step = step_of("knowledge.query", plan, result, ok=True, origin="model_tool", duration_ms=4)
+    assert step == Step(
+        "knowledge.query", True, "model_tool", 4, "counting", "Counting documents", ran
+    )
+    # A result without a readable statement steps without one, and a failed plan with
+    # its phase's words.
+    assert step_of("knowledge.query", plan, {"rows": []}, ok=True, origin="o", duration_ms=0) == (
+        Step("knowledge.query", True, "o", 0, "counting", "Counting documents")
+    )
+    failed = step_of("knowledge.query", plan, None, ok=False, origin="o", duration_ms=0)
+    assert (failed.label, failed.statement) == ("A count failed", None)
+
+
 def test_no_other_step_and_no_failed_or_refused_query_carries_a_statement() -> None:
     assert (
         step_of(
@@ -192,7 +264,7 @@ def test_no_other_step_and_no_failed_or_refused_query_carries_a_statement() -> N
     )
     # A failed call, and one refused for a reply past its budget, which the answer loop
     # steps as failed: neither ran a statement.
-    refused = {"tool_error": "too long", "reason": "reply_budget_too_small"}
+    refused = {"error": {"code": "VALIDATION_FAILED", "message": "too long"}}
     for result in (None, refused):
         step = step_of(
             "insights.query",
@@ -266,7 +338,7 @@ def test_no_step_holds_model_or_result_text(monkeypatch: pytest.MonkeyPatch) -> 
         f"What does {SENTINEL} say?",
         turns=turns,
         tools_answer=_sentinel_reads,
-        live=True,
+        progress=True,
     )
     assert SENTINEL in "".join(answer.text)
     sent = _steps_of(events)
@@ -279,14 +351,18 @@ def test_no_step_holds_model_or_result_text(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def _refused_read(name: str, _arguments: dict[str, Any]) -> dict[str, Any] | Response:
-    """A read refused as past its reply budget, which the model acts on as the tool's
-    answer; any other call finds nothing."""
+    """A read refused as past its reply budget, which the model can correct, as the MCP
+    transport classes it; any other call finds nothing."""
     if name != "loom_fetch":
         return {"results": []}
     result = {
         "content": [{"type": "text", "text": "Retry with a larger reply_chars."}],
         "isError": True,
-        "structuredContent": {"code": "VALIDATION_FAILED", "reason": "reply_budget_too_small"},
+        "structuredContent": {
+            "code": "VALIDATION_FAILED",
+            "reason": "reply_budget_too_small",
+            "category": "input",
+        },
     }
     return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": result})
 
@@ -315,7 +391,7 @@ def test_blank_text_before_tool_calls_leaves_the_answering_step_last(
     waits for the first text that is not blank, after every call's step."""
     calls = [("loom_knowledge_search", {"query": "freeze", "sources": ["Wiki"]})]
     turns = [Turn(text="\n", calls=calls), "On Fridays."]
-    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, live=True)
+    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, progress=True)
     assert "".join(answer.text) == "\nOn Fridays."
     first = next(i for i, e in enumerate(events) if _text_of(e).strip())
     assert events[first - 1]["object"] == "loom.step"
@@ -327,7 +403,7 @@ def test_blank_text_before_tool_calls_leaves_the_answering_step_last(
 def test_a_sql_query_step_shows_its_statement_and_none_of_its_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
 
     def reads(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
@@ -347,7 +423,7 @@ def test_a_sql_query_step_shows_its_statement_and_none_of_its_rows(
         "How many incidents mention out of memory?",
         turns=[Turn(calls=[(query, {"sql": COUNT, "doc_sets": SETS})]), "Four."],
         tools_answer=reads,
-        live=True,
+        progress=True,
     )
     sent = _steps_of(events)
     assert sent and SENTINEL not in json.dumps(sent)
@@ -366,15 +442,15 @@ class _Recorder:
         self.values.append(value)
 
 
-@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("progress", [True, False])
 def test_the_first_step_of_a_streamed_answer_is_timed_once(
-    monkeypatch: pytest.MonkeyPatch, live: bool
+    monkeypatch: pytest.MonkeyPatch, progress: bool
 ) -> None:
     recorder = _Recorder()
     monkeypatch.setattr(metrics, "_assistant_first_step", recorder)
-    run_answer(monkeypatch, "When do deploys freeze?", turns=["On Fridays."], live=live)
+    run_answer(monkeypatch, "When do deploys freeze?", turns=["On Fridays."], progress=progress)
     # A whole answer sends no step to wait for.
-    assert len(recorder.values) == (1 if live else 0)
+    assert len(recorder.values) == (1 if progress else 0)
     assert all(value >= 0 for value in recorder.values)
 
 

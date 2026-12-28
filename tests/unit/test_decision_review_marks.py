@@ -19,6 +19,7 @@ from server.auth import fail_closed
 from server.core import request_work
 from server.core.errors import (
     AuthInsufficientError,
+    DerivedFromMirrorError,
     NotFoundError,
     PreconditionFailedError,
     ValidationError,
@@ -27,7 +28,7 @@ from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import CorrectFields
-from server.memory.app import decision
+from server.memory.app import decision, labels
 from server.memory.app import decision_review as dr
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.lineage import LineageEdge
@@ -127,11 +128,16 @@ class _Marks:
                 head.session_id,
                 json.dumps(RECORD),
                 T0 - timedelta(days=2),
+                "derived",
             )
 
-        async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256):
+        async def rewrite_decision(
+            row, writer, payload, *, tags, if_match_sha256, valid_at, own_class
+        ):
             head = op.head
             assert row.memory_id == head.memory_id
+            assert valid_at is None  # a correction keeps when the decision took effect
+            assert own_class is None  # and adds no source's text
             if served_content_sha256(head.value) != if_match_sha256:
                 raise HTTPException(409, detail={"code": "PRECONDITION_FAILED"})
             marks.rewrites.append({"payload": payload, "tags": tags, "sha": if_match_sha256})
@@ -193,6 +199,23 @@ async def test_a_correction_writes_the_reviewers_version_and_confirms_it(m: _Mar
     assert (record.action, record.fields, record.sha256_before) == ("correct", ("outcome",), SHA)
     assert record.sha256_after == served_content_sha256(head.value) != SHA
     assert out.confirmation.state == "corrected" and out.content_sha256 == record.sha256_after
+
+
+async def test_a_correction_of_a_mined_decision_sends_its_lineage_links(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reviewer's correction of a mined decision leaves its new version's
+    `supersedes` link to the decision's next lineage event, or sends the set before it
+    releases the review lease the send takes."""
+    sent: list[tuple[str, str, str, str]] = []
+
+    async def assert_set(org: str, ns: str, key: str, **kw: Any) -> bool:
+        sent.append((org, ns, key, m.op.world.leases[-1]))
+        return True
+
+    monkeypatch.setattr(dr.decision_lineage_links, "assert_set", assert_set)
+    await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert sent == [("o", "ns", "decision:redis", f"release decision_review:o:{MID}")]
 
 
 async def test_a_correction_whose_row_is_pending_converges_and_answers_pending(
@@ -275,7 +298,7 @@ async def test_a_correction_whose_record_read_finds_the_decision_gone_answers_as
 
 @pytest.mark.parametrize(
     "found",
-    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0)],
+    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0, "derived")],
     ids=["none", "other-writer"],
 )
 async def test_a_correction_whose_writer_has_no_live_record_answers_its_not_found(
@@ -362,6 +385,36 @@ async def test_a_participant_who_may_not_edit_is_told_to_send_the_link(m: _Marks
         await _correct(ANA, outcome="Keep both")
     assert e.value.to_detail()["reason"] == "writer_required"
     assert str(e.value).startswith("You attended this meeting, but fixing this decision")
+
+
+async def test_a_review_writing_text_drawn_from_items_is_refused_after_its_checks(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a review writes text per-item reads attribute into the decision's
+    namespace (a correction's fields, a confirm's note, a mark's reason), when a confirm
+    that writes no text is refused, or when a caller the review refuses anyway is told to
+    save the text elsewhere instead."""
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    monkeypatch.setattr(dr.labels, "refuse_drawn_from_items", drawn)
+    with pytest.raises(AuthInsufficientError):
+        await _correct(ANA, outcome="Keep both")  # not a writer: refused before the text
+    reviews = (
+        lambda: _correct(outcome="Keep both"),
+        lambda: _review(BEN, note="Checked against the runbook"),
+        lambda: _mark(reason="Not decided here"),
+    )
+    for review in reviews:
+        with pytest.raises(DerivedFromMirrorError):
+            await review()
+    assert asked == ["decision.review"] * 3
+    assert m.op.world.records == [] and m.rewrites == [] and m.status_writes == []
+    await _review(BEN)
+    assert [r.action for r in m.op.world.records] == ["confirm"]
 
 
 async def test_a_confirm_of_the_text_a_correction_replaced_is_refused(m: _Marks) -> None:
@@ -658,4 +711,4 @@ async def test_the_leg_takes_no_lease_for_a_rejected_decision_whose_edges_all_ca
 
 def test_the_reject_text_names_the_review_and_never_the_reason() -> None:
     assert reject_reason_text("r1") == "marked wrong in review r1"
-    assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a meeting")
+    assert ERROR_COPY["use_decision_review"].startswith("A decision mined from a source's")

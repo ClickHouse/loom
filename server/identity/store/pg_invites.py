@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import governance_journal, mode_steps, pg
+from server.core import governance_journal, mode_steps, org_registry, pg
 from server.core.errors import ValidationError
 from server.identity.domain.invites import Invite
 
@@ -73,7 +73,7 @@ async def put(invite: Invite) -> None:
     """Write the invitation's state in place of the one its key held. Called under the
     invitation's claim."""
     await mode_steps.ready(STEP)
-    await pg.execute(_UPSERT, *refuse(invite))
+    await pg.execute_in_transaction(_UPSERT, *refuse(invite))
 
 
 async def get(org: str, namespace: str, invite_id: str) -> Invite | None:
@@ -156,7 +156,8 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
 
 _DUE = (
     f"expires_at < now() - make_interval(days => {KEPT_DAYS}) "
-    "AND expires_at >= coalesce($1::timestamptz, '-infinity')"
+    "AND expires_at >= coalesce($1::timestamptz, '-infinity') "
+    f"AND {org_registry.pg_unfenced_sql('namespace_invites.org')}"
 )
 
 EXPIRE_SQL = (

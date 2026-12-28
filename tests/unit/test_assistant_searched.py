@@ -25,7 +25,7 @@ from server.assistant.domain.searched import (
 )
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import request_work
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import AssistantUpstreamError, unknown_source
 from server.core.read_envelope import (
     Coverage,
     CoverageNotes,
@@ -40,7 +40,14 @@ from server.llm import agent as model
 from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_OP_INPUTS
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
+from tests.unit._assistant_script import (
+    ScriptedModel,
+    Turn,
+    run_answer,
+    tool_call,
+    unlabelled,
+    whole_response,
+)
 from tests.unit.nesting_transports import wire
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -72,7 +79,12 @@ def _tools_answer(*, refuse: str = "") -> Any:
 
     def answer(name: str, arguments: dict[str, Any]) -> dict[str, Any] | Response:
         if refuse and refuse in (arguments.get("sources") or []):
-            body = {"code": "VALIDATION_FAILED", "reason": "unknown_source"}
+            body = {
+                "code": "VALIDATION_FAILED",
+                "category": "input",
+                "reason": "unknown_source",
+                "message": unknown_source("sources", 0, ["team-wiki"]).message,
+            }
             result = {"isError": True, "content": [], "structuredContent": body}
             return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": result})
         leg = LegCoverage(leg="knowledge" if name == SEARCH else "memory", state="searched", hits=0)
@@ -98,7 +110,9 @@ def test_a_search_of_one_source_and_one_of_every_source_name_both(
         Turn(calls=[(SEARCH, {"query": "q", "sources": ["a"]}), (SEARCH, {"query": "q"})]),
         ABSTAIN,
     ]
-    _, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=_tools_answer())
+    _, events = run_answer(
+        monkeypatch, "hi", turns=turns, progress=True, tools_answer=_tools_answer()
+    )
     assert _citations(events)["searched"] == ["a", ALL_SOURCES]
     answer, _ = run_answer(monkeypatch, "hi", turns=turns, tools_answer=_tools_answer())
     assert json.loads(whole_response(answer).body)["searched"] == ["a", ALL_SOURCES]
@@ -123,7 +137,7 @@ def test_an_abstention_reports_what_it_searched_and_its_coverage(
         return {"results": [], "coverage": _block(leg)}
 
     answer, events = run_answer(
-        monkeypatch, "When do deploys freeze?", turns=[ABSTAIN], live=True, tools_answer=partly
+        monkeypatch, "When do deploys freeze?", turns=[ABSTAIN], progress=True, tools_answer=partly
     )
     event = _citations(events)
     assert (event["support"], event["citations"]) == ("none", [])
@@ -231,6 +245,19 @@ def test_the_date_a_window_compares_is_a_filter_only_beside_a_window() -> None:
     assert searched([_Receipt("knowledge.search", date="created")]) == [ALL_SOURCES]
 
 
+def test_a_search_that_leaves_the_documents_out_names_nothing() -> None:
+    """A `search.query` whose `sections` leave `knowledge` out reads no source, so it is
+    never reported as a search of every source; one that reads the documents is."""
+    receipts = [
+        _Receipt("search.query", sections=["memory"]),
+        _Receipt("search.query", sections=["memory", "tracker"], sources=["a"]),
+        _Receipt("search.query", sections=["knowledge", "memory"], sources=["a"]),
+        _Receipt("search.query"),
+    ]
+    assert searched(receipts) == ["a", ALL_SOURCES]
+    assert searched(receipts[:2]) == []
+
+
 PAGE = "page/0123456789abcdef0123@5"
 
 
@@ -265,7 +292,9 @@ def test_an_answer_that_reads_a_page_of_its_search_names_the_search_once(
         Turn(calls=[(SEARCH, {**follow, "sources": ["other-team-notes"]})]),
         ABSTAIN,
     ]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=cut_once)
+    answer, events = run_answer(
+        monkeypatch, "hi", turns=turns, progress=True, tools_answer=cut_once
+    )
     event = _citations(events)
     assert event["searched"] == answer.searched == ["team-wiki"]
     assert "other-team-notes" not in json.dumps(event)
@@ -275,8 +304,9 @@ def test_a_source_the_search_refuses_is_never_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A source the caller cannot read, another namespace's included, is refused by the
-    search itself, as an unknown one is: the answer ends there, and neither it nor its
-    ledger facts name or count that search."""
+    search itself, as an unknown one is: the model reads the refusal, which names only
+    readable sources, and neither the answer nor its ledger facts name or count that
+    search."""
     turns = [Turn(calls=[(SEARCH, {"query": "q", "sources": ["other-team-notes"]})]), ABSTAIN]
     work = request_work.RequestWork()
     original = runtime.Ticket
@@ -289,10 +319,12 @@ def test_a_source_the_search_refuses_is_never_named(
         monkeypatch,
         "When do deploys freeze?",
         turns=turns,
-        live=True,
+        progress=True,
         tools_answer=_tools_answer(refuse="other-team-notes"),
     )
-    assert events[-1]["error"]["reason"] == "tool_failed"
+    tool = [e for e in events if isinstance(e, dict) and e.get("object") == "loom.tool"]
+    assert [e["outcome"] for e in tool] == ["recoverable"]
+    assert events[-1] == "[DONE]"
     assert answer.searched == [ALL_SOURCES]
     assert "other-team-notes" not in json.dumps(events)
     assert work.answer_facts["searched_count"] == "1"
@@ -521,7 +553,7 @@ def _answering_model(monkeypatch: pytest.MonkeyPatch, turns: list[Turn | str]) -
         assert isinstance(answer, dict)
         return answer
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
 
 TWO_SEARCHES = [
@@ -532,8 +564,8 @@ TWO_SEARCHES = [
 
 def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """`POST /v1/assistant.ask` through the real router: the row the transport writes
-    joins the work bag's facts to its projection of the answer, and neither part holds
-    the source the answer's `searched` names."""
+    joins the work bag's facts to its projection of the answer, among them what it read,
+    and neither part holds the source the answer's `searched` names."""
     _answering_model(monkeypatch, TWO_SEARCHES)
     op = OPERATIONS_BY_NAME["assistant.ask"]
     rows: list[Any] = []
@@ -542,6 +574,11 @@ def test_the_op_row_carries_the_answer_facts(world: Any, monkeypatch: pytest.Mon
     assert r.status_code == 200 and r.json()["searched"] == [ALL_SOURCES, "team-wiki"]
     (row,) = rows
     assert row.args["out_searched_count"] == "2"
+    assert (
+        row.args["out_namespaces_read"],
+        row.args["out_namespaces_skipped"],
+        row.args["out_audience"],
+    ) == ("1", "0", "self")
     assert row.args["out_coverage_complete"] == "true"
     assert row.args["out_coverage_legs"] == "memory=searched,knowledge=searched"
     assert "out_coverage" not in row.args and "out_searched" not in row.args
@@ -565,6 +602,11 @@ def test_the_chat_routes_row_carries_the_answer_facts(
     assert r.status_code == 200
     (columns,) = rows
     assert columns["out_searched_count"] == "2"
+    assert (
+        columns["out_namespaces_read"],
+        columns["out_namespaces_skipped"],
+        columns["out_audience"],
+    ) == ("1", "0", "self")
     assert columns["out_coverage_complete"] == "true"
     assert columns["out_coverage_legs"] == "memory=searched,knowledge=searched"
     assert "team-wiki" not in json.dumps(columns)
@@ -643,7 +685,7 @@ def test_a_repository_file_is_narrowed_to_by_its_address_not_by_a_source(
         Turn(calls=[(SEARCH, {"query": "deploy freeze", "uri_prefix": [prefix]})]),
         ABSTAIN,
     ]
-    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=found)
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, progress=True, tools_answer=found)
     assert _citations(events)["searched"] == answer.searched
     assert answer.searched == [ALL_SOURCES, f"all sources (under {prefix})"]
 
@@ -655,7 +697,7 @@ def _calls(monkeypatch: pytest.MonkeyPatch) -> tuple[tools.Tools, list[dict[str,
         sent.append(args)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return tools.Tools("acme", "acme-handbook", "t", "r"), sent
 
 
@@ -663,7 +705,7 @@ def test_a_search_input_outside_its_row_is_refused(monkeypatch: pytest.MonkeyPat
     tool, sent = _calls(monkeypatch)
     call = {"query": "freeze", "lexical_weight": 0.5}
     with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
-        asyncio.run(tool.call(SEARCH, call, origin="model_tool"))
+        asyncio.run(tool_call(tool, SEARCH, call, origin="model_tool"))
     assert sent == []
 
 
@@ -673,23 +715,26 @@ def test_a_search_repeats_another_only_with_the_same_query_and_filters(
     tool, sent = _calls(monkeypatch)
 
     async def scenario() -> None:
-        await tool.call(SEARCH, {"query": "Deploy  freeze"}, origin="host_context")
+        await tool_call(
+            tool, SEARCH, {"query": "Deploy  freeze"}, origin="host_context", call_id="c1"
+        )
         one_source = {"query": "deploy freeze", "sources": ["team-wiki"]}
-        await tool.call(SEARCH, one_source, origin="model_tool")
-        # Another top_k, a filter sent empty or a date without a window searches the
-        # same again.
-        for again in (
-            {**one_source, "top_k": 9},
-            {"query": "deploy freeze", "sources": []},
-            {"query": "deploy freeze", "date": "modified"},
-            {"query": "deploy freeze", "date": "created"},
+        await tool_call(tool, SEARCH, one_source, origin="model_tool", call_id="c2")
+        # A filter sent empty or a date without a window searches the same again: the
+        # model is pointed at the call that ran, and nothing is sent or counted.
+        for again, first in (
+            ({"query": "deploy freeze", "sources": []}, "c1"),
+            ({"query": "deploy freeze", "date": "modified"}, "c1"),
+            ({**one_source, "date": "created"}, "c2"),
         ):
-            with pytest.raises(AssistantUpstreamError, match="repeated") as repeated:
-                await tool.call(SEARCH, again, origin="model_tool")
-            assert repeated.value.extra["reason"] == "model_failed"
+            repeat = await tool_call(tool, SEARCH, again, origin="model_tool", call_id="c3")
+            assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": first})
+        # Another top_k asks for more hits: it runs.
+        await tool_call(tool, SEARCH, {**one_source, "top_k": 9}, origin="model_tool", call_id="c4")
 
     asyncio.run(scenario())
-    assert [args.get("sources") for args in sent] == [None, ["team-wiki"]]
+    assert [args.get("sources") for args in sent] == [None, ["team-wiki"], ["team-wiki"]]
+    assert tool.calls_used == 3
 
 
 def test_a_search_naming_the_same_sources_in_another_order_is_a_repeat(
@@ -698,10 +743,14 @@ def test_a_search_naming_the_same_sources_in_another_order_is_a_repeat(
     tool, sent = _calls(monkeypatch)
 
     async def scenario() -> None:
-        await tool.call(SEARCH, {"query": "freeze", "sources": ["a", "b"]}, origin="model_tool")
+        await tool_call(
+            tool, SEARCH, {"query": "freeze", "sources": ["a", "b"]}, origin="model_tool"
+        )
         for again in (["b", "a"], ["a", "b", "a"]):
-            with pytest.raises(AssistantUpstreamError, match="repeated"):
-                await tool.call(SEARCH, {"query": "freeze", "sources": again}, origin="model_tool")
+            repeat = await tool_call(
+                tool, SEARCH, {"query": "freeze", "sources": again}, origin="model_tool"
+            )
+            assert repeat.outcome == "repeat"
 
     asyncio.run(scenario())
     assert len(sent) == 1
@@ -712,10 +761,9 @@ def test_a_window_bound_spelled_another_way_is_a_repeat(monkeypatch: pytest.Monk
 
     async def scenario() -> None:
         call = {"query": "freeze", "since": "2026-01-01T00:00:00Z"}
-        await tool.call(SEARCH, call, origin="model_tool")
+        await tool_call(tool, SEARCH, call, origin="model_tool")
         again = {**call, "since": "2026-01-01T05:00:00+05:00"}
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(SEARCH, again, origin="model_tool")
+        assert (await tool_call(tool, SEARCH, again, origin="model_tool")).outcome == "repeat"
 
     asyncio.run(scenario())
     assert len(sent) == 1
@@ -729,25 +777,26 @@ def test_after_an_expired_page_its_filtered_search_runs_again(
     repeat, and its other searches stay completed."""
     follow = {"page": PAGE, "org": "acme", "namespace": "acme-handbook", "query": "freeze"}
     cut = {"results": [], "cut": {"reason": "reply_budget", "next": {"arguments": follow}}}
-    expired = {"tool_error": "run the search again", "reason": "page_expired"}
+    said = "run the search again"
+    expired = tools.Refusal({"abstain_code": "page_expired", "message": said}, said)
     answers = iter([cut, {"results": []}, expired, cut, {"results": []}])
 
-    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> tools.Reply:
         return next(answers)
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", "acme-handbook", "t", "r")
     filtered = {"query": "freeze", "sources": ["team-wiki"], "kinds": ["wiki"]}
 
     async def scenario() -> None:
-        assert (await tool.call(SEARCH, filtered, origin="model_tool")).result == cut
-        await tool.call(SEARCH, {"query": "freeze"}, origin="model_tool")
-        page = await tool.call(SEARCH, follow, origin="model_tool")
-        assert page.result["reason"] == "page_expired"
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(SEARCH, {"query": "freeze"}, origin="model_tool")
-        assert (await tool.call(SEARCH, filtered, origin="model_tool")).result == cut
-        await tool.call(SEARCH, follow, origin="model_tool")
+        assert (await tool_call(tool, SEARCH, filtered, origin="model_tool")).result == cut
+        await tool_call(tool, SEARCH, {"query": "freeze"}, origin="model_tool")
+        page = await tool_call(tool, SEARCH, follow, origin="model_tool")
+        assert page.result == {"error": {"code": "PAGE_EXPIRED", "message": said}}
+        repeat = await tool_call(tool, SEARCH, {"query": "freeze"}, origin="model_tool")
+        assert repeat.outcome == "repeat"
+        assert (await tool_call(tool, SEARCH, filtered, origin="model_tool")).result == cut
+        await tool_call(tool, SEARCH, follow, origin="model_tool")
 
     asyncio.run(scenario())
 
@@ -765,18 +814,19 @@ def test_a_page_repeats_only_the_same_page(monkeypatch: pytest.MonkeyPatch) -> N
         sent.append(args)
         return next(answers)
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", "acme-handbook", "t", "r")
     handbook = {"query": "freeze", "sources": ["handbook"]}
 
     async def scenario() -> None:
-        await tool.call(SEARCH, {"query": "freeze", "sources": ["team-wiki"]}, origin="model_tool")
-        await tool.call(SEARCH, follow, origin="model_tool")
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(SEARCH, {**follow, "sources": ["handbook"]}, origin="model_tool")
-        await tool.call(SEARCH, {**handbook, "page": " "}, origin="model_tool")
-        with pytest.raises(AssistantUpstreamError, match="repeated"):
-            await tool.call(SEARCH, handbook, origin="model_tool")
+        await tool_call(
+            tool, SEARCH, {"query": "freeze", "sources": ["team-wiki"]}, origin="model_tool"
+        )
+        await tool_call(tool, SEARCH, follow, origin="model_tool")
+        again = {**follow, "sources": ["handbook"]}
+        assert (await tool_call(tool, SEARCH, again, origin="model_tool")).outcome == "repeat"
+        await tool_call(tool, SEARCH, {**handbook, "page": " "}, origin="model_tool")
+        assert (await tool_call(tool, SEARCH, handbook, origin="model_tool")).outcome == "repeat"
 
     asyncio.run(scenario())
     assert [args.get("page") for args in sent] == [None, PAGE, " "]

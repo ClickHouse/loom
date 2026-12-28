@@ -1,18 +1,28 @@
-"""Statement builders for the additive pool arms (anchor pool, key match, digest
-descent): each arm's identity predicates and its statement text."""
+"""Statement builders for the additive pool arms (anchor pool, key match, replaced facts,
+digest descent): each arm's identity predicates and its statement text."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.core.vectors.search_settings import vector_search_settings
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
+    EMBEDDINGS,
+    _build_where,
     agent_filter,
     agent_or_shared_predicate,
     attested_copy_sql,
+    decision_filter_where,
+    entity_type_where,
+    hard_category_where,
     hard_tag_where,
+    memory_type_where,
+    names_key_sql,
 )
+from server.memory.domain.search_types import SearchQuery, TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
@@ -61,17 +71,37 @@ def _attested_where(input: Any, alias: str = "e") -> list[str]:
     return [attested_copy_sql(alias)]
 
 
-def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
-    """Identity predicates of the entity/temporal anchor pool: the fact leg's identity, the
-    query's embedding model, the served statuses, the agent (own rows plus shared), the run and
-    the request's hard tag filter; the caller binds `model` and adds the anchor terms.
+def _fact_filters(
+    input: Any, params: dict[str, Any], label: LabelScope, alias: str = "e"
+) -> list[str]:
+    """Extra candidates must meet the same layer, type and category filters as the facts."""
+    col = f"{alias}.scope" if alias else "scope"
+    params["scope"] = getattr(input, "scope", "private")
+    where = [f"{col} = {{scope:String}}", memory_type_where(input, params, alias)]
+    if category := hard_category_where(input, params, alias):
+        # Each read is for one team. The request may have started in another.
+        (target,) = label.targets or ()
+        params["ns"] = target
+        where += category
+    return where
+
+
+def _anchor_pool_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
+    """Identity predicates of the entity/temporal anchor pool: the fact leg's identity (the
+    namespace condition of `label`, the request's label scope), the query's embedding
+    model, the served statuses, the agent (own rows plus shared), the run, the request's
+    hard tag filter, a decision read's people and origin and, under `entity_type`, the
+    namespace's entity names `etype` (`SearchQuery.entity_names`); the caller binds `model`
+    and adds the anchor terms.
 
     Without them the pool would read past what every other leg serves: another run's trace on
     the strength of the entities it carried, a superseded version or an unapproved proposal,
     or a cosine against another model's vectors."""
     parts = [
         "e.org = {org:String}",
-        "e.namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS),
         "e.embedding_model = {model:String}",
         "e.tombstoned_at IS NULL",
         "e.embedding_dim > 0",
@@ -85,21 +115,27 @@ def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
     if run_id:
         parts.append("e.run_id = {run_id:String}")
         params["run_id"] = run_id
-    # The hard tag filter the fact leg carries, on this leg too.
+    # The hard tag filter, a decision filter and the entity names the fact leg carries, on
+    # this leg too.
     parts += hard_tag_where(input, params)
+    parts += decision_filter_where(getattr(input, "_decision_filter", None), label, params)
+    parts += entity_type_where(etype, params)
     return (
         parts
         + _attested_where(input)
         + _live_window_where(input)
         + _read_scope_where(input, params)
+        + _fact_filters(input, params, label)
     )
 
 
 def anchor_pool_sql(where_sql: str, limit: int) -> str:
     """The entity / temporal anchor pool's statement: tags selected, plus the row's identity
-    and scope so the post-fusion belt can judge the row in process. `where_sql` is
-    `_anchor_pool_where` plus the anchor terms; `limit` is the pool's size, the value the
-    caller binds to `{limit}`, which sets the shortlist a codes-first read rescores.
+    and scope so the post-fusion belt can judge the row in process, and its class and
+    attestation, which the hit names for the fence and for memory.ask's probation.
+    `where_sql` is `_anchor_pool_where` plus the anchor terms; `limit` is the pool's size,
+    the value the caller binds to `{limit}`, which sets the shortlist a codes-first read
+    rescores.
 
     Exact, one sort takes the pool: by distance, then in row order, so rows that hold one
     value, which tie on distance, are taken in row order, and the sort keeps no more rows
@@ -108,8 +144,11 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
     distance alone and the outer one puts the rows it took in row order where they tie. It
     returns the rows its codes kept: of rows that hold one value any number can be missing,
     wherever they rank, as on every codes-first read."""
-    codes_sql = vector_search_settings(limit=limit, table="loom.memory_embeddings")
-    if not codes_sql:
+    codes = codes_first_applies(table="loom.memory_embeddings")
+    settings_sql = vector_search_settings(
+        limit=limit, quantized=codes, table="loom.memory_embeddings"
+    )
+    if not codes:
         return f"""
                 SELECT e.memory_key AS memory_key,
                        e.memory_type AS memory_type,
@@ -120,19 +159,23 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                        toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
                        e.session_id AS session_id,
                        ifNull(e.source_resource_id, '') AS source_resource_id,
+                       e.source_class AS source_class,
+                       e.verified AS verified,
                        e.tags AS tags,
                        e.agent AS agent,
                        e.user_id AS user_id,
                        e.version AS version,
                        e.status AS status,
                        e.content_sha256 AS content_sha256,
-                       e.scope AS scope
+                       e.scope AS scope,
+                       e.namespace AS namespace
                 FROM loom.memory_embeddings AS e FINAL
                 WHERE {where_sql}
                 -- rows that hold one value tie on distance: take them in row order
                 ORDER BY cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
                          e.agent, e.user_id, e.session_id, e.memory_key
                 LIMIT {{limit:UInt32}}
+                {settings_sql}
             """
     return f"""
                 SELECT * EXCEPT (distance)
@@ -147,13 +190,16 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                            toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
                            e.session_id AS session_id,
                            ifNull(e.source_resource_id, '') AS source_resource_id,
+                           e.source_class AS source_class,
+                           e.verified AS verified,
                            e.tags AS tags,
                            e.agent AS agent,
                            e.user_id AS user_id,
                            e.version AS version,
                            e.status AS status,
                            e.content_sha256 AS content_sha256,
-                           e.scope AS scope
+                           e.scope AS scope,
+                           e.namespace AS namespace
                     FROM loom.memory_embeddings AS e FINAL
                     WHERE {where_sql}
                     ORDER BY distance ASC
@@ -161,12 +207,65 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                 )
                 -- the rows the codes kept: those that tie on distance go in row order
                 ORDER BY distance ASC, agent, user_id, session_id, memory_key
-                {codes_sql}
+                {settings_sql}
             """
 
 
-def key_match_precheck_sql() -> str:
-    """Can any key in the namespace satisfy the arm's stem predicate? Keys only — no FINAL,
+# What `key_match._key_match_hit` reads of a row of `loom.memory_embeddings AS e`; the query's
+# vector is bound as `qv`.
+_HIT_COLUMNS = """e.memory_key AS memory_key,
+               e.memory_type AS memory_type,
+               e.content_excerpt AS content_excerpt,
+               1.0 - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity,
+               toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
+               e.temporal_confidence AS temporal_confidence,
+               toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
+               e.agent AS agent,
+               e.user_id AS user_id,
+               e.session_id AS session_id,
+               e.namespace AS namespace,
+               e.version AS version,
+               e.status AS status,
+               e.content_sha256 AS content_sha256,
+               ifNull(e.source_resource_id, '') AS source_resource_id,
+               e.source_class AS source_class,
+               e.verified AS verified,
+               toString(e.created_at) AS created_at,
+               e.tags AS tags"""
+
+
+def named_key_sql(q: SearchQuery, key: str, per_key: int) -> tuple[str, dict[str, Any]]:
+    """The fact query restricted to one key. The name belongs to the sort key,
+    so PREWHERE can select it before FINAL. Apply the fact leg's filters
+    to the current row."""
+    where, params = _build_where(q)
+    names = names_key_sql(q, params, alias="")
+    params.update(named_key=key, per_key=per_key, qv=params.pop("q"))
+    sql = f"""
+        SELECT {_HIT_COLUMNS}, e.entities AS entities, 1.0 AS strength
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE org = {{org:String}} AND {names} AND memory_key = {{named_key:String}}
+        WHERE {" AND ".join(where)}
+        ORDER BY e.status = 'superseded', similarity DESC, e.agent, e.user_id, e.session_id
+        LIMIT {{per_key:UInt32}} BY e.status = 'superseded'
+        LIMIT {{top_k:UInt32}}
+    """
+    return sql, params
+
+
+def named_gap_sql(q: SearchQuery, source: str) -> str:
+    """Read the unpublished documents with the named fact's filters and bindings."""
+    where, _ = _build_where(q)
+    return f"""
+        SELECT {_HIT_COLUMNS}, e.entities AS entities, 1.0 AS strength
+        FROM {source} AS e
+        WHERE e.memory_key = {{named_key:String}} AND {" AND ".join(where)}
+    """
+
+
+def key_match_precheck_sql(names: str) -> str:
+    """Can any key in the namespace (`names`, its names alone: `label_scope.key_sql`)
+    satisfy the arm's stem predicate? Keys only — no FINAL,
     no vector column, no per-stem weights — stopping at the first row. `(matched >= 2 OR
     (matched >= 1 AND matched = key_parts))` is the wide statement's own qualification
     computed from `memory_key` alone, and every version of a row carries the same key, so an
@@ -182,7 +281,7 @@ def key_match_precheck_sql() -> str:
                 SELECT arrayMap(t -> stem(t, 'en'),
                                 {KEY_PARTS}) AS key_stems
                 FROM loom.memory_embeddings
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                WHERE org = {{org:String}} AND {names}
             )
         )
         WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)
@@ -190,10 +289,11 @@ def key_match_precheck_sql() -> str:
     """
 
 
-# The idf weights of both key-match statements, from one narrow FINAL pass over the
-# namespace's live keys: the key count, and for each query stem the keys that carry it
-# (`sumMap` over each row's distinct matching stems).
-_KEY_STATS = f"""
+def _key_stats(names: str) -> str:
+    """The idf weights of both key-match statements, from one narrow FINAL pass over the
+    live keys of the namespace (`names`, its names alone): the key count, and for each
+    query stem the keys that carry it (`sumMap` over each row's distinct matching stems)."""
+    return f"""
             (SELECT (toFloat64(count()),
                      sumMap(arrayFilter(s -> has({{stems:Array(String)}}, s),
                                         arrayDistinct(arrayMap(
@@ -201,7 +301,7 @@ _KEY_STATS = f"""
                                             {KEY_PARTS}))) AS ks,
                             arrayResize([toUInt64(1)], length(ks), toUInt64(1))))
                FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              WHERE org = {{org:String}} AND {names}
                 AND tombstoned_at IS NULL) AS stats,
             assumeNotNull(tupleElement(assumeNotNull(stats), 1)) AS n_keys,
             mapFromArrays(tupleElement(tupleElement(assumeNotNull(stats), 2), 1),
@@ -211,11 +311,12 @@ _KEY_STATS = f"""
                               {{stems:Array(String)}})) AS q_weight"""
 
 
-def key_match_sql(where_sql: str) -> str:
+def key_match_sql(where_sql: str, names: str) -> str:
     """The key-match arm's statement.
 
-    Two passes over the namespace's keys: `n_keys` and the per-stem document
-    frequencies come from one narrow FINAL scan (`_KEY_STATS`: memory_key and the key
+    Two passes over the namespace's keys (`names`, its names alone; `where_sql` holds the
+    namespace condition): `n_keys` and the per-stem document
+    frequencies come from one narrow FINAL scan (`_key_stats`: memory_key and the key
     columns only); the wide pass carries every column, the vectors included.
     The wide pass filters on the key in PREWHERE — a row whose key shares no stem with the query
     is dropped before its 6 KB of vectors are read. `memory_key` is in the table's ORDER BY, so
@@ -223,23 +324,8 @@ def key_match_sql(where_sql: str) -> str:
     it, a mid-size namespace read 239 MB and 110k rows per call to return 0–5 rows.
     """
     return f"""
-        WITH{_KEY_STATS}
-        SELECT e.memory_key AS memory_key,
-               e.memory_type AS memory_type,
-               e.content_excerpt AS content_excerpt,
-               1.0 - cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS similarity,
-               toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
-               e.temporal_confidence AS temporal_confidence,
-               toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
-               e.agent AS agent,
-               e.user_id AS user_id,
-               e.session_id AS session_id,
-               e.version AS version,
-               e.status AS status,
-               e.content_sha256 AS content_sha256,
-               ifNull(e.source_resource_id, '') AS source_resource_id,
-               toString(e.created_at) AS created_at,
-               e.tags AS tags,
+        WITH{_key_stats(names)}
+        SELECT {_HIT_COLUMNS},
                matched, key_parts,
                arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
@@ -251,7 +337,7 @@ def key_match_sql(where_sql: str) -> str:
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
                    length(key_stems) AS key_parts
             FROM loom.memory_embeddings FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+            PREWHERE org = {{org:String}} AND {names}
               AND arrayExists(t -> has({{stems:Array(String)}}, stem(t, 'en')),
                               {KEY_PARTS})
             
@@ -262,28 +348,31 @@ def key_match_sql(where_sql: str) -> str:
         -- the rows of a key tie on strength, and on distance when they hold one value
         ORDER BY strength DESC, cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
                  e.agent, e.user_id, e.session_id, e.memory_key
-        LIMIT {{per_key:UInt32}} BY e.memory_key
+        -- replaced rows apart, as the block caps them (`cap_rows_per_key`)
+        LIMIT {{per_key:UInt32}} BY e.memory_key, e.status = 'superseded'
         LIMIT {{limit:UInt32}}
     """
 
 
-def key_match_component_sql(where_sql: str) -> str:
+def key_match_component_sql(where_sql: str, names: str) -> str:
     """The key-match arm's component-only statement: the strength of the keys already in the
-    pool, and nothing else. The same idf weights as `key_match_sql` (`_KEY_STATS`) and the
+    pool, and nothing else. The same idf weights as `key_match_sql` (`_key_stats`) and the
     same predicate and floor, but the candidate read is restricted to `{pool_keys}` and
     touches no vector or text column: the wide FINAL pass that costs 289 of the full
     statement's 304 MiB on a 30k-row namespace is not issued.
     Used when the gate says only a pooled row can be affected (`pool_key`), so a row the pool
-    missed would not have been served.
+    missed would not have been served. The inner read selects the namespace condition's
+    label columns at `/*label_columns*/`, which the caller fills (`label_scope.fill`): a scope
+    with nothing to leave out selects none.
     """
     return f"""
-        WITH{_KEY_STATS}
+        WITH{_key_stats(names)}
         SELECT e.memory_key AS memory_key,
                arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
                                     arrayDistinct(key_stems)))) / q_weight AS strength
         FROM (
-            SELECT memory_key, org, namespace, agent, scope, run_id, embedding_model,
+            SELECT memory_key, org, namespace, agent, scope, memory_type, run_id, embedding_model,
                    embedding_dim, tombstoned_at, status, tags,
                    -- read-scope and as-of columns (`_read_scope_where`)
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
@@ -291,12 +380,15 @@ def key_match_component_sql(where_sql: str) -> str:
                    expires_at, valid_to,
                    -- `reviewed_only` narrowing (`_attested_where`)
                    verified,
+                   -- `entity_type` narrowing (`_key_match_where`), then the label
+                   -- columns of the namespace condition while it reads them
+                   entities/*label_columns*/,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
                    length(key_stems) AS key_parts
             FROM loom.memory_embeddings FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {names}
               AND memory_key IN {{pool_keys:Array(String)}}
               
         ) AS e
@@ -309,12 +401,61 @@ def key_match_component_sql(where_sql: str) -> str:
     """
 
 
-def _key_match_where(input: Any, params: dict[str, Any]) -> list[str]:
-    """The key-match arm's identity predicates: the fact leg's identity, the served statuses,
-    the agent (own rows plus shared), the run and the request's hard tag filter."""
+def replaced_facts_sql(where_sql: str, names: str) -> str:
+    """The rows that the rows of `{page}` replaced: in the page's order of the rows that
+    replaced them, newest first, so the cap keeps what the best ones replaced. `where_sql` is
+    the fact leg's own (`_build_where`), so a row the search's filters leave out is not among
+    them; `names` holds the namespace's names alone, over bare columns.
+
+    The link is the successor's `memory_id`, stored on the replaced row of `loom.memory`.
+    The two inner reads take no `FINAL`: they only pick keys. The outer one judges the newest
+    version of each row, and the read that names the successor confirms the link
+    (`served_superseded.annotate_pool_superseded`). It takes the keys as a set: `IN` over the
+    array itself does not use the primary key. The reads take one snapshot of the parts, and
+    the condition cache is off: it keeps granules by part name, while the sets' rows change."""
+    page = "{page:Array(Tuple(String, String, String, String, String))}"
+    key = "(namespace, agent, user_id, session_id, memory_key)"
+    hit_key = "(e.namespace, e.agent, e.user_id, e.session_id, e.memory_key)"
+    return f"""
+        WITH (
+            SELECT groupArray(id)
+            FROM (
+                SELECT toString(memory_id) AS id
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {key} IN {page}
+                ORDER BY indexOf({page}, {key})
+            )
+        ) AS successors, (
+            SELECT groupArray(replaced_key)
+            FROM (
+                SELECT {key} AS replaced_key
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {names}
+                  AND superseded_by IN (SELECT arrayJoin(successors))
+                ORDER BY indexOf(successors, superseded_by), version DESC, replaced_key
+            )
+        ) AS replaced
+        SELECT {_HIT_COLUMNS}
+        FROM loom.memory_embeddings AS e FINAL
+        WHERE {where_sql}
+          AND e.status = 'superseded'
+          AND {hit_key} IN (SELECT arrayJoin(replaced))
+        ORDER BY indexOf(replaced, {hit_key})
+        LIMIT {{top_k:UInt32}}
+        SETTINGS enable_shared_storage_snapshot_in_query = 1, use_query_condition_cache = 0
+    """
+
+
+def _key_match_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
+    """The key-match arm's identity predicates: the fact leg's identity (the namespace
+    condition of `label`, the request's label scope), the served statuses, the agent (own
+    rows plus shared), the run, the request's hard tag filter, a decision read's people and
+    origin and the entity names `etype` (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
-        "e.namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS),
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -329,21 +470,28 @@ def _key_match_where(input: Any, params: dict[str, Any]) -> list[str]:
         where.append("e.run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params)
+    where += decision_filter_where(getattr(input, "_decision_filter", None), label, params)
+    where += entity_type_where(etype, params)
     return (
         where
         + _attested_where(input)
         + _live_window_where(input)
         + _read_scope_where(input, params)
+        + _fact_filters(input, params, label)
     )
 
 
-def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
-    """The descent's predicates over one session's facts: identity, the served statuses, the
-    agent (own plus shared), the run and the request's hard tag filter. `params` gains the
-    bound values it adds."""
+def _digest_descent_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
+    """The descent's predicates over one session's facts: identity (the namespace condition
+    of `label`, the request's label scope), the served statuses, the agent (own plus
+    shared), the run, the request's hard tag filter, a decision read's people and origin
+    and the entity names `etype` (`_anchor_pool_where`). `params` gains the bound values it
+    adds."""
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params, table=EMBEDDINGS),
         "session_id = {sid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
@@ -363,17 +511,22 @@ def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
         where.append("run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params, alias="")
+    where += decision_filter_where(
+        getattr(input, "_decision_filter", None), label, params, alias=""
+    )
+    where += entity_type_where(etype, params, alias="")
     return (
         where
         + _attested_where(input, alias="")
         + _live_window_where(input, alias="")
         + _read_scope_where(input, params, alias="")
+        + _fact_filters(input, params, label, alias="")
     )
 
 
 def digest_descent_sql(where_sql: str) -> str:
     """The descent's statement: one session's facts nearest the query, one row per writer and
-    key, tags selected."""
+    key, tags, class, status and attestation selected."""
     return f"""
                 SELECT memory_key, memory_type, content_excerpt,
                        1.0 - cosineDistance(embedding, {{qv:Array(Float32)}}) AS similarity,
@@ -381,8 +534,11 @@ def digest_descent_sql(where_sql: str) -> str:
                        temporal_confidence,
                        toString(coalesce(valid_at, toDateTime(0))) AS valid_at,
                        ifNull(source_resource_id, '') AS source_resource_id,
+                       source_class,
+                       verified,
+                       status,
                        toString(created_at) AS created_at,
-                       tags, agent, user_id, session_id, version, content_sha256
+                       tags, namespace, agent, user_id, session_id, version, content_sha256
                 FROM loom.memory_embeddings FINAL
                 WHERE {where_sql}
                 -- rows that hold one value tie on distance: take them in row order

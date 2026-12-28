@@ -1342,6 +1342,7 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
         .on("countIf(kind = 'missing') AS missing", [no_report])
         .install(
             monkeypatch,
+            "server.auth.scim",
             "server.identity.app.namespace_audit",
             "server.identity.app.namespace_validate",
         )
@@ -1547,7 +1548,7 @@ async def test_an_open_request_is_taken_before_a_scheduled_pass(world: _World, s
         "taken_s": NOW,
         "outcome": "done",
         "priced": True,
-        "prompt_version": 1,
+        "prompt_version": 3,
         "model": "ok",
         "llm_calls": 3,
         "spend_usd": 0.03,
@@ -1930,7 +1931,7 @@ async def test_a_request_shaped_id_is_refused_to_a_caller(
     async def fetch_run(ch: Any, org: str, ns: str, run_id: str, **_: Any) -> Any:
         return dict(held) if run_id == request_id else None
 
-    async def open_run(ch: Any, input: Any, run_id: str, existing: Any) -> Any:
+    async def open_run(ch: Any, input: Any, run_id: str, existing: Any, **_: Any) -> Any:
         opened.append(run_id)
         return run_id
 

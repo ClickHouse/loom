@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -100,6 +101,50 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/gone.cpp": "",
         },
     )
+
+
+@pytest.mark.asyncio
+async def test_missing_source_preserves_calls_until_the_next_complete_conversion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.test_scip_invocation_sites import _delta, _index
+
+    monkeypatch.setattr(scip_delta, "_indexable_prefixes", lambda *a: ())
+    monkeypatch.setattr(scip_delta, "_path_refusal", lambda *a: lambda p: "")
+    repo = AsyncMock()
+    repo.supports_round_reads = True
+    repo.live_symbols_for_paths.return_value = {}
+    repo.chunk_spans_for_paths.return_value = {}
+    repo.scip_stale_marks.return_value = set()
+    live: dict[str, list[dict[str, Any]]] = {}
+    marks: dict[str, str] = {}
+    repo.live_edges_for_paths.return_value = live
+
+    async def insert(table: str, rows: list[dict[str, Any]]) -> None:
+        if table == "code_edges":
+            live["main.py"] = [row for row in rows if not row["tombstoned_at"]]
+
+    repo.insert_rows.side_effect = insert
+    repo.set_states.side_effect = lambda org, ns, rows: marks.update(rows)
+
+    async def apply(index: Any) -> scip_delta.ScipApplyStats:
+        delta = ScipDelta.model_validate(_delta(tmp_path, index))
+        return await scip_delta.apply_delta(repo, "o", "n", delta, tier="python")
+
+    idx = _index(tmp_path, "py", "def target(): pass\ndef run(): target()\n")
+    assert (await apply(idx)).edges_new == 1
+    (call,) = live["main.py"]
+    assert call["edge_kind"] == "calls"
+    (tmp_path / "main.py").unlink()
+    assert (await apply(idx)).edges_tombstoned == 0
+    assert live["main.py"] == [call]
+    assert marks == {"scip_stale:python:main.py": "a" * 40}
+
+    repo.scip_stale_marks.return_value = {"main.py"}
+    changed = _index(tmp_path, "py", "def target(): pass\ndef run(): pass\n")
+    assert (await apply(changed)).edges_tombstoned == 1
+    assert live["main.py"] == []
+    assert marks == {"scip_stale:python:main.py": ""}
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,10 @@ from types import TracebackType
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from loom.agent import Agent
+from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceCoverage, AudienceScope
+from loom.credentials import StoredLogin
+from loom.machine import MachineLogin
+from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem, _KeptWarningsHere
 from loom.retry import RetryPolicy
 from loom.run import _ACTIVE_RUN, RunClient, RunScope
 from loom.session_protection import SessionProtection
@@ -59,6 +63,7 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "instance",
     "cost",
     "audit",
+    "compliance",
     "facts",
     "namespaces",
     "procedure",
@@ -74,6 +79,10 @@ _CLIENT_ATTRS: tuple[str, ...] = (
     "policy",
     "decision",
     "tracker",
+    # Tokens that read as a person: `sa.delegation.token_for(person)` blocks.
+    "delegation",
+    # Named live operations: `sa.live.query(calls=[...])`.
+    "live",
 )
 
 _P = ParamSpec("_P")
@@ -244,6 +253,7 @@ class SyncAgent:
     instance: _SyncClientProxy
     cost: _SyncClientProxy
     audit: _SyncClientProxy
+    compliance: _SyncClientProxy
     facts: _SyncClientProxy
     namespaces: _SyncClientProxy
     procedure: _SyncClientProxy
@@ -256,6 +266,8 @@ class SyncAgent:
     policy: _SyncClientProxy
     decision: _SyncClientProxy
     tracker: _SyncClientProxy
+    delegation: _SyncClientProxy
+    live: _SyncClientProxy
 
     def __init__(
         self,
@@ -277,6 +289,11 @@ class SyncAgent:
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
+        auth: StoredLogin | MachineLogin | None = None,
+        audience: str | None = None,
+        membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
+        require_write_labels: bool = False,
+        automatic_per_item: AutomaticPerItem = DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -308,6 +325,11 @@ class SyncAgent:
                     profile=profile,
                     session_protection=session_protection,
                     declare_session_protection=declare_session_protection,
+                    auth=auth,
+                    audience=audience,
+                    membership_cache_s=membership_cache_s,
+                    require_write_labels=require_write_labels,
+                    automatic_per_item=automatic_per_item,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)
@@ -320,6 +342,7 @@ class SyncAgent:
             client = getattr(self._agent, name, None)
             if client is not None:
                 setattr(self, name, _SyncClientProxy(self, client))
+        self._membership = _SyncClientProxy(self, self._agent.audience)
 
     # --- identity passthrough (parity with Agent) ----------------------
     @property
@@ -360,6 +383,20 @@ class SyncAgent:
     def mentor_brief(self) -> bool:
         return self._agent.mentor_brief
 
+    @property
+    def coverage(self) -> AudienceCoverage:
+        """See `Agent.coverage`."""
+        return self._agent.coverage
+
+    @property
+    def audience(self) -> _SyncClientProxy:
+        """`Agent.audience`, whose `check_members` blocks."""
+        return self._membership
+
+    def with_audience(self, audience: str) -> AudienceScope:
+        """See `Agent.with_audience`; the `with` block holds in the thread that enters it."""
+        return self._agent.with_audience(audience)
+
     # --- the generic call and the probe (parity with Agent) --
     def identity(self, **scope: Any) -> dict[str, str]:
         """See `Agent.identity`."""
@@ -368,6 +405,7 @@ class SyncAgent:
     # Agent's own signatures and docstrings, blocking.
     call = _blocking(Agent.call)
     call_with_meta = _blocking(Agent.call_with_meta)
+    automatic_read = _blocking(Agent.automatic_read)
     mentor = _blocking(Agent.mentor)
     guide = _blocking(Agent.guide)
     probe = _blocking(Agent.probe)
@@ -398,7 +436,9 @@ class SyncAgent:
         if self._closed:
             coro.close()  # avoid "coroutine was never awaited" warning
             raise RuntimeError("SyncAgent is closed")
-        return self._submit(coro).result(self._call_timeout_s)
+        # A store's kept warning names the caller's line, which the loop thread's stack lacks.
+        with _KeptWarningsHere():
+            return self._submit(coro).result(self._call_timeout_s)
 
     # --- lifecycle -----------------------------------------------------
     def close(self, failed: bool = False) -> None:
@@ -437,7 +477,7 @@ class SyncRunScope(RunScope):
     `run_coroutine_threadsafe` copies into every call the thread makes, so
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
     run_id and `ask` credits its cited keys. Yields itself, the run's RunScope
-    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
+    (`used()`, `misled()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
     whose `progress()`, `check()`, `intent()`, `note()`, `append_note()`, `trace()` and
     `ask()` block. A question `ask()` returns is waited for with
     `sa.questions.wait(q.question_id, inbox=q.inbox)`."""

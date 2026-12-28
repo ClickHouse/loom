@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from server.llm.client import LLMResult
-from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
+from server.memory.app.rerank import RerankCandidate, RerankOutcome, rerank
 
 
 def _cand(key: str, text: str = "x") -> RerankCandidate:
@@ -96,6 +96,27 @@ async def test_builtin_openai_fails_open_on_malformed_response(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ['{"ranked": []}', '{"ranked": [7, -1]}'])
+async def test_builtin_openai_reply_naming_no_candidate_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    """Fails when a ranking that names no candidate counts as the reranker's order: the
+    fused order would be labelled as reranked."""
+    from server.memory.app.rerank import rerank_outcome
+
+    monkeypatch.setattr("server.llm.client.get_llm_client", lambda: _FakeLLM(reply))
+    candidates = [_cand("a"), _cand("b")]
+    out = await rerank_outcome(
+        endpoint="builtin:openai",
+        prompt_template="",
+        query="anything",
+        candidates=candidates,
+        org="o",
+    )
+    assert out.ordered is candidates and (out.state, out.reason) == ("skipped", "error")
+
+
+@pytest.mark.asyncio
 async def test_builtin_openai_model_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -152,10 +173,11 @@ async def test_builtin_openai_skips_when_fake_llm_active(
     assert [c.memory_key for c in out] == ["a", "b", "c"]
 
 
-def test_an_unscored_swap_of_two_rows_of_one_key_ordered_both() -> None:
-    """Two rows can share a key: a reply with no scores, as builtin:openai's, that swaps
-    them changed the order, so it ordered both (`ordered_count`); the input order handed
-    back, as on a failure, ordered none."""
+def test_an_unscored_order_ordered_every_candidate_and_a_skip_none() -> None:
+    """A reply with no scores, as builtin:openai's, ordered every candidate, in the input
+    order too (`RerankOutcome.ordered_count`); a skip, which hands back the input, ordered
+    none."""
     first, second = _cand("k", "first"), _cand("k", "second")
-    assert ordered_count([first, second], [second, first]) == 2
-    assert ordered_count([first, second], [first, second]) == 0
+    assert RerankOutcome([second, first], "applied").ordered_count == 2
+    assert RerankOutcome([first, second], "applied").ordered_count == 2
+    assert RerankOutcome([first, second], "skipped", "error").ordered_count == 0

@@ -125,6 +125,9 @@ class _Store:
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     """A conflicted pair: NEW was flagged against OLD."""
+    from tests.unit.claims_fake import fake_key_locks
+
+    fake_key_locks(monkeypatch, wait_s=1.0)
     s = _Store({NEW: _row(NEW, "deploy_day_new", OLD), OLD: _row(OLD, "deploy_day", NEW)})
 
     async def get_by_id(mid: str, **kw: Any) -> Any:
@@ -169,7 +172,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     async def announce(events: Any) -> None:
         return None
 
-    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(get_by_id))
+    monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)

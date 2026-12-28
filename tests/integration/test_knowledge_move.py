@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import naive_utc_now_seconds
 from server.knowledge.domain.live_chunks import live_chunk_sql
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -443,10 +444,12 @@ def _row(ch_client: Any, ns: str, uri: str) -> dict[str, Any]:
 
 
 def _vectors(ch_client: Any, ns: str, uri: str, version: int) -> list[tuple[Any, ...]]:
+    """The version's chunk vectors, from their copy rows: a chunk outside a mirror stores
+    none of its own once every replica stores it there alone."""
     return [
         tuple(r)
         for r in ch_client.query(
-            "SELECT chunk_idx, embedding_model, embed_input_sha256, embedding FROM loom.chunks"
+            "SELECT chunk_idx, embedding_model, embed_input_sha256, embedding FROM loom.chunk_ivf"
             " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
             " AND doc_version = {v:UInt64} ORDER BY chunk_idx, embedding_model",
             parameters={"org": ORG, "ns": ns, "uri": uri, "v": version},
@@ -516,6 +519,7 @@ async def test_a_copy_that_lands_after_its_take_back_does_not_serve(
                 to_version=copy.version,
                 to_revision=1,
                 stamp=(0, 0, 0),
+                created_at=naive_utc_now_seconds(),
             )
         )
 

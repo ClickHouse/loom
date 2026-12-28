@@ -5,7 +5,8 @@ A client posts its model turns with `cost.record_turns`, each naming the prompt 
 its Loom calls of that prompt declare the same id (`X-Loom-Prompt-Id`). `cost.agent_summary`
 grouped by `prompt_id` counts the client's turns per prompt and `cost.summary` grouped by
 `prompt_id` its Loom calls, so one key joins the two. The reach case runs the handler in
-this process, under a bound token, over the server's ClickHouse.
+this process, under a bound token, over the server's ClickHouse. A call's labels are stored
+on its turns, and a session's ledger rows and receipts are found through its index.
 """
 
 from __future__ import annotations
@@ -111,6 +112,39 @@ async def test_reasoning_above_the_output_is_stored_as_zero(client: Writer) -> N
     assert (out["recorded"], out["reasoning_dropped"]) == (3, 1)
     turns = await _grouped(client, "cost.agent_summary", {prompt: 2, "": 1}, "turns")
     assert (turns[prompt]["reasoning_tokens"], turns[prompt]["output_tokens"]) == (10, 20)
+
+
+@pytest.mark.asyncio
+async def test_the_labels_are_stored(client: Writer, ch_client: Any) -> None:
+    session = f"s-{uuid.uuid4().hex}"
+    labels = {"plugin_version": "1.44.0", "recall_mode": "topic", "recall_arm": "holdout"}
+    turns = [_turn("m1", ""), _turn("m2", "")]
+    await client("cost.record_turns", {"session_id": session, "turns": turns, **labels})
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE")
+    stored = ch_client.query(
+        f"SELECT message_id, {', '.join(labels)} FROM loom.agent_turn_usage FINAL "
+        "WHERE org = {org:String} AND session_id = {s:String} ORDER BY message_id",
+        parameters={"org": ORG, "s": session},
+    ).result_rows
+    assert stored == [("m1", *labels.values()), ("m2", *labels.values())]
+
+
+@pytest.mark.parametrize(
+    "table", ["agent_events", "agent_events_private", "read_receipts", "read_receipts_private"]
+)
+def test_a_session_read_uses_its_index(ch_client: Any, table: str) -> None:
+    """A copy of the table with one fresh part: the parts of the shared table may have been
+    written before the index."""
+    copy = f"loom.session_index_{uuid.uuid4().hex}"
+    ch_client.command(f"CREATE TABLE {copy} AS loom.{table} ENGINE = MergeTree ORDER BY tuple()")
+    try:
+        ch_client.command(f"INSERT INTO {copy} (org, session_id) VALUES ('o', 's-1')")
+        plan = ch_client.query(
+            f"EXPLAIN indexes = 1 SELECT count() FROM {copy} WHERE org = 'o' AND session_id = 's-2'"
+        ).result_rows
+        assert "session_id_bloom_idx" in "\n".join(line for (line,) in plan), plan
+    finally:
+        ch_client.command(f"DROP TABLE {copy}")
 
 
 @pytest.mark.asyncio

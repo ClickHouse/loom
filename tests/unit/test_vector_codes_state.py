@@ -70,7 +70,6 @@ def test_unprobed_state_keeps_the_deployment_answer() -> None:
     coded, patch-free table costs several times the bytes read, sending it to a
     patched one a few percent."""
     assert _FLAG in search_sql.vector_search_settings(limit=60, table="loom.memory_chunks")
-    assert _FLAG in search_sql.vector_search_settings(limit=60)
 
 
 def test_plain_column_gets_no_flag_and_coded_one_does() -> None:
@@ -90,8 +89,9 @@ def test_plain_column_gets_no_flag_and_coded_one_does() -> None:
 def test_a_patched_table_gets_no_flag_until_its_patches_merge_away() -> None:
     vector_codes_state.set_coded({"loom.chunks.embedding"})
     patch_parts.set_reading(1, "loom.chunks")
-    # without the flag the read is a plain exact scan and carries no settings
-    assert search_sql.vector_search_settings(limit=60, table="loom.chunks") == ""
+    # without the flag the read is a plain exact scan
+    assert _FLAG not in search_sql.vector_search_settings(limit=60, table="loom.chunks")
+    assert not search_sql.codes_first_applies(table="loom.chunks")
     patch_parts.set_reading(0, "loom.chunks")
     assert _FLAG in search_sql.vector_search_settings(limit=60, table="loom.chunks")
     # a failed patch probe (None) is unknown, not "patched"

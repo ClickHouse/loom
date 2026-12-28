@@ -88,6 +88,29 @@ def _chunk(ch, ns, key, index, *, user="reader", session="session", content=None
     )
 
 
+def _searchable(ch, ns, key, status, tags, *, user="reader"):
+    """The vector row of a parent, which holds the tags the predicate tests."""
+    row = {
+        "org": ORG,
+        "namespace": ns,
+        "agent": "writer",
+        "user_id": user,
+        "session_id": "session",
+        "memory_key": key,
+        "memory_type": "semantic",
+        "scope": "private",
+        "content_excerpt": "parent text",
+        "embedding_model": "fixture-model",
+        "status": status,
+        "tags": tags,
+        "embedding_dim": len(_VECTOR),
+        "embedding": _VECTOR,
+        "memory_key_embedding_dim": len(_VECTOR),
+        "memory_key_embedding": _VECTOR,
+    }
+    ch.insert("loom.memory_embeddings", [list(row.values())], column_names=list(row))
+
+
 def _read(ch, ns, **options):
     q = _q(org=ORG, namespace=ns, agent="*", **options)
 
@@ -117,47 +140,7 @@ def parents(ch_client):
     ):
         _parent(ch_client, ns, status, status)
         _chunk(ch_client, ns, status, index)
-        ch_client.insert(
-            "loom.memory_embeddings",
-            [
-                [
-                    ORG,
-                    ns,
-                    "writer",
-                    "reader",
-                    "session",
-                    status,
-                    "semantic",
-                    "private",
-                    "parent text",
-                    "fixture-model",
-                    status,
-                    ["topic"],
-                    len(_VECTOR),
-                    _VECTOR,
-                    len(_VECTOR),
-                    _VECTOR,
-                ]
-            ],
-            column_names=[
-                "org",
-                "namespace",
-                "agent",
-                "user_id",
-                "session_id",
-                "memory_key",
-                "memory_type",
-                "scope",
-                "content_excerpt",
-                "embedding_model",
-                "status",
-                "tags",
-                "embedding_dim",
-                "embedding",
-                "memory_key_embedding_dim",
-                "memory_key_embedding",
-            ],
-        )
+        _searchable(ch_client, ns, status, status, ["topic"])
     _chunk(ch_client, ns, "no-extracted-parent", 8, content="session-only")
     _chunk(ch_client, ns, "rejected", 0, session="memory.set:rejected", content="point-write")
     # Another identity's row cannot hide a live passage or revive rejected text.
@@ -185,6 +168,59 @@ def test_parent_status_opt_in_is_specific_to_the_requested_state(ch_client, pare
 
 def test_hard_tags_require_a_matching_parent_and_still_exclude_retired_text(ch_client, parents):
     assert _read(ch_client, parents, tags=["topic"]) == {"active", "conflicted"}
+
+
+def test_a_packs_repositories_leave_out_the_chunks_of_the_others(ch_client):
+    """Fails when a chunk of another repository's memory takes a place in the leg's limit,
+    or when a key another reader also holds loses the chunks a pack is served."""
+    ns = "repositories-" + uuid.uuid4().hex
+    here, elsewhere = "repo:0123abcdef", "repo:fedcba3210"
+    parents = [
+        ("ours", [here], "reader"),
+        ("both", [elsewhere, here], "reader"),
+        ("untagged", ["topic"], "reader"),
+        ("theirs", [elsewhere], "reader"),
+        ("shared-key", [elsewhere], "reader"),
+        ("shared-key", [here], "other-reader"),
+    ]
+    for index, (key, tags, user) in enumerate(parents):
+        _parent(ch_client, ns, key, "active", user=user)
+        _searchable(ch_client, ns, key, "active", tags, user=user)
+        _chunk(ch_client, ns, key, index, user=user)
+    _chunk(ch_client, ns, "no-extracted-parent", 8, content="session-only")
+    everything = {key for key, _, _ in parents} | {"session-only"}
+    assert _read(ch_client, ns) == everything
+    assert _read(ch_client, ns, repo_tags=(here,)) == everything - {"theirs"}
+
+
+def test_a_read_without_private_notes_leaves_their_chunks_out(ch_client):
+    """Fails when a passage of a long private note, a replaced or undecided one's included,
+    is a candidate of a pack's search, or when the key of a note loses the chunks of a
+    memory another reader holds under it."""
+    ns = "notes-" + uuid.uuid4().hex
+    note = ["private-to:payments"]
+    rows = [
+        ("memory", "active", ["topic"], "reader"),
+        ("note", "active", note, "reader"),
+        ("replaced-note", "superseded", note, "reader"),
+        ("proposed-note", "proposed", note, "reader"),
+        ("shared-key", "active", note, "reader"),
+        ("shared-key", "active", [], "other-reader"),
+        ("beside-a-replaced-memory", "active", note, "reader"),
+        ("beside-a-replaced-memory", "superseded", [], "other-reader"),
+        ("replaced-memory", "superseded", [], "reader"),
+    ]
+    for key, status, tags, user in rows:
+        _parent(ch_client, ns, key, status, user=user)
+        _searchable(ch_client, ns, key, status, tags, user=user)
+    everything = {key for key, *_ in rows}
+    for key in everything:  # as memory.set writes them: under a session of their own
+        _chunk(ch_client, ns, key, 0, session=f"memory.set:{key}")
+    _chunk(ch_client, ns, "no-extracted-parent", 8, content="session-only")
+    everything.add("session-only")
+    assert _read(ch_client, ns) == everything
+    kept = {"memory", "shared-key", "replaced-memory", "session-only"}
+    assert _read(ch_client, ns, private_tag="") == kept
 
 
 @pytest.mark.parametrize("user,session", [("", "session"), ("reader", ""), ("", "")])

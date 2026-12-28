@@ -77,11 +77,11 @@ def _target_row(n: int, **kw: Any) -> dict[str, Any]:
 def test_the_count_reads_one_namespace() -> None:
     sql, params = _count_statement()
     assert f"FROM {reports_store.TABLE} FINAL" in sql
-    assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    assert "WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
     assert "AND state IN {states:Array(String)}" in sql
     # The states are bound from the one constant, never written into the statement.
     assert not any(f"'{state}'" in sql for state in get_args(ReportState))
-    assert params == {"org": "o", "ns": "ns", "states": list(OPEN_STATES)}
+    assert params == {"org": "o", "ls_t0": "ns", "states": list(OPEN_STATES)}
     assert sql.endswith(_SEQUENTIAL)
 
 
@@ -126,7 +126,7 @@ def test_no_open_report_is_zeros_and_no_time(monkeypatch: pytest.MonkeyPatch) ->
 def test_the_target_read_stays_in_one_namespace_and_folds_a_document_once() -> None:
     sql, params = _target_statement(limit=7)
     assert f"FROM {reports_store.TABLE} FINAL" in sql
-    assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
+    assert "WHERE org = {org:String} AND (namespace = {ls_t0:String})" in sql
     assert "AND state IN {states:Array(String)}" in sql
     assert not any(f"'{state}'" in sql for state in get_args(ReportState))
     assert "AND kind IN ('incorrect', 'outdated') AND target_kind != ''" in sql
@@ -141,7 +141,7 @@ def test_the_target_read_stays_in_one_namespace_and_folds_a_document_once() -> N
     grouped = sql.split(" GROUP BY ")[1].split(" ORDER BY ")[0]
     assert grouped == "target_kind, target_key, target_copy, at_agent, at_user, at_session"
     assert "LIMIT {n:UInt32}" in sql
-    assert params == {"org": "o", "ns": "ns", "states": list(OPEN_STATES), "n": 7}
+    assert params == {"org": "o", "ls_t0": "ns", "states": list(OPEN_STATES), "n": 7}
     assert sql.endswith(_SEQUENTIAL)
 
 

@@ -4,10 +4,14 @@ similarity floor for memory.search."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
+from server.memory.app.served_superseded import replaced_facts
+from server.memory.domain import probation
+from server.memory.domain.fact_quality import can_suppress
 from server.memory.domain.transcript_rows import is_hint_key
 
 log = logging.getLogger(__name__)
@@ -91,7 +95,11 @@ def _derived_evidence_hit(
     if agg.get("category_broadened"):
         excerpt += " [category filter broadened]"
     rank, ceiling = _pinned_rank(pool)
-    return _MemorySearchHit(
+    # Computed from derived facts: the copied class of the memories they were read from,
+    # `derived` for '' (each written in Loom), and `imported` when the aggregate has no
+    # `source_class` key at all.
+    source_class = str(agg.get("source_class", "imported")) or "derived"
+    hit = _MemorySearchHit(
         memory_key="derived_aggregate",
         memory_type="semantic",
         content_excerpt=excerpt[:1200],
@@ -99,6 +107,7 @@ def _derived_evidence_hit(
         similarity=1.0,
         rank_score=rank,
         source="derived",
+        source_class=source_class,
         namespace=namespace,
         score_components={
             "derived_aggregate": 1.0,
@@ -111,6 +120,10 @@ def _derived_evidence_hit(
             "records; mirrors the structured derived_aggregate output field"
         ),
     )
+    # A read for memory.ask's pool counts no external memory nobody attested
+    # (`probation.held_out`), so the pool keeps the figure; `verified` stays the wire's own.
+    hit._probation_read = probation.held_out()
+    return hit
 
 
 def _temporal_diff_evidence_hit(
@@ -206,7 +219,7 @@ def _decorate_hits(
         )
 
 
-def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
+def _dedup_redundant_chunks(hits: list[Any], *, settled_only: bool = False) -> list[Any]:
     """Drop a chunk whose passage is near-duplicate of a higher-ranked item.
 
     Greedy, rank-ordered, LLM- and embedding-free (token-set containment /
@@ -218,6 +231,9 @@ def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
     alpha-only (digits stripped), so "score 124" and "score 132" tokenize
     identically — fact-vs-fact dedup would collapse two distinct numeric
     values into one (the de-atomization trap).
+
+    With `settled_only` the caller drops the undecided facts later, so one that may be
+    undecided drops no chunk.
     """
     from server.memory.domain.passage_trim import (
         _content_token_set,
@@ -239,12 +255,16 @@ def _dedup_redundant_chunks(hits: list[Any]) -> list[Any]:
                 continue
         out.append(h)
         # a hint note holds several claims: its words drop no chunk
-        if excerpt and not is_hint_key(getattr(h, "memory_key", "")):
+        if (
+            excerpt
+            and not is_hint_key(getattr(h, "memory_key", ""))
+            and can_suppress(h, settled_only=settled_only)
+        ):
             kept_sets.append(cand_set)
     return out
 
 
-def _floor_exempt(h: Any) -> bool:
+def _floor_exempt(h: Any, *, chosen: bool = False) -> bool:
     """A row the recency pool re-rank scored or the backfill added: the read asked for the
     newest in scope, and the newest row's cosine to "what did the latest run find" is low by
     construction — the ordering is the answer, so the floor does not judge it. Likewise a
@@ -252,6 +272,9 @@ def _floor_exempt(h: Any) -> bool:
     comps = getattr(h, "score_components", None) or {}
     if bool(comps.get("recency_backfill")) or float(comps.get("recency_pool") or 0.0) > 0.0:
         return True
+    if chosen:
+        # An identifier can answer a noisy query. It cannot override a chosen minimum.
+        return False
     # A row that carries the query's identifier verbatim (a known compound, or the planner's
     # identifier lift) is not semantic noise however low its cosine — the floor is a
     # statement about cosine.
@@ -284,7 +307,13 @@ def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
 
 
 def _apply_min_similarity_floor(
-    hits: list[Any], floor: float, *, top_k: int = 0, mode: str = "readmit"
+    hits: list[Any],
+    floor: float,
+    *,
+    top_k: int = 0,
+    mode: str = "readmit",
+    chosen: bool = False,
+    beside: Sequence[Any] = (),
 ) -> list[Any]:
     """Order floor-clearing hits first; keep the caller's top_k ask filled.
 
@@ -292,8 +321,10 @@ def _apply_min_similarity_floor(
     bodies (tagged `below_floor`);
     "ids_only" appends them with an empty `content_excerpt`, so the caller
     learns a weak match exists without its text entering the agent's
-    context; "drop" appends nothing and skips the small-pool exemption, so
-    the floor is a bound rather than a label.
+    context; "drop" skips the small-pool exemption and appends only the replaced
+    facts whose successor cleared the floor here or on the earlier page (`beside`), and none under a
+    floor the request or its namespace set (`chosen`), so the floor is a bound
+    rather than a label.
 
     `hits` carry cosine *distance* (similarity = 1.0 - distance). Floor of
     0 disables filtering.
@@ -323,7 +354,19 @@ def _apply_min_similarity_floor(
         return hits
     # A row the recency re-rank ordered or the backfill added answers "the newest in scope";
     # the floor does not judge it.
-    kept = [h for h in hits if (1.0 - h.distance) >= floor or _floor_exempt(h)]
+    kept, weak = [], []
+    for hit in hits:
+        similarity = 1.0 - hit.distance
+        if similarity >= floor or _floor_exempt(hit, chosen=chosen):
+            kept.append(hit)
+        elif not chosen and (getattr(hit, "score_components", None) or {}).get("named_match"):
+            # Only the name clears the floor. The current row can lose
+            # that priority after ranking, even on a saved page.
+            if isinstance(hit, _MemorySearchHit):
+                hit._named_floor = mode if top_k > 0 and similarity > 0 else "drop"
+            kept.append(hit)
+        elif similarity > 0:
+            weak.append(hit)
     dropped = len(hits) - len(kept)
     if top_k <= 0 or dropped == 0:
         if dropped > 0:
@@ -335,28 +378,25 @@ def _apply_min_similarity_floor(
             )
         return kept
     if mode == "drop":
+        replaced = [] if chosen else replaced_facts(hits, kept, beside=beside)
+        for h in replaced:
+            h.score_components["below_floor"] = 1.0
         log.info(
             "memory.search: dropped %d/%d hit(s) below similarity floor %.3f (floor_mode=drop)",
-            dropped,
+            dropped - len(replaced),
             len(hits),
             floor,
         )
-        return kept
+        return kept + replaced
     fill_budget = max(0, top_k - len(kept))
     if fill_budget == 0:
         return kept
     # `hits` is already in score order. Zero/negative-similarity rows are
     # pure noise and never filled.
-    fillers = [h for h in hits if 0.0 < (1.0 - h.distance) < floor][:fill_budget]
-    for h in fillers:
-        comps = getattr(h, "score_components", None)
-        if isinstance(comps, dict):
-            comps["below_floor"] = 1.0
-        if mode == "ids_only":
-            try:
-                h.content_excerpt = ""
-            except Exception:  # noqa: BLE001 — a frozen test double stays as is
-                pass
+    # Exempt rows already have a slot. Admitting one twice would also erase
+    # the original excerpt in ids_only mode.
+    fillers = weak[:fill_budget]
+    mark_below_floor(fillers, mode)
     log.info(
         "memory.search: %d/%d hit(s) below similarity floor %.3f kept as "
         "fill for requested top_k=%d",
@@ -366,3 +406,16 @@ def _apply_min_similarity_floor(
         top_k,
     )
     return kept + fillers
+
+
+def mark_below_floor(hits: list[Any], mode: str) -> None:
+    """Mark weak results and withhold their bodies when only ids were requested."""
+    for h in hits:
+        comps = getattr(h, "score_components", None)
+        if isinstance(comps, dict):
+            comps["below_floor"] = 1.0
+        if mode == "ids_only":
+            try:
+                h.content_excerpt = ""
+            except Exception:  # noqa: BLE001 — a frozen test double stays as is
+                pass

@@ -82,13 +82,24 @@ async def add(
     items: list[dict[str, Any]],
     sent: list[str],
     budget: dict[str, Any],
+    tier: str,
+    tier_override: str,
 ) -> KnowledgeSourceAddOutput:
-    """A connected source's add; `budget` is its checked declared rate, {} for none."""
+    """A connected source's add; `budget` is its checked declared rate, {} for none, and
+    `tier` and `tier_override` what its admission stores."""
     if not request_work.mark_mirrored():
         raise accounts.unavailable()
     with private_work():
         return await _add(
-            input, name=name, kind=kind, config=config, items=items, sent=sent, budget=budget
+            input,
+            name=name,
+            kind=kind,
+            config=config,
+            items=items,
+            sent=sent,
+            budget=budget,
+            tier=tier,
+            tier_override=tier_override,
         )
 
 
@@ -101,6 +112,8 @@ async def _add(
     items: list[dict[str, Any]],
     sent: list[str],
     budget: dict[str, Any],
+    tier: str,
+    tier_override: str,
 ) -> KnowledgeSourceAddOutput:
     set_query_tag("knowledge.connected_sources.add")
     accounts.client(kind)  # An unconfigured provider refuses before credential access.
@@ -134,6 +147,8 @@ async def _add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
+            # Mirrored, so never mined: no default, and the switch stored off.
+            mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="connected",
             owner_subject=owner,
@@ -141,6 +156,8 @@ async def _add(
             rate_budget=budget,
             discover_org_wide=bool(input.discover_org_wide),
             created_by=owner,
+            tier=tier,
+            tier_override=tier_override,
         )
     deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s
     access = await accounts.checked_for(source, deadline=deadline, pending=True)
@@ -199,7 +216,9 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
             return KnowledgeSourceCheckOutput(
                 name=source.name,
                 reachable=True,
-                summary="the connected credential was accepted",
+                summary=await source_ops.standing_summary(
+                    source, "the connected credential was accepted"
+                ),
                 checked_at=source_ops._now_iso(),
             )
 
@@ -223,6 +242,8 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
                 summary="the connected source is unavailable",
                 checked_at=checked_at,
             )
+        # The owner's probe reads the API the source's turns call.
+        await source_ops.release_disabled(source, checked_at)
         return KnowledgeSourceCheckOutput(
             name=source.name,
             reachable=True,
@@ -246,6 +267,7 @@ async def update(
             source.namespace,
             source.name,
             deadline=deadline,
+            live_read=False,
             expected_source_id=source.source_id,
         )
 
@@ -260,11 +282,13 @@ async def update(
                 include=source_ops._answered_include(source),
                 config=domain.answered_config(source),
             )
-        change = source_ops._updated(source, plan.added, plan.removed, plan.include)
-        async with accounts.publication_guard(source):
+        async with accounts.publication_guard(source) as current:
             # The guard retains exactly the registration used by the probe, including
             # its items and config; a replacement cannot inherit that result.
             await authority.validate()
+            # Written over the row as it is now, so a pause, a switch or a budget another
+            # write stored during the probe is carried, as a native update carries it.
+            change = source_ops._updated(current, plan.added, plan.removed, plan.include)
             from server.knowledge.app.source_push import retire
 
             await retire(source)

@@ -16,7 +16,9 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
-`DERIVED_STORES`, with why it needs no step.
+`DERIVED_STORES`, with why it needs no step: its class says what this build writes and
+its reason why. Where an earlier build wrote text of such a copy there, the reason also
+says what those rows keep and what removes them.
 """
 
 from __future__ import annotations
@@ -35,8 +37,11 @@ from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 # not a setting: a copy removed for privacy is gone within it (the purge worker's pass
 # plus the vector purge's bound, `PURGE_DUE_BY`)
 PURGE_LEAD: Final = timedelta(hours=24)
-DEFAULT_DAYS: Final = 28  # a rolling source's window when it sets none
-CEILING_DAYS: Final = 30  # the most days a Drive source's terms keep a copy
+# not a setting: the window of every stored source that sets no `rolling_days`
+DEFAULT_DAYS: Final = 28
+# not a setting: the most days a Drive source's terms keep a copy; a source passes it only
+# with a terms attestation
+CEILING_DAYS: Final = 30
 MIN_DAYS: Final = 2  # not a setting: the window less PURGE_LEAD must be a day or more
 MAX_ATTESTED_DAYS: Final = 365  # not a setting: wire contract with a terms attestation
 # not a setting: how long past its re-derive age a copy may wait for its turn before its
@@ -57,6 +62,9 @@ SWEPT_KEY: Final = "rolling_swept_at"
 QUEUE_KEY: Final = "rolling_purge_below"
 # The copies derived again since the source began rolling.
 REDERIVED_KEY: Final = "rederived_total"
+# The media copies handed to transcription again since the source began rolling: each
+# job writes its copy later, so `REDERIVED_KEY` does not count it.
+REDERIVE_QUEUED_KEY: Final = "rederive_queued"
 # The governance pass's keys. When it last swept the source's expired copies; a strict
 # source's copies it removed, a document map: file id -> the revision removed, which no
 # turn fetches again; the age of the oldest live copy and the copies removed with none
@@ -95,7 +103,21 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
         "vectors only, and a worker call has no request org, so it skips the cache",
     ),
     "loom.search_misses": (NO_COPY_TEXT, "the asker and the normalized query"),
-    "loom.search_trace_log": (NO_COPY_TEXT, "the query, the returned keys and their scores"),
+    "loom.search_trace_log": (
+        NEVER_WRITTEN,
+        "the returned keys and their scores; a query Loom composed is stored as not captured "
+        "unless its composer read its records as no copy that may be rolling. A row an "
+        "earlier build logged keeps such a query to the log's 180-day TTL, and no step but "
+        "a namespace's erasure, or a person erasure for the rows whose reader is that "
+        "person, removes it sooner",
+    ),
+    "loom.query_nodes": (
+        NEVER_WRITTEN,
+        "past queries; a query Loom composed writes no node unless its composer read its "
+        "records as no copy that may be rolling. A node an earlier build wrote keeps such a "
+        "query with no TTL, and a provider rebuild embeds it again; no step but a namespace's "
+        "erasure removes it",
+    ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
 }
@@ -117,6 +139,11 @@ class Rolling:
         then is done by the window's end."""
         return timedelta(days=self.days) - PURGE_LEAD
 
+    def rederive_age(self, margin: timedelta) -> timedelta:
+        """The age a copy is derived again at: `margin` before the window ends, never below
+        half the expire age."""
+        return max(timedelta(days=self.days) - margin, self.expire_age / 2)
+
 
 def attested(options: Mapping[str, Any]) -> bool:
     """Whether a source's `kind_options` hold a terms attestation (`answer_attested`)."""
@@ -134,6 +161,7 @@ def cleared() -> dict[str, Any]:
         SWEPT_KEY: "",
         QUEUE_KEY: {},
         REDERIVED_KEY: 0,
+        REDERIVE_QUEUED_KEY: 0,
         EXPIRY_SWEPT_KEY: "",
         EXPIRED_KEY: {},
         MAX_AGE_KEY: 0,
@@ -209,9 +237,8 @@ class Clock:
 
     @property
     def rederive_age(self) -> timedelta:
-        """The age a copy is derived again at: the margin before the window ends, never
-        below half the expire age."""
-        return max(timedelta(days=self.rolling.days) - self.margin, self.expire_age / 2)
+        """The window's `Rolling.rederive_age` at the clock's margin."""
+        return self.rolling.rederive_age(self.margin)
 
     @property
     def settled(self) -> bool:
@@ -335,6 +362,7 @@ __all__ = [
     "QUEUE_KEY",
     "REDERIVED_KEY",
     "REDERIVE_KEY",
+    "REDERIVE_QUEUED_KEY",
     "REMOVED_DONE_KEY",
     "SINCE_KEY",
     "SWEPT_KEY",

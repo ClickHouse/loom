@@ -17,21 +17,30 @@ from server.auth import (
     delegation,
     jit,
     login,
+    personal_namespace,
+    pg_alias_rows,
     pg_scim,
+    pg_service_accounts,
     pg_sso_links,
     scim,
     scim_people,
     self_signup,
     sso_links,
 )
-from server.core import cell, grant_cache, mode_steps, pg
-from server.identity.app import account_admin, namespace_membership, password_link
+from server.core import cell, grant_cache, mode_steps, pg, pg_grants
+from server.identity.app import (
+    account_admin,
+    me_routes,
+    namespace,
+    namespace_membership,
+    password_link,
+)
+from server.identity.store import grants as grants_store
 from server.identity.store import namespaces
 from server.knowledge.store import connected_accounts
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._pg_plans import Statement, plan_nodes, record_statements
-from tests.integration.test_soft_deleted_reach import ROWS
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,9 +48,13 @@ ORG = "people"
 # The most shared buffers one person's statement may touch, whatever the org's size: an
 # index probe and its few rows, where reading the org costs one buffer per ~20 accounts.
 BUFFERS = 20
-# The grant map's one statement may read no more buffers than its two parts read apart at
-# 100,000 accounts: 17 for the registry's rows, 4 for the grants.
-GRANT_MAP_BUFFERS = 21
+# The grant map's one statement at 100,000 accounts: 18 for the registry's three probes and
+# the links' row, 1 for the aliases, 10 for the probes of who else holds each alias, 7 for
+# the grants of the person's two spellings.
+GRANT_MAP_BUFFERS = 36
+# The indexes of the accounts' handles and emails as addresses, which the grant map probes
+# for each verified alias of the person.
+ADDRESSES = {"namespaces_owner_address", "namespaces_contact_address"}
 # A read's bound where it is not BUFFERS, by its name in `_reads`.
 READ_BUFFERS = {"grant map": GRANT_MAP_BUFFERS}
 # The deployment IdP's view, which a sign-in with no org reads (`sso_links.reach`).
@@ -50,7 +63,8 @@ DEPLOYMENT_IDP = pg_sso_links.Reach(env=True, tag=sso_links.ORG_SSO_TAG, issuers
 # N accounts of ORG and 1,000 of another org, one owner grant each and a viewer share for
 # one account in ten. Every tenth account is a password account and every other one an
 # SSO account; one password account in two is linked; one row in a hundred keeps a
-# released spelling and one in fifty is restricted.
+# released spelling and one in fifty is restricted. One account in a thousand has a token
+# another person made, so the token list reads the person's admin grants.
 _SEED = (
     """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,
            classification, released_aliases)
@@ -71,6 +85,21 @@ _SEED = (
     """INSERT INTO loom.sso_links (org, namespace, email, linked, linked_at)
        SELECT $1, 'user' || i, 'user' || i || '@example.com', true, now()
        FROM generate_series(5, $2::int - 1, 20) AS i""",
+    """INSERT INTO loom.service_accounts (org, name, sa_subject, created_by,
+           created_by_folded, namespaces)
+       SELECT $1, 'bot' || i, 'sa:bot' || i, 'admin@example.com', 'admin@example.com',
+              ARRAY['user' || i]
+       FROM generate_series(0, $2::int - 1, 1000) AS i""",
+)
+# The person's verified aliases (`$2`): another account holds the first only as its login
+# handle, spelled with the Kelvin sign, which `str.lower()` lowers to `k`, so it ties nobody;
+# no account holds the second, which the grant map holds and reads the grants of.
+_ALIASES = (
+    """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+       VALUES ($1, 'kelvin', U&'\\212Aate@example.com', 'kelvin@example.com')""",
+    """INSERT INTO loom.person_aliases (org, person, address, origin, state, version)
+       SELECT $1, $2, a, 'admin', 'verified', 1
+       FROM unnest(ARRAY['kate@example.com', 'alias@example.com']) AS a""",
 )
 # An account in each of 2,000 other orgs with $1 as its owner and contact: an exact match
 # with no folded one beside it reads them all, or the whole org.
@@ -95,11 +124,13 @@ _SMALL_ORGS = (
 
 @pytest.fixture
 async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """The server's pool on a migrated database of the test's own, the single sign-on
-    links' copy taken as passed, and a connection to it with the server's JSON codecs."""
+    """The server's pool on a migrated database of the test's own, the copies of the single
+    sign-on links, the alias rows and the service accounts taken as passed, and a connection
+    to it with the server's JSON codecs."""
     import asyncpg
 
-    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
+    passed = {pg_sso_links.STEP, pg_alias_rows.STEP, pg_service_accounts.STEP}
+    monkeypatch.setattr(mode_steps, "_passed", passed)
     async with own_database() as dsn:
         await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -115,11 +146,18 @@ async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 async def _seed(admin: Any, accounts: int) -> str:
-    """`accounts` accounts of ORG, analyzed; a linked password account's email."""
+    """`accounts` accounts of ORG, analyzed; a linked password account's email, whose person
+    holds the verified aliases `_ALIASES` names."""
+    person = f"user{accounts // 2 + 5}@example.com"
     for sql in _SEED:
         await admin.execute(sql, *((ORG, accounts) if "$1" in sql else ()))
-    await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants, loom.sso_links")
-    return f"user{accounts // 2 + 5}@example.com"
+    for sql in _ALIASES:
+        await admin.execute(sql, *((ORG, person) if "$2" in sql else (ORG,)))
+    await admin.execute(
+        "ANALYZE loom.namespaces, loom.namespace_grants, loom.sso_links, loom.service_accounts,"
+        " loom.person_aliases"
+    )
+    return person
 
 
 def _decision(person: str) -> scim_people._Decision:
@@ -148,7 +186,7 @@ def _reads(person: str) -> dict[str, Read]:
             lambda: account_admin._verified_elsewhere(ORG, "other", person),
             {contact},
         ),
-        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person), {owner, contact}),
+        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person, 129), {owner, contact}),
         "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
         "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
         "owned memberships": (
@@ -165,21 +203,29 @@ def _reads(person: str) -> dict[str, Read]:
         "sign-up email": (lambda: self_signup.email_in_use(None, ORG, person), {contact}),
         "sign-up names": (lambda: pg.fetchval(self_signup._HEADS_HELD, ORG, person), {owner}),
         "delegation account": (
-            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person]),
+            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person], [person]),
             {owner, grants},
         ),
         "connected account": (
-            lambda: connected_accounts.account_active(ORG, [person]),
+            lambda: connected_accounts.account_active(ORG, [person], [person]),
             {owner, grants},
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
         "aliases": (lambda: aliases.read_aliases(ORG, person, None), {owner, contact}),
         "grant map": (
             lambda: grant_cache._read(ORG, person),
-            {owner, contact, "namespaces_released", grants},
+            {owner, contact, "namespaces_released", grants, *ADDRESSES},
         ),
-        "restricted grants": (
-            lambda: login.widen_with_restricted_grants(person, ORG, []),
+        "my grants": (lambda: pg.fetch(me_routes._PG_MY_GRANTS, ORG, [person]), {grants}),
+        "namespace standing": (lambda: namespace._my_standing(ORG, person), {grants}),
+        "ranked grants": (lambda: grants_store.ranked_live_grants(ORG, [person]), {grants}),
+        "personal namespace": (
+            lambda: pg.fetch(personal_namespace._PG_OWNED, ORG, [person]),
+            {grants},
+        ),
+        "granted namespaces": (lambda: pg_grants.granted_namespaces(ORG, [person]), {grants}),
+        "administered tokens": (
+            lambda: pg_service_accounts.listed_for(ORG, [person], [person], 50),
             {grants},
         ),
         "JIT accounts": (lambda: jit.accounts_naming(ORG, person), {contact}),
@@ -251,17 +297,67 @@ async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
 @pytest.mark.parametrize(
     ("accounts", "small_orgs"), [(10_000, 2_000), (10_000, 20_000), (100_000, 2_000)]
 )
-async def test_the_widening_in_a_large_org_beside_many_small_ones_reads_the_person(
+async def test_each_read_in_a_large_org_beside_many_small_ones_reads_the_person(
     admin: Any, accounts: int, small_orgs: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Beside many one-account orgs, the restricted-grant widening reads the person's
-    grants of a large org under the generic plan too."""
+    """Beside many one-account orgs, each per-person read reads the person's rows of a
+    large org under the generic plan too."""
     person = await _seed(admin, accounts)
     for sql in _SMALL_ORGS:
         await admin.execute(sql, small_orgs)
     await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants")
-    reads = {"restricted grants": _reads(person)["restricted grants"]}
-    await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
+    found = await grant_cache._read(ORG, person)
+    assert found.held == (person, person, person, "alias@example.com")
+    await _assert_indexed(admin, record_statements(admin, monkeypatch), _reads(person))
+
+
+async def test_an_alias_another_account_holds_as_str_lower_reads_it_ties_nobody(
+    admin: Any,
+) -> None:
+    """Another account holds an alias where its login handle, in any state, or its verified
+    email is the address as `str.lower()` lowers it: the Kelvin sign and ASCII letters in
+    any case fold, a dotted capital I lowers to text that is not ASCII, so it holds nothing,
+    and an email a password account only typed holds nothing, where a linked one holds it."""
+    person = await _seed(admin, 1_000)
+    await admin.execute(
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active)"
+        " VALUES ($1, 'shouted', 'shouted', 'ANN@Example.COM', '', true),"
+        " ($1, 'dotted', U&'\\0130vy@example.com', '', '', true),"
+        " ($1, 'typed', 'typist', 'Typed@example.com', 'hash', true),"
+        " ($1, 'linked', 'linker', 'Linked@example.com', 'hash', true),"
+        " ($1, 'gone', U&'Le\\212Ay@example.com', '', '', false),"
+        " ($1, 'signed', 'mk', U&'Ma\\212Ae@example.com', '', true)",
+        ORG,
+    )
+    await admin.execute(
+        "INSERT INTO loom.sso_links (org, namespace, email, linked, linked_at)"
+        " VALUES ($1, 'linked', 'Linked@example.com', true, now())",
+        ORG,
+    )
+    await admin.execute(
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, version)"
+        " SELECT $1, $2, a, 'admin', 'verified', 1 FROM unnest($3::text[]) AS a",
+        ORG,
+        person,
+        [
+            "ann@example.com",
+            "ivy@example.com",
+            "typed@example.com",
+            "linked@example.com",
+            "leky@example.com",
+            "make@example.com",
+        ],
+    )
+    found = await grant_cache._read(ORG, person)
+    assert found.held == (
+        person,
+        person,
+        person,
+        "alias@example.com",
+        "ivy@example.com",
+        "typed@example.com",
+    )
 
 
 async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_kept(
@@ -280,44 +376,6 @@ async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_k
     # The folded reads match in any case, as ClickHouse's lower() does.
     rows = await aliases._rows(ORG, shouted, None)
     assert [(r["owner_email"], r["contact_email"]) for r in rows] == [(person, person)]
-
-
-async def test_the_widening_names_the_orgs_live_restricted_grants_and_deleted_ones_at_admin(
-    admin: Any,
-) -> None:
-    """The widening reads the person's grants in every org and keeps ORG's: a live
-    restricted namespace at any role, a soft-deleted one at admin, in any case of the
-    subject; never a revoked grant, a standard namespace, a namespace with no row or another
-    org's grant. The rows are the ClickHouse-only case's (`test_soft_deleted_reach.py`)."""
-    classes, active, roles, revoked = map(list, zip(*ROWS.values(), strict=True))
-    for org in (ORG, "acme"):
-        await admin.execute(
-            "INSERT INTO loom.namespaces (org, namespace, classification, active)"
-            " SELECT $1, ns, c, a FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, c, a)",
-            org,
-            list(ROWS),
-            classes,
-            active,
-        )
-    await admin.execute(
-        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, revoked_at)"
-        " SELECT $1, ns, 'Ann', r, CASE WHEN gone THEN now() END"
-        " FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, r, gone)",
-        ORG,
-        list(ROWS),
-        roles,
-        revoked,
-    )
-    await admin.execute(
-        "INSERT INTO loom.namespace_grants (org, namespace, subject, role)"
-        " VALUES ('acme', 'r-gone-writer', 'ann', 'admin'), ($1, 'r-no-row', 'ann', 'admin')",
-        ORG,
-    )
-    assert await login.widen_with_restricted_grants("ann", ORG, ["ann"]) == [
-        "ann",
-        "r-gone-admin",
-        "r-live-viewer",
-    ]
 
 
 async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admin: Any) -> None:

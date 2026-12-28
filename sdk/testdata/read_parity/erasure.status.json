@@ -20,6 +20,7 @@
     "verified_at": null,
     "census": null,
     "storage_clear_at": null,
+    "keys_retired": null,
     "purge": false,
     "sources_without_reader": [],
     "sources_without_reader_truncated": false,

@@ -1,18 +1,26 @@
 """Every supervised worker pass drains a cost accumulator into
 one `agent_events` row (operation worker.<name>.pass, kind='worker'); idle passes
-write no row (loom.worker_status records them)."""
+write no row (loom.worker_status records them). Work a worker can place books to its
+tenant, session and run in a row of its own, which the pass row then leaves out."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from server.observability import cost_accumulator as _cost
 from server.observability import events as ev_mod
+from server.workers import cost_event
 from server.workers import supervisor as sup
+from server.workers.cost_event import SpendPart
 from server.workers.registry import WorkerSpec
+from tests.unit.test_entity_extract_batched import _Model, _model, _row, _status, _value
+from tests.unit.test_entity_extract_batched import wired as wired
 
 
 class _Emitter:
@@ -190,6 +198,203 @@ def test_spend_a_worker_drained_itself_is_not_counted_again(
     assert [e.operation for e in emitter.events] == ["worker.titler"]
     assert ticks == ["worker.titler"]
     assert emitter.events[0].embedding_tokens == 50 and emitter.events[0].namespace == "n"
+
+
+@pytest.mark.parametrize("pass_rows", [True, False])
+def test_part_rows_and_the_pass_row_count_a_dollar_once(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch, pass_rows: bool
+) -> None:
+    """The pass row holds only what no part took. LOOM_WORKER_LEDGER_ROWS=off drops that
+    row alone: a part's row is spend, not pass telemetry."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "worker_ledger_rows", pass_rows)
+    acc = sup._begin_pass_accounting()
+    _cost.report_llm("gpt-4.1-mini", 1000, 100)
+    with _cost.isolated_op():
+        _cost.report_embed("text-embedding-3-large", 10_000)
+        cost_event.emit_split_cost_events(
+            lambda: [
+                SpendPart("o", "n", session_id="s1", input_tokens=1),
+                SpendPart("o", "n", session_id="s2", input_tokens=3),
+            ],
+            whole=SpendPart("o", "n"),
+            operation="worker.embedding",
+            started=time.monotonic(),
+        )
+    sup._emit_pass_row("embedding_worker", acc, started=time.monotonic(), success=True)
+    parts = [
+        ("worker.embedding", "o", "s1", 2_500, 0),
+        ("worker.embedding", "o", "s2", 7_500, 0),
+    ]
+    pass_row = [("worker.embedding_worker.pass", "-", "-", 0, 1000)] if pass_rows else []
+    assert [
+        (e.operation, e.org, e.session_id, e.embedding_tokens, e.input_tokens)
+        for e in emitter.events
+    ] == parts + pass_row
+    bill = _cost.embed_cost_usd("text-embedding-3-large", 10_000)
+    assert sum(e.upstream_cost_usd for e in emitter.events[:2]) == pytest.approx(bill)
+
+
+def test_an_estimated_worker_row_says_so(emitter: _Emitter) -> None:
+    """A provider that answers without a usage block bills what Loom counted."""
+    for estimated in (True, False):
+        with _cost.isolated_op():
+            _cost.report_embed("text-embedding-3-large", 50, estimated=estimated)
+            cost_event.emit_worker_cost_event_for(
+                org="o", namespace="n", operation="worker.w", started=time.monotonic()
+            )
+    assert [e.args for e in emitter.events] == [{"out_cost_estimated": "true"}, {}]
+
+
+def test_an_unnamed_run_is_stored_as_none(emitter: _Emitter) -> None:
+    """A memory saved under no run holds `-`, which the ledger spells ''."""
+    for run_id in ("-", "r1"):
+        with _cost.isolated_op():
+            _cost.report_embed("text-embedding-3-large", 50)
+            cost_event.emit_worker_cost_event_for(
+                org="o", namespace="n", operation="worker.w", started=0.0, run_id=run_id
+            )
+    assert [e.run_id for e in emitter.events] == ["", "r1"]
+
+
+def test_distillation_books_to_its_session(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each session's distillation is a row of its own, one that fails after its call too,
+    under the run its observations share: `b`'s name two, so its row names none."""
+    from server.memory.workers import observe_extract
+
+    runs = {"a": ["r1", "-", "r1"], "b": ["r1", "r2"]}
+
+    async def sessions(cfg: Any, ch: Any, **_: Any) -> list[dict[str, Any]]:
+        scope = {"org": "acme", "namespace": "ns", "agent": "bot", "user_id": "u"}
+        return [{**scope, "session_id": s} for s in runs]
+
+    async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:
+        common = {"actor": "", "version": 1, "sensitivity": "", "value": "v"}
+        return [SimpleNamespace(run_id=r, **common) for r in runs[session["session_id"]]]
+
+    async def distill(session: Any, observations: Any) -> Any:
+        _cost.report_llm("gpt-4.1-mini", 100 * len(observations), 10)
+        if session["session_id"] == "b":
+            raise RuntimeError("the model refused")
+        return SimpleNamespace(written=1, observations=3, events=0, extra_failures=[])
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(observe_extract, "_backoff", {})
+    monkeypatch.setattr(observe_extract, "find_ready_sessions", sessions)
+    monkeypatch.setattr(observe_extract, "_load_session_observations", observations)
+    monkeypatch.setattr(observe_extract, "_distill_session", distill)
+    with _cost.isolated_op() as of_the_pass:
+        asyncio.run(observe_extract.run_pass())
+    assert {e.operation for e in emitter.events} == {"worker.observe_extract"}
+    assert [
+        (e.org, e.namespace, e.agent, e.user_id, e.session_id, e.run_id, e.input_tokens)
+        for e in emitter.events
+    ] == [
+        ("acme", "ns", "bot", "u", "a", "r1", 300),
+        ("acme", "ns", "bot", "u", "b", "", 200),
+    ]
+    assert of_the_pass.llm_calls == 0
+
+
+class _Metered(_Model):
+    async def complete(self, system: str, user: str, **kw: Any) -> Any:
+        _cost.report_llm("gpt-4.1-mini", 500, 50)
+        return await super().complete(system, user, **kw)
+
+
+@pytest.fixture
+def metered(monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]) -> _Model:
+    """The entity extractor over `wired`'s rows, each of its calls billed 500 tokens."""
+    from server.memory.workers import entity_extractor as ee
+
+    monkeypatch.setattr(ee, "emit_split_cost_events", cost_event.emit_split_cost_events)
+    return _model(monkeypatch, _Metered())
+
+
+def test_entities_are_billed_by_run(
+    emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """Memories saved over MCP share the session `-`, so one call can hold several runs'
+    and agents': each gets the share of its own values."""
+    from server.memory.workers import entity_extractor as ee
+
+    wired["rows"] = [
+        *(_row(i) | {"run_id": "r1"} for i in range(3)),
+        _row(3) | {"run_id": "r2"},
+        _row(4) | {"run_id": "-", "agent": "b"},
+    ]
+    asyncio.run(ee.run_pass())
+    assert len(metered.calls) == 1
+    assert [
+        (e.org, e.namespace, e.agent, e.user_id, e.session_id, e.run_id, e.input_tokens)
+        for e in emitter.events
+    ] == [
+        ("dev", "ns", "a", "u", "-", "r1", 300),
+        ("dev", "ns", "a", "u", "-", "r2", 100),
+        ("dev", "ns", "b", "u", "-", "", 100),
+    ]
+    assert {e.args["split"] for e in emitter.events} == {"estimated"}
+
+
+def test_a_long_value_weighs_what_its_call_sent(
+    emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """A call carries the first 2,000 characters of a value, so a longer one costs no more
+    than one of exactly that length."""
+    from server.memory.workers import entity_extractor as ee
+
+    text = "Alice runs service-0 on the staging cluster. " * 1_000
+    wired["rows"] = [
+        _row(0) | {"run_id": "r1", "value": text},
+        _row(1) | {"run_id": "r2", "value": text[:2_000]},
+    ]
+    asyncio.run(ee.run_pass())
+    assert metered.calls == [[text[:2_000]] * 2]
+    assert [(e.run_id, e.input_tokens) for e in emitter.events] == [("r1", 250), ("r2", 250)]
+
+
+def test_a_value_sent_alone_is_billed_to_its_own_run(
+    emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """The batched answer leaves out `r2`'s value, whose own call `r1` pays nothing of."""
+    from server.memory.workers import entity_extractor as ee
+
+    def without_the_second(reply: dict[str, Any]) -> str:
+        del reply["2"]
+        return json.dumps(reply)
+
+    metered.answer = without_the_second
+    wired["rows"] = [_row(i) | {"run_id": f"r{i + 1}"} for i in range(2)]
+    asyncio.run(ee.run_pass())
+    assert [len(c) for c in metered.calls] == [2, 1]
+    assert [(e.run_id, e.input_tokens, e.args) for e in emitter.events] == [
+        ("r1", 250, {"split": "estimated"}),
+        ("r2", 250, {"split": "estimated"}),
+        ("r2", 500, {}),
+    ]
+
+
+def test_a_run_whose_value_was_refused_pays_for_no_other(
+    monkeypatch: pytest.MonkeyPatch, emitter: _Emitter, metered: _Model, wired: dict[str, Any]
+) -> None:
+    """The provider refuses `r2`'s value, in the batch and alone, and bills neither call."""
+    from server.memory.workers import entity_extractor as ee
+
+    answer = metered.complete
+
+    async def filtered(system: str, user: str, **kw: Any) -> Any:
+        if _value(1) in user:
+            raise _status(400)
+        return await answer(system, user, **kw)
+
+    monkeypatch.setattr(metered, "complete", filtered)
+    wired["rows"] = [_row(i) | {"run_id": f"r{i + 1}"} for i in range(2)]
+    result = asyncio.run(ee.run_pass())
+    assert len(result.extracted) == len(result.failures) == 1
+    assert [(e.run_id, e.input_tokens) for e in emitter.events] == [("r1", 500)]
 
 
 def test_a_pass_starts_with_no_degradation_note() -> None:

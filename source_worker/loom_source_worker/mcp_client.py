@@ -33,7 +33,7 @@ from pydantic import AnyUrl, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 
-from ._mcp_transport import AddressResolutionError, resolve_public_address
+from ._mcp_transport import PROTOCOL_HEADERS, AddressResolutionError, resolve_public_address
 from ._syntax import (
     MAX_CURSOR_BYTES,
     MAX_METADATA_BYTES,
@@ -351,7 +351,9 @@ def _resource_url(identity: str) -> AnyUrl:
     return uri
 
 
-def _endpoint_url(url: str, *, scheme: str = "https") -> httpx.URL:
+def endpoint_url(url: str, *, scheme: str = "https") -> httpx.URL:
+    """`url` as the client sends to it: a `scheme` URL with a host, and no user, query,
+    fragment, escape, space, port 0 or dot segment; MCPSourceError('config') otherwise."""
     try:
         _string(url, 2048)
         parts = urlsplit(url)
@@ -375,7 +377,7 @@ def _endpoint_url(url: str, *, scheme: str = "https") -> httpx.URL:
 
 
 def _origin(url: str) -> tuple[str, str, int]:
-    endpoint = _endpoint_url(url)
+    endpoint = endpoint_url(url)
     return endpoint.scheme, endpoint.raw_host.decode("ascii"), endpoint.port or 443
 
 
@@ -850,7 +852,7 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         self.stream_answered = asyncio.Event()
         # The client owns the closing flag and the rule for which failures stop a request.
         self.closing, self.session_failure = closing, session_failure
-        self.endpoint = _endpoint_url(config.endpoint)
+        self.endpoint = endpoint_url(config.endpoint)
         self.credential, self.deadline, self.limits = credential, deadline, config.limits
         self.validate_access = validate_access
         self.inner = (
@@ -960,20 +962,9 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                                 raise MCPSourceError("denied")
                             self.target = self.endpoint.copy_with(host=str(address))
                 assert self.target is not None
-                # Construct an allowlist of protocol headers, never propagate inbound headers.
+                # Only the protocol's headers, never other inbound headers.
                 headers = {
-                    key: value
-                    for key, value in request.headers.items()
-                    if key
-                    in {
-                        "accept",
-                        "content-type",
-                        "mcp-session-id",
-                        "mcp-protocol-version",
-                        "last-event-id",
-                        "mcp-method",
-                        "mcp-name",
-                    }
+                    key: value for key, value in request.headers.items() if key in PROTOCOL_HEADERS
                 }
                 if any(len(v) > 2048 for v in headers.values()):
                     raise MCPSourceError("limit")

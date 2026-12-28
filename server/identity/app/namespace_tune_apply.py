@@ -1,5 +1,9 @@
 """namespace.tune_apply — applies the guide and category drafts of `namespace.tune` that
-a person reviewed, and answers what happened to each.
+a person reviewed, and answers what happened to each. An applied draft answers the write
+that takes it back: a guide draft the guarded `namespace.guide_set` of the revision it
+replaced (`undo`), a category draft the guarded `namespace.remove_category` of the
+description it registered (`undo_category`). This op makes neither: each is the caller's
+own call.
 
 A proposal names a draft by its target, its id and the revision it was read at, never by
 a value: the server computes the drafts again, once per call and before the first write,
@@ -12,6 +16,7 @@ their own route and are answered `not_applicable` without a read.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections import Counter
 from typing import Any
@@ -28,6 +33,7 @@ from server.identity.api.models_namespace_tune import (
     NamespaceTuneInput,
     TuneApplyProposal,
     TuneApplyResult,
+    TuneCategoryUndo,
     TuneProposal,
     TuneUndo,
 )
@@ -72,7 +78,9 @@ _CATEGORY_MOVED = (
     "A category of this name was registered after the drafts were read; read the drafts again."
 )
 _CATEGORY_HELD = "The category is already registered with this description."
-_CATEGORY_APPLIED = "Corrected by registering the category again; it is not removed."
+_CATEGORY_APPLIED = "Undone by removing the category while no memory is filed under it."
+# The op an applied category draft answers as its undo.
+_CATEGORY_UNDO_OP = "namespace.remove_category"
 _CATEGORY_UNEMBEDDED = " Category search finds it once it is embedded."
 _REFUSED = "PRECONDITION_FAILED"
 
@@ -161,7 +169,8 @@ async def _apply_guide(draft: TuneProposal, base: dict[str, Any]) -> TuneApplyRe
 
 async def _apply_category(draft: TuneProposal, base: dict[str, Any]) -> TuneApplyResult:
     """The category draft through `namespace.register_category`, whose arguments refuse a
-    name registered since the draft."""
+    name registered since the draft. An applied one answers the removal's precondition:
+    the digest of the description it registered."""
     try:
         out = await handle_namespace_register_category(
             NamespaceRegisterCategoryInput(**draft.apply.args)
@@ -172,7 +181,11 @@ async def _apply_category(draft: TuneProposal, base: dict[str, Any]) -> TuneAppl
     if not out.written:
         return TuneApplyResult(**base, status="noop", detail=_CATEGORY_HELD)
     detail = _CATEGORY_APPLIED + ("" if out.embedded else _CATEGORY_UNEMBEDDED)
-    return TuneApplyResult(**base, status="applied", detail=detail)
+    registered = str(draft.apply.args["description"])
+    undo = TuneCategoryUndo(
+        op=_CATEGORY_UNDO_OP, if_match_sha256=hashlib.sha256(registered.encode()).hexdigest()
+    )
+    return TuneApplyResult(**base, status="applied", detail=detail, undo_category=undo)
 
 
 def audit_subject(input: NamespaceTuneApplyInput, response: dict[str, Any]) -> dict[str, Any]:

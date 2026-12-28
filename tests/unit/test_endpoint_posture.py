@@ -86,6 +86,12 @@ async def test_a_mirror_is_restricted_whatever_the_directory_says(names) -> None
     assert await _held(namespace=MIRROR)
 
 
+async def test_a_derived_shadow_is_restricted_whatever_the_directory_says(names) -> None:
+    names.restricted = frozenset()
+    assert await _held(namespace="open~derived")
+    assert not await _held(namespace="open")
+
+
 @pytest.mark.parametrize("namespace", ["", "-", "*"])
 async def test_a_call_for_the_whole_org_is_restricted_whatever_the_directory_says(
     names, namespace: str

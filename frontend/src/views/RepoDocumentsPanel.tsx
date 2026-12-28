@@ -121,6 +121,7 @@ function FileDialog({
               onReload={reload}
               derivedFrom={doc.derived_from}
               properties={doc.properties}
+              facets={doc.facets}
               restsOn={doc.rests_on}
               owner={doc.text_owner}
               onShowDecisionMark={() => {
@@ -149,7 +150,7 @@ export function RepoDocumentsPanel({
   namespace: string;
   repository: string;
 }) {
-  const trunkWhy = useTrunkWriterReason(namespace, repository);
+  const trunkWhy = useTrunkWriterReason(org, namespace, repository);
   const [files, setFiles] = useState<Files>(null);
   const [repo, setRepo] = useState<RepoAnchorTotals | null>(null);
   const [more, setMore] = useState(false);

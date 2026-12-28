@@ -39,12 +39,19 @@ describe("rememberPlace / readPlace", () => {
       key: "a",
       agent: "bot",
       owner: { user_id: "ada", session_id: "-" },
-      scope: { namespace: "shared", exact: true },
+      scope: { namespace: "shared", exact: true, memoryId: "original" },
+      from: "session",
     });
     expect(readPlace(history.state)?.inspectedOwner).toEqual({ user_id: "ada", session_id: "-" });
-    expect(readPlace(history.state)?.inspectedScope).toEqual({ namespace: "shared", exact: true });
+    expect(readPlace(history.state)?.inspectedScope).toEqual({
+      namespace: "shared",
+      exact: true,
+      memoryId: "original",
+    });
+    expect(readPlace(history.state)?.inspectedFrom).toBe("session");
     rememberPlace({ key: "a", agent: "bot" });
     expect(readPlace(history.state)?.inspectedOwner).toBeNull();
+    expect(readPlace(history.state)?.inspectedFrom).toBeUndefined();
   });
 
   it("an explicit focus key wins over the focused element", () => {

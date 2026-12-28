@@ -10,6 +10,8 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 
+from server.core.caller_regex import compile_caller_regex
+from server.core.errors import ValidationError
 from server.memory.api.models_records import SchemaFieldInput
 from server.memory.app.records import _validate_schema_fields
 from server.memory.domain import record_constraints as rc
@@ -67,6 +69,105 @@ def test_register_validator_surfaces_bad_constraint_as_400() -> None:
     _validate_schema_fields(
         [SchemaFieldInput(name="score", type="number", min_value=0, max_value=1)]
     )
+
+
+def test_a_field_name_with_a_final_newline_is_refused_at_register() -> None:
+    # `$` alone matches before a final newline; the name would be stored with it.
+    with pytest.raises(HTTPException) as exc:
+        _validate_schema_fields([SchemaFieldInput(name="amount\n", type="number")])
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
+def test_a_declared_pattern_is_compiled_and_not_kept() -> None:
+    """`_compiled` holds the patterns records are checked against. A declaration, which a
+    writer's proposal is, is compiled to be judged and leaves no entry there."""
+    rc._compiled.cache_clear()
+    declared = [rf"^PR-\d{{{n}}}$" for n in range(1, 9)]
+    for pattern in declared:
+        assert rc.validate_shape("pr", "string", {"pattern": pattern}) is None
+    _validate_schema_fields(
+        [SchemaFieldInput(name=f"pr{i}", pattern=p) for i, p in enumerate(declared)]
+    )
+    assert rc._compiled.cache_info().currsize == 0
+
+
+def test_a_refused_pattern_is_refused_in_the_compilers_words_and_not_kept() -> None:
+    rc._compiled.cache_clear()
+    with pytest.raises(ValidationError) as refusal:
+        compile_caller_regex("(")
+    assert "missing )" in refusal.value.message
+    assert rc.validate_shape("pr", "string", {"pattern": "("}) == (
+        f"field 'pr': pattern does not compile ({refusal.value.message})"
+    )
+    with pytest.raises(HTTPException) as exc:
+        _validate_schema_fields([SchemaFieldInput(name="pr", pattern="(")])
+    assert exc.value.detail == {
+        "code": "BAD_CONSTRAINT",
+        "message": f"field 'pr': pattern does not compile ({refusal.value.message})",
+        "field": "pr",
+    }
+    assert rc._compiled.cache_info().currsize == 0
+
+
+# RE2 compiles it under its own bound and not within the bound of a declaration.
+_PAST_THE_DECLARED_BOUND = r"\pL{100}"
+
+
+def test_a_declared_pattern_past_the_declaration_bound_is_refused_and_a_stored_one_holds() -> None:
+    """Fails when a declaration compiles a pattern under RE2's own bound: a schema of 64
+    such fields then costs the process that checks it the whole program of each. A
+    schema already stored keeps the bound it was accepted under, where it is read back
+    and where a record is written against it."""
+    rc._compiled.cache_clear()
+    declared = {"pattern": _PAST_THE_DECLARED_BOUND}
+    refusal = (
+        "field 'name': pattern compiles past RE2's memory bound of 1 MiB; shorten it or a "
+        "counted repeat in it"
+    )
+    assert rc.validate_shape("name", "string", declared) == refusal
+    with pytest.raises(HTTPException) as exc:
+        _validate_schema_fields([SchemaFieldInput(name="name", pattern=_PAST_THE_DECLARED_BOUND)])
+    assert exc.value.detail == {"code": "BAD_CONSTRAINT", "message": refusal, "field": "name"}
+    assert rc._compiled.cache_info().currsize == 0
+
+    assert rc.validate_shape("name", "string", declared, stored=True) is None
+    held = rc.violation("name", "string", declared, value_string="é" * 100, value_number=0.0)
+    assert held is None
+    short = rc.violation("name", "string", declared, value_string="é", value_number=0.0)
+    assert short is not None and "does not match" in short
+
+
+def test_a_stored_pattern_past_re2s_own_bound_is_refused_in_the_compilers_words() -> None:
+    past_every_bound = {"pattern": r"\pL{1000}"}
+    assert "memory bound of 1 MiB" in (rc.validate_shape("f", "string", past_every_bound) or "")
+    stored = rc.validate_shape("f", "string", past_every_bound, stored=True)
+    assert stored is not None and stored.startswith("field 'f': pattern does not compile (")
+    assert "pattern too large" in stored
+
+
+def test_a_long_counted_repeat_is_past_the_declaration_bound_and_its_length_form_is_not() -> None:
+    """The feature page's example and its remedy: `^\\pL{1,64}$` is refused at a
+    declaration, and `^\\pL+$` with the length constraints checks the same values."""
+    assert "memory bound of 1 MiB" in (
+        rc.validate_shape("name", "string", {"pattern": r"^\pL{1,64}$"}) or ""
+    )
+    remedy = {"pattern": r"^\pL+$", "min_length": 1, "max_length": 64}
+    assert rc.validate_shape("name", "string", remedy) is None
+    assert rc.violation("name", "string", remedy, value_string="é" * 64, value_number=0.0) is None
+    long = rc.violation("name", "string", remedy, value_string="é" * 65, value_number=0.0)
+    assert long == "field 'name': length 65 above max_length 64"
+
+
+def test_a_records_check_compiles_its_pattern_once_and_keeps_it() -> None:
+    rc._compiled.cache_clear()
+    constraints = {"pattern": r"^PR-\d+$"}
+    assert rc.validate_shape("pr", "string", constraints) is None
+    for value, fits in (("PR-1", True), ("PR-22", True), ("nope", False)):
+        got = rc.violation("pr", "string", constraints, value_string=value, value_number=0.0)
+        assert (got is None) is fits
+    info = rc._compiled.cache_info()
+    assert (info.currsize, info.misses, info.hits) == (1, 1, 2)
 
 
 # ----------------------------------------------------------------------

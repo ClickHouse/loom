@@ -9,7 +9,7 @@ set -euo pipefail
 
 # What `run` reads is set case by case: a value the caller's shell exports under
 # one of these names must not reach a case.
-unset URL KEY NS BIN EXTRA_ENV FAKE_EXIT NOKEY
+unset URL KEY NS BIN EXTRA_ENV ENV_FILE FAKE_EXIT NOKEY
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -38,15 +38,15 @@ mkdir -p "$WORK/home"
 printf '[{"role":"user","content":"hi %s"},{"role":"assistant","content":"hello"}]' "$MARKER" >"$WORK/t.json"
 
 # run [args...]: sets OUT, ERR, CODE. BIN, NS, KEY override the defaults; `NOKEY=`
-# (set, empty) leaves LOOM_API_KEY out of the environment; URL sets LOOM_BASE_URL,
-# white space kept.
+# (set, empty) leaves LOOM_API_KEY out of the environment; URL sets LOOM_BASE_URL and
+# ENV_FILE sets LOOM_ENV_FILE, white space kept.
 run() {
   rm -rf "$WORK/fake"
   mkdir "$WORK/fake"
   set +e
   env -i PATH="$PATH" HOME="$WORK/home" FAKE_DIR="$WORK/fake" FAKE_EXIT="${FAKE_EXIT:-0}" \
     LOOM_BIN="${BIN:-$WORK/loom}" LOOM_NAMESPACE="${NS-ns1}" ${NOKEY-"LOOM_API_KEY=${KEY-$TOKEN}"} \
-    ${URL+"LOOM_BASE_URL=$URL"} ${EXTRA_ENV:+$EXTRA_ENV} \
+    ${URL+"LOOM_BASE_URL=$URL"} ${ENV_FILE+"LOOM_ENV_FILE=$ENV_FILE"} ${EXTRA_ENV:+$EXTRA_ENV} \
     bash "$SCRIPT" "$@" >"$WORK/out" 2>"$WORK/err"
   CODE=$?
   set -e
@@ -200,6 +200,15 @@ if (cd "$REPO" && "$PYTHON" -c 'import server.cli' 2>/dev/null); then
   BIN="$WORK/real-loom" run --dry-run "$WORK/bad.json"
   [[ $CODE -eq 4 ]] || fail "exit $CODE, want 4"
   [[ "$ERR" == *"item 1 missing role/content"* ]] || fail "no item diagnostic: $ERR"
+  no_leak
+  pass
+
+  CASE="dry run through the real CLI names a .env it cannot load"
+  printf 'ZZ_INGEST_TEST=a\0b\n' >"$WORK/bad.env"
+  ENV_FILE="$WORK/bad.env" BIN="$WORK/real-loom" run --dry-run "$WORK/t.json"
+  [[ $CODE -eq 2 ]] || fail "exit $CODE, want 2"
+  [[ "$ERR" == *"✗ cannot load $WORK/bad.env: "* ]] || fail "no stop line: $ERR"
+  [[ "$ERR" == *"dry run failed (loom exit 2)"* ]] || fail "no dry-run line: $ERR"
   no_leak
   pass
 else

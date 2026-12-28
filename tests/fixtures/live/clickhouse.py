@@ -66,6 +66,8 @@ def source_row(reg: Registration, **kw: Any) -> SourceRow:
         "limits_json": json.dumps({"max_execution_s": reg.limits.max_execution_s}),
         "active_spec": reg.active_spec,
         "check_state": "ready",
+        "tier": reg.tier,
+        "tier_override": reg.tier_override,
         "server_version": "25.8.1.1",
         "checked_at": now,
         "check_ok_at": now,

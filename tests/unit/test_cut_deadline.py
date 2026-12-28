@@ -80,15 +80,16 @@ async def test_wait_for_declares_its_cut_to_the_work_and_its_tasks() -> None:
 
 @pytest.mark.asyncio
 async def test_context_pack_sections_run_under_the_pack_s_cut() -> None:
-    from server.memory.app.context_pack import _sections_by
+    from server.memory.app.context_pack import _await_sections
 
     async def _left() -> tuple[float, float]:
         return cut_deadline.left_s(), cut_deadline.fixed_at()
 
     until = asyncio.get_running_loop().time() + 3.0
-    cut: list[str] = []
-    [(left, fixed)] = await _sections_by(until, {"memories": _left()}, cut)
-    assert 2.5 < left <= 3.0 and fixed == until and cut == []
+    [(left, fixed)], stopped, timed_out = await _await_sections(
+        until, {"memories": _left()}, advisory=()
+    )
+    assert 2.5 < left <= 3.0 and fixed == until and stopped == [] and not timed_out
 
 
 @pytest.mark.asyncio
@@ -146,7 +147,7 @@ async def test_the_iterative_retry_runs_under_the_wall_budget_s_cut(
 async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The call goes the whole way a model's does: `Tools.call`'s child task, then the
+    """The call goes the whole way a model's does: `Tools.dispatch`'s child task, then the
     in-process request to `/mcp?toolset=assistant`, which reaches the op's handler."""
     from fastapi import FastAPI
 
@@ -173,9 +174,10 @@ async def test_an_assistant_tool_call_runs_under_the_answer_s_cut(
     monkeypatch.setattr(tools, "_app", app)
     called = tools.Tools(settings.self_signup_org, "default", "t", "assistant-run")
     state = agent.State(ends=asyncio.get_running_loop().time() + 60.0)
-    receipt = await agent._call(
-        called, "loom_memory_search", {"query": "q"}, origin="model", state=state
+    checked = called.prepare(
+        "c1", "loom_memory_search", {"query": "q"}, origin="model", wrapped=False
     )
+    (receipt,) = await agent._send_checked(called, state, [checked])
     assert receipt.op == "memory.search" and receipt.result["results"] == []
     [(left, fixed)] = seen
     assert 30.0 < left <= 60.0 and fixed == state.ends
@@ -187,7 +189,8 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
 ) -> None:
     from server.assistant.api.models import NO_OPTIONS
     from server.assistant.app import agent, runtime
-    from server.assistant.app.tools import Receipt
+    from server.assistant.app.tools import CallRecord, Prepared
+    from server.assistant.domain.answer_set import AnswerSet
     from server.settings import settings
 
     loop = asyncio.get_running_loop()
@@ -199,14 +202,18 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     class _Tools:
         org, namespace = "o", "n"
 
-        async def call(self, op: str, args: dict[str, Any], *, origin: str) -> Receipt:
+        async def dispatch(self, prepared: Prepared) -> CallRecord:
             seen.append((cut_deadline.left_s(), cut_deadline.fixed_at(), loop.time()))
-            return Receipt(op, args, {}, origin, 0)
+            return prepared.record
 
     async def _run(
         org: str, namespace: str, token: str, asker: str, messages: Any, state: Any, **kw: Any
     ) -> AsyncIterator[dict[str, Any]]:
-        await agent._call(_Tools(), "memory.search", {}, origin="model", state=state)  # type: ignore[arg-type]
+        record = CallRecord("c1", "memory.search", {}, "model", "ok")
+        prepared = Prepared(record, "loom_memory_search", "", "")
+        await agent._dispatch_all(_Tools(), state, [prepared])  # type: ignore[arg-type]
+        # The run writes no text, which its check passes.
+        state.checked = await kw["check"]("")
         return
         yield {}
 
@@ -218,10 +225,18 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     monkeypatch.setattr(runtime, "_afford", _afford)
     monkeypatch.setattr(agent, "run", _run)
     monkeypatch.setattr(runtime, "_ended", _ended)
-    ticket = runtime.Ticket(org="o", namespace="n", token="t", slot=0, asker="")
-    answer = runtime.Answer()
+    ticket = runtime.Ticket(
+        org="o",
+        namespace="n",
+        token="t",
+        slot=0,
+        asker="",
+        answer_set=AnswerSet("n", ("n",)),
+        reader_digest="reader",
+    )
+    answer = runtime.Answer(ticket.answer_set)
     started = loop.time()
-    chunks = runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS)
+    chunks = runtime._stream(ticket, [], answer, progress=False, options=NO_OPTIONS)
     assert [chunk async for chunk in chunks] == []
     ended = loop.time()
     assert answer.state is not None
@@ -241,6 +256,7 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     a TTL counted from the cut's entry."""
     from server.assistant.api.models import NO_OPTIONS
     from server.assistant.app import agent, runtime
+    from server.assistant.domain.answer_set import AnswerSet
     from server.core.errors import AssistantUpstreamError
     from server.settings import settings
 
@@ -263,11 +279,19 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 90)
     monkeypatch.setattr(runtime, "_afford", _afford)
     monkeypatch.setattr(agent, "run", _run)
-    ticket = runtime.Ticket(org="o", namespace="n", token="t", slot=0, asker="")
-    answer = runtime.Answer()
+    ticket = runtime.Ticket(
+        org="o",
+        namespace="n",
+        token="t",
+        slot=0,
+        asker="",
+        answer_set=AnswerSet("n", ("n",)),
+        reader_digest="reader",
+    )
+    answer = runtime.Answer(ticket.answer_set)
     with idle_time(loop, clock):
         with pytest.raises(AssistantUpstreamError) as cut:
-            async for _ in runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS):
+            async for _ in runtime._stream(ticket, [], answer, progress=False, options=NO_OPTIONS):
                 pass
         at = loop.time()
     assert cut.value.extra["reason"] == "deadline"

@@ -1104,16 +1104,21 @@ describe("LibraryPassages", () => {
     expect(await engineTip()).toHaveTextContent(`Vector search method: ${label}.`);
   });
 
-  // Fails when an indexed namespace is scanned and the page does not say why.
+  // Fails when a namespace is scanned rather than ranked by its method and the page does
+  // not say why.
   it.each([
     ["building", "index building"],
     ["merging", "index merging"],
     ["filtered", "filtered search"],
+    ["permission", "label removals"],
     ["page_size", "large page"],
+    ["version_resolved", "past record time"],
     ["requested", "brute force requested"],
     ["unverified", "index not verified"],
     ["failed", "index failed"],
-  ])("shows why an indexed namespace was scanned: %s", async (reason, words) => {
+    ["cold", "index not loaded"],
+    ["below_min_size", "below graph minimum"],
+  ])("shows why a namespace was scanned: %s", async (reason, words) => {
     vi.mocked(searchKnowledge).mockResolvedValue({
       results: [HIT],
       vector_methods: ["brute_force"],
@@ -1185,6 +1190,60 @@ describe("LibraryPassages", () => {
     expect(await engineTip()).toHaveTextContent(label);
   });
 
+  // Fails when the page hides which endpoint ordered the hits, or rewrites the server's
+  // sentence for a skipped rerank instead of showing it as sent.
+  it.each([
+    [{ reranked_by: "ranker" }, "Reranked by ranker."],
+    [
+      {
+        coverage: {
+          complete: true,
+          summary: "",
+          legs: [
+            {
+              leg: "knowledge",
+              rerank: {
+                endpoint: "ranker",
+                state: "skipped" as const,
+                reason: "timeout",
+                words: "Rerank skipped: timed out.",
+              },
+            },
+          ],
+        },
+      },
+      "Rerank skipped: timed out.",
+    ],
+  ])("shows the reranker of the answer: %j", async (ranked, label) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(await engineTip()).toHaveTextContent(label);
+  });
+
+  // Fails when an answer no reranker touched is labelled with one.
+  it("shows no rerank label when the answer names none", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [HIT],
+      reranked_by: "",
+      coverage: { complete: true, summary: "", legs: [{ leg: "knowledge", rerank: null }] },
+    });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("The best passage"));
+    expect(within(screen.getByRole("status")).queryByRole("note")).toBeNull();
+    expect(screen.queryByText(/Rerank score/)).toBeNull();
+  });
+
+  // Fails when a reranked passage hides the score that placed it.
+  it("shows the score the reranker gave a passage", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [{ ...HIT, rerank_score: 0.91234 }],
+      reranked_by: "ranker",
+    });
+    await openAndFind("events");
+    expect(await screen.findByText("Rerank score 0.912")).toBeInTheDocument();
+  });
+
   it("shows no label when nothing was found", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [], vector_methods: ["hnsw"] });
     await openAndFind("events");
@@ -1235,7 +1294,7 @@ describe("LibraryPassages", () => {
     await within(dialog).findByText("Problem report filed");
     // Read and filed where the hit is, at the revision the hit cites.
     expect(sent).toEqual([
-      ["knowledge.get", { org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
+      ["knowledge.get", { include_per_item: true, org: "o", namespace: "handbook", source_uri: IMPORTED.source_uri }],
       [
         "knowledge.reports.submit",
         {

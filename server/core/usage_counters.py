@@ -14,12 +14,12 @@ instead, one fold pass behind. A statement takes the rule as SQL (`COUNTERS` wit
 `TOTALS_BY_ID`).
 
 `loom.memory_usage_totals` is keyed by memory_id, so one writer's memories spread over
-every granule of the namespace's totals. A statement that orders or filters one writer's
-rows by the counters (`memory.list` by score, the stack's recent section) joins
-`folded_join` instead, the totals as the usage fold last copied them into
+every granule of the namespace's totals. A statement that orders one writer's rows by
+how much they helped (`usage_score.helped_sql`: `memory.list` by score, the stack's recent
+section) joins `folded_join` instead, the score the usage fold last wrote into
 `loom.memory_reinforcement`, whose key leads with the writer, and raises the rows it
 serves to the totals by id. Under the Postgres authority the score list serves its
-heads' counter rows instead and orders its page by them.
+heads' counter rows instead, in the same order.
 
 The statement reads `loom.memory` without a table alias and joins `usage_join(...)`; the
 expressions below name the row's own columns through the table (`memory.`), so a select
@@ -46,9 +46,7 @@ COUNTER_COLUMNS = {
         f"ifNull(usage_last_recalled, {_EPOCH})), {_EPOCH})"
     ),
 }
-EVIDENCE_COUNT = COUNTER_COLUMNS["evidence_count"]
 RECALL_COUNT = COUNTER_COLUMNS["recall_count"]
-LAST_RECALLED_AT = COUNTER_COLUMNS["last_recalled_at"]
 # The three under their column names, for a select list.
 COUNTERS = ", ".join(f"{expr} AS {name}" for name, expr in COUNTER_COLUMNS.items())
 
@@ -80,27 +78,23 @@ def usage_join(scope: Literal["namespace", "org", "all"]) -> str:
 
 
 def folded_join(writer: str = "") -> str:
-    """LEFT JOIN each `loom.memory` row of the statement's namespace to the usage totals
-    the fold last copied for its memory into `loom.memory_reinforcement`, as the same
-    `usage_*` columns `usage_join` gives. `writer`, a predicate over `agent` and
-    `user_id` in the statement's own parameters, keeps the read to that writer's rows of
-    the table, a prefix of its key.
+    """LEFT JOIN each `loom.memory` row of the statement's namespace to the score the fold
+    last wrote for its memory into `loom.memory_reinforcement`, as `usage_helped`
+    (`usage_score.helped`). `writer`, a predicate over `agent` and `user_id` in the
+    statement's own parameters, keeps the read to that writer's rows of the table, a
+    prefix of its key.
 
-    The values are the totals at the memory's last fold, so they lag usage since then.
-    The table holds one row per (agent, user_id, memory_key): of a key the writer holds
-    in two sessions, only the memory the fold wrote last takes its totals here. The
-    other keeps its own row's counters, its write's values, so the stack's recent
-    section leaves it out and the score list ranks it at its write's counts. A row an
-    older build folded names no memory and keeps them too, as that build wrote them to
-    `loom.memory`."""
+    The score is that of the memory's last fold, so it lags usage since then. The table
+    holds one row per (agent, user_id, memory_key): of a key the writer holds in two
+    sessions, only the memory the fold wrote last takes its score here. The other is
+    ordered by its own row's count, its write's. A folded row that names no memory joins
+    none."""
     where = _SCOPES["namespace"] + (f" AND {writer}" if writer else "")
     return f"""
         LEFT JOIN (
             SELECT agent AS usage_agent, user_id AS usage_user, memory_key AS usage_key,
                    argMax(memory_id, version) AS usage_mid,
-                   argMax(evidence_total, version) AS usage_evidence,
-                   argMax(recall_total, version) AS usage_recalls,
-                   argMax(last_recalled_at, version) AS usage_last_recalled
+                   argMax(reinforcement_count, version) AS usage_helped
             FROM loom.memory_reinforcement
             WHERE {where}
             GROUP BY agent, user_id, memory_key

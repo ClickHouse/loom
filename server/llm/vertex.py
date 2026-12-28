@@ -7,6 +7,7 @@ import json
 import re
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, ClassVar
 
 import httpx
@@ -18,11 +19,12 @@ from server.core.errors import GatewayRequiredError
 from server.core.llm_provider import vertex_route
 from server.llm import customer, traits, vertex_auth
 from server.llm._retry import retrying
+from server.llm.billing import Billed
 from server.llm.client import LLMResult
 from server.llm.json_text import strip_code_fence
-from server.llm.openai import Call, Reply, _report
+from server.llm.openai import Call, Reply
 from server.observability import cost_accumulator
-from server.observability.genai import generation_span
+from server.observability.genai import ProviderCall, provider_call
 from server.observability.provider_health import recording
 
 _SOURCE = "vertex:generateContent"
@@ -63,6 +65,18 @@ _SCHEMA_FIELDS = frozenset(
         "propertyOrdering",
     }
 )
+
+
+def _summed(starved: Reply, resent: Reply) -> Reply:
+    """The re-send's reply, counting the tokens of both requests: a starved reply and its
+    re-send are both billed."""
+    return replace(
+        resent,
+        tokens_in=starved.tokens_in + resent.tokens_in,
+        tokens_out=starved.tokens_out + resent.tokens_out,
+        cached_in=starved.cached_in + resent.cached_in,
+        hidden=starved.hidden + resent.hidden,
+    )
 
 
 def _check_schema(schema: object) -> None:
@@ -163,9 +177,7 @@ def _reply(data: dict[str, Any], *, json_mode: bool) -> tuple[Reply, bool]:
     return Reply(text, prompt, output + hidden, cached, hidden, stop), True
 
 
-def _report_unreported(
-    gen: Any, model: str, call: Call, reply: Reply, payload: dict[str, Any], cap: int
-) -> None:
+def _report_unreported(gen: ProviderCall, model: str, payload: dict[str, Any], cap: int) -> None:
     estimate = None
     if cost_accumulator.is_priced(model):
         # Estimate the input from serialized bytes, including schema and framing.
@@ -173,7 +185,6 @@ def _report_unreported(
         estimate = cost_accumulator.turn_cost_usd(model, input_tokens=size, output_tokens=cap)
     cost_accumulator.report_charge(model, estimate or 0.0, estimated=True)
     gen.record_accounting(usage_status="unknown", price_model=model, estimated_cost=estimate)
-    gen.record_content(system=call.system, user=call.user, output=reply.text)
 
 
 def _raise_for_vertex_status(response: httpx.Response, raw: bytearray) -> None:
@@ -210,8 +221,9 @@ async def _post(url: str, payload: dict[str, Any], timeout_s: float) -> dict[str
 
 
 class VertexLLMClient:
-    # The module that reports this client's usage (usage meter).
-    usage_reporter: ClassVar[str] = "server.llm.vertex"
+    # The module that reports this client's usage (usage meter): each reply's tokens go
+    # through `Billed` (`_send`); a reply with no usage is charged here.
+    usage_reporter: ClassVar[str] = "server.llm.billing"
     provider = "vertex"
 
     def __init__(self, model: str) -> None:
@@ -241,17 +253,26 @@ class VertexLLMClient:
         timeout_s = settings.llm_request_timeout_s
         deadline = time.monotonic() + timeout_s
         # One retry budget for both sends: a starved-cap resend gets no second one.
+        # The `llm.<stage>` span covers both, and each request sent is a span of its own.
         with (
+            provider_call(provider=self.provider, model=self.model) as gen,
             unavailable_after_retries(self.provider, self.model),
             recording(_SOURCE),
             call_budget(settings.llm_retry_total_s),
         ):
             async with asyncio.timeout(timeout_s):
                 cap = traits.output_cap(self.model, call.max_tokens)
-                reply = await self._send(call, cap, response_options, deadline)
+                reply = await self._send(gen, call, cap, response_options, deadline)
                 if reply.starved and reply.hidden:
-                    cap = traits.starved_cap(self.model, call.max_tokens, reply.hidden)
-                    reply = await self._send(call, cap, response_options, deadline)
+                    # Only a reply that reports its reasoning count is re-sent; `_send`
+                    # has noted that count.
+                    room = traits.starved_cap(self.model, call.max_tokens, cap)
+                    if room is not None:
+                        # Each send books its own ledger entry; the result counts both.
+                        resent = await self._send(gen, call, room, response_options, deadline)
+                        reply = _summed(reply, resent)
+            # The content of the reply the caller gets, recorded once.
+            gen.record_content(system=call.system, user=call.user, output=reply.text)
         return LLMResult(
             text=reply.text,
             tokens_in=reply.tokens_in,
@@ -263,22 +284,26 @@ class VertexLLMClient:
         )
 
     async def _send(
-        self, call: Call, cap: int, response_options: dict[str, Any], deadline: float
+        self,
+        gen: ProviderCall,
+        call: Call,
+        cap: int,
+        response_options: dict[str, Any],
+        deadline: float,
     ) -> Reply:
+        """The reply after the retries, billed on the request that answered it."""
         payload = _payload(call, cap, response_options)
-        with generation_span(provider=self.provider, model=self.model) as gen:
-            async for attempt in retrying(self.provider):
-                with attempt:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("Vertex AI completion exceeded its request deadline")
-                    gen.note_attempt()
-                    data = await _post(self._url, payload, remaining)
-                    reply, reported = _reply(data, json_mode=bool(response_options))
-                    if reported:
-                        traits.note_hidden(self.model, reply.hidden)
-                        _report(gen, self.model, call, reply)
-                    else:
-                        _report_unreported(gen, self.model, call, reply, payload, cap)
-                    return reply
+        async for attempt in retrying(self.provider):
+            with attempt:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Vertex AI completion exceeded its request deadline")
+                data = await gen.send(_post(self._url, payload, remaining))
+                reply, reported = _reply(data, json_mode=bool(response_options))
+                if reported:
+                    traits.note_hidden(self.model, reply.hidden)
+                    Billed(self.model, gen).add(reply.usage)
+                else:
+                    _report_unreported(gen, self.model, payload, cap)
+                return reply
         raise RuntimeError("Vertex AI retry loop exited without a completion")

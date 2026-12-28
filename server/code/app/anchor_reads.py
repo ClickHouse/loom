@@ -48,6 +48,9 @@ class Turnover:
 # parsed files a pass keeps: a full recheck reads every linked file of a repository
 _FILES_CACHED = 512
 
+# not a setting: versions of linked files a pass parses to find the commit of a change
+_VERSIONS_PER_PASS = 256
+
 
 class Recent[K, V](OrderedDict[K, V]):
     """A mapping that keeps its last `size` used entries."""
@@ -96,6 +99,13 @@ class RepoReads:
         self.successors: dict[tuple[str, ...], Successor] = {}
         # ranges `turnover` did not read whole: they changed more files than its limit
         self.wide_ranges = 0
+        # versions `anchor_since` may still read this pass to find the commit of a change,
+        # those it read (a commit, the paths read there), the walks it made over several
+        # commits, and those a bound cut
+        self.versions_left = _VERSIONS_PER_PASS
+        self.versions_walked: set[tuple[str, tuple[str, ...]]] = set()
+        self.since_walks = 0
+        self.since_capped = 0
 
     async def _once[T](self, key: tuple[Any, ...], read: Callable[[], Awaitable[T]]) -> T:
         if key not in self._read:
@@ -114,6 +124,12 @@ class RepoReads:
         """The mirror still holds `commit`: an old one may be gone after a history rewrite."""
         return await self._once(
             ("has", commit), lambda: code.has_commit(self.org, self.cns, commit)
+        )
+
+    async def scope(self, commit: str) -> code.IngestScope | None:
+        """`code.ingest_scope`: what the ingest reads at `commit`."""
+        return await self._once(
+            ("scope", commit), lambda: code.ingest_scope(self.org, self.cns, commit)
         )
 
     async def range(self, base: str, head: str) -> Range | None:
@@ -158,9 +174,7 @@ class RepoReads:
                 return []
             if not touched:
                 return []
-            scope = await self._once(
-                ("scope", head), lambda: code.ingest_scope(self.org, self.cns, head)
-            )
+            scope = await self.scope(head)
             if scope is None:
                 return None
 
@@ -325,9 +339,7 @@ class RepoReads:
         its prefixes (old -> its path at `head`, '' = deleted); None when the range
         cannot be read."""
         changed = await self.range(base, head)
-        scope = await self._once(
-            ("scope", head), lambda: code.ingest_scope(self.org, self.cns, head)
-        )
+        scope = await self.scope(head)
         if changed is None or scope is None:
             return None
         # by prefix first: the denylist is matched only on the files read
@@ -461,16 +473,29 @@ class RepoReads:
         f = await self.at(commit, path)
         return [d for d in f.defs if d.qualified_name == qualified_name] if f else []
 
+    async def path_commits(
+        self, base: str, head: str, paths: Sequence[str]
+    ) -> dict[str, list[CommitRef]]:
+        """`gitrepo.path_commits`: path -> the newest commits of `base..head` that changed
+        it, newest first; a path is read once per range, and one none changed is absent."""
+        known: dict[str, list[CommitRef]] = self._read.setdefault(("commits", base, head), {})
+        if asked := sorted(set(paths) - known.keys()):
+            found = await code.path_commits(self.org, self.cns, base, head, asked)
+            known.update({p: found.get(p, []) for p in asked})
+        return {p: refs for p in paths if (refs := known[p])}
+
+    async def ranked_commit(self, sha: str, head: str) -> CommitRef | None:
+        """`sha` as `path_commits` gives it, whatever paths it changed; None when git
+        cannot tell."""
+        return await self._once(
+            ("commit", sha, head), lambda: code.ranked_commit(self.org, self.cns, sha, head)
+        )
+
     async def last_commits(
         self, base: str, head: str, paths: Sequence[str]
     ) -> dict[str, CommitRef]:
-        """path -> the newest first-parent commit of `base..head` that changed it; a path
-        is read once per range."""
-        known: dict[str, CommitRef | None] = self._read.setdefault(("commits", base, head), {})
-        if asked := sorted(set(paths) - known.keys()):
-            found = await code.last_commits(self.org, self.cns, base, head, asked)
-            known.update({p: found.get(p) for p in asked})
-        return {p: ref for p in paths if (ref := known.get(p)) is not None}
+        """path -> the newest first-parent commit of `base..head` that changed it."""
+        return {p: refs[0] for p, refs in (await self.path_commits(base, head, paths)).items()}
 
 
 def link_of(row: FollowRow) -> Link:

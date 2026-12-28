@@ -68,7 +68,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import instances, org_registry
+from server.core import governance_journal, instances, org_registry
 from server.core.ch import get_client, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -400,7 +400,8 @@ async def run_once(*, ch: _CHClient | None = None) -> dict[str, int]:
 
 async def run_pass() -> dict[str, int]:
     set_query_tag(f"worker.{WORKER}")
-    with record_pass(WORKER) as rec:
+    # One path for the pass: an orphan's postings and a reset's are both the pass's own.
+    with record_pass(WORKER) as rec, governance_journal.not_journalled("knowledge.chunk_terms"):
         outcome = await run_once()
         rec.outcome = dict(outcome)
     if outcome.get("behind") or outcome.get("waiting"):

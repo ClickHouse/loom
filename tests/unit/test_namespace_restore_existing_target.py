@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -19,6 +20,7 @@ import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.naming import shadow_of
 from server.core.principals import personal_name
 from server.identity.api.models import (
     NamespaceDeleteInput,
@@ -29,6 +31,8 @@ from server.identity.api.models import (
 from server.identity.app import namespace as h
 from server.identity.app import namespace_snapshot
 from server.identity.app.directory import IdentityDirectory
+from server.memory.app import labels
+from server.memory.domain.labels import ItemEvidence, LabelSet
 from server.operations.base import Role
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -107,6 +111,10 @@ def wire(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(_audit, "emit", _no_audit)
     monkeypatch.setattr(_audit, "emit_strict", _no_audit)
+    # The restorer's run read nothing: a row no stored version or seal verifies is its
+    # content with the payload's namespace entries alone.
+    read = LabelSet((), (), "person", "person")
+    monkeypatch.setattr(labels, "restore_reads", AsyncMock(return_value=(read, ItemEvidence())))
     nc.reset()
 
     def _install(row: dict[str, Any] | None, caller: str, role: Role) -> _CH:
@@ -266,6 +274,51 @@ async def test_an_admin_restores_into_an_unregistered_target_in_use(wire, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("taken_in", [ORG, "rival"])
+async def test_a_restore_names_where_its_snapshot_was_taken_only_in_its_scoped_row(
+    wire, monkeypatch, taken_in: str
+) -> None:
+    """A payload says where it was taken, and its caller sends it. Fails when the
+    namespace row a restore creates, which every member of the target reads, names that
+    org or namespace, or when the restore's audit row keeps them in fields its readers
+    do not scope."""
+    from server.erasure.domain.failure_reason import caller_audit_subject
+    from server.observability import audit as _audit
+
+    install, _grants = wire
+    ch = install(None, "kim@x", Role.WRITER)
+    recorded: list[dict[str, Any]] = []
+
+    async def _record(**row: Any) -> str:
+        recorded.append(row)
+        return ""
+
+    monkeypatch.setattr(_audit, "emit_strict", _record)
+    inp = _restore_input()
+    payload = inp.payload.model_copy(update={"org": taken_in})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert out.restored
+    [created] = ch.rows_for("loom.namespaces")
+    assert (created["namespace"], created["owner_email"]) == (NS, "kim@x")
+    assert created["description"] == "Restored from a snapshot"
+    [row] = recorded
+    assert (row["event_type"], row["org"], row["namespace"]) == ("namespace.restore", ORG, NS)
+    subject = row["subject"]
+    assert (subject["source_org"], subject["source_namespace"]) == (taken_in, "elsewhere")
+    stored = json.dumps(subject)
+    reads = frozenset({"elsewhere"})
+    whole = caller_audit_subject(row["event_type"], stored, readable_names=reads, org=ORG)
+    # Only a reader of the source in the target's own org gets the row as stored.
+    assert (whole == stored) is (taken_in == ORG)
+    for answered in (whole, caller_audit_subject(row["event_type"], stored, org=ORG)):
+        if answered != stored:
+            assert "elsewhere" not in answered and "rival" not in answered
+            assert json.loads(answered)["counts"] == subject["counts"]
+
+
+@pytest.mark.asyncio
 async def test_a_restore_refuses_an_unregistered_target_in_use(wire, monkeypatch) -> None:
     install, _grants = wire
     _in_use(monkeypatch)
@@ -343,6 +396,63 @@ async def test_an_admin_restore_reactivates_the_row_it_found(wire) -> None:
         k: v for k, v in old.items() if k not in ("active", "updated_at")
     }
     assert row["classification"] == "restricted" and row["password_hash"] == "hash"
+
+
+def _directory_read_before_the_delete(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """This process's unexpired read of the org's namespace directory, taken while the
+    namespace was live: another process served its delete."""
+    from server.identity.app import namespace_kinds
+
+    seen = namespace_kinds.Directory({NS: "memory"})
+    monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_restore_that_brings_a_namespace_back_expires_this_processes_directory(
+    wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this process's read of the org's soft-deleted namespaces outlives a
+    restore that brought one back: an op by memory id served here leaves a namespace it
+    counts deleted out of the holders of its ids. Or when the expired read counts the
+    namespace deleted, which a read that then fails would serve a fan-out."""
+    from server.identity.app import namespace_kinds
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(), "owner@x", Role.ADMIN)
+    seen = _directory_read_before_the_delete(monkeypatch)
+    out = await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert out.restored is True
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+
+
+@pytest.mark.asyncio
+async def test_a_register_that_brings_a_namespace_back_expires_this_processes_directory(
+    wire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this process's read of the org's soft-deleted namespaces outlives a
+    register that brought one back, or when the expired read counts the namespace
+    deleted, as for a restore. A register of a live namespace expires nothing, and one
+    that soft-deletes it expires the read again."""
+    from server.identity.app import namespace_kinds
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    ch = install(_deleted_row(), "owner@x", Role.ADMIN)
+    seen = _directory_read_before_the_delete(monkeypatch)
+    back = NamespaceRegisterInput(org=ORG, namespace=NS, owner_email="owner@x", active=True)
+    await h.handle_namespace_register(back)
+    (row,) = ch.rows_for("loom.namespaces")
+    assert row["active"] is True
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
+    ch.namespace_row = row
+    monkeypatch.setitem(namespace_kinds._cache, ORG, (float("inf"), seen))
+    await h.handle_namespace_register(back)
+    assert namespace_kinds._cache[ORG] == (float("inf"), seen)
+    await h.handle_namespace_register(back.model_copy(update={"active": False}))
+    assert ch.rows_for("loom.namespaces")[-1]["active"] is False
+    assert namespace_kinds._cache[ORG] == (0.0, seen)
 
 
 def test_register_keeps_created_at_and_duplicate_threshold() -> None:
@@ -539,9 +649,9 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
     )
     order: list[str] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> bool:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
         order.append(f"memories:{len(rows)}")
-        return True  # a batch's publication left to the delivery worker
+        return True, []  # a batch's publication left to the delivery worker
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         order.append(f"audit:{subject['counts']}")
@@ -570,8 +680,70 @@ async def test_a_restore_records_itself_after_its_memories_commit(wire, monkeypa
         inp.model_copy(update={"payload": payload})
     )
     assert out.restored is True and out.publication_pending is True
-    counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0}
+    # No stored version matches the row and it carries no seal: the caller's content.
+    counts = {"memories": 1, "types": 0, "grants": 0, "erased_skipped": 0, "written_as_content": 1}
     assert order == ["memories:1", f"audit:{counts}"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_protection_leaves_out_is_not_counted_as_written(wire, monkeypatch) -> None:
+    """Fails when the answer counts a row as written as the caller's content while memory
+    protection left it out, before the restore wrote (`without_protected`) or while it
+    wrote (`insert_version_rows`): each such row is counted in `skipped_protected` alone."""
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app import snapshot_rows
+
+    install, grants = wire
+    grants[(ORG, NS, "owner@x")] = Role.ADMIN
+    install(_deleted_row(active=True), "owner@x", Role.ADMIN)
+    set_current_auth(
+        AuthInfo(
+            subject="owner@x",
+            org=ORG,
+            namespaces=(NS,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+
+    async def _judged(rows: Any, *, ch: Any) -> tuple[list[Any], int]:
+        kept = [r for r in rows if r["memory_key"] != "before"]
+        return kept, len(rows) - len(kept)
+
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
+        return False, [r for r in rows if r["memory_key"] == "during"]
+
+    monkeypatch.setattr(snapshot_rows, "without_protected", _judged)
+    monkeypatch.setattr(snapshot_rows, "insert_version_rows", _insert)
+    inp = _restore_input()
+    memories = [
+        _SnapshotMemoryRow(
+            memory_id=f"3333333{i}-3333-3333-3333-333333333333",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=f'"{key}"',
+            confidence=1.0,
+            source_trace="",
+            pinned=False,
+        )
+        for i, key in enumerate(("before", "during", "written"))
+    ]
+    payload = inp.payload.model_copy(update={"memories": memories, "memory_count": 3})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert out.counts == {
+        "memories": 3,
+        "types": 0,
+        "grants": 0,
+        "erased_skipped": 0,
+        "written_as_content": 1,
+        "skipped_protected": 2,
+    }
 
 
 # ------------------------------------------------- a required regression suite
@@ -609,9 +781,9 @@ def _held_restore(wire: Any, monkeypatch: pytest.MonkeyPatch, **memory: Any) -> 
     written: list[int] = []
     audited: list[dict[str, Any]] = []
 
-    async def _insert(rows: Any, *, ch: Any) -> bool:
+    async def _insert(rows: Any, *, ch: Any) -> tuple[bool, list[Any]]:
         written.append(len(rows))
-        return False
+        return False, []
 
     async def _record(*_a: Any, subject: dict[str, Any], **_k: Any) -> str:
         audited.append(subject)
@@ -682,10 +854,10 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     import server.memory.store as store
 
     ch, inp, written, audited = _held_restore(wire, monkeypatch)
-    read: list[Any] = []
+    read: list[list[Any]] = []
 
     async def _heads(keys: list[Any], **_: Any) -> dict[Any, Any]:
-        read.extend(keys)
+        read.append(list(keys))
         return {
             k: store.MemoryRow(
                 memory_id="44444444-4444-4444-4444-444444444444",
@@ -704,6 +876,7 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
                 expires_at=None,
             )
             for k in keys
+            if k[1] == NS
         }
 
     monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
@@ -711,8 +884,12 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     out = await namespace_snapshot.handle_namespace_restore(inp)
 
     assert out.restored is True and written == [1] and len(audited) == 1
-    # Only the head of the row the suites would hold is read.
-    assert read == [(ORG, NS, "a", "-", "-", _HELD_KEY)]
+    # Only the head of the row the suites would hold is read, then once the rows are in the
+    # key's version under the target's derived shadow, which holds none.
+    assert read == [
+        [(ORG, NS, "a", "-", "-", _HELD_KEY)],
+        [(ORG, shadow_of(NS), "a", "-", "-", _HELD_KEY)],
+    ]
     assert [r["active"] for r in ch.rows_for("loom.namespaces")] == [True]
 
 

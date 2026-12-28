@@ -13,11 +13,11 @@ import asyncio
 import json
 from dataclasses import replace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.api.models_search import CodeSearchOutput
 from server.code.app import search as cs
 from server.code.app.search import pipeline as cs_pipeline
 from server.code.app.search import rerank as cs_rerank
@@ -230,6 +230,8 @@ def test_an_answer_that_is_not_one_such_line_is_no_sentence_and_says_so(answer: 
 
 def test_an_answer_the_provider_cut_is_no_sentence() -> None:
     class _Stops(PickModel):
+        stop: str
+
         async def complete(self, system: str, user: str, **kw: Any) -> LLMResult:
             return replace(await super().complete(system, user, **kw), stop_reason=self.stop)
 
@@ -257,13 +259,15 @@ def test_a_budget_shorter_than_a_model_call_skips_the_cause_and_keeps_the_pick()
     units = [_unit(n, f"def f{n}():\n    pass") for n in range(3)]
     model = _high(_SENTENCE, 2)
 
-    def stage(left_ms: int) -> Any:
+    def stage(left_ms: int, *, omit: bool = False) -> Any:
         st = _served(model, units[2:], budget=deadline.start(6000))
         with patch.object(deadline.Budget, "left_ms", lambda self: left_ms):
-            asyncio.run(cs_rerank._cause_stage(ISSUE, units, st))
+            asyncio.run(cs_rerank._cause_stage(ISSUE, units, st, omit=omit))
         return st.result
 
     # what the pick left is 1 ms short of a model call's floor and the page's reserve
+    omitted = stage(2599, omit=True)
+    assert not omitted.partial and omitted.retrieval_work["pick_cause_omitted"] == 1
     result = stage(2599)
     assert model.cause_calls == [] and (result.pick_confidence, result.pick_cause) == ("high", "")
     assert result.partial_reason == "deadline 6000 ms: cause skipped"
@@ -395,7 +399,8 @@ def test_a_cause_call_held_before_it_is_sent_fails_the_search(hold: Exception) -
 
 
 def test_a_reply_cut_by_the_budget_is_not_replayed(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def skipped(report: str, ranked: Any, st: Any) -> None:
+    async def skipped(report: str, ranked: Any, st: Any, *, omit: bool) -> None:
+        assert not omit
         st.result.budget.drop("cause skipped")
 
     monkeypatch.setattr(cs_pipeline, "_cause_stage", skipped)
@@ -407,7 +412,7 @@ def test_a_reply_cut_by_the_budget_is_not_replayed(monkeypatch: pytest.MonkeyPat
 def test_a_window_that_serves_another_unit_first_makes_no_cause_call() -> None:
     # the seen-set drops the model's first pick: the word goes with it, and no call is
     # made for a sentence the reply would not carry, so none can cut or fail the reply
-    model = _Raises(RuntimeError("provider down"))
+    model: PickModel = _Raises(RuntimeError("provider down"))
     result = _search(model, rerank_endpoint="builtin:pick", exclude_unit_ids=["a3"])
     assert _page(result)[0] == "a2" and (result.pick_confidence, result.pick_cause) == ("", "")
     assert model.cause_calls == [] and "cause_failed" not in result.retrieval_work
@@ -459,23 +464,35 @@ def test_a_reply_that_abstains_makes_no_cause_call() -> None:
     assert "cause_failed" not in result.retrieval_work and not result.partial
 
 
-def test_a_later_page_searched_again_carries_no_sentence(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("offset", "reason", "ids"),
+    [
+        (0, "search_scope_unrecorded", ["a3", "a2", "b1"]),
+        (1, "expired", ["a2", "b1", "a1"]),
+        (3, "pool_not_found", ["a1"]),
+    ],
+)
+def test_a_page_searched_again_keeps_the_pick_but_only_the_first_asks_for_a_cause(
+    monkeypatch: pytest.MonkeyPatch, offset: int, reason: str, ids: list[str]
 ) -> None:
     from server.code.app.search import handler
 
-    async def searched(request: CodeSearchInput) -> CodeSearchOutput:
-        units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", body="b") for i in range(4)]
-        return CodeSearchOutput(
-            results=units, route="hybrid", pick_confidence="high", pick_cause=_SENTENCE
-        )
-
-    monkeypatch.setattr(handler, "handle_code_search", searched)
-    request = CodeSearchInput(org="o", namespace="n", query=ISSUE, top_k=2, rerank="builtin:pick")
-    page = asyncio.run(handler._page_by_research(request, offset=2, reason="pool_not_found"))
-    assert (page.pick_confidence, page.pick_cause) == ("", "")
-    first = asyncio.run(handler._page_by_research(request, offset=0, reason="pool_not_found"))
-    assert (first.pick_confidence, first.pick_cause) == ("high", _SENTENCE)
+    monkeypatch.setattr(
+        handler, "_serve_search_page", AsyncMock(return_value=(None, reason, offset))
+    )
+    model = _high(_SENTENCE)
+    degradations.begin()
+    page, puts = _handle(monkeypatch, model, rerank="builtin:pick", cursor="cursor", noted=True)
+    assert page["as_of"]["page_fallback"] == reason and page["as_of"]["page_offset"] == offset
+    assert [unit["unit_id"] for unit in page["results"]] == ids
+    assert len(model.calls) == 1 and puts == []
+    assert degradations.current() == ["code_index: lexical_leg_dropped (DatabaseError)"]
+    if offset:
+        assert "pick_confidence" not in page and "pick_cause" not in page
+        assert model.cause_calls == []
+    else:
+        assert page["pick_confidence"] == "high" and page["pick_cause"] == _SENTENCE
+        assert len(model.cause_calls) == 1
 
 
 def test_an_empty_sentence_is_off_the_wire() -> None:
@@ -490,7 +507,7 @@ def test_no_pick_model_and_an_llm_free_read_make_no_cause_call() -> None:
     model = _high(_SENTENCE)
     result = _search(model, rerank_endpoint="builtin:pick", pick_model="")
     assert model.calls == model.cause_calls == [] and result.pick_cause == ""
-    with patch.object(cs_rerank, "reads_llm_free", lambda: True):
+    with patch.object(cs_rerank, "no_llm_call", lambda: True):
         result = _search(model, rerank_endpoint="builtin:pick")
     assert model.calls == model.cause_calls == [] and result.pick_cause == ""
 
@@ -510,3 +527,44 @@ def test_the_cause_call_is_a_stage_of_its_own() -> None:
         rerank_endpoint="builtin:pick",
     )
     assert seen == ["code_pick", "code_cause"]
+
+
+def test_omitting_the_pick_cause_keeps_results_and_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    baseline = _high(_SENTENCE)
+    old, _ = _handle(monkeypatch, baseline, rerank="builtin:pick", report=ISSUE)
+    model = _high(_SENTENCE)
+    new, puts = _handle(
+        monkeypatch, model, rerank="builtin:pick", omit_pick_cause=True, report=ISSUE
+    )
+    assert len(baseline.cause_calls) == 1 and old["pick_cause"] == _SENTENCE
+    assert len(model.calls) == 1 and not model.cause_calls
+    assert model.calls == baseline.calls
+    assert new["results"] == old["results"]
+    assert new["pick_confidence"] == old["pick_confidence"] == "high"
+    assert new["retrieval_work"]["pick_cause_omitted"] == 1
+    assert not new.get("pick_cause") and not new.get("partial") and len(puts) == 1
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Where does the client send the bucket and key with a retry on upload?",
+        "Where does the client silently discard the body instead of sending the request?",
+        "Trace the transition from a healthy service to a server that refuses connections.",
+    ],
+)
+def test_only_the_caller_can_omit_the_pick_cause(query: str) -> None:
+    model = _high(_SENTENCE)
+    result = _search(model, query, rerank_endpoint="builtin:pick")
+    assert len(model.calls) == len(model.cause_calls) == 1
+    assert result.pick_cause == _SENTENCE
+    assert "pick_cause_omitted" not in result.retrieval_work
+
+
+def test_a_medium_pick_has_no_cause_call_to_omit() -> None:
+    model = _picks(1, confidence="medium")
+    result = _search(model, rerank_endpoint="builtin:pick", omit_pick_cause=True)
+    assert result.pick_confidence == "medium"
+    assert not model.cause_calls and "pick_cause_omitted" not in result.retrieval_work

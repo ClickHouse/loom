@@ -1,13 +1,13 @@
-"""Deployment keys sealed under the root secret: the hold key that keys held document
+"""Deployment keys sealed under the sealing root: the hold key that keys held document
 values (`server.knowledge.app.screening.hold_key`) and the entity hash key that keys
 entity match values (`server.memory.app.entity_key`).
 
 Each is 32 random bytes in one row (id 0) of its own table, drawn once under a cluster
 lease named after its sealing purpose, so every replica keys with the same one, and
-loaded by each process. `loom secrets reseal` rewrites the row under a new root, holding
-the same lease, and never changes the key: what was keyed under it stays valid across a
-root-secret rotation. A row that opens with neither root is never replaced, which would
-orphan everything keyed under it.
+loaded by each process. `loom secrets reseal` rewrites the row under the sealing root,
+holding the same lease, and never changes the key: what was keyed under it stays valid
+across a root replacement. A row that opens under none of the roots this process holds is
+never replaced, which would orphan everything keyed under it.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.secrets_at_rest import seal, unseal
 
 KEY_BYTES: Final = 32
-_LEASE_TTL_S: Final = 60
+_LEASE_TTL_S: Final = 60  # not a setting: each statement under it is bounded by a share of it
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +37,7 @@ class SealedKey:
 
 
 class KeyUnopened(Exception):
-    """The stored row opens with neither root secret."""
+    """The stored row opens under none of the roots this process holds."""
 
 
 async def stored(key: SealedKey, *, ch: _CHClient | None = None) -> str | None:
@@ -69,8 +69,8 @@ async def lease(key: SealedKey, *, wait_s: float, ch: Any = None) -> AsyncIterat
 async def load_or_draw(key: SealedKey, *, wait_s: float) -> bytes:
     """The key: the stored row opened, or with no row one key drawn under the key's
     lease, the table read again inside it. LeaseBusy while another replica keeps the
-    lease past `wait_s`; KeyUnopened when the row opens with neither root secret, and
-    nothing is drawn over it."""
+    lease past `wait_s`; KeyUnopened when the row opens under none of the roots this
+    process holds, and nothing is drawn over it."""
     sealed = await stored(key)
     if sealed is None:
         async with lease(key, wait_s=wait_s):

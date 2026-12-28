@@ -88,7 +88,8 @@ def test_next_steps_are_pasteable_and_never_print_the_token() -> None:
     )
     assert "set -a && . /srv/out/.env && set +a" in text
     assert (
-        "claude mcp add --transport http loom http://loom.example:7777/mcp?toolset=coding" in text
+        'claude mcp add --transport http loom "http://loom.example:7777/mcp?toolset=coding&schema_profile=compact"'
+        in text
     )
     assert '-H "Authorization: Bearer $LOOM_API_KEY" -s user' in text
     assert "from loom import Agent" in text
@@ -203,6 +204,9 @@ def _starter_server(search_hits: list[dict[str, Any]]) -> tuple[Any, list[str]]:
             return httpx.Response(200, json={"found": True, "version": 1, **body})
         if op == "knowledge.search":
             return httpx.Response(200, json={"results": search_hits})
+        if op == "memory.set":
+            # A server that applied the write's `labels` says so in `label_checked`.
+            return httpx.Response(200, json={"version": 1, "label_checked": True})
         return httpx.Response(200, json={"ok": True, "tombstoned": True})
 
     return httpx.MockTransport(handle), calls

@@ -62,6 +62,8 @@ def head_row(head: pg_threads.Head) -> dict[str, Any]:
         "created_at": to_naive_utc(head.created_at),
         "updated_at": to_naive_utc(head.updated_at),
         "tombstoned_at": None,
+        "label_set_id": head.label_set_id,
+        "reach_removed": list(head.reach_removed),
     }
 
 

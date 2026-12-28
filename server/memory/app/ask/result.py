@@ -4,12 +4,15 @@ answer, the grounding label and the synthesis pool's composition."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any, Literal
 
 from server.memory.app.ask.prompts import _INFERENCE_MARK, _WORLD_KNOWLEDGE_MARK
+from server.memory.domain import provenance
 from server.memory.domain.ask_definitions import other_claims
+from server.memory.domain.prompt_fence import printed_key
 
 AnswerGrounding = Literal["", "memory", "mixed"]
 
@@ -28,6 +31,10 @@ def answer_grounding(answer: str, *, allow_world: bool) -> AnswerGrounding:
 @dataclass
 class MemoryAskResult:
     answer: str = ""
+    # The copied class of the records the answer, its notes and the entities it followed
+    # were built from (`answer_class`); `imported` until a route names them: a precedent,
+    # a record or a route that reads them otherwise is served as copied.
+    source_class: str = "imported"
     # synthesized | retrieval_only | abstained | record
     source: str = "synthesized"
     abstain: bool = False
@@ -153,6 +160,28 @@ class MemoryAskResult:
     count_recomputed: bool = False
 
 
+def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
+    """The class an answer built from `rows` (memory hits), the other claims of the
+    definitions among them and the knowledge `passages` is served under: the copied class
+    of the strictest of them (`provenance.copied_of`). A hit and a passage carry the class
+    their row stores, or none: a code hit keeps none, and a row stored before rows kept a
+    class, or read by a statement that selects none, holds ''. So '' is no class, and
+    counts as copied. Another claim carries the class it is served under, `imported` for a
+    head that stores none (`provenance.fenced_class`). Some hits carry a computed class
+    instead. A chunk, session digest, entity summary or observation hit names the copied
+    class of the text it repeats, so its '' is Loom's own text and adds none
+    (`provenance.hit_class`). A search's derived aggregate names the copied class of the
+    memories it counts, and `derived` for '', their being written in Loom
+    (`search.evidence._derived_evidence_hit`), so it never holds ''."""
+    listed = list(rows)
+    held = [*(claim for m in listed for claim in other_claims(m)), *passages]
+    classes = [
+        *(c for r in listed if (c := provenance.hit_class(r)) is not None),
+        *(str(getattr(r, "source_class", "") or "") for r in held),
+    ]
+    return provenance.copied_of(*classes)
+
+
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:
     """The grounding memories whose key is in `keys`, in grounding order."""
     want = set(keys)
@@ -195,7 +224,14 @@ _CITE_MARKER_RE = re.compile(r"\[([^\[\]]+)\]")
 # as uncited, which escalates the cheap tier, blocks the precedent store and
 # fires the deep pass on every call under depth=auto. Every candidate is
 # window-filtered below, so a token that is not a window key cites nothing.
-_CITE_HASH_RE = re.compile(r"#\s*`?([A-Za-z][A-Za-z0-9_:./\-]{2,})`?")
+# A bare token starts at a letter and runs over the characters a printed key holds
+# (`prompt_fence.fence_label`), a `#` only before a closing number, as a turn's key
+# holds it (`turn:<session>:<minute>#2`): a key that holds `@`, `+` or a letter outside
+# ASCII is read whole, and "#a/#b" stays two tokens.
+_CITE_HASH_RE = re.compile(r"#\s*`?([^\W\d_][\w.:/@+\-]{2,}(?:#\d+)?)`?")
+# The ASCII run such a token starts with, where a letter of another script follows it:
+# an answer in a script written without spaces cites "#ci_cacheによると".
+_CITE_ASCII_HEAD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.:/@+\-]{2,}(?=[^\x00-\x7f])")
 _CITE_PAREN_RE = re.compile(r"\(([^()]{3,400})\)")
 
 
@@ -203,7 +239,9 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
     """The grounding memories the answer cites — as "[key]", "(#key, #key2)" or
     a bare "#key" — in grounding order, a definition's other claims after it. Empty
     when nothing matches (caller falls back to citing every grounding memory rather
-    than nothing)."""
+    than nothing). A key is cited as stored or as the prompt prints it, by the fence's
+    label rule (`prompt_fence.printed_key`), and is returned as stored; two keys the
+    prompt prints alike are both cited by that form."""
     # Normalise the marker text: gpt-4o-mini-class models write
     # "[#user_task_deadline]" or "[`key`]" for a key shown as "[key]" — most
     # cheap answers carry a "#" prefix, which would read as "cited nothing" and
@@ -219,7 +257,11 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
         for tok in re.split(r"[,\s;]+", m.group(1)):
             marked.add(tok.strip().strip("`").lstrip("#").rstrip(".").strip())
     for m in _CITE_HASH_RE.finditer(answer):
-        marked.add(m.group(1).rstrip(".").strip())
+        token = m.group(1)
+        # With and without the punctuation a sentence or a next token leaves at its end.
+        marked.update((token.rstrip("."), token.rstrip(".:/@+-")))
+        if head := _CITE_ASCII_HEAD_RE.match(token):
+            marked.add(head.group(0).rstrip(".:/@+-"))
     marked.discard("")
     if not marked:
         return []
@@ -227,6 +269,6 @@ def _keys_cited(answer: str, memories: list[Any]) -> list[str]:
     for m in memories:
         # A definition's other claims are printed under it, each under its own key.
         for k in (getattr(m, "memory_key", "") or "", *(o.memory_key for o in other_claims(m))):
-            if k and k in marked and k not in out:
+            if k and k not in out and (k in marked or printed_key(k) in marked):
                 out.append(k)
     return out

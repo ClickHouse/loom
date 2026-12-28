@@ -1,0 +1,502 @@
+[
+  {
+    "question": "billing-faq",
+    "expected": "billing-faq",
+    "class": "exact"
+  },
+  {
+    "question": "open payroll-handbook",
+    "expected": "payroll-handbook",
+    "class": "exact"
+  },
+  {
+    "question": "incident-reviews",
+    "expected": "incident-reviews",
+    "class": "exact"
+  },
+  {
+    "question": "where is api-reference",
+    "expected": "api-reference",
+    "class": "exact"
+  },
+  {
+    "question": "release-notes",
+    "expected": "release-notes",
+    "class": "exact"
+  },
+  {
+    "question": "qa-test-plans",
+    "expected": "qa-test-plans",
+    "class": "exact"
+  },
+  {
+    "question": "brand-guidelines",
+    "expected": "brand-guidelines",
+    "class": "exact"
+  },
+  {
+    "question": "privacy-requests",
+    "expected": "privacy-requests",
+    "class": "exact"
+  },
+  {
+    "question": "procurement",
+    "expected": "procurement",
+    "class": "exact"
+  },
+  {
+    "question": "localization",
+    "expected": "localization",
+    "class": "exact"
+  },
+  {
+    "question": "tax-filings",
+    "expected": "tax-filings",
+    "class": "exact"
+  },
+  {
+    "question": "support-chat",
+    "expected": "support-chat",
+    "class": "exact"
+  },
+  {
+    "question": "urgent-escalations",
+    "expected": "urgent-escalations",
+    "class": "exact"
+  },
+  {
+    "question": "macros",
+    "expected": "macros",
+    "class": "exact"
+  },
+  {
+    "question": "engineering-chat",
+    "expected": "engineering-chat",
+    "class": "exact"
+  },
+  {
+    "question": "flaky-tests",
+    "expected": "flaky-tests",
+    "class": "exact"
+  },
+  {
+    "question": "deploys",
+    "expected": "deploys",
+    "class": "exact"
+  },
+  {
+    "question": "kudos",
+    "expected": "kudos",
+    "class": "exact"
+  },
+  {
+    "question": "it-helpdesk",
+    "expected": "it-helpdesk",
+    "class": "exact"
+  },
+  {
+    "question": "show me churn-analysis",
+    "expected": "churn-analysis",
+    "class": "exact"
+  },
+  {
+    "question": "invoices and failed card payments",
+    "expected": "billing-faq",
+    "class": "keyword"
+  },
+  {
+    "question": "expense reimbursements and bonuses",
+    "expected": "payroll-handbook",
+    "class": "keyword"
+  },
+  {
+    "question": "production outage timelines and actions",
+    "expected": "incident-reviews",
+    "class": "keyword"
+  },
+  {
+    "question": "first-week checklist for new employees",
+    "expected": "onboarding-guides",
+    "class": "keyword"
+  },
+  {
+    "question": "demo calls with prospective customers",
+    "expected": "sales-calls",
+    "class": "keyword"
+  },
+  {
+    "question": "crash reports for the Android app",
+    "expected": "mobile-app-bugs",
+    "class": "keyword"
+  },
+  {
+    "question": "laptop encryption policy",
+    "expected": "security-policies",
+    "class": "keyword"
+  },
+  {
+    "question": "typography and colour palette",
+    "expected": "design-system",
+    "class": "keyword"
+  },
+  {
+    "question": "signed non-disclosure agreements",
+    "expected": "legal-contracts",
+    "class": "keyword"
+  },
+  {
+    "question": "status of candidate interview loops",
+    "expected": "hiring-pipeline",
+    "class": "keyword"
+  },
+  {
+    "question": "table lineage in the analytics warehouse",
+    "expected": "data-warehouse-docs",
+    "class": "keyword"
+  },
+  {
+    "question": "budgets of paid advertising campaigns",
+    "expected": "marketing-campaigns",
+    "class": "keyword"
+  },
+  {
+    "question": "quarterly board meeting recordings",
+    "expected": "board-meetings",
+    "class": "keyword"
+  },
+  {
+    "question": "REST API error codes",
+    "expected": "api-reference",
+    "class": "keyword"
+  },
+  {
+    "question": "DNS and networking work items",
+    "expected": "infrastructure-tickets",
+    "class": "keyword"
+  },
+  {
+    "question": "monthly cash flow statements",
+    "expected": "finance-reports",
+    "class": "keyword"
+  },
+  {
+    "question": "hotel booking rules and meal allowances",
+    "expected": "travel-policy",
+    "class": "keyword"
+  },
+  {
+    "question": "planned features for the next four quarters",
+    "expected": "product-roadmap",
+    "class": "keyword"
+  },
+  {
+    "question": "automated test cases run before a release",
+    "expected": "qa-test-plans",
+    "class": "keyword"
+  },
+  {
+    "question": "daily stand-up progress and blockers",
+    "expected": "team-standups",
+    "class": "keyword"
+  },
+  {
+    "question": "export or delete personal data",
+    "expected": "privacy-requests",
+    "class": "keyword"
+  },
+  {
+    "question": "technical design proposals open for comment",
+    "expected": "engineering-rfcs",
+    "class": "keyword"
+  },
+  {
+    "question": "product training sessions for resellers",
+    "expected": "training-webinars",
+    "class": "keyword"
+  },
+  {
+    "question": "supplier quotes and purchase orders",
+    "expected": "procurement",
+    "class": "keyword"
+  },
+  {
+    "question": "screen reader audit findings",
+    "expected": "accessibility-audits",
+    "class": "keyword"
+  },
+  {
+    "question": "translation glossary",
+    "expected": "localization",
+    "class": "keyword"
+  },
+  {
+    "question": "usability test sessions with prototypes",
+    "expected": "user-research",
+    "class": "keyword"
+  },
+  {
+    "question": "parental leave enrollment forms",
+    "expected": "benefits-enrollment",
+    "class": "keyword"
+  },
+  {
+    "question": "cohort retention charts",
+    "expected": "churn-analysis",
+    "class": "keyword"
+  },
+  {
+    "question": "sales tax filing deadlines",
+    "expected": "tax-filings",
+    "class": "keyword"
+  },
+  {
+    "question": "urgent tickets handed to engineering",
+    "expected": "urgent-escalations",
+    "class": "keyword"
+  },
+  {
+    "question": "refunds above the amount an agent may approve",
+    "expected": "refund-approvals",
+    "class": "keyword"
+  },
+  {
+    "question": "status messages during a service outage",
+    "expected": "outage-updates",
+    "class": "keyword"
+  },
+  {
+    "question": "saved replies for common customer questions",
+    "expected": "macros",
+    "class": "keyword"
+  },
+  {
+    "question": "questions from the largest enterprise customers",
+    "expected": "vip-accounts",
+    "class": "keyword"
+  },
+  {
+    "question": "each deploy to production and its rollback",
+    "expected": "deploys",
+    "class": "keyword"
+  },
+  {
+    "question": "on-call shift notes",
+    "expected": "on-call-handoffs",
+    "class": "keyword"
+  },
+  {
+    "question": "schema changes to the production database",
+    "expected": "database-migrations",
+    "class": "keyword"
+  },
+  {
+    "question": "desk booking and building badges",
+    "expected": "office-facilities",
+    "class": "keyword"
+  },
+  {
+    "question": "conference booths and the annual offsite",
+    "expected": "events-planning",
+    "class": "keyword"
+  },
+  {
+    "question": "my card was declined when I paid, where do customers ask about that",
+    "expected": "billing-faq",
+    "class": "paraphrase"
+  },
+  {
+    "question": "when do we get our salary",
+    "expected": "payroll-handbook",
+    "class": "paraphrase"
+  },
+  {
+    "question": "postmortems of past downtime",
+    "expected": "incident-reviews",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what should a new hire do in their first days",
+    "expected": "onboarding-guides",
+    "class": "paraphrase"
+  },
+  {
+    "question": "conversations with potential buyers",
+    "expected": "sales-calls",
+    "class": "paraphrase"
+  },
+  {
+    "question": "the phone application keeps crashing",
+    "expected": "mobile-app-bugs",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what are the rules for passwords",
+    "expected": "security-policies",
+    "class": "paraphrase"
+  },
+  {
+    "question": "which fonts and colours does our UI use",
+    "expected": "design-system",
+    "class": "paraphrase"
+  },
+  {
+    "question": "agreements we signed with clients and suppliers",
+    "expected": "legal-contracts",
+    "class": "paraphrase"
+  },
+  {
+    "question": "which job openings are we recruiting for",
+    "expected": "hiring-pipeline",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what does each table in the reporting database hold",
+    "expected": "data-warehouse-docs",
+    "class": "paraphrase"
+  },
+  {
+    "question": "how did our ads perform",
+    "expected": "marketing-campaigns",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what did we tell investors last quarter",
+    "expected": "board-meetings",
+    "class": "paraphrase"
+  },
+  {
+    "question": "how do I call the public endpoints from code",
+    "expected": "api-reference",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what is new in the latest version",
+    "expected": "release-notes",
+    "class": "paraphrase"
+  },
+  {
+    "question": "how to reduce our cloud bill",
+    "expected": "infrastructure-tickets",
+    "class": "paraphrase"
+  },
+  {
+    "question": "how much money did we make last month",
+    "expected": "finance-reports",
+    "class": "paraphrase"
+  },
+  {
+    "question": "can I claim a plane ticket and a hotel on a work trip",
+    "expected": "travel-policy",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what are we building next year",
+    "expected": "product-roadmap",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what engineers worked on yesterday",
+    "expected": "team-standups",
+    "class": "paraphrase"
+  },
+  {
+    "question": "logo files and how we talk about ourselves",
+    "expected": "brand-guidelines",
+    "class": "paraphrase"
+  },
+  {
+    "question": "a user wants their account information erased",
+    "expected": "privacy-requests",
+    "class": "paraphrase"
+  },
+  {
+    "question": "architecture proposals under discussion",
+    "expected": "engineering-rfcs",
+    "class": "paraphrase"
+  },
+  {
+    "question": "videos that teach customers to use the product",
+    "expected": "training-webinars",
+    "class": "paraphrase"
+  },
+  {
+    "question": "who approves buying new equipment",
+    "expected": "procurement",
+    "class": "paraphrase"
+  },
+  {
+    "question": "is the website usable without a mouse",
+    "expected": "accessibility-audits",
+    "class": "paraphrase"
+  },
+  {
+    "question": "translating the app into Spanish",
+    "expected": "localization",
+    "class": "paraphrase"
+  },
+  {
+    "question": "watching people try early designs",
+    "expected": "user-research",
+    "class": "paraphrase"
+  },
+  {
+    "question": "medical coverage and retirement plans",
+    "expected": "benefits-enrollment",
+    "class": "paraphrase"
+  },
+  {
+    "question": "why do customers leave us",
+    "expected": "churn-analysis",
+    "class": "paraphrase"
+  },
+  {
+    "question": "paperwork for the company's taxes",
+    "expected": "tax-filings",
+    "class": "paraphrase"
+  },
+  {
+    "question": "where support agents talk to each other",
+    "expected": "support-chat",
+    "class": "paraphrase"
+  },
+  {
+    "question": "big customers who get priority",
+    "expected": "vip-accounts",
+    "class": "paraphrase"
+  },
+  {
+    "question": "tests that sometimes pass and sometimes fail",
+    "expected": "flaky-tests",
+    "class": "paraphrase"
+  },
+  {
+    "question": "code changes that still need someone to look at them",
+    "expected": "code-review-requests",
+    "class": "paraphrase"
+  },
+  {
+    "question": "news from the leadership team",
+    "expected": "announcements",
+    "class": "paraphrase"
+  },
+  {
+    "question": "my laptop will not start, who can help",
+    "expected": "it-helpdesk",
+    "class": "paraphrase"
+  },
+  {
+    "question": "saying thank you to a coworker",
+    "expected": "kudos",
+    "class": "paraphrase"
+  },
+  {
+    "question": "what did the last on-call shift leave open",
+    "expected": "on-call-handoffs",
+    "class": "paraphrase"
+  },
+  {
+    "question": "chat where developers discuss builds",
+    "expected": "engineering-chat",
+    "class": "paraphrase"
+  }
+]

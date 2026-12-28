@@ -4,24 +4,33 @@ this process on a server that requires a token: an org admin's pages over two na
 (namespace, name) order; a restricted namespace listed only to an org admin its gate admits
 (a claim naming it and a grant on it), with a rate to its admin alone, and a mirror's
 sources never; a cursor read back for another org or the other table refused; a namespace
-admin refused and a platform admin listed; a live leg out of the caller's scope left out;
-and a registration whose breaker three failing `live.query` calls opened in this process,
-listed open with its outcomes by another server process on the same stores."""
+admin refused and a platform admin listed; a standing registration's live leg out of the
+caller's scope left out; the first page's totals and the state and kind filters within the
+same scope; a kind filter matching each row by the kind it shows; a backfill whose documents
+done, estimate and write rate read alike on the namespace's list, the org-wide list and
+`loom knowledge source list --progress` given the list's answer, the org-wide list refused
+to a namespace admin; and a registration whose breaker three failing `live.query` calls
+opened in this process, listed open with its outcomes by another server process on the
+same stores."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import dataclasses
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._live_targets import live_targets  # noqa: F401 — fixture reuse
 from tests.integration._resources import grant_rows, seed_namespaces, unique_org
@@ -45,12 +54,12 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     token, in this process, beside this process's ClickHouse client."""
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import httpx
-    from fastapi import FastAPI
 
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
@@ -58,10 +67,10 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -96,8 +105,8 @@ def _source(ch_client: Any, org: str, ns: str, name: str) -> str:
 
 async def _world(ch_client: Any) -> dict[str, str]:
     """An org with two open namespaces, a restricted one `GRANTED` administers and `VIEWED`
-    views, and a mirror, each holding sources; before any request names the org, so no
-    cache holds it."""
+    views, and a mirror, each holding sources, each source's id under its name; before any
+    request names the org, so no cache holds it."""
     from server.core.ch import get_client
 
     tag = uuid.uuid4().hex[:6]
@@ -134,8 +143,8 @@ async def _world(ch_client: Any) -> dict[str, str]:
         ],
     )
     for ns, name in (("a", "beta"), ("a", "alpha"), ("b", "gamma"), ("restricted", "secret")):
-        _source(ch_client, w["org"], w[ns], name)
-    _source(ch_client, w["org"], MIRROR, "mirrored")
+        w[name] = _source(ch_client, w["org"], w[ns], name)
+    w["mirrored"] = _source(ch_client, w["org"], MIRROR, "mirrored")
     return w
 
 
@@ -227,6 +236,103 @@ async def test_a_cursor_reads_back_only_for_its_org_and_table(
     assert w["a"] not in foreign.text
 
 
+async def test_the_totals_and_the_filters_stay_within_the_caller_s_scope(
+    served: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The first page's totals count every page of the caller's scope, whatever the filters,
+    with the failing sources among them: the restricted namespace's only for an org admin
+    its gate admits, and a mirror's never. A state filter lists only the rows judged in that
+    state, a kind filter only the rows of that kind, and a cursor reads back only under the
+    filters it was read with, in any order."""
+    from server.knowledge.store import sources as store
+
+    w = await _world(ch_client)
+    org = w["org"]
+    failed = {"status": "failed", "last_synced_at": "2026-01-01T00:00:00+00:00"}
+    for ns, name in (("a", "alpha"), ("restricted", "secret"), (MIRROR, "mirrored")):
+        namespace = w.get(ns, ns)
+        await store.write_state(
+            org, namespace, name, source_id=w[name], state_value="", detail=failed
+        )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+
+    first = await _list(served, admin, {"org": org})
+    assert first.status_code == 200, first.text[:400]
+    assert first.json()["totals"] == {"sources": 3, "failing": 1}
+    failing = await _list(served, admin, {"org": org, "states": ["not_syncing"]})
+    assert failing.status_code == 200, failing.text[:400]
+    assert _names(failing.json()) == [(w["a"], "alpha")]
+    assert failing.json()["totals"] == {"sources": 3, "failing": 1}
+    unread = await _list(served, admin, {"org": org, "states": ["unknown"]})
+    assert _names(unread.json()) == [(w["a"], "beta"), (w["b"], "gamma")]
+    none = await _list(served, admin, {"org": org, "kinds": ["slack"]})
+    assert none.status_code == 200, none.text[:400]
+    assert none.json()["sources"] == [] and none.json()["next"] is None
+    assert none.json()["totals"] == {"sources": 3, "failing": 1}
+
+    states = ["unknown", "not_syncing"]
+    paged = await _list(served, admin, {"org": org, "states": states, "page_size": 1})
+    assert paged.status_code == 200, paged.text[:400]
+    assert _names(paged.json()) == [(w["a"], "alpha")]
+    after = paged.json()["next"]["arguments"]
+    assert after["states"] == states
+    assert paged.json()["totals"] == {"sources": 3, "failing": 1}
+    unfiltered = await _list(served, admin, {"org": org, "cursor": after["cursor"]})
+    assert unfiltered.status_code == 422, unfiltered.text[:400]
+    reordered = {**after, "states": list(reversed(states))}
+    second = await _list(served, admin, reordered)
+    assert second.status_code == 200, second.text[:400]
+    assert _names(second.json()) == [(w["a"], "beta")] and second.json()["totals"] is None
+    for answer in (first, failing, unread, none, paged, second):
+        assert w["restricted"] not in answer.text and MIRROR not in answer.text
+
+    granted = mint_test_token(
+        org=org, namespaces=[w["restricted"]], roles=["org_admin"], subject=GRANTED
+    )
+    whole = await _list(served, granted, {"org": org, "states": ["not_syncing"]})
+    assert whole.status_code == 200, whole.text[:400]
+    assert _names(whole.json()) == [(w["a"], "alpha"), (w["restricted"], "secret")]
+    assert whole.json()["totals"] == {"sources": 4, "failing": 2}
+
+
+async def test_the_kind_filter_lists_the_rows_by_the_kind_they_show(
+    served: Any, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A kind filter lists the rows that show one of its kinds: a native source by the kind
+    its row holds, and a source a worker syncs as `mcp` alone, though its kind column says
+    `gdrive`."""
+    w = await _world(ch_client)
+    org = w["org"]
+    put_source(
+        ch_client,
+        {
+            "org": org,
+            "namespace": w["b"],
+            "name": "worker",
+            "source_id": str(uuid.uuid4()),
+            "kind": "gdrive",
+            "credential_mode": "worker",
+            "created_by": "ana@example.com",
+            "active": True,
+        },
+    )
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+
+    async def kinds(*wanted: str) -> list[tuple[str, str, str]]:
+        r = await _list(served, admin, {"org": org, "kinds": list(wanted)})
+        assert r.status_code == 200, r.text[:400]
+        return [(row["namespace"], row["name"], row["kind"]) for row in r.json()["sources"]]
+
+    native = [(w["a"], "alpha", "gdrive"), (w["a"], "beta", "gdrive"), (w["b"], "gamma", "gdrive")]
+    assert await kinds("gdrive") == native
+    assert await kinds("mcp") == [(w["b"], "worker", "mcp")]
+    assert await kinds("mcp", "gdrive") == [*native, (w["b"], "worker", "mcp")]
+
+
 async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(
     served: Any, ch_client: Any, mint_test_token: Any
 ) -> None:
@@ -244,6 +350,116 @@ async def test_a_namespace_admin_is_refused_and_a_platform_admin_listed(
     assert listed.status_code == 200, listed.text[:400]
     assert (w["a"], "alpha") in _names(listed.json())
     assert MIRROR not in listed.text
+
+
+async def test_a_backfill_reads_alike_on_both_lists_and_the_cli(
+    served: Any,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """During a backfill, the source's namespace list and the org-wide list as an org admin
+    answer the same documents done, estimate and write rate, and no complete listing yet;
+    `loom knowledge source list --progress`, given the namespace list's answer, sends that
+    list's request and prints the same figures. A namespace admin who is no org admin is
+    refused the org-wide list and reads the same figures from the namespace's list."""
+    from server.cli import knowledge_source as cli
+    from server.knowledge.domain import source_passes as passes
+    from server.knowledge.store import source_passes as passes_store
+    from server.knowledge.store import sources as store
+
+    w = await _world(ch_client)
+    org, ns = w["org"], w["a"]
+    now = datetime.now(UTC).replace(microsecond=0)
+    started = now - timedelta(minutes=50)
+    listing = passes.ListingProgress(started.isoformat(), "", None, 4_000, 120_000)
+    detail = {"status": "ok", "last_synced_at": now.isoformat(), passes.LISTING: listing.stored()}
+    await store.write_state(org, ns, "alpha", source_id=w["alpha"], state_value="", detail=detail)
+    # The backfill's pass so far: a partial one, which the write rate counts.
+    await passes_store.insert(
+        [
+            passes.PassRecord(
+                org=org,
+                namespace=ns,
+                source_id=w["alpha"],
+                home_namespace=ns,
+                source_name="alpha",
+                pass_id=uuid.uuid4().hex,
+                actor="worker:knowledge-source-sync",
+                engine="native",
+                trigger="schedule",
+                full=True,
+                complete=False,
+                status="partial",
+                started_at=started,
+                ended_at=now - timedelta(minutes=5),
+                listed=4_000,
+                written=1_210,
+            )
+        ]
+    )
+
+    def figures(progress: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            progress["documents_done"],
+            progress["documents_total_estimate"],
+            progress["rate_per_hour"],
+        )
+
+    async def listed(bearer: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        r = await served.post(
+            "/v1/knowledge.source.list",
+            json={"org": org, "namespace": ns},
+            headers={"Authorization": f"Bearer {bearer}"},
+            timeout=60.0,
+        )
+        assert r.status_code == 200, r.text[:400]
+        [entry] = [s for s in r.json()["sources"] if s["name"] == "alpha"]
+        return r.json(), entry
+
+    admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
+    answer, entry = await listed(admin)
+    org_wide = await _list(served, admin, {"org": org})
+    assert org_wide.status_code == 200, org_wide.text[:400]
+    [row] = [r for r in org_wide.json()["sources"] if r["name"] == "alpha"]
+    assert figures(row["progress"]) == figures(entry["progress"]) == (4_000, 120_000, 1_210)
+    assert row["progress"]["listing_ended_at"] == entry["progress"]["listing_ended_at"] == ""
+    assert row["first_full_at"] == entry["sync"]["first_full_at"] == ""
+    assert row["last_good_pass"] == entry["last_good_pass"] == []
+
+    # The CLI words the list's answer: the same refresh, read once. The served app runs
+    # in-process with no listening port, so the CLI is handed the answer the list gave.
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:
+        sent.append((op, body))
+        return 200, answer
+
+    monkeypatch.setattr(cli, "connect", lambda args: (admin, "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    argv = ["source", "list", "--namespace", ns, "--org", org, "--progress"]
+    args = parser.parse_args([*argv, "--server-url", "http://test", "--token", admin])
+    assert args.func(args) == 0
+    assert sent == [("knowledge.source.list", {"org": org, "namespace": ns})]
+    [printed] = [
+        re.split(r"\s{2,}", line)
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("alpha ")
+    ]
+    assert printed[2:6] == ["—", "—", "4,000 of ~120,000 documents so far", "1,210"]
+
+    ns_admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="na@example.com")
+    refused = await _list(served, ns_admin, {"org": org})
+    assert refused.status_code == 403, refused.text[:400]
+    assert "alpha" not in refused.text
+    _, own = await listed(ns_admin)
+    assert figures(own["progress"]) == figures(row["progress"])
 
 
 async def test_knowledge_source_list_org_out_of_reach_answers_as_missing(
@@ -274,12 +490,28 @@ async def test_a_live_leg_out_of_the_scope_is_not_listed(
 ) -> None:
     """The live page keeps the leg states whose namespace the caller's scope admits: a leg
     in an open namespace is listed with its outcome, one in the restricted namespace the
-    token holds no grant on is not."""
+    token holds no grant on is not. Both legs' registrations stand, so the scope alone
+    leaves the restricted one out."""
     w = await _world(ch_client)
     org = w["org"]
 
     def leg(ns: str, name: str) -> list[Any]:
-        who = {"source_id": str(uuid.uuid4()), "source_name": name, "engine": "clickhouse"}
+        """A registration of `name` in `ns` and the audit row of one leg it ran."""
+        source_id = str(uuid.uuid4())
+        ch_client.insert(
+            "loom.live_sources",
+            [[org, w[ns], name, 1, source_id, "clickhouse", "service"]],
+            column_names=[
+                "org",
+                "namespace",
+                "source_name",
+                "version",
+                "source_id",
+                "engine",
+                "credential_mode",
+            ],
+        )
+        who = {"source_id": source_id, "source_name": name, "engine": "clickhouse"}
         subject = json.dumps({**who, "state": "searched", "reason": ""})
         return ["live.leg", org, w[ns], "sa:reader", subject, "req-live"]
 

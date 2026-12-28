@@ -30,6 +30,8 @@ MIRROR = "acl-0123456789abcdef01234567"
 OP = "knowledge.source.list"
 # A source's stored sync state, whose detail holds its last turn's counts.
 TURN = {"detail": json.dumps({"counts": {"access_missing": 2, "withheld_n1": 1, "listed": 9}})}
+# A per-document table's turn, whose worker sent nothing of rows whose list was too old.
+STALE_TURN = {"detail": json.dumps({"counts": {"access_missing": 1, "acl_stale": 3}})}
 
 
 def _assigned(name: str, source_id: str, access: str, bound: int | None = None) -> KnowledgeSource:
@@ -113,7 +115,7 @@ def _filled(admin: bool) -> tuple[KnowledgeSourceEntry, KnowledgeSourceEntry, bo
             "docs",
             [NOTES, WIKI],
             entries,
-            {"notes": TURN},
+            {"notes": TURN, "wiki": STALE_TURN},
             _Viewer(admin),  # type: ignore[arg-type]
             NOW,
             op=OP,
@@ -125,12 +127,13 @@ def _filled(admin: bool) -> tuple[KnowledgeSourceEntry, KnowledgeSourceEntry, bo
 
 
 def test_an_admin_is_answered_each_count(mirror: _Mirror) -> None:
-    """Fails when the last turn's counts are not answered, a namespace source's stale
-    count is not 0, or a mirrored source's is not counted against its own bound in the
-    mirror, on a request marked as reading one."""
+    """Fails when the last turn's counts are not answered, rows the worker found past
+    the lag are not among the documents not stored, a namespace source's stale count is
+    not 0, or a mirrored source's is not counted against its own bound in the mirror, on
+    a request marked as reading one."""
     notes, wiki, marked = _filled(admin=True)
     assert (notes.access_missing, notes.withheld_n1, notes.access_stale) == (2, 1, 0)
-    assert (wiki.access_missing, wiki.withheld_n1, wiki.access_stale) == (0, 0, 4)
+    assert (wiki.access_missing, wiki.withheld_n1, wiki.access_stale) == (4, 0, 4)
     assert mirror.asked == [(MIRROR, {WIKI.source_id: NOW - timedelta(seconds=7200)})]
     assert marked
 

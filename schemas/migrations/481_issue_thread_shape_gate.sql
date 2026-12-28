@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- composes an issue thread a source worker, a mapped or table reader or a push sends as
+-- one structured record (ISSUE_THREAD_SHAPE_MIGRATION in
+-- server/knowledge/domain/issue_thread.py). An older build refuses the record as invalid
+-- input, and the worker would count its document failed, so knowledge.source.worker.put
+-- and put_batch take such a record, and a claim lists `issue_thread_put` among its
+-- server_features, only once every live process runs this version (machines.fleet_at).

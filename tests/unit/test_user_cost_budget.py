@@ -377,7 +377,7 @@ async def test_code_query_expansion_checks_its_named_users_cap(
     from unittest.mock import AsyncMock
 
     from server.code.api.models_search import CodeSearchInput
-    from server.code.app import answers
+    from server.code.app import answers, search
     from server.code.app.search import handler
 
     class Retrieved(Exception):
@@ -389,7 +389,8 @@ async def test_code_query_expansion_checks_its_named_users_cap(
         expanded.append(user_id)
         return ["retention"]
 
-    def retrieve(*args: Any) -> Any:
+    async def retrieve(*args: Any, **kwargs: Any) -> Any:
+        assert kwargs["extra_terms"] == (None if user_id == "alice" else ["retention"])
         raise Retrieved
 
     monkeypatch.setattr(handler, "require_code_intel", lambda: None)
@@ -401,14 +402,16 @@ async def test_code_query_expansion_checks_its_named_users_cap(
     monkeypatch.setattr(handler, "_not_covered_output", lambda *args: None)
     monkeypatch.setattr(handler, "_search_embedder", lambda inp: (None, "fake"))
     monkeypatch.setattr(handler, "_user_recent_dirs", AsyncMock(return_value=[]))
-    monkeypatch.setattr(handler, "reads_llm_free", lambda: False)
+    monkeypatch.setattr(handler, "no_llm_call", lambda: False)
     monkeypatch.setattr(handler, "_budget_allows", lambda *args: True)
-    monkeypatch.setattr(handler, "page_plan", retrieve)
+    monkeypatch.setattr(search, "search", retrieve)
     monkeypatch.setattr(answers, "_propose_identifiers", expand)
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: object())
     with pytest.raises(Retrieved):
         await handler.handle_code_search(
-            CodeSearchInput(org="o", namespace="n", user_id=user_id, query="retention", expand=True)
+            CodeSearchInput(
+                org="o", namespace="n", user_id=user_id, query="retention", expand=True, fresh=True
+            )
         )
     assert expanded == ([] if user_id == "alice" else ["bob"])
     assert ch.checked[-1] == user_id

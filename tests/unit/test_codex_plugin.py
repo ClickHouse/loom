@@ -91,6 +91,20 @@ def test_codex_wiring_matches_on_codex_tool_names() -> None:
     assert not any(m in {"Read", "Grep", "Read|Grep|Bash"} for m in pre)
 
 
+def test_the_code_note_starts_after_the_code_tools_and_loom_op() -> None:
+    """An op the listing leaves out, such as `code.callees`, is reached only through
+    `loom_op`: a matcher without it leaves that answer with no line on edited files."""
+    (group,) = (
+        g
+        for g in _hooks(CODEX / "hooks" / "hooks.json")["PostToolUse"]
+        if "loom-code-note.mjs" in g["hooks"][0]["command"]
+    )
+    for tool in ("loom_code_symbol", "loom_op"):
+        assert re.fullmatch(group["matcher"], f"mcp__loom__{tool}"), tool
+    for other in ("mcp__loom__loom_search", "mcp__github__loom_op"):
+        assert not re.search(group["matcher"], other), other
+
+
 def test_session_start_matcher_takes_every_source() -> None:
     """Codex matches a SessionStart group on the start's `source`, and starts a forked
     thread with `fork`: a matcher without it never runs the start hook for a fork, which
@@ -207,7 +221,7 @@ def test_install_codex_registers_through_codex_mcp_add(
         'codex mcp add loom "https://h/mcp?toolset=coding"' not in out
     )  # url is a flag, not positional
     assert (
-        'codex mcp add loom --url "https://h/mcp?toolset=coding" --bearer-token-env-var LOOM_API_KEY'
+        'codex mcp add loom --url "https://h/mcp?toolset=coding&schema_profile=compact" --bearer-token-env-var LOOM_API_KEY'
         in out
     )
     assert "[mcp_servers.loom]" in out and 'bearer_token_env_var = "LOOM_API_KEY"' in out
@@ -263,7 +277,7 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     entry = servers["loom"]
     assert entry["type"] == "http"
     defaults = json.loads((CODEX / "plugin-defaults.json").read_text())
-    assert entry["url"] == f"{defaults['server_url']}/mcp?toolset=coding"
+    assert entry["url"] == f"{defaults['server_url']}/mcp?toolset=coding&schema_profile=plugin"
     # `loom doctor --client` judges the plugin add by this URL, and install.sh
     # prints it as the one the plugin always uses.
     assert defaults["server_url"] == DEFAULT_BASE_URL
@@ -285,6 +299,16 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     assert "bearer_token_env_var" not in entry  # the token comes from ~/.loom/config.json
     assert (CODEX / "bin" / "loom-mcp-headers.mjs").is_file()
     assert (CODEX / "bin" / "loom-node").is_file()
+
+
+def test_codex_server_override_keeps_the_plugin_profile() -> None:
+    page = (ROOT / "docs/features/integrations/codex.md").read_text()
+    block = next(
+        b for b in re.findall(r"```toml\n(.*?)```", page, re.S) if "http_headers_helper" in b
+    )
+    override = tomllib.loads(block)["mcp_servers"]["loom"]
+    shipped = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
+    assert override["url"].split("?")[1] == shipped["url"].split("?")[1]
 
 
 def test_codex_plugin_entry_gives_large_replies_their_token_limit() -> None:

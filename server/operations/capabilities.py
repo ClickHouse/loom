@@ -23,7 +23,7 @@ def _mcp_tier(op_name: str) -> str:
     otherwise callable by name)."""
     from server.operations import toolsets
 
-    if op_name in toolsets._MCP_HIDDEN_OPS:
+    if op_name in toolsets._MCP_HIDDEN_OPS or toolsets.analysis_disabled(op_name):
         return "hidden"
     if op_name in toolsets._MCP_CORE_OPS or op_name in toolsets.SYNTHETIC_TOOL_OPS:
         return "core"
@@ -57,6 +57,7 @@ def capability_snapshot() -> dict[str, Any]:
             "request_fields": sorted(op.input_model.model_fields),
             "response_fields": sorted(op.output_model.model_fields),
             "toolsets": op_toolsets(op.name),
+            "contract": op.contract,
         }
     return {
         "build_commit": str(settings.build_commit),

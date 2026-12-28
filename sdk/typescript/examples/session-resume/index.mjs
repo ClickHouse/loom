@@ -10,7 +10,7 @@
 //
 // With OPENAI_API_KEY set, `ask` runs a real tool-use turn against gpt-4o-mini;
 // without it, the script calls the tools itself so the flow still shows.
-import { Datapack } from "@clickhouse/loom";
+import { AuthError, Datapack } from "@clickhouse/loom";
 
 const [verb, ...rest] = process.argv.slice(2);
 const text = rest.join(" ");
@@ -19,9 +19,22 @@ if (!["tell", "ask"].includes(verb) || !text) {
   process.exit(2);
 }
 const org = process.env.LOOM_ORG ?? "dev";
-const namespace = process.env.LOOM_NAMESPACE ?? "ts-session-resume";
+const named = process.env.LOOM_NAMESPACE || undefined;
+const namespace = named ?? "ts-session-resume";
 const pack = new Datapack(org, namespace, { consumer: "ts-example" }); // LOOM_BASE_URL / LOOM_API_KEY from env
-await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "example@loom.test", kind: "bench" }).catch(() => {});
+// Register the example's own namespace on every run: the first run makes its caller the
+// admin, so that caller's later runs register it again. The default name is fixed, so
+// another caller's registration of it is refused with AUTH_INSUFFICIENT, and the script
+// goes on; any other error ends it. A namespace LOOM_NAMESPACE names exists already:
+// registering it would write "" over its owner. "" registers no owner, which a server
+// that requires a token accepts.
+if (named === undefined) {
+  await pack.client
+    .callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" })
+    .catch((e) => {
+      if (!(e instanceof AuthError && e.code === "AUTH_INSUFFICIENT")) throw e;
+    });
+}
 
 const bot = pack.agent("assistant");
 const SESSION_ID = process.env.SESSION_ID ?? "session-resume-demo";

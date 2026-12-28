@@ -1,15 +1,18 @@
 """`item_links.statements`: whole owners packed in order into the inserts of one link or
 alias write, each owner's new versions before its tombstones, so one owner's swap lands
 in one part and one view block. A source's retraction forms its parts at its own
-bounds, not the server's million rows, and sizes each page of items so its link
-statement writes about as many rows as a page allows."""
+bounds, not the server's million rows, and sizes each page of items so its largest
+statement writes about as many rows as a page allows. A record's relabel reads the record
+it writes again on every replica's writes."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core.ch import sequential_reads_active
 from server.knowledge.app.item_links_write import SOURCE_ASSERTERS
 from server.knowledge.domain.item_links import (
+    FACET_TABLE,
     LINK_TABLE,
     RETRACT_PAGE_GROWTH,
     RETRACT_PAGE_MAX,
@@ -22,6 +25,7 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.store.item_links import (
     RETRACT_BLOCK_BYTES,
     RETRACT_BLOCK_ROWS,
+    relabel_record,
     retract_source_rows,
 )
 from server.settings.catalog import links_per_item_cap
@@ -87,7 +91,8 @@ def test_items_with_nothing_to_write_send_nothing() -> None:
 async def test_a_source_retraction_forms_parts_at_its_block_bounds_with_no_token() -> None:
     """Each statement selects again what is left, so it is sent with no deduplication
     token: a retry after a cut attempt writes the rest. The records' pending mark goes
-    first, then a page's three statements, each bound to the page's range."""
+    first, then a page's four statements (links, aliases, facets, records), each bound to
+    the page's range."""
     sent: list[Any] = []
     pages = iter([{"items": 2, "last": "kb://docs/e.md"}, {"items": 0, "last": ""}])
 
@@ -117,8 +122,30 @@ async def test_a_source_retraction_forms_parts_at_its_block_bounds_with_no_token
     }
     assert sent == [
         (bounds, False, None, None),
-        *[(bounds, False, "", "kb://docs/e.md")] * 3,
+        *[(bounds, False, "", "kb://docs/e.md")] * 4,
     ]
+
+
+async def test_a_record_relabel_reads_the_record_on_every_replicas_writes() -> None:
+    """The statement writes again the record its inner read selects: a replica behind the
+    record's newest version would write an older one past every version."""
+    sequential: list[bool] = []
+
+    class Client:
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> int:
+            sequential.append(sequential_reads_active())
+            return 0
+
+    await relabel_record(
+        "acme",
+        "pub",
+        "kb://docs/d.md",
+        label_set_id=4,
+        reach_removed=[],
+        now_ns=1,
+        ch=Client(),
+    )
+    assert sequential == [True]
 
 
 def test_a_first_page_fits_items_at_the_caps_upper_bound() -> None:
@@ -177,3 +204,37 @@ async def test_each_page_is_read_at_the_size_the_page_before_gives() -> None:
     )
     assert sizes == [floor, *(next_page(i, r, floor=floor) for i, r in answered)]
     assert sizes == [floor, 4 * floor, floor, 4 * floor]
+
+
+async def test_a_page_is_sized_from_its_largest_statement() -> None:
+    """Fails when a page is sized from its link rows alone: items with many facet values
+    and no link would grow each page to `RETRACT_PAGE_MAX` items, and the page's facet
+    statement past `RETRACT_PAGE_ROWS`."""
+    floor = first_page(2_000)
+    pages = iter([(floor, RETRACT_PAGE_ROWS), (floor, RETRACT_PAGE_ROWS // 2), (0, 0)])
+    sizes: list[int] = []
+    facet_rows = 0
+
+    class Client:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            nonlocal facet_rows
+            sizes.append(params["page"])
+            items, facet_rows = next(pages)
+            return {"items": items, "last": f"kb://docs/{len(sizes)}.md"}
+
+        async def execute(
+            self, sql: str, params: Any = None, *, settings: Any = None, dedup: bool = True
+        ) -> int:
+            return facet_rows if sql.split()[2] == FACET_TABLE else 0
+
+    await retract_source_rows(
+        "acme",
+        "pub",
+        "docs",
+        SOURCE_ASSERTERS,
+        actor="ops@example.com",
+        now_ns=1,
+        links_per_item=2_000,
+        ch=Client(),
+    )
+    assert sizes == [floor, floor, 2 * floor]

@@ -7,7 +7,9 @@ handlers and tests can feed these fixtures directly.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
+
+from server.code.domain.index.test_conventions import TS_TEST_VARIANT
 
 _SIG_RETURN_RE = re.compile(r"\)\s*:\s*(?:Promise<)?\s*([A-Za-z_$][\w$]*)")
 
@@ -48,6 +50,51 @@ def _bare_name(qualified: str) -> str:
     return tail.rsplit(".", 1)[-1]
 
 
+def call_ranges(row: dict[str, Any]) -> frozenset[tuple[int, int]]:
+    """A 33rd range marks a bounded read that could have omitted another call."""
+    spans = row.get("site_ranges")
+    if not spans or len(spans) > 32 or any(not 0 <= a < b < 2**32 for a, b in spans):
+        return frozenset()
+    return frozenset((a, b) for a, b in spans)
+
+
+def _separate_call(row: dict[str, Any], peers: list[dict[str, Any]]) -> bool:
+    # The tiers can spell the same caller differently. Compare byte offsets
+    # only within the same revision, keeping evidence for any uncovered call.
+    if (
+        row.get("edge_kind") != "calls"
+        or not row.get("indexed_commit")
+        or not (wanted := call_ranges(row))
+    ):
+        return False
+    covered: set[tuple[int, int]] = set()
+    for peer in peers:
+        if peer.get("indexed_commit") != row["indexed_commit"] or not (sites := call_ranges(peer)):
+            return False
+        covered.update(sites)
+    return not wanted.issubset(covered)
+
+
+class ScipSite(NamedTuple):
+    edge_kind: str
+    caller: str  # bare name
+    target: str  # bare name
+    path: str
+    line: int
+
+
+def scip_site(row: dict[str, Any]) -> ScipSite:
+    """The key `prefer_scip_edges` pairs a parser row with a compiler row on. The commit's
+    risk refresh reads it too (`unit_risk.amp_moved_targets`), so both change together."""
+    return ScipSite(
+        str(row.get("edge_kind", "")),
+        _bare_name(str(row["from_qualified_name"])),
+        _bare_name(str(row["to_qualified_name"])),
+        str(row["path"]),
+        int(row["line"]),
+    )
+
+
 def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prefer the compiler when the edge kind, source site and bare endpoint names agree.
 
@@ -55,18 +102,19 @@ def prefer_scip_edges(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     Go's parser can report `a.b.util::Recv.Name` for `example.com/a/b::Recv::Name`
     in the compiler index.
     """
-
-    def key(r: dict[str, Any]) -> tuple[str, str, str, str, int]:
-        return (
-            str(r.get("edge_kind", "")),
-            _bare_name(str(r["from_qualified_name"])),
-            _bare_name(str(r["to_qualified_name"])),
-            str(r["path"]),
-            int(r["line"]),
-        )
-
-    scip_keys = {key(r) for r in rows if str(r["tier"]) == "scip"}
-    return [r for r in rows if str(r["tier"]) == "scip" or key(r) not in scip_keys]
+    compiler: dict[ScipSite, list[dict[str, Any]]] = {}
+    for row in rows:
+        if str(row["tier"]) == "scip":
+            compiler.setdefault(scip_site(row), []).append(row)
+    if not compiler:
+        return rows
+    return [
+        row
+        for row in rows
+        if str(row["tier"]) == "scip"
+        or not (peers := compiler.get(scip_site(row)))
+        or _separate_call(row, peers)
+    ]
 
 
 # Paths whose definitions rank BELOW source definitions of the same name:
@@ -82,6 +130,7 @@ SYMBOL_NOISE_PATH_RE = (
     r"(^|/)(tests?|examples?|fuzzers|benchmarks|ci|contrib|third[_-]party|vendor|__tests__|__mocks__)(/|$)"
     r"|(^|/)(test_[^/]+|[^/]+_(test|fuzz))\.(h|hpp|cpp|cc|cxx|py|go|rs|ts|js)$"
     r"|\.(test|spec|servertest|clienttest|stories)\.(ts|tsx|js|jsx|mjs)$"
+    rf"|{TS_TEST_VARIANT.pattern}"
     r"|\.d\.ts$"
     r"|\.pyi$"  # A stub declares what its implementation defines
 )
@@ -160,33 +209,47 @@ def demote_member_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return top + deep
 
 
+def rank_named(rows: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    """The definitions of `name`, in the order the lookup sorts them, with those in tests,
+    examples and generated files last and, for a bare name, members after top-level
+    declarations."""
+    if "::" not in name:
+        rows = demote_member_rows(rows)
+    return demote_generated_paths(demote_noise_paths(rows))
+
+
 def collapse_outline_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Source-ordered outline rows, one per (qualified_name, start_line):
     the row with the widest extent wins the span, and `tier` is 'scip' when
     ANY tier-scip row named the declaration at that line. The signature
     keeps its own tier so the formatter can distinguish a real empty
-    parameter list from a compiler placeholder."""
+    parameter list from a compiler placeholder. `parsed` says that the parser
+    has a row there too: a compiler row alone can be one of an older file."""
     best: dict[tuple[str, int], dict[str, Any]] = {}
     order: list[tuple[str, int]] = []
     for r in rows:
         key = (str(r.get("qualified_name") or ""), int(r.get("start_line") or 0))
         cur = best.get(key)
+        parsed = str(r.get("tier")) != "scip"
+        # a row `_prefer_scip` joined can carry the parser's signature under the compiler's tier
+        signature_tier = r.get("signature_tier") or r.get("tier")
         if cur is None:
-            best[key] = {**r, "signature_tier": r.get("tier")}
+            best[key] = {**r, "signature_tier": signature_tier, "parsed": parsed}
             order.append(key)
             continue
+        cur["parsed"] |= parsed
         if int(r.get("end_line") or 0) > int(cur.get("end_line") or 0):
             tiers = (str(cur.get("tier")), str(r.get("tier")))
             tier = "scip" if "scip" in tiers else str(r.get("tier") or "")
             cur.update({k: v for k, v in r.items() if k != "tier"})
             cur["tier"] = tier
             if "signature" in r:
-                cur["signature_tier"] = r.get("tier")
+                cur["signature_tier"] = signature_tier
         elif str(r.get("tier")) == "scip":
             cur["tier"] = "scip"
             if not cur.get("signature") and r.get("signature"):
                 cur["signature"] = r["signature"]
-                cur["signature_tier"] = r.get("tier")
+                cur["signature_tier"] = signature_tier
     # A class/struct row with no extent is a forward declaration, a `using`
     # alias or a compiler-only sighting (types_for_paths excludes the same
     # rows): it declares nothing a reader can open. Functions keep their
@@ -212,8 +275,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     the parser says `DB::f` — so also collapse a parser row onto a compiler
     row when both sit in the same file, carry the same bare name and the
     compiler row's definition line falls inside the parser row's span. The
-    parser span (end_line) is carried onto the surviving compiler row, whose
-    own span is a single line. Without this, one real definition read as
+    parser span (end_line), signature (the compiler's is a placeholder) and name
+    (`parser_name`, which the file's registrations use) are carried onto the surviving
+    compiler row, whose own span is a single line. Without this, one real definition read as
     `ambiguous: true` to a bot that cannot supply further qualification."""
     best: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     order: list[tuple[str, str, str, str]] = []
@@ -251,6 +315,9 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if s_start == t_start or (t_start <= s_start <= t_end):
                 if int(s.get("end_line") or 0) <= s_start < t_end:
                     s["end_line"] = t_end
+                # a row already joined has its own parser row's signature
+                if t.get("signature") and "tier_ids" not in s:
+                    s["signature"], s["signature_tier"] = t["signature"], t["tier"]
                 # The parser id survives on the compiler row: parser-tier
                 # edges point at it, and a graph walk seeded by the compiler
                 # id alone would lose the callers only the parser saw.
@@ -258,6 +325,7 @@ def _prefer_scip(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 ids = s.setdefault("tier_ids", [str(s.get("symbol_id") or "")])
                 if str(t.get("symbol_id") or "") not in ids:
                     ids.append(str(t.get("symbol_id") or ""))
+                s.setdefault("parser_name", str(t["qualified_name"]))
                 drop.add(id(t))
                 break
     return [r for r in out if id(r) not in drop]

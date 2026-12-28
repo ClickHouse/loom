@@ -1,5 +1,6 @@
-"""Category search ranks only vectors in the query's embedding space, and a register
-that names what its caller read is refused once the live category is another one."""
+"""Category search ranks only vectors in the query's embedding space, a register that
+names what its caller read is refused once the live category is another one, and a
+removal takes a category no memory is filed under out of every read."""
 
 from __future__ import annotations
 
@@ -133,6 +134,209 @@ async def test_a_category_changed_after_it_was_read_is_not_overwritten(
         assert _rows(ch_client, ns, "never-registered") == []
         malformed = await _register(first, ns, description="x", if_match_sha256="present")
         assert malformed.status_code == 422, malformed.text
+
+
+async def _call(client: httpx.AsyncClient, ns: str, op: str, **body: Any) -> httpx.Response:
+    """One call of `op` in the namespace, past its rate limit."""
+    payload = {"org": ORG, "namespace": ns, **body}
+    return await past_rate_limit(lambda: client.post(f"/v1/{op}", json=payload))
+
+
+async def _ok(client: httpx.AsyncClient, ns: str, op: str, **body: Any) -> dict[str, Any]:
+    r = await _call(client, ns, op, **body)
+    assert r.status_code == 200, (op, r.text[:400])
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
+def _links(ch_client: Any, ns: str) -> list[tuple[Any, ...]]:
+    """Every stored link row of the namespace, rescinded and replaced rows included, as
+    its key, its category and whether it is live, in that order."""
+    rows = ch_client.query(
+        "SELECT memory_key, category_id, tombstoned_at IS NULL AS live "
+        "FROM loom.memory_categories WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY memory_key, category_id, live",
+        parameters={"org": ORG, "ns": ns},
+    ).result_rows
+    return [tuple(r) for r in rows]
+
+
+def _memory(ch_client: Any, ns: str) -> list[tuple[Any, ...]]:
+    """The namespace's memory rows at their latest versions, by key and content hash."""
+    rows = ch_client.query(
+        "SELECT memory_key, content_sha256, tombstoned_at FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} ORDER BY memory_key",
+        parameters={"org": ORG, "ns": ns},
+    ).result_rows
+    return [tuple(r) for r in rows]
+
+
+async def _listed(client: httpx.AsyncClient, ns: str) -> dict[str, int]:
+    """The live categories as `namespace.list_categories` serves them: name to item count."""
+    listed = await _ok(client, ns, "namespace.list_categories")
+    return {c["name"]: c["item_count"] for c in listed["categories"]}
+
+
+@pytest.mark.asyncio
+async def test_a_removed_category_leaves_every_read_and_registers_again_under_its_id(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when a removal at another description's digest lands, when the removal row
+    keeps text or a vector, when the list, the category search, `memory.assign_category`
+    or a search filtered by the name still serves the category, when the removal writes or
+    deletes a memory or a link, or when registering the name again gives another id."""
+    ns = f"cats-{uuid.uuid4().hex[:8]}"
+    key, described = "runbooks/restart", "How the team runs its services."
+    async with _writer(control_plane_url, mint_test_token, ns, "writer") as client:
+        created = await _ok(
+            client,
+            ns,
+            "namespace.register_category",
+            name="runbooks",
+            description=described,
+            summary="Steps for the rota.",
+            if_match_sha256="absent",
+        )
+        await _ok(client, ns, "namespace.register_category", name="contacts", description="Who.")
+        value = "Restart the queue worker with the drain flag."
+        fact = {"agent": "a", "memory_key": key, "value": value}
+        await _ok(client, ns, "memory.set", **fact, wait_for_verdict=True)
+        filed = await _ok(
+            client, ns, "memory.assign_category", memory_key=key, category_name="contacts"
+        )
+        (before,) = _rows(ch_client, ns, "runbooks")
+        memory, links = _memory(ch_client, ns), _links(ch_client, ns)
+        assert len(memory) == 1 and links == [(key, filed["category_id"], 1)]
+
+        async def found() -> list[str]:
+            hits = await _ok(client, ns, "namespace.search_categories", query="runbooks", top_k=20)
+            return sorted(h["name"] for h in hits["results"])
+
+        assert await _listed(client, ns) == {"contacts": 1, "runbooks": 0}
+        assert await found() == ["contacts", "runbooks"]
+
+        stale = await _call(
+            client, ns, "namespace.remove_category", name="runbooks", if_match_sha256=_sha("x")
+        )
+        assert stale.status_code == 409, stale.text
+        detail = stale.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "category_moved")
+        assert detail["message"] == (
+            "category 'runbooks' changed since it was read; read the categories again"
+        )
+        assert described not in stale.text and "Steps for the rota." not in stale.text
+        assert not detail.get("current_sha256")
+        assert _rows(ch_client, ns, "runbooks", final=False) == [before]
+
+        removal = {"name": "runbooks", "if_match_sha256": _sha(described)}
+        removed = await _ok(client, ns, "namespace.remove_category", **removal)
+        assert (removed["removed"], removed["category_id"]) == (True, created["category_id"])
+        (row,) = _rows(ch_client, ns, "runbooks")
+        unset = ("version", "created_at", "tombstoned_at", "embedding")
+        assert {k: row[k] for k in row if k not in unset} == {
+            "org": ORG,
+            "namespace": ns,
+            "category_id": created["category_id"],
+            "name": "runbooks",
+            "description": "",
+            "summary": "",
+            "embedding_model": "",
+            "embedding_dim": 0,
+        }
+        # The column's codec stores a vector of its fixed width: all zero for none.
+        assert any(before["embedding"]) and not any(row["embedding"])
+        assert row["tombstoned_at"] is not None and int(row["version"]) > int(before["version"])
+        assert len(_rows(ch_client, ns, "runbooks", final=False)) == 2
+
+        assert await _listed(client, ns) == {"contacts": 1}
+        assert await found() == ["contacts"]
+        unfiled = await _call(
+            client, ns, "memory.assign_category", memory_key=key, category_name="runbooks"
+        )
+        assert unfiled.status_code == 404, unfiled.text
+        assert unfiled.json()["detail"]["code"] == "CATEGORY_NOT_FOUND"
+        # A link stored under the id of the removed category, as one inserted after the last
+        # count of the removal: the list and a filtered search serve nothing through it.
+        ch_client.insert(
+            "loom.memory_categories",
+            [[ORG, ns, key, created["category_id"]]],
+            column_names=["org", "namespace", "memory_key", "category_id"],
+        )
+        search = {"agent": "a", "query": "restart the queue worker", "top_k": 5}
+        by_removed = await _ok(client, ns, "memory.search", **search, category="runbooks")
+        assert by_removed["results"] == []
+        by_live = await _ok(client, ns, "memory.search", **search, category="contacts")
+        assert [hit["memory_key"] for hit in by_live["results"]] == [key]
+        assert await _listed(client, ns) == {"contacts": 1}
+
+        # The repeat of a removal that landed writes nothing.
+        again = await _ok(client, ns, "namespace.remove_category", **removal)
+        assert (again["removed"], again["category_id"]) == (False, "")
+        assert len(_rows(ch_client, ns, "runbooks", final=False)) == 2
+        # No memory row and no link row was written or deleted by the removals.
+        assert _memory(ch_client, ns) == memory
+        assert _links(ch_client, ns) == sorted([*links, (key, created["category_id"], 1)])
+
+        back = await _ok(
+            client,
+            ns,
+            "namespace.register_category",
+            name="runbooks",
+            description="How the team runs its services now.",
+            if_match_sha256="absent",
+        )
+        assert (back["written"], back["category_id"]) == (True, created["category_id"])
+        (live,) = _rows(ch_client, ns, "runbooks")
+        assert live["tombstoned_at"] is None and int(live["version"]) > int(row["version"])
+        assert (live["description"], live["summary"]) == ("How the team runs its services now.", "")
+        # The link stored under the id counts again now that the id is live.
+        assert await _listed(client, ns) == {"contacts": 1, "runbooks": 1}
+        assert await found() == ["contacts", "runbooks"]
+
+
+@pytest.mark.asyncio
+async def test_a_category_with_a_filed_memory_is_not_removed_until_its_link_is_rescinded(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when a category a memory is filed under is removed, when the refusal carries
+    the description or another count than the list's, or when the removal that follows the
+    rescind writes or deletes a memory or a link."""
+    ns = f"cats-{uuid.uuid4().hex[:8]}"
+    key, described = "runbooks/restart", "How the team runs its services."
+    async with _writer(control_plane_url, mint_test_token, ns, "writer") as client:
+        await _ok(client, ns, "namespace.register_category", name="runbooks", description=described)
+        await _ok(client, ns, "memory.set", agent="a", memory_key=key, value="Drain, then restart.")
+        link = {"memory_key": key, "category_name": "runbooks"}
+        filed = await _ok(client, ns, "memory.assign_category", **link)
+        (before,) = _rows(ch_client, ns, "runbooks")
+        assert await _listed(client, ns) == {"runbooks": 1}
+
+        removal = {"name": "runbooks", "if_match_sha256": _sha(described)}
+        in_use = await _call(client, ns, "namespace.remove_category", **removal)
+        assert in_use.status_code == 409, in_use.text
+        detail = in_use.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "category_in_use")
+        assert detail["item_count"] == 1
+        assert detail["message"] == (
+            "category 'runbooks' has 1 live memory link, the item_count "
+            "namespace.list_categories answers; rescind each with memory.assign_category and "
+            "tombstone true, then remove it"
+        )
+        assert described not in in_use.text and not detail.get("current_sha256")
+        assert _rows(ch_client, ns, "runbooks", final=False) == [before]
+        assert await _listed(client, ns) == {"runbooks": 1}
+
+        rescinded = await _ok(client, ns, "memory.assign_category", **link, tombstone=True)
+        assert rescinded["assigned"] is False
+        assert await _listed(client, ns) == {"runbooks": 0}
+        memory, links = _memory(ch_client, ns), _links(ch_client, ns)
+        assert links == [(key, filed["category_id"], 0), (key, filed["category_id"], 1)]
+
+        removed = await _ok(client, ns, "namespace.remove_category", **removal)
+        assert (removed["removed"], removed["category_id"]) == (True, filed["category_id"])
+        assert await _listed(client, ns) == {}
+        assert _memory(ch_client, ns) == memory and len(memory) == 1
+        assert _links(ch_client, ns) == links
 
 
 @pytest.mark.asyncio

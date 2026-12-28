@@ -29,7 +29,7 @@ from server.code.api.models_symbol import (
     CodeSymbolOutput,
 )
 from server.code.api.models_testing import CodeCoverageClaimOutput
-from server.code.app import at_commit, lead
+from server.code.app import at_commit, lead, registrations
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 from server.core import ch, request_work
@@ -689,7 +689,9 @@ def test_a_leg_is_judged_under_the_labels_of_the_call_that_asked_for_it(monkeypa
         # no kept call.
         request_work.begin()
         grep = OPERATIONS_BY_NAME["code.grep"]
-        policy_gate.keep_call(grep, labels, {}, request_id="r", asked=("o", "n"))
+        policy_gate.keep_call(
+            grep, labels, {}, request_id="r", asked=("o", "n"), exposed_as=("bot", "u7", "s9")
+        )
         await lead.definition_leads("code.grep", "o", "n", _ROWS, started=0, **_WHO)
 
     asyncio.run(go())
@@ -1035,6 +1037,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
         ns,
         rows,
         *,
+        indexed=None,
         agent,
         user_id,
         started,
@@ -1277,6 +1280,22 @@ def test_every_budget_serves_the_definitions_lead_false_serves(monkeypatch, sort
 
 
 @pytest.mark.usefixtures("_intel_on")
+@pytest.mark.parametrize("sort_by", ["score", "fan_in"])
+def test_the_registrations_of_a_definition_are_not_shown_beside_another(monkeypatch, sort_by):
+    """They are read for the first definition found; sorted by fan-in it is served second."""
+
+    class _Registered(_TwoRepo):
+        async def registrations_of(self, org, ns, symbols, roles, first):
+            row = {"key": "ops[]", "role": "table", "container": "ops", "receiver": ""}
+            return [{**row, "path": p, "line": 9, "symbol": f"{p}::DB::Foo::bar"} for p in first]
+
+    monkeypatch.setattr(registrations, "repo_for_namespace", lambda org, ns: None)
+    out, _, _ = _symbol(monkeypatch, name="DB::Foo::bar", sort_by=sort_by, repo=_Registered())
+    texts = [r["text"] for r in out.model_dump().get("registrations", ())]
+    assert texts == (["registered in `ops` at `src/Foo.cpp:9`"] if sort_by == "score" else [])
+
+
+@pytest.mark.usefixtures("_intel_on")
 def test_a_block_whose_definition_min_fan_in_leaves_out_is_neither_waited_for_nor_priced(
     monkeypatch,
 ):
@@ -1387,11 +1406,24 @@ def real_client(monkeypatch, _intel_on):
 
 
 def _resolved_only(sql: str) -> list[dict[str, Any]]:
-    """An index that resolves `_DEF` and holds no caller, test or PR of it."""
-    if re.search(r"FROM loom\.code_symbol_(ids|names)\b", sql):
-        return [{"tier": "treesitter", "qualified_name": _DEF["qualified_name"], "symbol_id": "f1"}]
+    """An index that resolves `_DEF` and holds no caller, test or PR of it. A read of
+    `code_symbols` answers its row, also when a subquery takes its keys from a side table
+    (`symbols_by_name`, `symbols_by_ids`). Any other statement that names a side table
+    answers the key in the columns of `CodeRepo.name_candidate_views`, the one such read the
+    legs send, so the coverage names leg reads a live method and no test function."""
     if "FROM loom.code_symbols" in sql and "count(" not in sql:
         return [_DEF]
+    if re.search(r"FROM loom\.code_symbol_(ids|names)\b", sql):
+        return [
+            {
+                "name": _DEF["name"],
+                "tier": _DEF["tier"],
+                "qualified_name": _DEF["qualified_name"],
+                "symbol_id": _DEF["symbol_id"],
+                "kind": _DEF["kind"],
+                "is_live": 1,
+            }
+        ]
     return []
 
 
@@ -1409,13 +1441,17 @@ def _unread_of_calls(n: int, *, keep: bool = False) -> list[Any]:
     return blocks if keep else [lead.unread_of(block) for block in blocks]
 
 
-def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_client):
+def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_client, caplog):
     """Over the real leg handlers: one call's legs gather more reads at once than half the
     lane (9 for a definition with no callers, tests or PRs), so past `call_slots()` they
     wait for their own call's slots, and two calls at once both answer: `busy` means other
-    calls hold the lane."""
+    calls hold the lane. Every leg of the coverage claim reads the stand-in's answers to
+    the end: none fails."""
+    import logging
+
     driver = real_client(_resolved_only)
     monkeypatch.setattr(lead, "wall_s", lambda op, started, shape, reserve: 30.0)
+    caplog.set_level(logging.INFO, logger="server.code.app.coverage")
     assert _unread_of_calls(1) == [""]
     assert driver.peak == lead.call_slots() == 4
     driver.peak = 0
@@ -1428,6 +1464,8 @@ def test_one_calls_legs_hold_half_the_lane_so_two_calls_fit(monkeypatch, real_cl
     driver.peak = 0
     assert _unread_of_calls(1) == [""]
     assert driver.peak > 4
+    failed = [r.getMessage() for r in caplog.records if "leg failed" in r.getMessage()]
+    assert failed == []
 
 
 def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_client):

@@ -239,7 +239,7 @@ async def _search(
         (),
     )
     output = (await app.run_checked_search(request, ReadPlan(ORG))).output
-    output.coverage = app._covered(request.input, output)
+    output.coverage = app._covered(request.input, output, None)
     return output
 
 
@@ -299,11 +299,11 @@ async def test_exclude_archived_leaves_an_archived_hit_out_before_the_rerank(
 ) -> None:
     passed: list[str] = []
 
-    async def recorded(**kw: Any) -> list[Any]:
+    async def recorded(**kw: Any) -> rerank_mod.RerankOutcome:
         passed.extend(candidate.content_excerpt for candidate in kw["candidates"])
-        return list(reversed(kw["candidates"]))
+        return rerank_mod.RerankOutcome(list(reversed(kw["candidates"])), "applied")
 
-    monkeypatch.setattr(rerank_mod, "rerank", recorded)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", recorded)
     monkeypatch.setattr(settings, "knowledge_search_rerank_top", 30)
     out = await _search(monkeypatch, _map(), "builtin:openai", lifecycle="exclude_archived")
     # the reranker is asked of the three others and never sees old/a
@@ -347,11 +347,11 @@ async def test_an_archived_private_hit_does_not_end_the_search_before_the_public
 async def test_a_reranker_cannot_lift_an_archived_hit_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def archived_first(**kw: Any) -> list[Any]:
+    async def archived_first(**kw: Any) -> rerank_mod.RerankOutcome:
         b, c, a, d = kw["candidates"]  # the fused order
-        return [a, b, c, d]
+        return rerank_mod.RerankOutcome([a, b, c, d], "applied")
 
-    monkeypatch.setattr(rerank_mod, "rerank", archived_first)
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", archived_first)
     monkeypatch.setattr(settings, "knowledge_search_rerank_top", 30)
     chunks = [
         _chunk("old/a", 0.15, "source:old-wiki"),

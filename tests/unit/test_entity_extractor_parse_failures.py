@@ -21,8 +21,10 @@ from server.settings import settings
 
 
 def test_parse_entities_distinguishes_failure_from_empty() -> None:
-    assert ee._parse_entities("[]") == []
-    assert ee._parse_entities('["Alice", "clickhouse", "alice"]') == ["alice", "clickhouse"]
+    assert ee._parse_entities("[]") == ee.Named([], {})
+    assert ee._parse_entities('["Alice", "clickhouse", "alice"]') == ee.Named(
+        ["alice", "clickhouse"], {}
+    )
     # No JSON array at all -> parse failure, not "none".
     assert ee._parse_entities("Sure! The entities are Alice and Bob.") is None
     assert ee._parse_entities("") is None
@@ -54,6 +56,8 @@ def _row(key: str = "k1") -> dict[str, Any]:
         "value": "User works with Alice at ClickHouse on the staging cluster.",
         "version": 1,
         "content_sha256": "",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 
@@ -69,7 +73,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         return dict.fromkeys(pairs, False)
 
     monkeypatch.setattr(ee, "namespaces_over_cap", _under_cap)
-    monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(ee, "emit_split_cost_events", lambda *a, **kw: None)
     ee._parse_fail_streaks.clear()
     return repo
 
@@ -115,7 +119,7 @@ async def test_genuinely_empty_reply_still_writes_none_sentinel(
     monkeypatch: pytest.MonkeyPatch, wired: _Repo
 ) -> None:
     async def _empty(value_str: str):
-        return []
+        return ee.Named([], {})
 
     monkeypatch.setattr(ee, "_extract", _empty)
     result = await ee.run_pass(ee.EntityExtractorConfig())
@@ -180,7 +184,7 @@ async def test_a_failed_heal_makes_the_pass_partial(
     from server.workers import pass_context
 
     async def _empty(value_str: str):
-        return []
+        return ee.Named([], {})
 
     async def _heal_down(**kwargs: Any) -> int:
         raise RuntimeError("join timed out")
@@ -215,7 +219,7 @@ async def test_an_unlabelled_credential_row_never_reaches_the_model(
 
     async def _model(value_str: str):
         sent.append(value_str)
-        return ["thing"]
+        return ee.Named(["thing"], {})
 
     monkeypatch.setattr(ee, "_extract", _model)
     result = await ee.run_pass(ee.EntityExtractorConfig())
@@ -248,7 +252,7 @@ async def test_a_value_the_authority_no_longer_serves_never_reaches_the_model(
 
     async def _extract(value_str: str):
         sent.append(value_str)
-        return ["alice"]
+        return ee.Named(["alice"], {})
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)

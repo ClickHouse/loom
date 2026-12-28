@@ -88,6 +88,23 @@ def test_parse_judgement_reads_json_and_never_invents_a_label() -> None:
     assert so.parse_judgement('{"outcome":"positive","confidence":7}')[1] == 1.0
 
 
+@pytest.mark.parametrize(
+    "confidence",
+    ["NaN", "Infinity", "-Infinity", "1e999", pytest.param("1" + "0" * 400, id="past a float")],
+)
+def test_a_confidence_that_is_no_finite_number_is_zero(confidence: str) -> None:
+    """Fails when a confidence the JSON parser reads as not finite is clamped to 1.0, or
+    an integer past a float raises out of the parse."""
+    reply = f'{{"outcome":"positive","confidence":{confidence}}}'
+    assert so.parse_judgement(reply) == ("positive", 0.0, "")
+
+
+def test_a_reply_nested_past_the_parsers_depth_reads_as_no_reply() -> None:
+    deep = "[" * 100000 + "]" * 100000
+    assert so.parse_judgement(f'{{"outcome":"positive","x":{deep}}}') == ("unclear", 0.0, "")
+    assert so.parse_lessons(deep) == ([], "")
+
+
 def test_judge_prompt_reads_a_required_stop_as_unclear_not_negative() -> None:
     system, _ = so.judge_prompt(
         "The change is implemented and CI is green. It is not merged: the user approves every merge.",
@@ -567,6 +584,42 @@ async def test_label_sessions_writes_nothing_when_everything_is_labelled() -> No
     assert result.sessions_scanned == 0 and result.labelled == 0 and ch.inserted == []
 
 
+class NoneAfterTheCall(FakeLLM):
+    """A FakeLLM whose first call applies a configuration that sets LOOM_LLM_PROVIDER=none."""
+
+    def __init__(self, monkeypatch, answers: list[str]) -> None:
+        from server.settings import settings
+
+        super().__init__(answers)
+        self._monkeypatch = monkeypatch
+        monkeypatch.setattr(settings, "llm_provider", "openai")
+        monkeypatch.setattr(settings, "llm_model", "gpt-6-luna")
+
+    async def complete(self, system, user, max_tokens=1024, response_format=None):
+        from server.settings import settings
+
+        res = await super().complete(system, user, max_tokens, response_format)
+        self._monkeypatch.setattr(settings, "llm_provider", "none")
+        self._monkeypatch.setattr(settings, "llm_model", "")
+        return res
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_none_taking_effect_mid_pass_judges_no_further_session(monkeypatch) -> None:
+    """The session whose judgement came back is labelled; the rest wait for an LLM, with
+    no failure."""
+    ch = FakeCH()
+    ch.all_returns.append([_unlabelled(s) for s in ("s1", "s2", "s3")])
+    llm = NoneAfterTheCall(
+        monkeypatch, ['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 3
+    )
+    result = so.DistillResult()
+    await so.label_sessions(ch, llm, so.DistillConfig(max_judged_per_pass=5), result, refused=())
+    assert len(llm.calls) == 1 and result.failures == [] and result.labelled == 1
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s1"]
+
+
 # --- pass 2: contrast -----------------------------------------------------------
 
 
@@ -889,3 +942,26 @@ async def test_an_unproven_session_never_reaches_judgement_or_contrast(contrast)
         await so.label_sessions(ch, llm, so.DistillConfig(), result, refused=())
         assert result.sessions_scanned == 0
     assert llm.calls == [] and ch.inserted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_none_taking_effect_mid_pass_distils_no_further_pair(monkeypatch) -> None:
+    """The pair whose lessons came back is written; the next failed session is not
+    paired or sent, and nothing is counted as a failure."""
+    ch = FakeCH()
+    ch.all_returns.append([_neg("a"), _neg("b")])
+    for _ in range(2):
+        ch.one_returns.append({"session_id": "good", "summary_text": "y", "similarity": 0.9})
+    lessons = json.dumps({"lessons": ["Run the suite first."], "what_failed": "No tests."})
+    llm = NoneAfterTheCall(monkeypatch, [lessons] * 2)
+    written: list[dict[str, Any]] = []
+
+    async def writer(**kw):
+        written.append(kw)
+
+    result = so.DistillResult()
+    await so.distil_contrasts(ch, llm, so.DistillConfig(), result, writer=writer, refused=())
+    assert [w["neg_session"] for w in written] == ["a"] and len(llm.calls) == 1
+    assert (result.reflections_written, result.unpaired, result.failures) == (1, 0, [])
+    assert sum(kind == "one" for kind, _, _ in ch.calls) == 1  # b's neighbour is not read

@@ -22,7 +22,7 @@ from server.code.domain.anchor_globs import matches_re2
 from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.core.yaml_shape import FRONTMATTER_BYTES_MAX
-from server.knowledge.app import anchor_views, anchoring
+from server.knowledge.app import anchor_views, anchoring, document_reads
 from server.knowledge.app.document_rules import NamespaceAnchorRules
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.anchor_grammar import (
@@ -873,6 +873,23 @@ async def test_a_re_parse_at_a_raised_parse_version_writes_the_record_alone(
     assert again.anchors == [] and again.marks.transitions == []
 
 
+async def test_reconcile_drops_a_stored_link_inside_multiline_code(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    doc = _doc("See `example\n[bad](gone.md)\nend` and [ok](ok.md).", namespace="docs")
+    plan = await _plan(doc)
+    assert plan.parse is not None
+    record = plan.parse
+    record["parse_version"] = 7
+    record["md_links"].insert(0, ("", 2, "gone.md", "", "gone.md", "gone.md"))
+    world.store(plan)
+    again = await _reconciled(doc, T0 + timedelta(minutes=1))
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
+    assert [link[2] for link in again.parse["md_links"]] == ["ok.md"]
+    assert not again.anchors and not again.marks.transitions
+
+
 async def test_the_record_holds_the_links_the_document_check_follows(world: _World) -> None:
     """Fails when a parse stores an external link, or a page's link without its section,
     line or both addresses it may hold at."""
@@ -1479,7 +1496,9 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
     assert again.marks.transitions == []
-    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION - 1
+    assert again.parse is not None and again.parse[
+        "parse_version"
+    ] == anchoring.grammar.parse_version_for(False)
 
 
 async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:
@@ -1907,10 +1926,15 @@ async def test_an_unread_frontmatter_keeps_its_pairs_while_the_gate_reads_closed
     faulty = _doc("---\ndecisions: [\n---\n# Guide\n", namespace="docs", version=2)
     kept = await _plan(faulty, prior=first, at=T0 + timedelta(minutes=1))
     assert kept.fm_decisions is None and kept.parse is not None
-    assert kept.parse["parse_version"] == PARSE_VERSION - 1
+    assert kept.parse["parse_version"] == anchoring.grammar.parse_version_for(False)
     assert kept.parse["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
     assert kept.parse["link_warnings"] == "[]"
-    assert anchoring.record_current(kept.parse, links_open=True)
+    assert anchoring.record_current(kept.parse, links_open=False)
+    world.records[first.source_uri] = kept.parse
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    refreshed = await _plan(faulty.model_copy(update={"version": 3}), prior=faulty)
+    assert refreshed.parse is not None and refreshed.parse["fm_links"] == kept.parse["fm_links"]
+    assert anchoring.record_current(refreshed.parse, links_open=True)
 
 
 def _gate(state: bool) -> Callable[[], Any]:
@@ -1920,22 +1944,27 @@ def _gate(state: bool) -> Callable[[], Any]:
     return links_open
 
 
-async def test_a_closed_gate_writes_version_6_without_pairs_and_an_open_one_7_with_them(
+async def test_only_an_open_gate_writes_decision_pairs_and_the_latest_version(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a parse writes `decisions` pairs, or the version that reads them, before
-    every replica reads them; or when, once they do, a version-6 record naming decisions
-    reads as current (it would never link), or one naming none is parsed again."""
+    every replica reads them, or if a version-6 record stays unlinked once they do."""
     doc = _doc(f"---\n{_DECISIONS_YAML}---\n# Guide\n", namespace="docs")
     closed = (await _plan(doc)).parse
-    assert closed is not None and closed["parse_version"] == PARSE_VERSION - 1
+    assert closed is not None and closed["parse_version"] == anchoring.grammar.parse_version_for(
+        False
+    )
     assert closed["fm_links"] == []
     plain = _doc("# Guide\n", namespace="docs", source_uri="kb/plain.md")
     plain_rec = (await _plan(plain)).parse
     assert plain_rec is not None
     monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
     world.records[plain.source_uri] = plain_rec
-    assert (await _plan(plain.model_copy(update={"version": 2}), prior=plain)).parse is None
+    second = plain.model_copy(update={"version": 2})
+    refreshed = await _plan(second, prior=plain)
+    assert refreshed.parse is not None and refreshed.parse["parse_version"] == PARSE_VERSION
+    world.records[plain.source_uri] = refreshed.parse
+    assert (await _plan(second.model_copy(update={"version": 3}), prior=second)).parse is None
     world.records[doc.source_uri] = {
         **closed,
         "link_warnings": json.dumps(
@@ -1945,6 +1974,117 @@ async def test_a_closed_gate_writes_version_6_without_pairs_and_an_open_one_7_wi
     opened = (await _plan(doc.model_copy(update={"version": 2}), prior=doc)).parse
     assert opened is not None and opened["parse_version"] == PARSE_VERSION
     assert opened["fm_links"] == [("decisions", "docs/decision:" + "a" * 16)]
+
+
+# A frontmatter with a property, a replaced document and a decision in a passage the
+# original hid, beside a property in plain text.
+_HIDDEN_DECLARED = "owner: payments\nreplaces: knowledge:docs/kb/old.md\n" + _DECISIONS_YAML
+
+
+def _hidden_frontmatter(
+    *,
+    hidden: bool,
+    line: str = _HIDDEN_DECLARED,
+    reason: str = "vanish",
+    shown: bool = False,
+    tags: Sequence[str] = (),
+) -> DocumentRow:
+    """A document whose frontmatter holds `line` in a passage marked `reason` or in plain
+    text, the passage shown to agents with `shown`."""
+    r = hidden_text.join_parts(
+        [
+            Part("---\nstatus: approved"),
+            Part(line.rstrip("\n"), reason if hidden else ""),
+            Part("---\n# Guide"),
+        ]
+    )
+    spans = hidden_text.spans_json(r.spans, checked=True)
+    visible = [s.passage_sha256 for s in r.spans] if shown else []
+    row = _doc(r.content, namespace="docs", tags=tags)
+    return row.model_copy(update={"hidden_json": spans, "hidden_visible": visible})
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_passage_in_the_frontmatter_records_no_property(
+    world: _World, hidden: bool
+) -> None:
+    """Fails when a property a hidden passage declares reaches the parse record, whose
+    `properties` a `knowledge.list` row serves and `property_equals` matches: the
+    frontmatter is read with the passages blanked, as the sections are."""
+    plan = await _plan(_hidden_frontmatter(hidden=hidden))
+    assert plan.parse is not None
+    shown = {"status": "approved"} | ({} if hidden else {"owner": "payments"})
+    assert plan.parse["properties"] == shown and plan.parse["properties_skipped"] == []
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_passage_in_the_frontmatter_replaces_no_document(
+    world: _World, hidden: bool
+) -> None:
+    """Fails when a `replaces` entry a hidden passage declares reaches the links the write
+    plans or the record the next one compares with."""
+    plan = await _plan(_hidden_frontmatter(hidden=hidden))
+    assert plan.parse is not None
+    declared = () if hidden else (("replaces", "knowledge:docs/kb/old.md"),)
+    assert plan.fm_links == declared and anchoring._links(plan.parse) == declared
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_passage_in_the_frontmatter_rests_on_no_decision(
+    world: _World, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """Fails when a decision a hidden passage names reaches the rests_on edges the write
+    plans or the record's `decisions` pairs, which the Rests on list reads."""
+    monkeypatch.setattr(anchoring.decision_gate, "links_open", _gate(True))
+    plan = await _plan(_hidden_frontmatter(hidden=hidden))
+    assert plan.parse is not None
+    named = [] if hidden else ["decision:" + "a" * 16]
+    assert list(plan.fm_decisions or ()) == named
+    assert anchoring._decision_pairs(plan.parse) == [f"docs/{d}" for d in named]
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_loom_repo_line_sets_no_scope(world: _World, hidden: bool) -> None:
+    """Fails when a `loom-repo:` line in a hidden passage scopes the document to a
+    repository."""
+    plan = await _plan(_hidden_frontmatter(hidden=hidden, line="loom-repo: acme/billing"))
+    assert plan.parse is not None
+    scope = (plan.parse["scope_via"], plan.parse["repo_ids"])
+    assert scope == (("none", []) if hidden else ("frontmatter", [BILLING.repo_id]))
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+async def test_a_hidden_paths_line_makes_no_anchor(world: _World, hidden: bool) -> None:
+    """Fails when a `paths:` line in a hidden passage anchors the document to code."""
+    doc = _hidden_frontmatter(
+        hidden=hidden, line="paths: [src/billing.py]", tags=[f"repo:{BILLING.repo_id}"]
+    )
+    plan = await _plan(doc)
+    assert [r["declared"] for r in plan.anchors] == ([] if hidden else ["src/billing.py"])
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown", "recorded", "served"),
+    [
+        ("vanish", False, False, False),  # cut by every read but a person's
+        ("hidden_slide", False, True, True),  # served, labelled, by every read
+        ("vanish", True, False, True),  # shown to agents: the record keeps the most cut
+    ],
+)
+async def test_the_record_and_a_get_read_the_frontmatter_a_default_read_serves(
+    world: _World, reason: str, shown: bool, recorded: bool, served: bool
+) -> None:
+    """The record a list row and `property_equals` read holds a property a hidden line
+    declares exactly when a default `knowledge.get` serves it, but for a passage a person
+    shows to agents: the record, which has no reader, blanks every passage a read can
+    cut. Fails when the two disagree on a hidden or a labelled passage."""
+    doc = _hidden_frontmatter(hidden=True, reason=reason, shown=shown)
+    plan = await _plan(doc)
+    assert plan.parse is not None
+    owner = {"owner": "payments"}
+    assert plan.parse["properties"] == {"status": "approved"} | (owner if recorded else {})
+    got = document_reads._get_output(doc, doc.source_uri).properties
+    assert got == {"status": "approved"} | (owner if served else {})
 
 
 async def test_links_skip_decisions_pairs(world: _World) -> None:

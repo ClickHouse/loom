@@ -258,7 +258,7 @@ async def test_the_discard_flag_copies_a_failed_change_and_the_discard_settles_i
     and with `--discard-failed-model-change` lets them through and copies the rows, then
     discards the change in Postgres (`run_fenced_migrations`' body, its CLI gates left
     out)."""
-    monkeypatch.setattr(settings, "jwt_secret", "it-provider-configuration-root-secret-x")
+    monkeypatch.setattr(settings, "sealing_secret", "it-provider-configuration-sealing-root-x")
     active = _row("active", time_ns(), envelope=seal_configuration(_setup(), {}))
     failed = _row(
         "failed",

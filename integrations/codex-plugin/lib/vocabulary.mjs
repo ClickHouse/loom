@@ -341,8 +341,8 @@ export function addSeen(sessionId, agentKey, ids) {
 
 /** The citations of the records the prompt recall gave the agent context `agentKey`
  *  whole (renderRecall's `whole`). Only such a definition stands in for the term it
- *  shadows: the recall's own seen list also holds the records it cut or left to the
- *  file hook, and outlives a compaction. */
+ *  shadows: the recall's own list of shown records (lib/shown-records.mjs) also holds
+ *  the ones it cut or left to the file hook. */
 export function readHeld(sessionId, agentKey) {
   return idsOf(readSessionState(HELD_FILE, sessionId), agentKey);
 }

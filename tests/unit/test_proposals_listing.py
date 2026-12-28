@@ -11,15 +11,19 @@ import base64
 import re
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, naming
 from server.core.errors import ValidationError as Refused
+from server.core.label_scope import LabelScope
+from server.core.per_item_scope import Rows
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import (
+    MemoryProposal,
     MemoryProposalsInput,
     MemoryProposalsOutput,
     ProposalCitationCheck,
@@ -231,6 +235,7 @@ def _answer(
     answer = {
         "memory_key": key,
         "memory_id": mid,
+        "version_text": "1",
         "content_sha256": _sha(mid),
         "agent": "a",
         "actor": "human:alice",
@@ -256,7 +261,8 @@ def _answer(
         "copy_rule": "",
         # No row of the fixture cites a document.
         "citation_check": None,
-        # No row of the fixture carries a trace or a stamped class.
+        # No row of the fixture carries a trace or a stamped class: the stated source
+        # names none, and the proposal names `imported`, which the fence reads as copied.
         "source": {"source_class": "", "kind": "manual", "refs": [], "state": "not_recorded"},
         # No two rows of the fixture hold one text.
         "same_text_keys": [],
@@ -271,6 +277,7 @@ def _answer(
         "said_by": "",
         "stage": "",
         "label": "",
+        "source_class": "imported",
     } | fields
     return answer | {"flagged_total": len(answer["conflict_with"])}
 
@@ -283,6 +290,7 @@ _ANSWERS = {
         "lesson_deploy",
         "deploy on Tuesday",
         "2026-01-05 00:00:00",
+        version_text="3",
         graded=(2, 0),
         used=(3, 1),
         ready="accept",
@@ -459,6 +467,29 @@ _FIVE = [
 ]
 
 
+async def test_a_proposal_names_the_class_its_row_stores(listing: Any) -> None:
+    """A proposal names its row's copied class, so the fence reaches the preview, tags and
+    type of one a copy rule's run wrote (`imported`), `""` for Loom's own text, and
+    `imported` for a row that names none. Its stated source names the class as stored,
+    `""` for that row, which the fence reads by the proposal's class. Fails when the
+    proposal names no class: its text is then served unfenced, though its `source` says it
+    was copied; or when the stated source names a class the writer's row does not hold."""
+    rows = [
+        _located(_DEPLOY, "one", 11) | {"source_class": "imported"},
+        _located(_SECRET, "two", 12) | {"source_class": "asserted"},
+        _located(_TEA, "three", 13) | {"source_class": ""},
+    ]
+    out = await listing(_pending(*rows), graded={})
+    assert [(p.memory_key, p.source_class) for p in out.proposals] == [
+        ("one", "imported"),
+        ("two", ""),
+        ("three", "imported"),
+    ]
+    # The stated source names the class as stored, "" for the row that names none.
+    stated = [p.source.source_class for p in out.proposals if p.source is not None]
+    assert stated == ["imported", "asserted", ""]
+
+
 async def test_the_fetch_names_only_the_returned_rows(listing: Any) -> None:
     """Fails when the fetch binds more (memory_id, version) pairs than the page holds, or
     reads a row `only` dropped."""
@@ -559,20 +590,111 @@ async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> No
     [locate] = ch.statements(_LOCATE)
     [fetch] = ch.statements(_PAIRS)
     [same] = ch.statements(_SAME_TEXT)
-    for statement in (locate, fetch, same):
+    # The locate takes the label scope's condition, the fetch of the located versions its
+    # names alone.
+    for statement, names, name, bound in (
+        (locate, "(namespace = {ls_t0:String})", "ls_t0", "n"),
+        (fetch, "namespace IN {lk_n:Array(String)}", "lk_n", ["n"]),
+        (same, "(namespace = {ls_t0:String})", "ls_t0", "n"),
+    ):
         for predicate in (
             "org = {org:String}",
-            "namespace = {ns:String}",
+            names,
             "user_id = {scope_uid:String}",
             "session_id = {scope_sid:String}",
         ):
             assert predicate in statement.sql
-        assert {k: statement.params[k] for k in ("org", "ns", "scope_uid", "scope_sid")} == {
+        assert {k: statement.params[k] for k in ("org", name, "scope_uid", "scope_sid")} == {
             "org": "o",
-            "ns": "n",
+            name: bound,
             "scope_uid": "u",
             "scope_sid": "s1",
         }
+
+
+def _own_kept_scope(monkeypatch: pytest.MonkeyPatch, *, shared: tuple[int, ...]) -> str:
+    """The request's label scope of `n`: its shadow's `shared` sets, and set 12, read on
+    the caller's (`human:p`) own rows alone. The shadow's name."""
+    shadow = naming.shadow_of("n")
+    held = LabelScope(
+        targets=("n",),
+        shadows={shadow: shared} if shared else {},
+        own_only={shadow: frozenset({12})},
+        own_actor="human:p",
+    )
+
+    async def scope(*_a: Any, **_k: Any) -> LabelScope:
+        return held
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    return shadow
+
+
+@pytest.mark.parametrize("rows", [Rows.OWN, Rows.ADMITTED])
+async def test_each_statement_reads_the_callers_own_kept_rows(
+    listing: Any, monkeypatch: pytest.MonkeyPatch, rows: Rows
+) -> None:
+    """Fails when a listing or a count leaves out the caller's own kept proposals of a set
+    read on the caller's rows alone, at per-item `own` and at `true` under a collection
+    limit's clamp (`LabelScope.own_only`), as a read of a table it does not name renders
+    neither: the counts (a `mine` count's deleted captures among them), the locate and the
+    same-text read let in the shadow rows of that set the caller wrote, and the fetch and
+    the history read the shadow's name with the namespace's."""
+    from server.memory.domain.provenance import pipeline_actor
+
+    async def every_capture(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(capture_review, "captures_of", every_capture)
+    shadow = _own_kept_scope(monkeypatch, shared=(11,))
+    ch = _pending(*_FIVE[:1])
+    counted = (
+        RecordingCH()
+        .on("AS expiring", [{"waiting": 1, "expiring": 0}])
+        .on("SELECT count() AS n", [{"n": 1}])
+    )
+    with label_scope.per_item_ceiling(rows):
+        await listing(ch, graded={})
+        await listing(counted, count_only=True)
+        with pipeline_actor("process:sa:agent"):
+            await listing(counted, mine=True, count_only=True, corrected=True)
+    [locate] = ch.statements(_LOCATE)
+    [same] = ch.statements(_SAME_TEXT)
+    assert len(counted.statements("tombstoned_at >=")) == 1
+    assert len(counted.calls) == 3
+    for statement in (locate, same, *counted.calls):
+        assert "AND actor = {ls_o:String}" in statement.sql
+        assert (statement.params["ls_l0"], statement.params["ls_l0_k"]) == ([11], [12])
+        assert statement.params["ls_o"] == "human:p"
+    [fetch] = ch.statements(_PAIRS)
+    [history] = ch.statements(_HISTORY)
+    for statement in (fetch, history):
+        assert statement.params["lk_n"] == ["n", shadow]
+
+
+async def test_the_barrier_waits_for_the_callers_kept_captures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres barrier of a listing at per-item `own`, or at `true` under a
+    clamp, leaves out the shadow whose only readable set is one read on the caller's own
+    rows, so a count reads ClickHouse before a kept capture committed there has landed; or
+    when one at `none`, which reads no row of that set, waits for it."""
+    from server.core import pg
+    from server.memory.app.search import pg_validation
+
+    shadow = _own_kept_scope(monkeypatch, shared=())
+    waited: list[list[str]] = []
+
+    async def admit(org: str, namespaces: list[str]) -> bool:
+        waited.append(namespaces)
+        return False
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit_review_rows", admit)
+    for rows in (Rows.OWN, Rows.ADMITTED, Rows.NONE):
+        with label_scope.per_item_ceiling(rows):
+            assert await proposals_ops._admit_proposals("o", "n") is False
+    assert waited == [["n", shadow], ["n", shadow], ["n"]]
 
 
 async def test_long_keys_are_bound_in_chunks() -> None:
@@ -1346,53 +1468,58 @@ async def test_each_proposal_says_who_said_it_and_the_page_explains_its_labels(
     assert "said=assistant" not in alone.legend
 
 
+_WRITER, _OTHER = "process:sa:agent", "process:sa:other"
+
+
+def _live_peer(mid: str, actor: str, **over: Any) -> SimpleNamespace:
+    """A live row of the namespace under the base key `deploy_day`, as `peer_heads` reads
+    it."""
+    row: dict[str, Any] = {
+        "memory_id": mid,
+        "namespace": "n",
+        "memory_key": "deploy_day",
+        "actor": actor,
+        "status": "active",
+        "superseded_by": "",
+        "pinned": False,
+        "lock_mode": "",
+        "memory_type": "semantic",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "s1",
+        "sensitivity": "",
+        "value": f"text of {mid}",
+        "content_sha256": _sha(mid),
+        "tags": [],
+        "reach_removed": [],
+        "source_class": "asserted",
+    }
+    return SimpleNamespace(**(row | over))
+
+
+def _proposed(mid: str, key: str, *peers: str, capture: bool = True) -> dict[str, Any]:
+    """The writer's proposal under `key` that contradicted `peers` on trial: a session
+    memory captured in session `s2`, or a proposal of no session."""
+    session = {"source_class": "extracted", "session_id": "s2"} if capture else {}
+    return {**_located(mid, key, 1), "actor": _WRITER, "conflict_with": list(peers), **session}
+
+
 async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_conflict(
     listing: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a session memory whose keep replaces its writer's older row and flags
     nothing beside it carries `contradicts_fact`, or when one whose keep also flags
     another writer's row, or a proposal that is not a session memory, loses it."""
-    from types import SimpleNamespace
-
-    writer, other = "process:sa:agent", "process:sa:other"
-
-    def live(mid: str, actor: str) -> SimpleNamespace:
-        """A live row under the base key `deploy_day`, as `peer_heads` reads it."""
-        return SimpleNamespace(
-            memory_id=mid,
-            memory_key="deploy_day",
-            actor=actor,
-            status="active",
-            superseded_by="",
-            pinned=False,
-            lock_mode="",
-            memory_type="semantic",
-            agent="a",
-            user_id="-",
-            session_id="s1",
-            sensitivity="",
-            value=f"text of {mid}",
-            content_sha256=_sha(mid),
-            tags=[],
-        )
-
-    heads = {_MINE: live(_MINE, writer), _THEIRS: live(_THEIRS, other)}
+    heads = {_MINE: _live_peer(_MINE, _WRITER), _THEIRS: _live_peer(_THEIRS, _OTHER)}
 
     async def peer_heads(*_a: Any, **_k: Any) -> dict[str, Any]:
         return heads
 
     monkeypatch.setattr(capture_review, "peer_heads", peer_heads)
-
-    def located(mid: str, key: str, *peers: str, capture: bool = True) -> dict[str, Any]:
-        """The writer's proposal under `key` that contradicted `peers` on trial: a
-        session memory captured in session `s2`, or a proposal of no session."""
-        session = {"source_class": "extracted", "session_id": "s2"} if capture else {}
-        return {**_located(mid, key, 1), "actor": writer, "conflict_with": list(peers), **session}
-
     rows = [
-        located(_DEPLOY, "deploy_day_r0a1b2c", _MINE),
-        located(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
-        located(_LONG, "deploy_day_plain", _MINE, capture=False),
+        _proposed(_DEPLOY, "deploy_day_r0a1b2c", _MINE),
+        _proposed(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
+        _proposed(_LONG, "deploy_day_plain", _MINE, capture=False),
     ]
     out = await listing(_pending(*rows), graded={})
 
@@ -1409,3 +1536,47 @@ async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_con
         "deploy_day_r3d4e5f": ([_MINE], 1, ["contradicts_fact", "untested", "stale"]),
         "deploy_day_plain": ([], 1, ["contradicts_fact", "untested", "stale"]),
     }
+
+
+@pytest.mark.parametrize("sensitivity", ["", "high"])
+def test_a_replaced_row_names_its_class(sensitivity: str) -> None:
+    """A row a keep replaces names its copied class, so the fence reaches the preview and
+    tags of a copied one. Fails when it names none: a restored row's text is then served
+    unfenced."""
+    head = _live_peer(_MINE, _WRITER, source_class="imported", sensitivity=sensitivity)
+    replaced = proposals_ops._replaced(head, ["source_role:agent"], by_edit=False)
+    assert replaced.source_class == "imported"
+    # A row written before rows stored a class is fenced as copied.
+    head = _live_peer(_MINE, _WRITER, source_class="", sensitivity=sensitivity)
+    assert proposals_ops._replaced(head, [], by_edit=False).source_class == "imported"
+
+
+async def test_a_peer_the_caller_cannot_read_is_counted_and_never_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the listing names a row a keep replaces that the caller's label scope
+    leaves out, or leaves such a row out of the counts: an accept replaces and flags it
+    all the same."""
+    entry = "finance#0:default_label"
+    heads = {
+        _MINE: _live_peer(_MINE, _WRITER, reach_removed=[entry]),
+        _THEIRS: _live_peer(_THEIRS, _OTHER, reach_removed=[entry]),
+    }
+
+    async def peer_heads(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return heads
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (entry,) for t in targets or ()})
+
+    monkeypatch.setattr(capture_review, "peer_heads", peer_heads)
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    rows = [
+        _proposed(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
+        _proposed(_LONG, "deploy_day_plain", _THEIRS, capture=False),
+    ]
+    page = [MemoryProposal(memory_key=r["memory_key"], memory_id=r["mid"]) for r in rows]
+    await proposals_ops._name_replaced("o", "n", page, rows, WHOLE_NAMESPACE, own=True)
+    capture, plain = page
+    assert (capture.replaces, capture.replaces_total, capture.flagged_total) == ([], 1, 1)
+    assert (plain.replaces, plain.flagged_total) == ([], 1)

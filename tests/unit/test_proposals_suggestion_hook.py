@@ -82,7 +82,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     def version(row: Any, decision: str, *_a: Any, **_k: Any) -> dict[str, Any]:
         status = "rejected" if decision == "reject" else "active"
-        return {"memory_id": row.memory_id, "memory_key": row.memory_key, "status": status}
+        return {
+            "memory_id": row.memory_id,
+            "memory_key": row.memory_key,
+            "status": status,
+            "version": 2,
+        }
 
     async def write_unrefused(
         to_write: list[dict[str, Any]], decided: list[Any], *_a: Any, **_k: Any

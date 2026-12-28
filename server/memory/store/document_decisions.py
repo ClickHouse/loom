@@ -4,13 +4,14 @@ that cite a section of one of its documents.
 A decision mined from a document (`loom decisions extract`, or any `decision.record`
 that names the section) carries `source_resource_id = knowledge:<namespace>/<uri>#<section>`.
 The statement filters on (org, namespace), the prefix of loom.memory's sort key, reads
-FINAL, and takes the caller's read `scope`.
+FINAL, and takes the request's label scope and the caller's read `scope`.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import (
@@ -51,7 +52,6 @@ async def decisions_by_document(
     rows are counted under the shorter."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "prefix": document_prefix(namespace),
         # Longest first, ties by name: arrayFirst takes the longest match.
         "uris": sorted(source_uris, key=lambda u: (-len(u), u)),
@@ -62,6 +62,7 @@ async def decisions_by_document(
         "proposed_tag": PROPOSED_TAG,
     }
     attested = attested_sql()
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await (ch or _default_client()).query_all(
         f"""
         SELECT arrayFirst(
@@ -78,7 +79,7 @@ async def decisions_by_document(
                countIf(has(tags, {{changed:String}})) AS source_changed,
                countIf(has(tags, {{known:String}})) AS outcome_known
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND {names}
           AND tombstoned_at IS NULL AND {served_status_sql()}
           AND (memory_type = {{dtype:String}} OR has(tags, {{dtag:String}}))
           AND startsWith(source_resource_id, {{prefix:String}}){scope_and(scope, params)}

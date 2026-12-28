@@ -662,3 +662,65 @@ async def test_middleware_restores_outer_context_and_preserves_primary_while_dra
     assert request_tail._tail.get() is world.tail and request_tail.active()
     assert world.events == ["required", "cleanup"]
     assert not any(task.get_name() == "request.required-tail" for task in asyncio.all_tasks())
+
+
+@pytest.mark.parametrize(
+    ("mode", "delivered"),
+    [
+        ("whole", True),
+        ("streamed", True),
+        ("error_status", False),
+        ("required_error", False),
+        ("send_error", False),
+        ("no_response", False),
+    ],
+)
+async def test_a_response_end_step_learns_whether_the_response_was_delivered(
+    world, mode, delivered
+):
+    seen = []
+    where: ContextVar[str] = ContextVar("where", default="middleware")
+
+    async def ended(was_delivered):
+        seen.append((was_delivered, where.get()))
+
+    async def app(scope, receive, send):
+        where.set("handler")
+        assert request_tail.after_response(ended)
+        if mode == "required_error":
+            request_tail.fail_required()
+        if mode == "no_response":
+            return
+        status = 500 if mode == "error_status" else 200
+        await send({"type": "http.response.start", "status": status, "headers": []})
+        if mode == "streamed":
+            await send({"type": "http.response.body", "body": b"part", "more_body": True})
+            await send({"type": "http.response.body", "body": b"", "more_body": False})
+        else:
+            await send({"type": "http.response.body", "body": b"answer"})
+
+    async def send(message):
+        if mode == "send_error" and message["type"] == "http.response.body":
+            raise ClientDisconnect()
+
+    middleware = request_tail.RequestTailMiddleware(app)
+    if mode in ("required_error", "send_error"):
+        with pytest.raises((request_tail.RequiredTailError, ClientDisconnect)):
+            await middleware({"type": "http"}, None, send)
+    else:
+        await middleware({"type": "http"}, None, send)
+    # Run once, in the context the step was registered in.
+    assert seen == [(delivered, "handler")]
+
+
+async def test_a_response_end_step_is_refused_outside_a_responses_tail(world):
+    async def ended(_delivered):
+        raise AssertionError("never run")
+
+    # A tail of no response (a streamed body's own), then none at all.
+    assert not request_tail.after_response(ended)
+    token = request_tail._tail.set(None)
+    try:
+        assert not request_tail.after_response(ended)
+    finally:
+        request_tail._tail.reset(token)

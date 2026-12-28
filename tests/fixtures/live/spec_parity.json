@@ -1,0 +1,38 @@
+{
+  "description": "Error events of the example services, one row per logged error.",
+  "cards": {
+    "analytics.errors": {
+      "description": "One row per error event, by service and time.",
+      "columns": {"service": "The service that logged the error."}
+    }
+  },
+  "operations": [
+    {
+      "id": "count_by_service",
+      "title": "Error count by service",
+      "description": "How many errors one service logged since a time.",
+      "tags": ["topic:errors"],
+      "sql": "SELECT service, count() AS n\nFROM errors\nWHERE service = {service:String} AND ts >= {since:DateTime64(3)}\nGROUP BY service",
+      "params": [
+        {
+          "name": "service",
+          "type": "string",
+          "required": true,
+          "max_length": 128,
+          "description": "The service whose errors are counted."
+        },
+        {
+          "name": "since",
+          "type": "datetime",
+          "required": true,
+          "description": "The oldest time counted, included."
+        }
+      ],
+      "columns": [
+        {"name": "service", "type": "String"},
+        {"name": "n", "type": "UInt64"}
+      ],
+      "golden_params": {"service": "api", "since": "2026-01-01T00:00:00Z"}
+    }
+  ]
+}

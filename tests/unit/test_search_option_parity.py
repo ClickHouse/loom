@@ -12,14 +12,16 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from scripts.codegen.common import prose
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
 
 ROOT = Path(__file__).resolve().parents[2]
 # The address every op takes from the transport.
 ADDRESS = {"org", "namespace"}
-# The schema keys that carry wording or the MCP listing, not what the option accepts.
-WORDING = {"description", "title", "x-mcp-hidden"}
+# The schema keys that carry wording or the MCP listing, not what the option accepts: an
+# example is printed in the listing and fills the SDKs' contract vectors.
+WORDING = {"description", "examples", "title", "x-mcp-hidden"}
 MODELS: tuple[type[BaseModel], type[BaseModel]] = (SearchInput, KnowledgeSearchInput)
 
 
@@ -89,4 +91,4 @@ def test_the_op_reference_lists_every_exception_and_difference() -> None:
     }
     for model, page in pages.items():
         for name, reason in {**_exceptions(model), **_differences(model)}.items():
-            assert f"| `{name}` | {reason} |" in page, name
+            assert f"| `{name}` | {prose(reason)} |" in page, name

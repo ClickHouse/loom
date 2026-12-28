@@ -20,7 +20,7 @@ from server.knowledge.app import live_provider_search, live_search, source_draw
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.live.app import broker
 from server.live.domain.model import LegResult
-from tests.fixtures.live.registrations import reach
+from tests.fixtures.live.registrations import ScriptedReach, reach
 from tests.unit.connected_account_fake import Account, connect
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -38,6 +38,11 @@ SOURCE = KnowledgeSource(
     items=[{"type": "page", "id": PAGE}],
 )
 KEY = BudgetKey("acme", "connection:conn-1", "notion", "default")
+
+
+def _owner() -> ScriptedReach:
+    """The source owner's own sign-in session, the one request its legs run for."""
+    return reach(subject=SOURCE.owner_subject, reader=SOURCE.owner_subject)
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,7 @@ async def _search(
     parts: dict[str, live_search.Contribution] = {}
     ask = live_search._Ask(source, 3)
     runner = live_search._connected_runner("acme", ask, deadline, parts)
-    [result] = await broker.run([live_search._leg(ask, "plan", runner)], deadline, reach())
+    [result] = await broker.run([live_search._leg(ask, "plan", runner)], deadline, _owner())
     return result, parts
 
 
@@ -106,10 +111,10 @@ async def test_the_leg_draws_on_the_sources_sync_key_within_its_deadline(
     [sent] = seen
     assert (sent.path, sent.cls) == ("/v1/search", "live")
     assert (sent.credential_id, sent.upstream) == source_draw.key_parts(SOURCE)
-    assert sent.principal == reach().principal
+    assert sent.principal == _owner().principal
     assert sent.deadline is not None and sent.deadline <= deadline
     # The leg's contribution renews as the principal its leg drew as.
-    assert parts[result.id].principal == reach().principal
+    assert parts[result.id].principal == _owner().principal
 
 
 async def test_a_denied_draw_leaves_zero_upstream_requests(

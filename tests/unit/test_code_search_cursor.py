@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -301,6 +304,28 @@ def test_page_two_is_a_point_read_with_zero_embedding_calls(
     assert nxt["o"] == 5 and nxt["r"] == _fixture_pool_id(inp, "run1")
 
 
+def test_delivery_page_expires_with_its_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    hint = dict(path="src/f2.cpp", start_line=1, end_line=3, commit="a" * 40, blob_sha="b" * 40)
+    inp = _inp(delivered_ranges=[hint])
+    cursor = _fixture_search_cursor(inp, offset=2, commit=hint["commit"])
+    payload = dict(_payload(6), delivery_head=hint["commit"])
+    repo, _ = _drive(monkeypatch, inp, {"payload": payload, "indexed_commit": hint["commit"]})
+    current = "c" * 40
+
+    async def head(org: str, ns: str, key: str) -> str:
+        assert (org, ns, key) == ("o", "n", "git_head")
+        return current
+
+    monkeypatch.setattr(repo, "get_state", head, raising=False)
+    request = inp.model_copy(update={"cursor": cursor})
+    with pytest.raises(ValidationError, match="visible code changed"):
+        asyncio.run(h.handle_code_search(request))
+    assert repo.key_reads == []
+    current = "a" * 40
+    page = asyncio.run(h.handle_code_search(request))
+    assert [u.unit_id for u in page.results] == ["c2", "c3"]
+
+
 def test_a_pool_row_without_notes_serves_its_page_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     """A pool row a previous build parked has no `degraded` key: its page is served and
     names no note."""
@@ -431,7 +456,7 @@ def _issue_fixture_search_cursor(monkeypatch: pytest.MonkeyPatch, inp: CodeSearc
     units = [CodeUnit(unit_id=f"c{i}", path=f"src/f{i}.cpp", score=1.0) for i in range(6)]
     result = CodeSearchResult(units=units[:2], pool=units, route="hybrid")
     monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
-    return h._issue_search_cursor(
+    cursor, _ = h._issue_search_cursor(
         inp,
         "o",
         "n",
@@ -441,6 +466,7 @@ def _issue_fixture_search_cursor(monkeypatch: pytest.MonkeyPatch, inp: CodeSearc
         indexed_commit="",
         scope=shared._scope_of(inp),
     )
+    return cursor
 
 
 def test_search_cursor_continues_with_equivalent_filters(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,7 +520,9 @@ def test_search_cursor_research_preserves_verified_offset(
     async def search(*args, top_k, scope, **kwargs):
         searched.append(scope)
         units = [CodeUnit(unit_id=f"c{i}", path=f"src/f{i}.cpp", score=1.0) for i in range(6)]
-        return service.CodeSearchResult(units=units[:top_k], pool=units, route="hybrid")
+        return service.CodeSearchResult(
+            units=units[kwargs["page_offset"] : top_k], pool=units, route="hybrid"
+        )
 
     async def thresholds(*args):
         return (0, 0, 0)
@@ -527,6 +555,207 @@ def test_search_cursor_research_preserves_verified_offset(
     assert reissued["r"].endswith(f".{paging.search_scope_digest(shared._scope_of(inp))}")
 
 
+def _research_units(monkeypatch: pytest.MonkeyPatch, units: list[CodeUnit]):
+    from server.code.app import search as service
+    from server.code.app.search import pipeline
+
+    plans = []
+    annotated = []
+
+    async def search(*args, **kwargs):
+        plans.append((kwargs["top_k"], kwargs["token_budget"]))
+        return await pipeline.search(*args, **kwargs)
+
+    async def annotate(result, prefetch, *, reserve):
+        annotated.append(([u.unit_id for u in result.units], reserve))
+        return 0
+
+    async def thresholds(*args):
+        return (0, 0, 0)
+
+    async def coverage_note(*args):
+        return ""
+
+    _drive(monkeypatch, _inp(), None)
+    monkeypatch.setattr(h, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(h, "embedding_coverage_note", coverage_note)
+    monkeypatch.setattr(h, "_search_embedder", lambda inp: (None, "m"))
+    monkeypatch.setattr(h, "_annotate_served", annotate)
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    monkeypatch.setattr(pipeline, "_gather_legs", AsyncMock())
+    monkeypatch.setattr(pipeline, "_fuse", lambda *_: (units, "rrf"))
+    monkeypatch.setattr(pipeline, "_calibrate", lambda *args, **kwargs: True)
+    monkeypatch.setattr(pipeline, "_rank_units", AsyncMock(return_value=units))
+    monkeypatch.setattr(service, "search", search)
+    return plans, annotated
+
+
+@pytest.mark.parametrize(
+    "size,budget,annotate", [(5, 400, True), (5, 170, False), (2, 100, False), (2, 500, True)]
+)
+def test_research_spends_the_page_budget_only_past_the_offset(
+    monkeypatch: pytest.MonkeyPatch, size: int, budget: int, annotate: bool
+) -> None:
+    from server.code.domain.units import budget_units
+
+    monkeypatch.setattr(settings, "code_risk_annotations", True)
+    units = [
+        CodeUnit(
+            unit_id=f"c{i}", path=f"src/stage{i}.py", kind="function", symbol=f"stage{i}", body="b"
+        )
+        for i in range(12)
+    ]
+    _, annotated = _research_units(monkeypatch, units)
+    inp = _inp(top_k=size, token_budget=budget, bodies="none", annotate=annotate)
+    plan = shared.page_plan(inp)
+    expected, tokens = budget_units(units[5 : 5 + size], budget - plan.reserve, bodies="none")
+    page = asyncio.run(h._page_by_research(inp, offset=5, reason="pool_not_found"))
+    assert expected and page.results == expected
+    assert page.tokens_returned == tokens <= budget
+    ids = [u.unit_id for u in expected]
+    assert annotated == ([(ids, plan.reserve)] if plan.annotate else [])
+    assert page._pool.at == list(range(5, 5 + len(expected)))
+    assert paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 5 + len(expected)
+
+
+@pytest.mark.parametrize("offset,budget", [(5, 1), (6, 500)])
+def test_research_without_a_returnable_hit_does_not_reissue_the_offset(
+    monkeypatch: pytest.MonkeyPatch, offset: int, budget: int
+) -> None:
+    _research_units(monkeypatch, [CodeUnit(unit_id=f"c{i}", path="p") for i in range(6)])
+    inp = _inp(token_budget=budget)
+    page = asyncio.run(h._page_by_research(inp, offset=offset, reason="expired"))
+    assert not page.results and not page.next_cursor and not page.has_more
+
+
+def test_expired_cursor_tracks_the_returned_bodies_and_stops_at_the_pool_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.search import _POOL_KEEP, serve
+
+    clock = ManualClock(100)
+    monkeypatch.setattr(paging, "time", clock)
+    monkeypatch.setattr(settings, "code_search_memo_ttl_s", 60)
+    monkeypatch.setattr(settings, "code_search_token_budget", 300)
+    units = [
+        CodeUnit(unit_id=f"c{i}", path=f"src/u{i}.py", body=f"body {i}")
+        for i in range(_POOL_KEEP + 1)
+    ]
+    plans, _ = _research_units(monkeypatch, units)
+
+    async def track(*args, served_ids, **kwargs):
+        return {"served": served_ids}
+
+    monkeypatch.setattr(serve, "_track", track)
+    inp = _inp(top_k=5, bodies="auto", track_path=units[-2].path)
+    cursor = _fixture_search_cursor(inp, offset=_POOL_KEEP - 2)
+    clock.advance(61)
+    page = asyncio.run(h.handle_code_search(inp.model_copy(update={"cursor": cursor})))
+    assert plans == [(_POOL_KEEP, 300)]
+    assert page.results == units[-3:-1] and page.tokens_returned <= 300
+    assert page.tracked["served"] == [u.unit_id for u in page.results]
+    assert page.as_of["page_fallback"] == "expired"
+    assert not page.has_more and not page.next_cursor
+
+
+@pytest.mark.parametrize("size", [2, 4])
+def test_research_does_not_issue_a_cursor_beyond_the_stored_pool(monkeypatch, size):
+    monkeypatch.setattr(settings, "code_search_cursor_pool", 5)
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}") for i in range(8)]
+    _research_units(monkeypatch, units)
+    inp = _inp(top_k=size)
+    page = asyncio.run(h._page_by_research(inp, offset=3, reason="pool_not_found"))
+    assert page.results == units[3:5]
+    assert not page.has_more and not page.next_cursor
+    assert page._pool.at == [3, 4]
+    call = _cut(page, inp, 1)
+    assert paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))["o"] == 4
+
+
+@pytest.mark.parametrize("bodies,budget", [("none", 150), ("auto", 0)])
+def test_research_that_returns_only_symbols_keeps_the_verified_offset(monkeypatch, bodies, budget):
+    from server.code.app.search import symbol
+
+    _research_units(monkeypatch, [])
+    rows = [
+        dict(
+            symbol_id=f"s{i}",
+            path=f"src/f{i}.rs",
+            start_line=1,
+            end_line=3,
+            qualified_name="MyFunction",
+            tier="treesitter",
+        )
+        for i in range(4)
+    ]
+    monkeypatch.setattr(symbol, "_exact_rows", AsyncMock(return_value=(rows, "exact")))
+    source = AsyncMock(return_value="fn MyFunction() {}")
+    monkeypatch.setattr(symbol, "symbol_body", source)
+    inp = _inp(query="MyFunction", bodies=bodies, token_budget=budget)
+    page = asyncio.run(h._page_by_research(inp, offset=2, reason="expired"))
+    assert [u.unit_id for u in page.results] == ["s2", "s3"]
+    assert page.route == "symbol_exact+page_fallback"
+    assert not page.has_more and not page.next_cursor
+    assert source.await_count == (2 if bodies == "auto" else 0)
+    assert not budget or page.tokens_returned <= budget
+
+
+def test_research_pays_for_the_history_section_and_only_the_requested_anchors(monkeypatch):
+    from server.code.app.search import pipeline
+
+    units = [CodeUnit(unit_id=f"c{i}", path=f"src/f{i}.rs") for i in range(4)]
+    _research_units(monkeypatch, [])
+
+    async def history(repo, org, ns, st, **kwargs):
+        st.history_units = units
+        st.intent = SimpleNamespace(kind="number")
+        st.history_section = {"prs": [{"files": [u.path for u in units]}]}
+
+    monkeypatch.setattr(pipeline, "_gather_legs", history)
+    inp = _inp(query="Check ticket #1234", bodies="none", token_budget=160)
+    page = asyncio.run(h._page_by_research(inp, offset=2, reason="expired"))
+    assert [u.unit_id for u in page.results] == ["c2", "c3"]
+    assert page.route == "history_number+page_fallback"
+    assert 0 < page.history["tokens"] < page.tokens_returned <= 160
+    assert not page.has_more and not page.next_cursor
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_research_preserves_the_delivery_setting_in_the_next_cursor(monkeypatch, fresh):
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}") for i in range(6)]
+    _research_units(monkeypatch, units)
+    inp = _inp(
+        fresh=fresh,
+        delivered_ranges=[
+            dict(path="other.rs", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)
+        ],
+    )
+    page = asyncio.run(h._page_by_research(inp, offset=2, reason="expired"))
+    assert page.results == units[2:4]
+    assert paging.decode(page.next_cursor, kind="s", params=_ph(inp))["o"] == 4
+
+
+def test_research_discloses_the_risk_rows_of_the_delivered_slice(monkeypatch):
+    from server.code.app import unit_risk
+
+    monkeypatch.setattr(settings, "code_risk_annotations", True)
+    annotate = h._annotate_served
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}") for i in range(6)]
+    _research_units(monkeypatch, units)
+    monkeypatch.setattr(h, "_annotate_served", annotate)
+    row = SimpleNamespace(as_staged=lambda unit: (unit, 11, 2, True, []))
+    read = AsyncMock(return_value={"c2": row, "c3": row})
+    monkeypatch.setattr(unit_risk, "read_rows", read)
+    inp = _inp(annotate=True, token_budget=600, bodies="none")
+    page = asyncio.run(h._page_by_research(inp, offset=2, reason="expired"))
+    read.assert_awaited_once()
+    assert read.await_args.args[-1] == ["c2", "c3"]
+    assert [u.churn for u in page.results] == [11, 11]
+    assert page.retrieval_work["risk_source"] == "table"
+    assert page.retrieval_work["risk_stale_units"] == 0
+    assert page.tokens_returned <= 600
+
+
 @pytest.mark.parametrize("budget", [None, 0, 3000, 20000])
 def test_missing_pool_row_falls_back_to_a_disclosed_research(
     monkeypatch: pytest.MonkeyPatch, budget: int | None
@@ -534,24 +763,17 @@ def test_missing_pool_row_falls_back_to_a_disclosed_research(
     monkeypatch.setattr(settings, "code_search_token_budget", 0)
     inp = _inp(top_k=2, token_budget=budget)
     cursor = _fixture_search_cursor(inp, offset=2, run_id="gone")
-    _drive(monkeypatch, inp, None)
+    units = [
+        CodeUnit(unit_id=f"c{i}", path="p", score=1.0, body="b" * (10000 if i >= 2 else 1))
+        for i in range(5)
+    ]
+    plans, _ = _research_units(monkeypatch, units)
     seen: list[CodeSearchInput] = []
+    handle = h.handle_code_search
 
     async def _fresh(fresh_inp: CodeSearchInput):
-        from server.code.api.models_search import CodeSearchOutput
-
         seen.append(fresh_inp)
-        units = [
-            CodeUnit(unit_id=f"c{i}", path="p", score=1.0, body="b" * (10000 if i >= 2 else 1))
-            for i in range(4)
-        ]
-        return CodeSearchOutput(
-            results=units,
-            route="hybrid",
-            next_cursor="n",
-            has_more=True,
-            as_of={"commit": "b" * 40},
-        )
+        return await handle(fresh_inp)
 
     monkeypatch.setattr(h, "handle_code_search", _fresh)
     out = asyncio.run(
@@ -559,8 +781,9 @@ def test_missing_pool_row_falls_back_to_a_disclosed_research(
             inp.model_copy(update={"cursor": cursor}), offset=2, reason="pool_not_found"
         )
     )
-    assert seen[0].cursor == "" and seen[0].top_k == 4 and seen[0].fresh is True
-    assert seen[0].token_budget == (budget or 0) * 2  # scaled with the depth
+    assert seen[0].cursor == "" and seen[0].top_k == 2 and seen[0].fresh is True
+    assert seen[0].token_budget == budget
+    assert plans == [(4, budget or 0)]
     assert [u.unit_id for u in out.results] == ["c2", "c3"]
     if budget:
         assert out.tokens_returned <= budget
@@ -568,7 +791,7 @@ def test_missing_pool_row_falls_back_to_a_disclosed_research(
         assert all(u.body and not u.elided for u in out.results)
     assert out.route == "hybrid+page_fallback"
     assert out.as_of["page_fallback"] == "pool_not_found" and out.as_of["page_offset"] == 2
-    assert out.next_cursor == "n"
+    assert paging.decode(out.next_cursor, kind="s", params=_ph(inp))["o"] == 4
 
 
 def test_issue_skips_abstain_symbol_routes_and_exhausted_pools(
@@ -584,9 +807,20 @@ def test_issue_skips_abstain_symbol_routes_and_exhausted_pools(
     res = CodeSearchResult(units=units[:2], pool=units, route="hybrid")
     inp = _inp(top_k=2)
     scope = shared._scope_of(inp)
-    c = h._issue_search_cursor(
-        inp, "o", "n", res, run_id="r", embedding_model="m", indexed_commit="a" * 40, scope=scope
-    )
+
+    def issue(result: CodeSearchResult, commit: str = "") -> tuple[str, Any]:
+        return h._issue_search_cursor(
+            inp,
+            "o",
+            "n",
+            result,
+            run_id="r",
+            embedding_model="m",
+            indexed_commit=commit,
+            scope=scope,
+        )
+
+    c, served = issue(res, "a" * 40)
     assert c and puts[0][0] == paging.pool_key("s", _fixture_pool_id(inp, "r"))
     assert [e["id"] for e in puts[0][1]["pool"]] == [f"c{i}" for i in range(6)]
     assert all("body" not in e for e in puts[0][1]["pool"])  # ids and headers, never bodies
@@ -596,54 +830,243 @@ def test_issue_skips_abstain_symbol_routes_and_exhausted_pools(
         params=paging.params_hash(inp, rerank="", embedding_model="m"),
     )
     assert f["o"] == 2
-    # nothing past the page / abstained / symbol route (no pool) / tier off
-    assert (
-        h._issue_search_cursor(
-            inp,
-            "o",
-            "n",
-            CodeSearchResult(units=units, pool=units),
-            run_id="r",
-            embedding_model="m",
-            indexed_commit="",
-            scope=scope,
-        )
-        == ""
-    )
-    assert (
-        h._issue_search_cursor(
-            inp,
-            "o",
-            "n",
-            CodeSearchResult(units=[], pool=units, abstain=True),
-            run_id="r",
-            embedding_model="m",
-            indexed_commit="",
-            scope=scope,
-        )
-        == ""
-    )
-    assert (
-        h._issue_search_cursor(
-            inp,
-            "o",
-            "n",
-            CodeSearchResult(units=units[:2], route="symbol_exact"),
-            run_id="r",
-            embedding_model="m",
-            indexed_commit="",
-            scope=scope,
-        )
-        == ""
-    )
+    # the served units are the pool's head, where a cut of the answer continues
+    assert served.at == [0, 1] and served.row is None
+    # nothing past the page: no cursor, and the pool is held unstored for a cut to store
+    c, held = issue(CodeSearchResult(units=units, pool=units))
+    assert c == "" and held is not None and held.row is not None and len(puts) == 1
+    # abstained / symbol route (no pool) / tier off: no cursor and no pool
+    assert issue(CodeSearchResult(units=[], pool=units, abstain=True)) == ("", None)
+    assert issue(CodeSearchResult(units=units[:2], route="symbol_exact")) == ("", None)
     monkeypatch.setattr(settings, "code_search_cursor_enabled", False)
-    assert (
-        h._issue_search_cursor(
-            inp, "o", "n", res, run_id="r", embedding_model="m", indexed_commit="", scope=scope
-        )
-        == ""
-    )
+    assert issue(res) == ("", None)
     assert len(puts) == 1
+
+
+# ---- a reply budget's cut ----------------------------------------------------
+
+
+def _answer(units: list[CodeUnit], pool: Any) -> Any:
+    from server.code.api.models_search import CodeSearchOutput
+
+    out = CodeSearchOutput(results=units, route="hybrid")
+    out._pool = pool
+    return out
+
+
+def _cut(out: Any, inp: CodeSearchInput, kept: int) -> Any:
+    """What the transport does with a cut that keeps the first `kept` units."""
+    from server.transport.reply_budget import PARKERS
+
+    dropped = [u.model_dump() for u in out.results[kept:]]
+    return asyncio.run(PARKERS["code.search"](out, None, inp)(dropped, kept))
+
+
+def test_a_cut_continues_in_the_pool_after_the_units_it_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cut names the call as sent with the cursor of the first unit it left out: the
+    next page is a point read of the pool from there, which runs no leg and embeds
+    nothing."""
+    from server.code.app.search import CodeSearchResult
+
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    inp = _inp(top_k=4, reply_chars=2000)
+    units = [CodeUnit(unit_id=f"c{i}", path=f"src/f{i}.cpp", score=1.0) for i in range(6)]
+    own, served = h._issue_search_cursor(
+        inp,
+        "o",
+        "n",
+        CodeSearchResult(units=units[:4], pool=units, route="hybrid"),
+        run_id="run1",
+        embedding_model="m",
+        indexed_commit="",
+        scope=shared._scope_of(inp),
+    )
+    call = _cut(_answer(units[:4], served), inp, 1)
+    assert call.op == "code.search"
+    sent = inp.model_dump(mode="json", exclude_unset=True)
+    assert {k: v for k, v in call.arguments.items() if k != "cursor"} == sent
+    assert {k: sent[k] for k in ("query", "top_k", "reply_chars")} == {
+        "query": inp.query,
+        "top_k": 4,
+        "reply_chars": 2000,
+    }
+    fields = paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))
+    assert fields["o"] == 1 and fields["r"] == _fixture_pool_id(inp, "run1")
+    assert paging.decode(own, kind="s", params=_ph(inp))["t"] == fields["t"]
+    row = {"payload": _payload(6), "indexed_commit": "", "created_at": None}
+    repo, _ = _drive(monkeypatch, inp, row)
+    page = asyncio.run(h.handle_code_search(CodeSearchInput(**call.arguments)))
+    assert [u.unit_id for u in page.results] == ["c1", "c2", "c3", "c4"]
+    assert repo.key_reads == [[(f"src/f{i}.cpp", f"c{i}") for i in range(1, 5)]]
+    assert _Embedder.calls == 0
+
+
+def test_a_cut_stores_the_pool_that_held_no_more_than_its_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pool no larger than the page names no cursor of its own and is not stored, until
+    a cut needs it: the cut stores it once and names its position."""
+    from server.code.app.search import CodeSearchResult
+
+    puts: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: puts.append((key, payload))
+    )
+    inp = _inp(top_k=3)
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", score=1.0) for i in range(3)]
+    own, served = h._issue_search_cursor(
+        inp,
+        "o",
+        "n",
+        CodeSearchResult(units=units, pool=units, route="hybrid"),
+        run_id="r",
+        embedding_model="m",
+        indexed_commit="",
+        scope=shared._scope_of(inp),
+    )
+    assert own == "" and puts == []
+    call = _cut(_answer(units, served), inp, 1)
+    assert [key for key, _ in puts] == [paging.pool_key("s", _fixture_pool_id(inp, "r"))]
+    assert [e["id"] for e in puts[0][1]["pool"]] == ["c0", "c1", "c2"]
+    assert paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))["o"] == 1
+    _cut(_answer(units, served), inp, 2)
+    assert len(puts) == 1, "the pool is stored once"
+
+
+def test_a_cut_of_a_page_continues_at_the_pool_positions_it_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page that skipped an excluded unit serves the others at their pool positions: its
+    cut continues at the position of the first unit it left out, past the skipped one."""
+    inp = _inp(top_k=3, exclude_unit_ids=["c3"])
+    cursor = _fixture_search_cursor(inp, offset=2)
+    row = {"payload": _payload(8), "indexed_commit": "", "created_at": None}
+    _drive(monkeypatch, inp, row)
+    paged = inp.model_copy(update={"cursor": cursor})
+    page = asyncio.run(h.handle_code_search(paged))
+    assert [u.unit_id for u in page.results] == ["c2", "c4", "c5"]
+    call = _cut(page, paged, 1)
+    fields = paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))
+    assert fields["o"] == 4 and fields["r"] == _fixture_pool_id(inp, "run1")
+    assert call.arguments["exclude_unit_ids"] == ["c3"]
+
+
+def test_a_cut_of_a_fallback_page_continues_in_the_pool_searched_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose pool was gone searched again and served the slice past its offset: the
+    slice stands at those positions of the pool searched again, so its cut continues at
+    the position of the first unit it left out there."""
+    inp = _inp(top_k=3)
+    cursor = _fixture_search_cursor(inp, offset=2, run_id="gone")
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", score=1.0, body="b") for i in range(6)]
+    _research_units(monkeypatch, units)
+    monkeypatch.setattr(h, "new_trace_run_id", lambda: "again")
+    paged = inp.model_copy(update={"cursor": cursor})
+    page = asyncio.run(h._page_by_research(paged, offset=2, reason="pool_not_found"))
+    assert [u.unit_id for u in page.results] == ["c2", "c3", "c4"]
+    assert page._pool.at == [2, 3, 4]
+    call = _cut(page, paged, 1)
+    fields = paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))
+    assert fields["o"] == 3 and fields["r"] == _fixture_pool_id(inp, "again")
+
+
+def _fitted(out: Any, inp: CodeSearchInput, chars: int) -> Any:
+    """`out` fitted to `chars` as the transport fits a `code.search` reply over HTTP."""
+    from server.code.api.ops import OPERATIONS
+    from server.core.read_envelope import ReplyBudget
+    from server.transport.reply_budget import HTTP_MEASURE, PARKERS, fit_reply
+
+    (op,) = [op for op in OPERATIONS if op.name == "code.search"]
+    assert op.reply_shape is not None
+    return asyncio.run(
+        fit_reply(
+            out.model_dump(mode="json"),
+            ReplyBudget(chars, "call"),
+            op=op.name,
+            args=lambda: inp.model_dump(mode="json", exclude_unset=True),
+            shape=op.reply_shape,
+            measure=HTTP_MEASURE,
+            park=PARKERS[op.name](out, None, inp),
+            result=out,
+        )
+    )
+
+
+def test_a_cut_is_measured_with_the_cursor_it_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A reply is measured before its cut issues its cursor, with one as long as the
+    longest a cut names, which is far longer than a page handle: a retry at the least
+    budget a refusal names is served."""
+    from server.core.errors import ReplyBudgetTooSmallError
+    from server.transport.reply_budget import HTTP_MEASURE
+
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    inp = _inp(top_k=4, reply_chars=1)
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", score=1.0, body="b" * 400) for i in range(4)]
+    out = _answer(
+        units,
+        paging.ServedPool(
+            org="o",
+            ns="n",
+            pool_id=_fixture_pool_id(inp, uuid.uuid4().hex),
+            params=_ph(inp),
+            indexed_commit="f" * 40,
+            at=[0, 1, 2, 3],
+        ),
+    )
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        _fitted(out, inp, 1)
+    least = int(refused.value.extra["min_reply_chars"])
+    one = _fitted(out, inp, least)
+    assert len(one.payload["results"]) == 1 and HTTP_MEASURE.whole(one.payload) <= least
+    assert len(one.payload["cut"]["next"]["arguments"]["cursor"]) > 200
+
+
+def test_a_cut_names_no_next_for_an_answer_served_from_no_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A symbol route's definitions, a search of several namespaces and a deployment with
+    cursors off rank or keep no pool: the cut names no `next`. Neither does a cut that left
+    nothing out, or of items that are not the answer's units."""
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    inp = _inp(top_k=3)
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", score=1.0) for i in range(3)]
+    assert _cut(_answer(units, None), inp, 1) is None
+    pool = paging.ServedPool(
+        org="o", ns="n", pool_id="r.s", params=_ph(inp), indexed_commit="", at=[0, 1, 2]
+    )
+    assert _cut(_answer(units, pool), inp, 3) is None
+    assert _cut(_answer(units[:2], pool), inp, 1) is None
+
+
+def test_a_memoized_answer_continues_in_the_pool_its_cursor_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored answer replayed continues in the pool its own cursor names; one whose pool
+    held no more than its page parks its own units; a symbol route's parks none."""
+    from server.code.api.models_search import CodeSearchOutput
+
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    inp = _inp(top_k=3)
+    scope = shared._scope_of(inp)
+    across = SimpleNamespace(org="o", ns="n", applied=None)
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", score=1.0) for i in range(3)]
+    cursor = _fixture_search_cursor(inp, offset=3)
+    out = CodeSearchOutput(results=units, route="hybrid+memo", next_cursor=cursor)
+    pool = h._memo_pool(inp, out, across, embedding_model="m", scope=scope)  # type: ignore[arg-type]
+    assert pool is not None and pool.pool_id == _fixture_pool_id(inp, "run1")
+    assert pool.at == [0, 1, 2] and pool.row is None
+    own = CodeSearchOutput(results=units, route="hybrid+memo", trace_run_id="t1")
+    held = h._memo_pool(inp, own, across, embedding_model="m", scope=scope)  # type: ignore[arg-type]
+    assert held is not None and held.row is not None
+    assert [e["id"] for e in held.row["pool"]] == ["c0", "c1", "c2"]
+    # definitions, or the chunks of a file that defines nothing
+    for kind in ("symbol", "other"):
+        exact = [CodeUnit(unit_id="s1", path="p", score=1.0, kind=kind)]
+        defs = CodeSearchOutput(results=exact, route="symbol_exact+memo")
+        assert h._memo_pool(inp, defs, across, embedding_model="m", scope=scope) is None  # type: ignore[arg-type]
 
 
 # ---- grep ------------------------------------------------------------------
@@ -719,6 +1142,39 @@ def test_grep_excludes_paths_and_issues_a_cursor_for_the_extracted_tail(
     assert page.chunks_matched == len(chunks)
     assert page.partial is unmapped
     assert page.partial_reason == out.partial_reason
+
+
+def test_grep_active_files_keep_the_same_priority_across_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = ["lib/other.cpp", "src/peer.cpp", "src/work.cpp"]
+    repo = _GrepRepo([_chunk(path, 2) for path in paths])
+    monkeypatch.setattr(grep, "CodeRepo", lambda: repo)
+
+    async def as_of(*_):
+        return {}
+
+    monkeypatch.setattr(grep, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
+    pools: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: pools.append(payload)
+    )
+    inp = CodeGrepInput(pattern="needle", limit=3, focus_paths=[paths[-1]])
+    first = asyncio.run(grep.handle_code_grep(inp))
+    assert first.next_cursor
+
+    async def get_pool(*_):
+        return {"payload": pools[0], "indexed_commit": "", "created_at": None}
+
+    monkeypatch.setattr(paging, "get_pool", get_pool)
+    next_request = inp.model_copy(update={"cursor": first.next_cursor})
+    second = asyncio.run(grep.handle_code_grep(next_request))
+    assert [(m["path"], m["line"]) for m in first.matches + second.matches] == [
+        (path, i) for path in reversed(paths) for i in (1, 2)
+    ]
+    with pytest.raises(ValidationError, match="invalid cursor"):
+        asyncio.run(grep.handle_code_grep(next_request.model_copy(update={"focus_paths": []})))
 
 
 def test_grep_cursor_for_another_pattern_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:

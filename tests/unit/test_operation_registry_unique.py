@@ -1,8 +1,11 @@
-"""The op registry refuses a duplicate op name or MCP tool name at import.
+"""The op registry refuses a duplicate op name or MCP tool name at import, and a
+`dry_run_replays=False` on an op whose input takes no boolean `dry_run`.
 
 `OPERATIONS_BY_NAME` (and MCP's tool map) is a dict over the registry, so a
 second declaration under the same name — or two names that derive the same
-`loom_<name>` tool — would silently shadow the first on every transport.
+`loom_<name>` tool — would silently shadow the first on every transport. The gate
+reads `dry_run` from the input, so the switch on an op without the field would keep
+every call's replay.
 """
 
 from __future__ import annotations
@@ -54,3 +57,23 @@ def test_an_explicit_tool_name_counts() -> None:
     renamed = dataclasses.replace(_op("q.find"), mcp_tool="loom_x_get")
     with pytest.raises(ValueError, match="share the MCP tool name"):
         index_by_name([_op("x.get"), renamed])
+
+
+class _DryText(BaseModel):
+    dry_run: str = ""
+
+
+class _Dry(BaseModel):
+    dry_run: bool = False
+
+
+@pytest.mark.parametrize("model", [_M, _DryText])
+def test_a_dry_run_switch_needs_a_boolean_dry_run_field(model: type[BaseModel]) -> None:
+    op = dataclasses.replace(_op("x.set"), input_model=model, dry_run_replays=False)
+    with pytest.raises(ValueError, match="'x.set' declares dry_run_replays=False"):
+        index_by_name([op])
+
+
+def test_a_dry_run_switch_on_a_boolean_dry_run_field_is_admitted() -> None:
+    op = dataclasses.replace(_op("x.set"), input_model=_Dry, dry_run_replays=False)
+    assert index_by_name([op]) == {"x.set": op}

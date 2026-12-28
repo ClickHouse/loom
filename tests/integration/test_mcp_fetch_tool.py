@@ -1,7 +1,7 @@
 """`knowledge.get` over MCP by its tool name, against a running server and its
-ClickHouse: every listing that carries it names it `loom_fetch`, and a call to its
-former name `loom_knowledge_get`, which no listing names, answers as `loom_fetch` does,
-for a document the caller reads and for one in a namespace it does not."""
+ClickHouse: every listing that carries it names it `loom_fetch`, which serves a document
+the caller reads and refuses one in a namespace it does not, and a call to its former
+name `loom_knowledge_get`, which no listing names, answers as any unknown tool does."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import pytest
 
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
-TOOLS = ("loom_fetch", "loom_knowledge_get")
+FORMER = "loom_knowledge_get"
 TEXT = "The ferry leaves the north pier on the hour."
 
 
@@ -33,7 +33,7 @@ def _mcp(base: str, token: str, method: str, params: dict[str, Any], toolset: st
 
 
 @pytest.mark.parametrize("toolset", ["all", "readonly", "assistant"])
-def test_the_fetch_tool_answers_under_its_former_name(
+def test_the_fetch_tool_answers_and_its_former_name_is_an_unknown_tool(
     control_plane_url: str, mint_test_token: Any, toolset: str
 ) -> None:
     org = unique_org("fetchtool")
@@ -53,17 +53,21 @@ def test_the_fetch_tool_answers_under_its_former_name(
 
     listed = _mcp(control_plane_url, reader, "tools/list", {}, toolset)
     names = {tool["name"] for tool in listed["tools"]}
-    assert "loom_fetch" in names and "loom_knowledge_get" not in names
+    assert "loom_fetch" in names and FORMER not in names
 
     def call(tool: str, namespace: str) -> dict[str, Any]:
         params = {"name": tool, "arguments": {"namespace": namespace, "source_uri": "doc://ferry"}}
         return dict(_mcp(control_plane_url, reader, "tools/call", params, toolset))
 
-    readable = [call(tool, ns) for tool in TOOLS]
-    assert readable[0]["isError"] is False, readable[0]
-    assert readable[0]["structuredContent"]["content"] == TEXT
-    assert readable[1] == readable[0]
-    # A namespace the reader holds no grant on: the former name is refused as the tool is.
-    unread = [call(tool, other) for tool in TOOLS]
-    assert TEXT not in str(unread[0]), unread[0]
-    assert unread[1] == unread[0]
+    readable = call("loom_fetch", ns)
+    assert readable["isError"] is False, readable
+    assert readable["structuredContent"]["content"] == TEXT
+    # A namespace the reader holds no grant on is refused.
+    unread = call("loom_fetch", other)
+    assert TEXT not in str(unread), unread
+    # The former name runs nothing: it is refused as a name no op answers to.
+    for named in (FORMER, "loom_no_such_tool"):
+        refused = call(named, ns)
+        assert refused["isError"] is True, refused
+        assert refused["structuredContent"]["code"] == "UNKNOWN_OP", refused
+        assert TEXT not in str(refused), refused

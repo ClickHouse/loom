@@ -7,17 +7,18 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core.hashing import sha256_value
+from server.memory.api.models_proposals import MemoryProposalDecideInput
 from server.memory.app import proposals as p
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.principals import principal
 from tests.unit.proposal_caller import decide_as_caller, own_namespace
 from tests.unit.proposal_history import no_text_history
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
@@ -126,7 +127,7 @@ def bench(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Bench:
         return ["t"]
 
     monkeypatch.setattr(
-        context, "current_auth", lambda: SimpleNamespace(subject="t", is_service_account=False)
+        context, "current_auth", lambda: principal(subject="t", service_account=False)
     )
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(aliases, "read_aliases", no_alias)
@@ -177,6 +178,63 @@ def test_the_hash_names_one_pending_row_of_a_key(
 ) -> None:
     head, code = triage.pick(pending, sent, bound)
     assert ((head or {}).get("memory_id"), code) == want
+
+
+def test_an_exact_decision_names_every_version_and_accepts_decimal_text() -> None:
+    sha = sha256_value("text")
+    row = {"memory_id": _id(1), "content_sha256": sha, "version": "1798216111000000007"}
+
+    def form(**extra: Any) -> MemoryProposalDecideInput:
+        return MemoryProposalDecideInput.model_validate(
+            {
+                "org": "o",
+                "namespace": "n",
+                "decision": "reject",
+                "memory_keys": ["p1"],
+                "approved_rows": {"p1": row},
+                **extra,
+            }
+        )
+
+    assert form().approved_rows["p1"].version == 1798216111000000007
+    with pytest.raises(ValueError):
+        form(approved_sha256={"p1": sha})
+    with pytest.raises(ValueError):
+        form(memory_keys=["p1", "p2"])
+    for bad in [True, 1.5, "unknown", -1, str(2**64)]:
+        with pytest.raises(ValueError):
+            form(approved_rows={"p1": dict(row, version=bad)})
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("decision", "state", "after"),
+    [
+        ("reject", "proposed", "rejected"),
+        ("accept", "proposed", "active"),
+        ("reopen", "rejected", "proposed"),
+    ],
+)
+async def test_an_exact_review_can_only_narrow_a_hash_decision(
+    bench: _Bench, decision: str, state: str, after: str
+) -> None:
+    await bench.seed(
+        _row(1, "p1", "candidate fact", status=state), _row(2, "p2", "other text", status=state)
+    )
+    hashes = {"p1": sha256_value("candidate fact"), "p2": sha256_value("other text")}
+    before = await bench.landed()
+    for reviewed in [{}, {"p1": (_id(2), 1)}, {"p1": (_id(1), 2)}]:
+        [result] = await bench.decide(decision, hashes, "p1", reviewed_heads=reviewed)
+        assert not result.decided and result.code == "changed" and not result.version_text
+        assert await bench.table() == before
+    [done, stale] = await bench.decide(
+        decision, hashes, "p1", "p2", reviewed_heads={"p1": (_id(1), 1), "p2": (_id(2), 2)}
+    )
+    assert done.decided and done.status == after
+    assert not stale.decided and stale.code == "changed" and not stale.version_text
+    table = await bench.table()
+    assert table[("p1", _id(1))] == (after, int(done.version_text))
+    assert table[("p2", _id(2))] == (state, 1)
 
 
 @needs_clickhouse
@@ -860,7 +918,6 @@ class _Rule:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.auth import context
         from server.memory.app import review_routes
-        from tests.unit.principals import principal
 
         self.on = False
         self.fails = False
