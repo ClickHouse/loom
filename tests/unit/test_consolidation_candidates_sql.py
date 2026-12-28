@@ -317,7 +317,7 @@ def test_a_private_note_is_never_merged() -> None:
     note = _row("note", 100, _ONES, ["pg"], tags=_tags(["private-to:payments"]))
     rows = _candidates(note, _row("fact", 200, _ONES, ["pg"]))
     assert [r["memory_key"] for r in rows] == ["fact"]
-    assert consolidate._held_since(_head(tags=["private-to:payments"]), "sha")
+    assert consolidate._held_since(_head(tags=["private-to:payments"]), {"content_sha256": "sha"})
 
 
 def test_a_captured_decision_without_kind_state_still_consolidates() -> None:
@@ -384,8 +384,9 @@ def _head(**changes: object) -> MemoryRow:
 def test_a_member_retyped_or_set_aside_since_the_read_is_held() -> None:
     """A type-only or tags-only rewrite keeps the hash. Fails when the merge takes a member
     that became a hypothesis, or a decision set aside, after its read."""
-    assert not consolidate._held_since(_head(), "sha")
-    assert consolidate._held_since(_head(memory_type="hypothesis"), "sha")
-    assert consolidate._held_since(_head(tags=["decision", "set-aside:scope"]), "sha")
+    member = {"content_sha256": "sha"}
+    assert not consolidate._held_since(_head(), member)
+    assert consolidate._held_since(_head(memory_type="hypothesis"), member)
+    assert consolidate._held_since(_head(tags=["decision", "set-aside:scope"]), member)
     # A mixed-case tag is a caller's, inert: no kind state.
-    assert not consolidate._held_since(_head(tags=["decision", "Set-Aside:scope"]), "sha")
+    assert not consolidate._held_since(_head(tags=["decision", "Set-Aside:scope"]), member)

@@ -2,7 +2,8 @@
 code index: `Repo` makes commits, `index_commit` does for one commit what the ingest
 worker does, and `registry_snapshot` keeps the repositories the tests configured.
 `registered` registers one repository with document anchors on, and the `Registered`
-it yields indexes its commits and writes the documents that cover its code."""
+it yields indexes its commits and writes the documents that cover its code. A test that
+asks for `unindexed` reads a registry that lists no repository."""
 
 from __future__ import annotations
 
@@ -88,6 +89,18 @@ async def registry_snapshot(**_: Any) -> list[Any]:
     from server.code.domain.index.repos import registry_repos
 
     return registry_repos()
+
+
+@pytest.fixture
+def unindexed() -> Iterator[None]:
+    """A registry read that lists no repository, before the test and after it: a pull
+    request's repository is then one Loom does not index, so its block reads the runs that
+    linked themselves to it."""
+    from server.code.domain.index.repos import set_registry_repos
+
+    set_registry_repos([], frozenset())
+    yield
+    set_registry_repos([], frozenset())
 
 
 @contextlib.contextmanager

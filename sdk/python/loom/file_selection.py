@@ -14,12 +14,15 @@ from typing import Any
 from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
+    _SEPARATOR,
     class_roles,
+    class_subject,
     command_text,
     inline_names,
     location_request,
     pair_text,
     sentences,
+    simple_report,
 )
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
@@ -613,15 +616,74 @@ _OTHER_OWNER = re.compile(
 )
 
 
+def class_report(text: str) -> bool:
+    """A first-person or passive request can name an additional location."""
+    if re.search(
+        r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
+        r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
+        r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
+        r"first|second|last|included|shown|listed|provided)\b",
+        text,
+        re.I,
+    ):
+        return False
+    # Keep digit and underscore checks on the prose, outside identifiers.
+    anchors = _ordered_anchors(text)
+    masked = re.sub(r"\b\w+\b", lambda m: "Identifier" if m[0] in anchors else m[0], text)
+    # Only a pair of names sharing a predicate may form a coordinated
+    # subject. A list of separate noun groups could request both files.
+    if masked.startswith("Identifier "):
+        masked = "The " + masked
+    # Require a class subject. "The answer has to contain TicketLog"
+    # describes the requested output, even though it mentions a class.
+    subject = re.match(r"(?:[Tt]he|[Aa]n?|[Mm]y|[Oo]ur) Identifier ", masked)
+    if not subject:
+        return False
+    rest = re.sub(r"^and (?:the )?Identifier ", "", masked[subject.end() :], count=1)
+    shared = masked[: subject.end()] + rest
+    if _SEPARATOR.search(shared) or re.search(r"\b(?:then|also|followed)\b|  ", shared, re.I):
+        return False
+    # Require a predicate. A word ending in "s" can be part of a
+    # noun group such as "the TicketLog status fields".
+    if shared != masked:
+        predicate = re.fullmatch(
+            r"(?:classes )?(?:disagree|agree|differ|conflict|match|diverge)", rest
+        )
+    else:
+        # A relative clause can describe a target without reporting a problem.
+        predicate = re.match(
+            r"(?:(?!(?:that|which|where|whose|who)\b)[a-z]+ |"
+            r"class (?:in|under) (?:the )?[a-z]+ (?:module |package )?)?"
+            r"(?:(?:disagrees|agrees|conflicts|diverges) with |differs from |"
+            r"(?:is|was|has|had) |(?:shows|showed|returns|returned|reports|reported|"
+            r"displays|displayed|contains|contained|produces|produced|"
+            r"prints|printed|raises|raised|throws|threw) (?:a|an|the|its) )"
+            r"[a-zA-Z]",
+            rest,
+        )
+    return bool(predicate) and simple_report(shared)
+
+
 def _context_only(query: str) -> bool:
     """Named operations can be inputs to a request for another artifact."""
-    if len(query) > 256 or len(_ordered_anchors(query)) < 2:
+    if len(query) > 256 or len(anchors := _ordered_anchors(query)) < 2:
         return False
     # The report can name the operations or mention other artifacts.
     # When there is an explicit request, use it to determine their role.
+    parts = sentences(inline_names(query, anchors))
+    # A report can name another class without requesting its file. Never
+    # discard a command such as "open TicketLog" as background.
+    if (
+        len(parts) == 2
+        and not parts[0].asked
+        and class_report(parts[0].text)
+        and (role := class_subject(parts[1].action))
+        and not _ordered_anchors(role.action)
+    ):
+        return True
     questions = [
         part.action
-        for part in sentences(query)
+        for part in parts
         if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
     ]
     for part in questions or [query]:

@@ -483,14 +483,42 @@ name and line range.
 A suggestion identifies a file to inspect. It does not establish that
 the branch ran.
 
+A report can name two classes even when the question asks about one.
+For example, “The TicketLog shows a stale balance. Where does
+AccountData load the balance?” asks about AccountData. The SDK can
+check the requested Python class and method against the catalog.
+This check needs two distinct identifiers that stand out in prose,
+such as `TicketLog` and `AccountData`. A single capital at the start of
+`Ticket` or `Account` does not qualify. The report must be a simple
+statement about a named class without a location constraint.
+Use a direct observation such as “shows a stale balance” or a comparison
+such as “TicketLog and AccountData disagree”. The check skips a lead with “I”
+or “we” because it may ask for another location. An exact action
+and a complete implementation in the live preview can identify a single
+file without a source read.
+
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
-The rankings must agree on the first two files. The live reply must match
-the catalog scope and commit. Both files need matching declarations and
+For a question without a report the rankings must agree on the first
+two files. The live reply must match the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
+
+A problem report can put a third file ahead of an implementation.
+For two “where” questions, the words in the report cannot by themselves
+confirm the first operation. For example, a report about invoices can
+precede questions about rejecting orders and storing receipts.
+
+The SDK can check all three preview rows for a simple report followed
+by two “where does” questions with generic subjects such as “the
+service” and “it”. Two functions must match the operations in word
+order and agree with the names and line ranges in the catalog. Both
+bodies must fit in the preview. Each file must rank first on its own
+action in the checkout, and the two files must lead together. The SDK
+keeps the live order. This check uses the optional Python, TypeScript
+or Go parser for a single language and up to 1 MiB of source.
 
 A question can name a Python class for each operation. For example,
 “Where does Ticket store the receipt and where does Account load the
@@ -522,6 +550,22 @@ as “daily”. It uses word patterns and can still mistake an adverb for
 an object. The file must rank first locally without a tie. A class
 name in a comment cannot establish a match. Verify the suggested
 methods before relying on the match.
+
+Two classes in different Python files can explain separate parts of a
+report. For example, “The receipt looks wrong. Where does Invoice add
+the receipt to the parcel label and where does Parcel display the
+formatted address?” The SDK checks both class and method spans against
+the checkout. A direct method in each class must use an identifier from
+its own question. One method must use a reported value alongside a word
+from the other class name. Both details must occur in that method’s
+question. Keep the objects short. The check accepts one or two words
+per noun group, skips some ambiguous endings and excludes requests for
+a specific branch. An explicit decision input must occur in a condition.
+For a placement between two values, both must appear in the same
+method. Comments, strings and nested functions cannot supply
+these identifiers. A direct method can do the work without an `if` statement.
+The SDK suggests the two files in question order. Check the methods
+before inferring a call between them.
 
 A filename example such as “a filename ending in daily-sales.csv” can
 look like a symbol. When a hyphenated example describes the input to

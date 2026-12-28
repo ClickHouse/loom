@@ -84,6 +84,7 @@ CACHE_NAMES = frozenset(
         "auth.grants",
         "auth.inheriting_tokens",
         "auth.issuer_keys",
+        "auth.kept_sets",
         "auth.label_sets",
         "auth.member_values",
         "auth.oidc_discovery",
