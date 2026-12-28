@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_paired_columns
@@ -229,30 +229,19 @@ def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) 
 
 
 def _constant_guard(step: ast.If) -> bool:
-    # Comparisons and calls can wrap a short-circuited expression.
-    seen_name = False
-    for node in ast.walk(step.test):
-        if isinstance(node, ast.Name):
-            seen_name = True
-        if isinstance(node, ast.BoolOp) and any(
-            not any(isinstance(n, ast.Name) for n in ast.walk(operand)) for operand in node.values
-        ):
-            return True
-        if isinstance(node, ast.IfExp):
-            return True
-    return not seen_name
+    return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _barriers(body: list[ast.stmt], *, straight_line: bool = False) -> set[ast.stmt]:
+def _barriers(
+    body: list[ast.stmt], *, stop: Callable[[ast.stmt], bool] | None = None
+) -> set[ast.stmt]:
     """Stop at a literal guard or an exit on every arm, including nested elif."""
     exits: set[ast.stmt] = set()
     branches = []
     pending = body.copy()
     while pending:
         step = pending.pop()
-        if straight_line and not isinstance(
-            step, (ast.If, ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass)
-        ):
+        if stop is not None and stop(step):
             exits.add(step)
         elif isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             exits.add(step)

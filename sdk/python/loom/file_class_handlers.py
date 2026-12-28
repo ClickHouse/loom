@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_class_operands import _barriers, _constant_guard
+from loom.file_class_operands import _barriers
 from loom.file_conflicts import only_implementation
 from loom.file_intent import sentences, simple_report
 from loom.file_keyed_records import private_member, replacements
@@ -224,6 +224,27 @@ def _handling(step: ast.Try) -> Iterator[bytes]:
         yield _digest(f"retry:{first[1]}:{first[2]}")
 
 
+def _stop(step: ast.stmt) -> bool:
+    """Follow only simple branches to a handler, prefix check or copy."""
+    if not isinstance(step, ast.If):
+        return not isinstance(step, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass))
+    # Comparisons and calls can wrap a short-circuited expression.
+    seen_name = False
+    for node in ast.walk(step.test):
+        if isinstance(node, ast.Name):
+            seen_name = True
+        if isinstance(node, ast.BoolOp) and any(
+            isinstance(operand, ast.Constant) and bool(operand.value) == isinstance(node.op, ast.Or)
+            for operand in node.values
+        ):
+            return True
+        if isinstance(node, ast.IfExp) and not any(
+            isinstance(n, ast.Name) for n in ast.walk(node.test)
+        ):
+            return True
+    return not seen_name
+
+
 def _actions(fn: ast.FunctionDef, guards: frozenset[str]) -> Iterator[bytes]:
     bindings = _bindings(fn, namespace_only=True)
     if (
@@ -242,13 +263,13 @@ def _actions(fn: ast.FunctionDef, guards: frozenset[str]) -> Iterator[bytes]:
     ):
         return
     args = {a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs) if bindings[a.arg] == 1}
-    exits = _barriers(fn.body, straight_line=True)
+    exits = _barriers(fn.body, stop=_stop)
     pending = [fn.body]
     while pending:
         for step in pending.pop():
             match step:
                 case ast.If():
-                    if _constant_guard(step):
+                    if _stop(step):
                         break
                     if _prefix(step, args):
                         yield _digest("match")
