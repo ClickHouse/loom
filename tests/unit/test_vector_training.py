@@ -8,7 +8,8 @@ due; an old generation is deleted, centres first and code rows after the send bo
 re-list codes each chunk with no row at the same or a later `ins_time` in the new
 generation, with the writers' assignment; a recompute leaves a slice with a live mark as it
 is; and a server's processes take the training lock one at a time, for a training's sample
-and k-means alone, a cancelled one's k-means holding it until its thread ends.
+and k-means alone, a cancelled one's k-means holding it until its thread ends, and a
+training whose sample fails, is cancelled, stops or is empty releasing it.
 tests/integration/test_vector_training_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -136,7 +137,7 @@ async def test_a_space_trains_once_due_and_the_serving_one_also_once_its_probes_
 
 
 def _lease_row(nonce: uuid.UUID, *, stale: bool = False) -> leases.WriterRow:
-    return leases.WriterRow("pod-a", nonce, "10.0.0.1:1", stale)
+    return leases.WriterRow("pod-a", nonce, "10.0.0.1:1", -1.0 if stale else 30.0)
 
 
 async def test_a_mark_is_live_only_while_its_lease_holds_the_same_nonce(
@@ -581,3 +582,68 @@ async def test_a_training_holds_the_lock_for_its_sample_and_k_means_alone(
         ("recompute", False),
     ]
     assert [table for table, _ in shard.done] == ["vector_centres", "vector_centres"]
+
+
+def _sample_only(monkeypatch: pytest.MonkeyPatch, sample: Any) -> None:
+    """`_build` with `sample` as its sample read, its width and housekeeping faked, and a
+    k-means that fails the test if it runs."""
+
+    async def width(*_a: Any) -> int:
+        return 2
+
+    async def keep_only(*_a: Any, **_k: Any) -> None:
+        pass
+
+    def train(*_a: Any, **_k: Any) -> vector_lists.Trained:
+        raise AssertionError("k-means ran")
+
+    monkeypatch.setattr(store, "width", width)
+    monkeypatch.setattr(store, "sample", sample)
+    monkeypatch.setattr(vector_lists, "train", train)
+    monkeypatch.setattr(vt, "_keep_only", keep_only)
+
+
+@pytest.mark.parametrize("ending", ["fails", "stops", "is empty"])
+async def test_a_training_whose_sample_fails_stops_or_is_empty_releases_the_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ending: str
+) -> None:
+    path = _lock_path(monkeypatch, tmp_path)
+
+    async def sample(*_a: Any, **_k: Any) -> np.ndarray:
+        assert _locked(path)
+        if ending == "fails":
+            raise RuntimeError("shard down")
+        return np.zeros((0 if ending == "is empty" else 40, 2), dtype=np.int8)
+
+    _sample_only(monkeypatch, sample)
+    shard = _Shard()
+    # "stops": the bucket lost its lease while the sample was read.
+    build = vt._build(_trainer(shard, held=ending != "stops"), "m", [], {("m", 0): 5000}, None)
+    if ending == "is empty":
+        await build
+    else:
+        with pytest.raises(RuntimeError if ending == "fails" else vt.Stopped):
+            await build
+    assert shard.done == []
+    assert not _locked(path)
+
+
+async def test_a_training_cancelled_in_its_sample_releases_the_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = _lock_path(monkeypatch, tmp_path)
+    started = asyncio.Event()
+
+    async def sample(*_a: Any, **_k: Any) -> np.ndarray:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the sample was not cancelled")
+
+    _sample_only(monkeypatch, sample)
+    task = asyncio.create_task(vt._build(_trainer(), "m", [], {("m", 0): 5000}, None))
+    await asyncio.wait_for(started.wait(), 1)
+    assert _locked(path)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not _locked(path)

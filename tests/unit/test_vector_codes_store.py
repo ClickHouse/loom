@@ -6,7 +6,7 @@ rebuild recomputes each row it deletes from the groups the namespace keeps, as a
 writes them, and binds no list longer than one form field carries. A training's scans (its
 sample, its re-list's pages, the uncoded keys and their pages' vectors, the centre layout)
 keep the defaults and its mark read is keyed; the uncoded keys are read whole off one
-anti-join before each page reads its vectors by content version; a re-listed row keeps its
+anti-join before each page reads its vectors by its keys; a re-listed row keeps its
 group index and `ins_time`; a complete row records its lists and rows; a training's deletes
 keep one generation, and a recompute inserts its centres before it deletes the rows they
 replace. tests/integration/test_content_writers_pg.py runs them on ClickHouse."""
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -211,7 +211,7 @@ class _Shard(_Client):
     def __init__(
         self,
         answers: dict[str, list[dict[str, Any]]] | None = None,
-        streams: dict[str, list[bytes]] | None = None,
+        streams: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(answers)
         self.streams = streams or {}
@@ -236,11 +236,18 @@ class _Shard(_Client):
 
     @contextlib.asynccontextmanager
     async def raw_stream(
-        self, sql: str, params: dict[str, Any], settings: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any],
+        settings: dict[str, Any] | None = None,
+        external_data: Any = None,
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         self.sent.append((sql, params, settings))
+        self.external.append(external_data)
         marker = sql.split("*/")[0]
-        chunks = next((c for m, c in self.streams.items() if m in marker), [])
+        answer = next((c for m, c in self.streams.items() if m in marker), [])
+        # An answer may be read off the tables the statement sent.
+        chunks = answer(external_data) if callable(answer) else answer
 
         async def body() -> AsyncIterator[bytes]:
             for c in chunks:
@@ -339,7 +346,7 @@ async def test_the_training_scans_keep_the_default_settings_and_the_mark_read_is
     assert drawn.dtype == np.int8 and drawn.tolist() == [[3, -4]]
     client.streams |= {
         "uncoded_vectors": [_uncoded_keys([0])],
-        "uncoded_page": [_uncoded_vectors([0])],
+        "uncoded_page": _uncoded_vectors([0]),
     }
     [page] = [p async for p in store.uncoded(client, 7, 9, "m", 0, dim=2, rows=10)]  # type: ignore[arg-type]
     assert page.chunks.tolist() == [0]
@@ -475,23 +482,33 @@ def _uncoded_keys(chunks: list[int]) -> bytes:
     return keys.tobytes()
 
 
-def _uncoded_vectors(chunks: list[int]) -> bytes:
-    rows = [
-        {"doc_key": bytes([c]) * 16, "content_version": 5 + c % 2, "chunk": c, "vec": [c, -c]}
-        for c in chunks
-    ]
-    return _rowbinary(store._UNCODED_PAGE_ROW, 2, rows)
+def _uncoded_vectors(chunks: list[int]) -> Callable[[Any], list[bytes]]:
+    """A page's read of its vectors: the vector of each key it sends whose chunk is in
+    `chunks`, by its place in the page, in two pieces that end inside a row."""
+
+    def answer(table: Any) -> list[bytes]:
+        [wanted] = table.files
+        assert (wanted.name, wanted.fmt) == ("wanted", "RowBinary")
+        sent = np.frombuffer(wanted.data, dtype=store._UNCODED_WANTED)
+        rows = [
+            {"at": k["at"], "vec": [int(k["chunk"]), -int(k["chunk"])]}
+            for k in sent
+            if k["chunk"] in chunks
+        ]
+        body = _rowbinary(store._UNCODED_PAGE_ROW, 2, rows)
+        return [body[:7], body[7:]]
+
+    return answer
 
 
 async def test_the_uncoded_keys_are_read_whole_before_each_page_reads_its_vectors() -> None:
     keys = _uncoded_keys([0, 1, 2, 3, 4, 7, 8])
-    # Chunk 3's vector is gone, and chunk 9 is coded: its version's read returns it too.
-    vectors = _uncoded_vectors([0, 1, 2, 4, 9])
+    # Chunks 3, 7 and 8 lost their vectors.
     client = _Shard(
         streams={
             # Chunks that end inside a row.
             "uncoded_vectors": [keys[:30], keys[30:200], keys[200:]],
-            "uncoded_page": [vectors[:7], vectors[7:]],
+            "uncoded_page": _uncoded_vectors([0, 1, 2, 4]),
         }
     )
     pages = store.uncoded(client, 7, 9, "m", 1, dim=2, rows=2)  # type: ignore[arg-type]
@@ -516,7 +533,18 @@ async def test_the_uncoded_keys_are_read_whole_before_each_page_reads_its_vector
     assert "vector" not in sql.split("*/")[1].split("FROM")[0]
     assert settings == {"max_execution_time": 0}
     assert (params["first"], params["last"]) == store.generation_range(1)
-    # Each page reads its vectors by the content versions it names.
+    # Each page reads its vectors by its own keys, sent as a table with each key's place.
     assert [r[0].split("*/")[0] for r in reads] == ["/* content:uncoded_page "] * 4
-    assert [r[1]["versions"] for r in reads] == [[5, 6], [5, 6], [5, 6], [5]]
     assert {(r[1]["model"], r[1]["dim"], r[2]) for r in reads} == {("m", 2, None)}
+    assert "(content_version, doc_key, chunk) IN (SELECT" in reads[0][0]
+    tables = [e.files[0] for e in client.external[1:]]
+    sent = [np.frombuffer(t.data, dtype=store._UNCODED_WANTED) for t in tables]
+    assert [w["chunk"].tolist() for w in sent] == [[0, 1], [2, 3], [4, 7], [8]]
+    assert [w["at"].tolist() for w in sent] == [[0, 1]] * 3 + [[0]]
+    assert sent[0]["doc_key"].tolist() == [b"\x00" * 16, b"\x01" * 16]
+    assert sent[0]["content_version"].tolist() == [5, 6]
+    assert client.external[0] is None
+    # The table's columns are the RowBinary rows it sends.
+    columns = [c.split()[0] for c in store._UNCODED_WANTED_COLUMNS]
+    assert {t.structure for t in tables} == {",".join(store._UNCODED_WANTED_COLUMNS)}
+    assert columns == list(store._UNCODED_WANTED.names or ())

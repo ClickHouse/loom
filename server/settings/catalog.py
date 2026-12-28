@@ -3989,8 +3989,8 @@ class KnowledgeSettings(BaseModel):
     # Code rows a namespace's slice of a shard holds under a model before it is trained into
     # IVF lists; at or below it the slice keeps one list
     # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
-    # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of 0.995 or
-    # above. The default is an estimate of it.
+    # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
+    # 0.995. The default is an estimate of it.
     content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
     # Code rows a slice's IVF list holds at its training: a training gives the slice its rows
     # over this many lists, fewer when its sample cannot hold them.

@@ -78,7 +78,7 @@ class Trainer:
 
     entry: content_directory.Entry
     shard_id: int
-    client: ch.ContentShardClient
+    shard: ch.ContentShardClient
     nonce: uuid.UUID
     # Inserts under the bucket's lease (`content_writer._sending`).
     sending: Callable[[], AbstractContextManager[object]]
@@ -124,9 +124,9 @@ async def check(t: Trainer) -> None:
     lease, or is stopping, while it waited for its turn reads nothing."""
     t.raise_if_stopped()
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
-    found = await store.generations(t.client, org_id, ns_id)
-    coded = await store.slice_rows(t.client, org_id, ns_id)
-    probes = (await store.marks(t.client, org_id, ns_id, [PROBES])).get(PROBES)
+    found = await store.generations(t.shard, org_id, ns_id)
+    coded = await store.slice_rows(t.shard, org_id, ns_id)
+    probes = (await store.marks(t.shard, org_id, ns_id, [PROBES])).get(PROBES)
     raised = probes is not None and not probes.cleared
     for model in _models(t.entry):
         done = vector_lists.newest_complete(found, model)
@@ -193,7 +193,7 @@ async def _build(
     left_centres, left_codes = _left(model, current, found, coded)
     await _keep_only(t, model, current, centres=left_centres, codes=left_codes)
     rows = coded.get((model, current), 0)
-    dim = await store.width(t.client, org_id, ns_id, model)
+    dim = await store.width(t.shard, org_id, ns_id, model)
     if dim is None or not rows:
         return
     lists = vector_lists.lists_for(
@@ -204,7 +204,7 @@ async def _build(
     lock = await _training_lock()
     try:
         drawn = await store.sample(
-            t.client,
+            t.shard,
             org_id,
             ns_id,
             model,
@@ -224,19 +224,19 @@ async def _build(
     trained = await _k_means(t, lock, drawn, lists, target)
     del drawn
     with t.sending():
-        await t.client.insert("vector_centres", _centre_rows(t, model, target, trained))
+        await t.shard.insert("vector_centres", _centre_rows(t, model, target, trained))
     # Every batch that read the generations before these centres were visible lands
     # within the send bound; every later one codes into both generations.
     await asyncio.sleep(rmt_carry.send_bound_s())
-    centres = await store.centres(t.client, org_id, ns_id, model, target)
+    centres = await store.centres(t.shard, org_id, ns_id, model, target)
     await relist(t, model, current, centres, dim)
     await relist(t, model, current, centres, dim)
     await recompute(
-        t.client, org_id, ns_id, model, target, sending=t.sending, stop=t.raise_if_stopped
+        t.shard, org_id, ns_id, model, target, sending=t.sending, stop=t.raise_if_stopped
     )
     t.raise_if_stopped()
     with t.sending():
-        await t.client.insert(
+        await t.shard.insert(
             "vector_centres",
             [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
         )
@@ -345,7 +345,7 @@ async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int)
     while True:
         t.raise_if_stopped()
         page = await store.code_page(
-            t.client,
+            t.shard,
             org_id,
             ns_id,
             model,
@@ -365,7 +365,7 @@ async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int)
             (lst, page.doc_keys[i], int(page.versions[i]), int(page.chunks[i]))
             for i, lst in zip(at, lists, strict=True)
         ]
-        held = await store.held_codes(t.client, org_id, ns_id, model, keys)
+        held = await store.held_codes(t.shard, org_id, ns_id, model, keys)
         wanted = [
             (int(i), key[0])
             for i, key in zip(at, keys, strict=True)
@@ -374,7 +374,7 @@ async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int)
         rows = await asyncio.to_thread(_relisted, t.entry, model, page, wanted)
         if rows:
             with t.sending():
-                await t.client.insert("vector_codes", rows)
+                await t.shard.insert("vector_codes", rows)
 
 
 def _relisted(
@@ -560,13 +560,13 @@ async def _write_mark(t: Trainer) -> None:
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
     names = {"org": t.entry.org, "namespace": t.entry.namespace}
     with t.sending():
-        await t.client.insert(
+        await t.shard.insert(
             "pass_marks", [store.mark_row(org_id, ns_id, names, TRAINING, nonce=t.nonce)]
         )
-    masking = (await store.marks(t.client, org_id, ns_id, [MASKING])).get(MASKING)
+    masking = (await store.marks(t.shard, org_id, ns_id, [MASKING])).get(MASKING)
     watermark = None if masking is None else masking.watermark
     with t.sending():
-        await t.client.insert(
+        await t.shard.insert(
             "pass_marks",
             [store.mark_row(org_id, ns_id, names, TRAINING, watermark=watermark, nonce=t.nonce)],
         )
@@ -574,7 +574,7 @@ async def _write_mark(t: Trainer) -> None:
 
 async def _clear_mark(t: Trainer) -> None:
     """Clear the slice's training mark if it is still this training's."""
-    mark = (await store.marks(t.client, t.entry.org_id, t.entry.ns_id, [TRAINING])).get(TRAINING)
+    mark = (await store.marks(t.shard, t.entry.org_id, t.entry.ns_id, [TRAINING])).get(TRAINING)
     if mark is not None and mark.nonce == t.nonce and not mark.cleared:
         await _clear(t, mark)
 
@@ -594,7 +594,7 @@ async def _clear(t: Trainer, mark: store.Mark) -> None:
         ins_time=mark.ins_time,
     )
     with t.sending():
-        await t.client.insert("pass_marks", [row])
+        await t.shard.insert("pass_marks", [row])
 
 
 async def _active(t: Trainer) -> bool:
@@ -620,11 +620,11 @@ async def _keep_only(
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
     t.raise_if_stopped()
     if centres:
-        await store.delete_centres_but(t.client, org_id, ns_id, model, generation)
+        await store.delete_centres_but(t.shard, org_id, ns_id, model, generation)
     if codes:
         await asyncio.sleep(rmt_carry.send_bound_s())
         t.raise_if_stopped()
-        await store.delete_codes_but(t.client, org_id, ns_id, model, generation)
+        await store.delete_codes_but(t.shard, org_id, ns_id, model, generation)
 
 
 # -- coverage -------------------------------------------------------------------------------

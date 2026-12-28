@@ -233,21 +233,31 @@ _UNCODED_SETTINGS: Final = {"max_execution_time": 0}
 _UNCODED_KEY: Final = np.dtype(
     [("doc_key", "V16"), ("content_version", "<u8"), ("chunk", "<u4"), ("access_group", "V16")]
 )
-# The vectors of a page of uncoded keys, read by the content versions the page names, as
-# `vectors`' key leads. A background read, with the default read settings, as a code page's.
+# The vectors of a page of uncoded keys, read by key: the keys go as the external table
+# `wanted`, each with its place in the page (`at`), and `vectors`' primary key index reads
+# their set. A key whose vector is gone, or of another width, comes back with no row. A
+# background read, with the default read settings, as a code page's.
 _UNCODED_PAGE = (
-    "/* content:uncoded_page */ SELECT doc_key, content_version, chunk, "
-    "CAST(vector AS Array(Float32)) AS vec FROM vectors "
-    "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
-    "AND ns_id = {ns_id:UInt64} AND model = {model:String} AND length(vector) = {dim:UInt32} "
-    "LIMIT 1 BY content_version, doc_key, chunk"
+    "/* content:uncoded_page */ SELECT w.at, CAST(x.vector AS Array(Float32)) AS vec "
+    "FROM (SELECT content_version, doc_key, chunk, vector FROM vectors "
+    "WHERE (content_version, doc_key, chunk) IN (SELECT content_version, doc_key, chunk "
+    "FROM wanted) AND org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND model = {model:String} AND length(vector) = {dim:UInt32} "
+    "LIMIT 1 BY content_version, doc_key, chunk) AS x "
+    "INNER JOIN wanted AS w ON x.content_version = w.content_version "
+    "AND x.doc_key = w.doc_key AND x.chunk = w.chunk"
 )
-_UNCODED_PAGE_ROW: Final = (
-    ("doc_key", "V16"),
-    ("content_version", "<u8"),
-    ("chunk", "<u4"),
-    ("vec", ch_stream.VECTOR),
+_UNCODED_PAGE_ROW: Final = (("at", "<u4"), ("vec", ch_stream.VECTOR))
+# A page's `wanted` rows, sent as RowBinary.
+_UNCODED_WANTED: Final = np.dtype(
+    [("at", "<u4"), ("content_version", "<u8"), ("doc_key", "V16"), ("chunk", "<u4")]
 )
+_UNCODED_WANTED_COLUMNS: Final = [
+    "at UInt32",
+    "content_version UInt64",
+    "doc_key FixedString(16)",
+    "chunk UInt32",
+]
 
 
 def _key(org_id: int, ns_id: int) -> dict[str, Any]:
@@ -789,34 +799,34 @@ async def _uncoded_page(
     dim: int,
     keys: np.ndarray,
 ) -> Uncoded:
-    """The vectors of `keys` (`_UNCODED_KEY` rows), read by the content versions they name;
-    a key whose vector is gone, or of another width, is left out."""
+    """The vectors of `keys` (`_UNCODED_KEY` rows), read by key with the keys sent as an
+    external table; a key whose vector is gone, or of another width, is left out."""
+    wanted = np.zeros(len(keys), dtype=_UNCODED_WANTED)
+    wanted["at"] = np.arange(len(keys))
+    for name in ("content_version", "doc_key", "chunk"):
+        wanted[name] = keys[name]
+    table = ExternalData(
+        file_name="wanted",
+        data=wanted.tobytes(),
+        fmt="RowBinary",
+        structure=_UNCODED_WANTED_COLUMNS,
+    )
+    params = {**_key(org_id, ns_id), "model": model, "dim": dim}
     layout = ch_stream.vector_layout(_UNCODED_PAGE_ROW, dim)
-    parts: list[np.ndarray] = []
-    for versions in ch_params.chunks(sorted({int(v) for v in keys["content_version"]})):
-        params = {**_key(org_id, ns_id), "model": model, "dim": dim, "versions": versions}
-        parts += [got async for got in ch_stream.fixed_rows(client, _UNCODED_PAGE, params, layout)]
-    at = {
-        (bytes(k), int(v), int(c)): i
-        for i, (k, v, c) in enumerate(
-            zip(keys["doc_key"], keys["content_version"], keys["chunk"], strict=True)
+    parts = [
+        got
+        async for got in ch_stream.fixed_rows(
+            client, _UNCODED_PAGE, params, layout, external_data=table
         )
-    }
-    values = np.zeros((len(keys), dim), dtype=np.int8)
-    found = np.zeros(len(keys), dtype=bool)
-    for got in parts:
-        for row in got:
-            i = at.get((bytes(row["doc_key"]), int(row["content_version"]), int(row["chunk"])))
-            if i is not None:
-                values[i] = row["vec"]
-                found[i] = True
-    kept = keys[found]
+    ]
+    got = np.concatenate(parts) if parts else np.zeros(0, dtype=layout)
+    kept = keys[got["at"]]
     return Uncoded(
         [bytes(k) for k in kept["doc_key"]],
         kept["content_version"].astype(np.uint64),
         kept["chunk"].astype(np.uint32),
         [bytes(g) for g in kept["access_group"]],
-        values[found],
+        got["vec"].astype(np.int8),
     )
 
 
@@ -833,8 +843,8 @@ async def uncoded(
     """The vectors under `model` of the namespace's live versions with no code row in
     `generation`, `rows` keys at a time. The keys come off one anti-join, written to a
     temporary file as fast as the response sends them, so its scan runs once and never
-    waits on the caller's coding; each page's vectors are then read by its content
-    versions (`_uncoded_page`). A page whose vectors are all gone is skipped."""
+    waits on the caller's coding; each page's vectors are then read by its keys
+    (`_uncoded_page`). A page whose vectors are all gone is skipped."""
     first, last = generation_range(generation)
     params = {**_key(org_id, ns_id), "model": model, "first": first, "last": last}
     with tempfile.TemporaryFile() as spool:

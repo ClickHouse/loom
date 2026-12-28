@@ -3296,7 +3296,7 @@
           "default": 1100000,
           "minimum": 0,
           "type": "integer",
-          "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists; at or below it the slice keeps one list (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of 0.995 or above. The default is an estimate of it."
+          "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists; at or below it the slice keeps one list (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
         },
         "content_list_min_rows": {
           "default": 32,

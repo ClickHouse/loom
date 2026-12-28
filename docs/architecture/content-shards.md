@@ -885,8 +885,9 @@ and with its version's group index in its writer bucket. The vectors' keys come 
 anti-join of `vectors` on the code rows, with no time limit, which reads the key columns of
 the namespace's partition once. They go to a temporary file as fast as the response sends
 them, so the scan never waits on the coding, whose pages of `content_relist_page_rows` keys
-then read their vectors by content version. A restore's re-list and a move's check before
-its flip are this call.
+then read their vectors by key, the keys sent as an external table, so a page reads only its
+own keys' vectors however many chunks their versions hold. A restore's re-list and a move's
+check before its flip are this call.
 
 The sample, the re-list, the recompute and the coverage check are background scans and keep
 the default read settings; the read of the marks sends `ch.SHARD_KEYED_READ`. The deletes
