@@ -6,12 +6,14 @@ import { axeViolations } from "../test/axe";
 import * as api from "../api/connections";
 import * as aliasApi from "../api/aliases";
 import * as delegationApi from "../api/delegation";
+import * as presenterApi from "../api/presenters";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { coveredWords } from "../lib/sourceCovering";
 import { goToAliasProof } from "../lib/aliasProof";
 import { ApiError } from "../lib/errors";
+import { NotAppliedError } from "../lib/notApplied";
 import { goToConnectionConsent } from "../lib/navigation";
 import { navigationHref, pathnameView, useStore } from "../lib/state";
 import { renderAsRoles } from "../test/renderAsRoles";
@@ -39,6 +41,11 @@ vi.mock("../api/delegation", async (original) => ({
   ...(await original<typeof import("../api/delegation")>()),
   listDelegations: vi.fn(),
   revokeDelegation: vi.fn(),
+}));
+vi.mock("../api/presenters", async (original) => ({
+  ...(await original<typeof import("../api/presenters")>()),
+  listPresentable: vi.fn(),
+  setPresenting: vi.fn(),
 }));
 vi.mock("../lib/navigation", () => ({ goToConnectionConsent: vi.fn() }));
 vi.mock("../lib/aliasProof", () => ({ goToAliasProof: vi.fn() }));
@@ -111,6 +118,7 @@ beforeEach(() => {
   vi.mocked(confirmAction).mockResolvedValue(true);
   vi.mocked(aliasApi.listMyAliases).mockResolvedValue({ aliases: [] });
   vi.mocked(delegationApi.listDelegations).mockResolvedValue(page([]));
+  vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [], notice: "" });
 });
 afterEach(() => {
   cleanup();
@@ -767,5 +775,95 @@ describe("Bots that read as you", () => {
     render(<ConnectedAccounts />);
     expect(screen.queryByRole("region", { name: "Bots that read as you" })).toBeNull();
     expect(delegationApi.listDelegations).not.toHaveBeenCalled();
+  });
+});
+
+describe("Present to", () => {
+  const NOTICE = "Loom lists the items your account can open in this source with your account.";
+  const wiki = (more: Partial<presenterApi.PresentableSource> = {}): presenterApi.PresentableSource => ({
+    id: "5d1b7c1e-8f0a-4d63-9a51-0d1f2b3c4d5e",
+    name: "team-wiki",
+    kind: "notion",
+    namespace: "support",
+    presenter_state: "",
+    notice_version: 1,
+    ...more,
+  });
+  const section = () => screen.findByRole("region", { name: "Present to" });
+
+  beforeEach(() => {
+    useStore.setState({ identity: { org: "acme", namespace: "support", agent: "loom-ui" } });
+  });
+
+  it("presents after the notice is confirmed, under the version the list named", async () => {
+    vi.mocked(presenterApi.listPresentable)
+      .mockResolvedValueOnce({ presentable: [wiki()], notice: NOTICE })
+      .mockResolvedValueOnce({ presentable: [wiki({ presenter_state: "presenting" })], notice: NOTICE });
+    vi.mocked(presenterApi.setPresenting).mockResolvedValue({
+      source_id: wiki().id,
+      namespace: "support",
+      presenter_state: "presenting",
+      notice_version: 1,
+      consented_at: "2026-12-20T09:00:00.000Z",
+      changed: true,
+    });
+    const { container } = render(<ConnectedAccounts />);
+    expect(await section()).toHaveTextContent("Not presenting");
+    expect(presenterApi.listPresentable).toHaveBeenCalledWith("acme", "support", { signal: expect.any(AbortSignal) });
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(await screen.findByRole("button", { name: "Present to team-wiki" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Present your account to team-wiki?",
+      message: NOTICE,
+      confirmLabel: "Present",
+    });
+    expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, true, 1, {
+      signal: expect.any(AbortSignal),
+    });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("You present to team-wiki", "ok"));
+    await screen.findByRole("button", { name: "Stop presenting to team-wiki" });
+  });
+
+  it("stops without presenting again, and sends nothing when the stop is cancelled", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({
+      presentable: [wiki({ presenter_state: "waiting" })],
+      notice: NOTICE,
+    });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<ConnectedAccounts />);
+    expect(await section()).toHaveTextContent("Presented, waiting to be listed");
+    const stop = await screen.findByRole("button", { name: "Stop presenting to team-wiki" });
+    await userEvent.click(stop);
+    expect(presenterApi.setPresenting).not.toHaveBeenCalled();
+    await userEvent.click(stop);
+    await waitFor(() =>
+      expect(presenterApi.setPresenting).toHaveBeenCalledWith("acme", wiki().id, false, 1, {
+        signal: expect.any(AbortSignal),
+      }),
+    );
+  });
+
+  it("shows no section when no observed source is listed, or the server ignores presentable", async () => {
+    render(<ConnectedAccounts />);
+    await waitFor(() => expect(presenterApi.listPresentable).toHaveBeenCalled());
+    expect(screen.queryByRole("region", { name: "Present to" })).toBeNull();
+    cleanup();
+    vi.mocked(presenterApi.listPresentable).mockRejectedValue(
+      new NotAppliedError("knowledge.source.list", ["presentable"]),
+    );
+    render(<ConnectedAccounts />);
+    await waitFor(() => expect(presenterApi.listPresentable).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("region", { name: "Present to" })).toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("reports a refused present and reads the list again", async () => {
+    vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
+    const refused = new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: "the notice changed" });
+    vi.mocked(presenterApi.setPresenting).mockRejectedValue(refused);
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Present to team-wiki" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't present", refused));
+    await waitFor(() => expect(presenterApi.listPresentable).toHaveBeenCalledTimes(2));
   });
 });

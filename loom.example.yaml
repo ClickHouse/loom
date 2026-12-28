@@ -1562,7 +1562,8 @@ settings:
   # assistant_max_context_bytes: 100000
 
   # Characters allowed in one tool result; oversize results refuse, and an assistant
-  # connection's worklist answer drops rows to fit. [restart]
+  # connection's worklist answer drops rows, then the text of its kinds, to fit.
+  # [restart]
   # assistant_max_tool_result_chars: 20000
 
   # Characters of provisional answer text allowed across all model turns. [restart]
@@ -4974,6 +4975,11 @@ settings:
   # Most aliases (extra email addresses an org admin enters for a person) one person
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
+
+  # Most people who present their own connected account to one observed source,
+  # presenting or waiting together; a join past it is refused (`limit_reached`), and the
+  # people already presenting keep presenting when it is lowered. [live]
+  # knowledge_observed_presenters_max: 10000
 
   # Most levels of groups held by groups that the org identity source's flattening walks
   # from each group: a member reached only through a deeper path is not a member of that

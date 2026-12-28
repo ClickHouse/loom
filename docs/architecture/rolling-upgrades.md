@@ -25564,30 +25564,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1027. **An assistant connection's worklist answer that lists no rows leaves out each kind's
-      null counts on N, and over the tool result bound carries kinds as their counts** (no
-      migration, no stored form changed; `?toolset=assistant` alone): where the
-      `namespace.worklist` op lists no rows, N's result leaves out each of
-      `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is null. It
-      keeps every kind's `reason`, `settle_op`, `settle_role` and `listing_role` where the
-      answer then fits the tool result bound; where it does not, N carries kinds without
-      those four fields, as an answer that lists rows carries the kinds it lists no row of,
+1027. **An assistant connection's worklist answer that lists no rows leaves out each
+      kind's null counts on N, and over the tool result bound or the reply budget of its
+      call carries kinds as their counts** (no migration, no stored form changed;
+      `?toolset=assistant` alone): where a `namespace.worklist` answer lists no rows, N's
+      result leaves out each of `groups_total`, `open_conflicts`, `open_total` and
+      `paused_reason` that is null. It keeps every kind's `reason`, `settle_op`,
+      `settle_role` and `listing_role` where the answer then fits the tool result bound
+      and the reply budget of its call; where it does not, N carries kinds without those
+      four fields, as an answer that lists rows carries the kinds it lists no row of,
       until the answer fits: the kinds with nothing waiting from the last, then the others
-      from the last. N-1 sends each null count and every kind's text, which puts the answer
-      to a caller counted in every kind over the bound; N-1's built-in assistant then ends
-      that answer with `result_bound`, where N's reads every kind's total. An answer that
-      lists rows is the same on both builds, and so is the op over HTTP and on every other
-      toolset. The reader is a model, which reads an absent count as it reads a null one,
-      and a kind without its text as it reads one beside listed rows. On
-      `?schema_profile=full` both builds declare a kind with no required field, so a client
-      that checks `structuredContent` against either build's listing accepts either answer.
-      The built-in assistant calls the tools of the replica that runs the answer, in process
-      (rule 654), so one answer reads one build's shape. The op is read-only; an idempotent
-      replay stores the op's full output, which is the same on both builds, and each build
-      shapes the answer it replays as it shapes one it serves. A rollback leaves nothing
-      behind. `tests/unit/test_native_assistant.py` and
-      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
-      check this rule.
+      from the last. N-1 sends each null count and every kind's text. The built-in
+      assistant sends each call with a reply budget of the bound less 512 characters, and
+      the answer to a caller counted in every kind is over it on N-1, whose reply fit cuts
+      the answer in its `kinds`: one reply carries the first of them and a continuation,
+      where N's carries every kind's total. An answer that lists rows is the same on both
+      builds, and so is the op over HTTP and on every other toolset. The reader is a
+      model, which reads an absent count as it reads a null one, and a kind without its
+      text as it reads one beside listed rows; N's listing of the tool says that an answer
+      with no rows carries that text where it fits, and a client that N-1 listed keeps
+      N-1's description until it lists the tools again. On `?schema_profile=full` both
+      builds declare a kind with no required field, so a client that checks
+      `structuredContent` against either build's listing accepts either answer. The
+      built-in assistant calls the tools of the replica that runs the answer, in process
+      (rule 654), so one answer reads one build's shape. The op is read-only and keeps no
+      replay, nothing is stored, and a rollback leaves nothing behind.
+      `tests/unit/test_native_assistant.py` and `tests/unit/test_mcp_lean_results.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 1028. **A claim handed back with no insert out leaves no sender to wait for**
       (Postgres migration `196_memory_deliveries_quiet_token.sql` adds a column with a
@@ -25716,6 +25719,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_literal_evidence.py` and
       `tests/unit/test_pending_evidence.py` check N's side; the mixed-version gate does
       not check this rule.
+
+1033. **An observed source and its presenters** (`509_observed_presenters.sql`, which
+      creates `loom.knowledge_source_presenters`; `observed.OBSERVED_MIGRATION`, which
+      `source_gates.access_gate` names for `access: observed`). N-1 serves no observed
+      source. An N-1 whose add takes `access` refuses the value 422. One that takes no
+      `access` names the field in `ignored_args` and stores a source holding its own
+      credential for every reader of the namespace, as in rule 998: a newer CLI's
+      `add --access observed` against it prints that the field was not applied, with the
+      `remove` that takes the source away with its documents, and exits 1. A row N stores
+      with `access: observed` is a source whose `access` N-1 does not know, which N-1's
+      `home` refuses. So N stores no observed source until every live process reports the
+      migration (`machines.fleet_at`): before then an add with `access: observed` answers
+      503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, after the
+      capability check and before the readiness check, and stores nothing; its `dry_run`,
+      which stores nothing, does not wait. N-1 serves neither
+      `knowledge.source.presenter_set` nor `presentable` on `knowledge.source.list`: a
+      present it answers is refused as an unknown op, and a list it answers names
+      `presentable` in `ignored_args`: the dashboard shows no Present to section, and the
+      CLI reports the field as not applied and exits 1, never listing the namespace's
+      sources in its place. Presenter rows are written only by N, under an observed
+      source that exists only once the mark holds, so N-1 never reads one. A rollback
+      below N first removes each observed source with its documents while N serves, which
+      deletes its presenter rows; the presenter table stays, and N-1 ignores it.
+      `tests/unit/test_observed_domain.py` checks that the constant names the migration,
+      and `tests/unit/test_observed_add.py` that the fleet gate falls between the
+      capability and the readiness checks and that a dry run does not wait; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

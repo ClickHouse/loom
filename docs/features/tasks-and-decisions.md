@@ -2356,7 +2356,9 @@ it files a review draft in, the home namespace included, once the labeler passed
 cited item there is read; no draft is filed there when a rule denies it or the rules cannot be evaluated, and the
 stored label stands. `assistant.feedback.close` is judged by the rules of the answer's home
 namespace, once the handler has admitted the caller there as an admin and before it closes the label. A
-`knowledge.get` of several documents (`items`) is judged by the rules of
+present to an observed source (`knowledge.source.presenter_set`) is judged by the rules of the source's collection,
+once the handler has found the caller's session and their own grants read it, before the present is recorded; a stop
+is judged by none. A `knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
 as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules

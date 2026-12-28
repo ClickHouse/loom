@@ -279,6 +279,7 @@ from server.knowledge.domain.sources import (
     home,
     include_in,
     is_assigned,
+    is_observed,
     is_worker_source,
     json_object,
     linear_mirrored,
@@ -1322,7 +1323,11 @@ async def _start_mirrored(
 
 def _syncable(src: KnowledgeSource) -> bool:
     """Whether a pass syncs `src`: a source this build serves, or a mirrored one its
-    worker writes (worker copies among them) while auth is on."""
+    worker writes (worker copies among them) while auth is on. An observed source is
+    listed only through its presenters' own accounts, never by a turn under the source's
+    credential, so no pass of this build syncs it."""
+    if is_observed(src):
+        return False
     # With auth off there is no reader a mirror's lists could be checked against.
     return served(src) or (_mirrored(src) and settings.auth_actually_required())
 
@@ -2121,6 +2126,9 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     """The turn function of a source; this module's `_turn` reads a folder, and a
     mirrored folder source writes into its namespace's mirror."""
     # Imported here: a kind's module builds on this one's helpers.
+    if is_observed(src):
+        # `_syncable` keeps it out: no kind's turn lists an observed source.
+        raise ValueError(f"this build does not sync an observed {src.kind!r} source")
     if worker_copied(src):
         from server.knowledge.app import source_sync_worker
 

@@ -1,6 +1,6 @@
 """A rolling ClickHouse upgrade's mixed pair (`dev/clickhouse_mixed_pair.sh`): ch-1 on the
 oldest release Loom runs on and ch-2 on the release CI tests, both pinned to ch-1's line
-with `compatibility`. What Loom writes through either replica (memories with their
+with `compatibility` and given the upgrade guide's `join_algorithm` list. What Loom writes through either replica (memories with their
 quantized embeddings, a document's text-indexed chunks, a lightweight update's patch part
 and a merge of the chunks) reads the same on the other: every table of the backup groups
 holds the same rows on both, a search through the other finds the document, and a read
@@ -75,24 +75,37 @@ def _tables(stack: ReplicaStack) -> list[str]:
     return [t for group in GROUPS for t in tables_of(group, existing)]
 
 
-def _digests(stack: ReplicaStack, i: int, tables: list[str]) -> dict[str, tuple[Any, ...]]:
-    """Each table's rows and their hash on replica `i`, once its queue is applied."""
-    out = {}
-    for table in tables:
-        stack.command(i, f"SYSTEM SYNC REPLICA {table}")
-        [row] = stack.query(i, f"SELECT count(), sum(cityHash64(*)) FROM {table}")
-        out[table] = row
-    return out
+def _digest(stack: ReplicaStack, i: int, table: str) -> tuple[Any, ...]:
+    """A table's rows and their hash on replica `i`, once its queue is applied."""
+    stack.command(i, f"SYSTEM SYNC REPLICA {table}")
+    [row] = stack.query(i, f"SELECT count(), sum(cityHash64(*)) FROM {table}")
+    return tuple(row)
 
 
 def _same_rows(stack: ReplicaStack, tables: list[str]) -> None:
-    """Wait until both replicas hold the same rows in every table."""
-    wait_until(
-        lambda: _digests(stack, 0, tables) == _digests(stack, 1, tables),
-        max_wait=_SYNC_S,
-        interval=2.0,
-        description="both replicas hold the same rows",
-    )
+    """Wait until both replicas held the same rows in every table. Both servers keep
+    writing, so a table is read on one replica and then at once on the other, and again
+    only while the two reads differ."""
+    differ: dict[str, list[tuple[Any, ...]]] = {t: [] for t in tables}
+
+    def settled() -> bool:
+        for table in list(differ):
+            differ[table] = [_digest(stack, i, table) for i in (0, 1)]
+            if differ[table][0] == differ[table][1]:
+                del differ[table]
+        return not differ
+
+    try:
+        wait_until(
+            settled,
+            max_wait=_SYNC_S,
+            interval=2.0,
+            description="both replicas hold the same rows",
+        )
+    except AssertionError as e:
+        read = {t: rows for t, rows in differ.items() if rows}
+        unread = sorted(differ.keys() - read.keys())
+        raise AssertionError(f"{e}; tables that differ: {read}; never read: {unread}") from None
 
 
 def _patch_parts(stack: ReplicaStack, i: int) -> set[str]:
@@ -126,6 +139,7 @@ def _write(stack: ReplicaStack, i: int, url: str, label: str) -> Written:
                     "agent": AGENT,
                     "memory_key": f"fact/{n}",
                     "value": f"{word} {n}",
+                    "labels": [],  # a bot's write declares its derivation
                     "wait_for_verdict": True,
                 },
             )

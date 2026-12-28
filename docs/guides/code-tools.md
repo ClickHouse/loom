@@ -686,6 +686,15 @@ must rank first without a tie. This check uses the optional Python parser
 and the 1 MiB limit. The SDK returns the suggestions in preview order.
 Read the methods to verify what they do.
 
+A report can also distinguish two classes when a method name says
+little about its behavior. For example, “I gave Mailbox a short tuple
+and noticed the region had no limit. Where does Ticket decide what to
+use for the missing region value?” asks about Ticket. The SDK checks a
+direct method in the live preview against the local catalog. A condition
+must use a word from the report and the method body must use the object
+in the question. For an explicit operation, the SDK checks the guarded
+call and its object. Each requested class needs its own matching method.
+
 When a report precedes both questions, a local lookup can suggest
 one file that declares both classes. Use a plain statement such as
 “A damaged manifest arrived.” The SDK skips unfamiliar openings and

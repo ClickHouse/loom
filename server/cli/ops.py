@@ -147,8 +147,8 @@ async def _selection(
     the id of the source its spend books to: the namespace, every document and no source,
     or for `source` its home and the copies it owns, as `source_exclusions._copies` finds
     them (an assigned source's address prefix, else its tag); None, reading nothing, for a
-    mirrored source whose namespace has no mirror yet. RechunkRefused for a source that is
-    not active, or whose home this build cannot name."""
+    mirrored or observed source whose namespace has no mirror yet. RechunkRefused for a
+    source that is not active, or whose home this build cannot name."""
     from server.core.tag_sql import TagFilter
     from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.domain import sources as domain
@@ -161,7 +161,7 @@ async def _selection(
     src = await sources_repo.get_source(org, namespace, name)
     if src is None:
         raise RechunkRefused(f"no active source named {name} in {org}/{namespace}")
-    if src.access == domain.MIRRORED_ACCESS:
+    if src.access in domain.MIRROR_ACCESS:
         mirror = await live_mirror(org, namespace)
         if not mirror:
             return namespace, None, src.source_id

@@ -12,6 +12,8 @@ row's own role, which the gate admits: it answers that caller for a real row of 
 A as it answers a random id, below 500 and with the same status, code and answer, but for
 the ids the caller sent, echoed in a field or named in a message (`answer_but_ids`); the
 row's own admin is then answered by it, so the row the caller was asked about is there.
+An op only a person's own sign-in session calls (`_SESSION_ONLY`) is asked by sessions, and
+one that answers a person only for their own row by the person who holds it (`_HOLDERS`).
 
 Bodies are built from each op's input model (`tests/integration/_payloads.py`), with the
 fields `_PAYLOADS` gives and those `_NAMESPACED` builds from the namespace; a body the
@@ -33,10 +35,15 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain.observed import NOTICE_VERSION
+from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource
+from server.knowledge.store import presenters
+from server.knowledge.store import sources as source_store
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
 from tests.integration._answer_fixtures import finished_answer, label_of, seed_answer, seed_rows
+from tests.integration._in_process import run
 from tests.integration._payloads import (
     _post,
     _synth_payload,
@@ -81,6 +88,15 @@ _REFUSES_AS: dict[str, tuple[int, str, Callable[[dict[str, Any]], bool], str]] =
 }
 # Who labelled the answer `_answer_run` seeds.
 _LABELER = "labeler@example.com"
+# Who presents to the observed source `_presented_source` seeds.
+_PRESENTER = "presenter@example.com"
+# The ops only a person's own primary sign-in session calls: any other token is refused
+# before a row is read, so the callers `_answers_as_missing` asks are sessions. A person
+# presents their own connected account from their own sign-in session alone.
+_SESSION_ONLY: frozenset[str] = frozenset({"knowledge.source.presenter_set"})
+# Op → the subject of the person who holds the row its seed writes, for an op that answers
+# a person only for their own row: the holder `_answers_as_missing` asks is that person.
+_HOLDERS: dict[str, str] = {"knowledge.source.presenter_set": _PRESENTER}
 # Op → the fields that make the body built from its input model one the op accepts: a list
 # the model wants filled, a field with a pattern, or a field the builder leaves out.
 _PAYLOADS: dict[str, dict[str, Any]] = {
@@ -133,6 +149,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "upload_ids": [str(uuid.uuid4())],
     },
     "knowledge.source.locate": {"entries": ["doc://canary"]},
+    # A stop, which needs no notice and no connected account; `_SEEDS` names a real source.
+    "knowledge.source.presenter_set": {"source_id": str(uuid.uuid4()), "present": False},
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
     "knowledge.source.worker.put": {
         "text_sha256": "a" * 64,
@@ -187,14 +205,27 @@ class Ctx:
     ch_client: Any
 
     def token(
-        self, role: str, *, namespaces: list[str], org: str = "", person: bool = False
+        self,
+        role: str,
+        *,
+        namespaces: list[str],
+        org: str = "",
+        person: bool = False,
+        session: bool = False,
+        subject: str = "",
     ) -> str:
+        """A service token, a person's (`person`), or a person's own primary sign-in
+        session (`session`), of `subject` or a fresh one."""
+        claims: dict[str, Any] = (
+            {"session_id": f"s-{uuid.uuid4().hex[:8]}", "first_party": True} if session else {}
+        )
         return self.mint(
             org=org or self.org,
             namespaces=namespaces,
             roles=[role],
-            subject=f"census-{role}-{uuid.uuid4().hex[:6]}",
-            is_service_account=not person,
+            subject=subject or f"census-{role}-{uuid.uuid4().hex[:6]}",
+            is_service_account=not (person or session),
+            **claims,
         )
 
 
@@ -227,12 +258,43 @@ def _memory_of_a(ctx: Ctx) -> dict[str, Any]:
     return {"memory_id": r.json()["memory_id"]}
 
 
+def _presented_source(ctx: Ctx) -> dict[str, Any]:
+    """An observed source of namespace A, and `_PRESENTER`'s presenter row on it."""
+    source_id = str(uuid.uuid4())
+    source = KnowledgeSource(
+        org=ctx.org,
+        namespace=ctx.ns_a,
+        name=f"wiki-{source_id[:8]}",
+        kind="notion",
+        source_id=source_id,
+        access=OBSERVED_ACCESS,
+    )
+    row = presenters.presenter_row(
+        ctx.org,
+        ctx.ns_a,
+        source_id,
+        _PRESENTER,
+        connection_id="conn-census",
+        consented_at=datetime.now(UTC),
+        notice_version=NOTICE_VERSION,
+        version=1,
+    )
+
+    async def seed() -> None:
+        await source_store.insert_source(source)
+        await presenters.write([row])
+
+    run(seed)
+    return {"source_id": source_id}
+
+
 # Op → a body naming a real row of namespace A, for a row addressed only by an org-wide id.
 _SEEDS: dict[str, Callable[[Ctx], dict[str, Any]]] = {
     "assistant.feedback.close": _answer_run,
     "assistant.feedback.submit": _answer_run,
     "erasure.status": _erasure_of_a_session,
     "memory.get_by_id": _memory_of_a,
+    "knowledge.source.presenter_set": _presented_source,
 }
 
 
@@ -322,7 +384,8 @@ def _answers_as_missing(ctx: Ctx, row: dict[str, Any], body: dict[str, Any]) -> 
     otherwise for the real row, which proves it is there to be hidden."""
     op = row["op"]
     assert op in _SEEDS, f"{op}: add the body naming a real row to _SEEDS"
-    token = ctx.token(row["required_role"], namespaces=[ctx.ns_b])
+    session = op in _SESSION_ONLY
+    token = ctx.token(row["required_role"], namespaces=[ctx.ns_b], session=session)
     seeded = _SEEDS[op](ctx)
     real = {**body, **seeded}
     unused = {k: _unused(v) for k, v in seeded.items()}
@@ -332,7 +395,10 @@ def _answers_as_missing(ctx: Ctx, row: dict[str, Any], body: dict[str, Any]) -> 
     assert answer[0] < 500 and answer != _REFUSAL["namespace"], (op, missing.text[:300])
     assert _checked(op, "namespace", seen) == answer, op
     assert answer_but_ids(seen, seeded) == answer_but_ids(missing, unused), op
-    held = _send(ctx, ctx.token("admin", namespaces=[ctx.ns_a], person=True), op, real)
+    holder = ctx.token(
+        "admin", namespaces=[ctx.ns_a], person=True, session=session, subject=_HOLDERS.get(op, "")
+    )
+    held = _send(ctx, holder, op, real)
     assert _checked(op, "holder", held)[0] == 200, (op, held.text[:300])
     assert answer_but_ids(held, seeded) != answer_but_ids(missing, unused), op
 

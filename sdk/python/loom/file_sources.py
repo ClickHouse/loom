@@ -66,6 +66,7 @@ from loom.file_intent import (
     _COMMAND,
     _SEPARATOR,
     _TEMPORAL,
+    IDENTIFIER_PART,
     Sentence,
     paired_locations,
     sentences,
@@ -83,7 +84,14 @@ from loom.file_ordering import OrderSite, observed_tie, order_operands, order_re
 from loom.file_overloads import overload_request
 from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
-from loom.file_preview_owners import Members, method_roles, requested_members
+from loom.file_preview_owners import (
+    Members,
+    Observations,
+    comparing_runs,
+    method_roles,
+    observed_methods,
+    requested_members,
+)
 from loom.file_query_values import query_request, query_sites
 from loom.file_reported_owner import request as reported_owner
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
@@ -134,7 +142,6 @@ _WINDOW = 48
 _LEAD = 4 / 3
 _MAX_PARTS = 4  # Each part can require a pass over the matching positions.
 _MIN_SOURCE_TERMS = 3
-_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+")
 _IDENTIFIER = re.compile(r"\w+")
 _SPELLED = re.compile(r"_|[a-z0-9][A-Z]|[A-Z][A-Z][a-z]|[a-zA-Z][0-9]|^[A-Z]+$")
 _COMMON = frozenset(
@@ -199,7 +206,7 @@ def _digest(term: str) -> bytes:
 
 
 def _terms(text: str, *, keep_common: bool = False) -> Iterator[bytes]:
-    for match in _WORD.finditer(text):
+    for match in IDENTIFIER_PART.finditer(text):
         word = match[0].lower()
         if not keep_common and (len(word) < 2 or word in _COMMON):
             continue
@@ -645,7 +652,7 @@ def _trace_agrees(trace: str, argument: tuple[bytes, ...]) -> bool:
         r"\1 ",
         trace,
     )
-    for word in _WORD.findall(trace):
+    for word in IDENTIFIER_PART.findall(trace):
         if word in ("a", "an", "the", "from", "when", "while", "to"):
             phrase.clear()
             continue
@@ -710,7 +717,10 @@ def _limit_request(catalog: FileCatalog, query: str) -> _Limit | None:
     if len(set(bound)) < 2:
         return None
     context = {
-        t for w in _WORD.findall(detail + " " + trace) if _root(w) not in _COMMON for t in _terms(w)
+        t
+        for w in IDENTIFIER_PART.findall(detail + " " + trace)
+        if _root(w) not in _COMMON
+        for t in _terms(w)
     }
     words = tuple(_terms(trace or detail))
     terms = set(words).difference(_terms(name)).difference(bound)
@@ -1551,24 +1561,37 @@ def _pair_request(
     return _Pair(paths, stages, anchors)
 
 
+class _Reported(NamedTuple):
+    owners: Observations
+    prior: _Pair | Behavior | None
+
+
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | None:
-    if org != catalog.org or namespace != catalog.namespace:
+) -> _Pair | Behavior | Members | _Reported | None:
+    if (
+        len(query) > 256
+        or org != catalog.org
+        or namespace != catalog.namespace
+        or comparing_runs(query)
+    ):
         return None
     files = _checked_files(namespace, preview)
     if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
+    prior: _Pair | Behavior | None = None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
-        return None
-    if len(files) < 2:
-        return None
-    return _pair_request(catalog, query, files, preview) or behavior_request(
-        catalog, query, files, preview, _terms
-    )
+    elif len(files) >= 2:
+        prior = _pair_request(catalog, query, files, preview) or behavior_request(
+            catalog, query, files, preview, _terms
+        )
+    observed = observed_methods(catalog, query, files, preview, _terms)
+    if observed and _available(catalog) is not None:
+        return _Reported(observed, prior)
+    return prior
 
 
 def check_classes(
@@ -2074,7 +2097,17 @@ class SourceCatalog:
             and round(ranked[0].score, 8) > round(ranked[1].score, 8)
         )
 
-    def _confirm_request(self, query: str, request: _Pair | Behavior | Members) -> tuple[str, ...]:
+    def _confirm_request(
+        self, query: str, request: _Pair | Behavior | Members | _Reported
+    ) -> tuple[str, ...]:
+        if isinstance(request, _Reported):
+            paths = request.owners.paths(self._branches.scoped)
+            if paths or not request.prior:
+                return paths
+            # Testing the requested field can be enough for an existing
+            # behavior match, but it cannot substitute a different owner.
+            prior = self._confirm_request(query, request.prior)
+            return prior if request.owners.agrees(prior) else ()
         if isinstance(request, Members):
             return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):

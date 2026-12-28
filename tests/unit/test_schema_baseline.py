@@ -633,6 +633,7 @@ def test_the_journal_files() -> None:
         "506_content_batch_logs.sql",
         "507_capture_turns_apart_gate.sql",
         "508_shadow_chunks_in_copy.sql",
+        "509_observed_presenters.sql",
     ]
 
 

@@ -23,6 +23,7 @@ NOW = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
 RUNNING = "26.8.66.20"
 TARGET = "26.9.2.7"
 HEAD = 356
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _seen(version: str, uptime: timedelta, replicas: int = 2) -> list[uc.ReplicaSeen]:
@@ -185,6 +186,34 @@ def test_a_patch_upgrade_within_one_line_pins_that_line() -> None:
     lines, code = _check(target=patch, record=_record(_hourly(patch, 8)))
     assert code == 0, _failed(lines)
     assert "set compatibility = '26.8'" in lines[-1]
+
+
+@pytest.mark.parametrize(
+    ("oldest", "target", "named"),
+    [
+        ("26.8.66.20", "26.12.9.19", True),
+        ("26.11.20.21", "27.1.1.1", True),
+        ("26.8.66.20", "26.11.20.21", False),
+        ("26.12.4.14", "26.12.9.19", False),
+    ],
+)
+def test_a_roll_across_the_join_rename_names_the_list_both_releases_read(
+    oldest: str, target: str, named: bool
+) -> None:
+    lines, code = _check(target=target, record=_record(_hourly(target, 8)), running=(oldest,))
+    assert code == 0, _failed(lines)
+    listed = f"set join_algorithm = '{uc.ROLL_JOIN_ALGORITHM}' in that profile"
+    assert (listed in lines[-1]) is named
+    # A rollback inside the pin's window mixes the releases again.
+    assert ("remove it only together with compatibility" in lines[-1]) is named
+
+
+def test_the_mixed_pair_and_the_runbook_set_the_join_list_the_check_prints() -> None:
+    profile = ROOT / "dev" / "clickhouse-ci" / "mixed-pair" / "compatibility.xml"
+    listed = f"<join_algorithm>{uc.ROLL_JOIN_ALGORITHM}</join_algorithm>"
+    assert listed in profile.read_text()
+    runbook = (ROOT / "docs" / "operations" / "upgrades.md").read_text()
+    assert f"`join_algorithm` to `{uc.ROLL_JOIN_ALGORITHM}`" in runbook
 
 
 def test_a_target_below_the_floor_is_refused() -> None:

@@ -50,6 +50,7 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_presenters import KnowledgeSourcePresentable
 from server.knowledge.api.models_source_progress import (
     LAST_GOOD_DESCRIPTION,
     PROGRESS_DESCRIPTION,
@@ -2600,7 +2601,10 @@ class KnowledgeSourceAccessRule(BaseModel):
     # the place whom the provider's permissions, as the last complete listing read them,
     # admit, while that listing is current; `owner_only`: at most the source's owner;
     # `current_team_access`: a source worker's live source, read by its owner and by each
-    # member who links their own account, through that account; `unavailable`: nobody,
+    # member who links their own account, through that account; `presenters_listed`: an
+    # observed source, at most a reader of the place who presents their own connected
+    # account to it and whose own complete listing, within the bound, held the copy;
+    # `unavailable`: nobody,
     # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
     # client reads a code it does not know as `not_stated`.
     reader_policy: str
@@ -3464,6 +3468,13 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
         "unresolvable counted apart. Namespace admins only; for other callers no entry "
         "carries it and `applied` names the field.",
     )
+    presentable: bool = Field(
+        default=False,
+        description="Answer `presentable` instead of `sources`: the observed sources on "
+        "every collection you read, each with your presenter state, which you may present "
+        "your own connected account to (knowledge.source.presenter_set); `namespace` need "
+        "only be one you read. Default false.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -3486,8 +3497,18 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
 
 class KnowledgeSourceListOutput(AudienceEcho):
-    # The namespace's active sources, by name.
+    # The namespace's active sources, by name; none with `presentable`.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    presentable: list[KnowledgeSourcePresentable] | None = Field(
+        default=None,
+        description="With `presentable`: the observed sources on the collections you read, "
+        "by namespace and name, each with your presenter state; null otherwise.",
+    )
+    presenter_notice: str | None = Field(
+        default=None,
+        description="With `presentable`: the notice a person reads before presenting, whose "
+        "version each entry's `notice_version` names; null otherwise.",
+    )
     # Request fields this answer did not apply, each with why.
     applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
@@ -3823,14 +3844,16 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
-    access: Literal["namespace", "mirrored"] | None = Field(
+    access: Literal["namespace", "mirrored", "observed"] | None = Field(
         None,
         description="Who reads the copies, fixed at add: `namespace`, every reader of the "
-        "namespace, or `mirrored`, each copy only the readers its upstream permission list "
-        "admits (with a shared credential, gdrive only). Left out: `namespace`, but "
-        "`mirrored` for a connected or crawl source or one whose kind options keep copies "
-        "for members (private channels or teams with member access, a participants "
-        "audience), which refuse `namespace`.",
+        "namespace; `mirrored`, each copy only the readers its upstream permission list "
+        "admits (with a shared credential, gdrive only); or `observed`, each copy only the "
+        "presenters whose own connected account's complete listing held it (with a shared "
+        "credential, on a kind whose conformance run proves person_listing). Left out: "
+        "`namespace`, but `mirrored` for a connected or crawl source or one whose kind "
+        "options keep copies for members (private channels or teams with member access, a "
+        "participants audience), which refuse `namespace`.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export

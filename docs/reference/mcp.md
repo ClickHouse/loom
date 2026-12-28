@@ -1334,7 +1334,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,317 | 74.3 | 18,579 |
-| `assistant`, `standard` | 39 | 73,563 | 73.6 | 18,390 |
+| `assistant`, `standard` | 39 | 73,582 | 73.6 | 18,395 |
 | `all`, `standard` | 89 | 150,552 | 150.6 | 37,638 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
@@ -1648,11 +1648,12 @@ so during a rolling upgrade only the token limits the connection: point a client
   and every other kind as its counts: `kind`, `total`, `truncated`, `capped`, and
   `groups_total`, `open_conflicts`, `open_total` or `paused_reason` where set, without
   `reason`, `settle_op`, `settle_role` and `listing_role`, which leaves the bound to the
-  rows. An answer with no rows that is over the bound carries kinds as those counts until
-  it fits, the kinds with nothing waiting first. A call that names two kinds is refused
-  with `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
-  `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
-  `limit`, and `truncated` says when more groups matched than it returned.
+  rows. An answer with no rows that is over the bound, or over the `reply_chars` of its
+  call, carries kinds as those counts until it fits, the kinds with nothing waiting first.
+  A call that names two kinds is refused with `VALIDATION_FAILED`, where the op over HTTP
+  lists up to 100 rows of every kind. A `knowledge.query` runs with `limit: 50`, whatever
+  the call sends: its listing offers no `limit`, and `truncated` says when more groups
+  matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and a `core` connection calls
   through `loom_op`, are listed here so an answer can come from one plane

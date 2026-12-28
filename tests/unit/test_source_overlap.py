@@ -20,7 +20,7 @@ from server.core import upstream_budget
 from server.knowledge.app import mirrors, overlap, source_covering, source_draw, source_sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import TurnResult
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS, KnowledgeSource
 from server.knowledge.store import documents
 from server.knowledge.store import sources as source_store
 from tests.unit.upstream_budget_fake import FakeBudgets
@@ -160,6 +160,19 @@ async def test_a_mirrored_source_counts_from_its_mirror(world: _World) -> None:
     mine = documents.CopySet(MIRROR, "source-id:sid-teams", "#sid-teams")
     assert [a for a, _ in world.counted] == [mine, mine]
     assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-docs": 7, "sid-ledger": 0}
+
+
+async def test_an_observed_registration_is_counted_in_its_namespaces_mirror(
+    world: _World,
+) -> None:
+    """Fails when an observed registration, whose copies live in its namespace's mirror as
+    a mirrored one's do, is counted in its namespace, which holds none of them."""
+    world.sources = [WIKI, dataclasses.replace(TEAMS, access=OBSERVED_ACCESS), LEDGER]
+    turn = _turn(full=True)
+    await overlap.after_turn(WIKI, {}, turn, deadline=0.0)
+    assert turn.kind_state[overlap.OVERLAPS_KEY] == {"sid-teams": 3, "sid-ledger": 0}
+    theirs = documents.CopySet(MIRROR, "source-id:sid-teams", "#sid-teams")
+    assert [b for _, b in world.counted][0] == theirs
 
 
 async def test_a_shared_source_without_a_tenant_learns_and_keeps_it(

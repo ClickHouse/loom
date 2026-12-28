@@ -14943,6 +14943,12 @@ fn default_knowledge_source_entry_tier_check() -> Option<TierCheckView> {
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_list_output_presentable() -> Option<Vec<KnowledgeSourcePresentable>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_list_output_presenter_notice() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }

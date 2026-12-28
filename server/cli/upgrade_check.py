@@ -42,6 +42,10 @@ MAX_GAP: Final = timedelta(hours=25)
 # not a setting: the default of `--soak-days`, which an operator overrides on any run of
 # `loom upgrade check`
 DEFAULT_SOAK_DAYS: Final = 7
+# ClickHouse 26.12 renamed the join algorithm `ie_join` to `inequality`, which older releases
+# refuse. The list is the older lines' default without it, so both releases read it.
+INEQUALITY_JOIN_LINE: Final = "26.12"
+ROLL_JOIN_ALGORITHM: Final = "direct,parallel_hash,hash"
 ROLLBACK_DOCS: Final = "docs/operations/upgrades.md#rollback"
 
 # A release as `version()` prints it: four numbers.
@@ -78,6 +82,12 @@ class Seen:
 def line_of(version: str) -> str:
     """The release line `compatibility` takes: `26.8` of `26.8.66.20`."""
     return ".".join(map(str, version_key(version)[:2]))
+
+
+def renames_join(oldest: str, target: str) -> bool:
+    """Whether a roll from `oldest` to `target` crosses `INEQUALITY_JOIN_LINE`."""
+    renamed = version_key(INEQUALITY_JOIN_LINE)
+    return version_key(oldest)[:2] < renamed <= version_key(target)[:2]
 
 
 def soak_span(record: SoakRecord, target: str) -> timedelta:
@@ -185,6 +195,12 @@ def check_lines(
             "Loom's users read; keep it until 24 hours after the last replica runs "
             f"{target} (`loom upgrade window --from {oldest}`)"
         )
+        if renames_join(oldest, target):
+            lines.append(
+                f"during the roll, also set join_algorithm = '{ROLL_JOIN_ALGORITHM}' in that "
+                "profile, and remove it only together with compatibility: before "
+                f"{INEQUALITY_JOIN_LINE} a replica refuses the name a newer one sends for ie_join"
+            )
     return lines, int(failed)
 
 
