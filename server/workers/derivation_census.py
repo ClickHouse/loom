@@ -242,7 +242,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "extraction_queue": (
             "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
-            "stored as that op stores them, with no label yet",
+            "stored as that op stores them, with no label yet; a request per-item reads "
+            "attribute is never queued",
         ),
         "code_ingest": ("no_content", _CODE),
         "code_scip_apply": ("no_content", _CODE),

@@ -13,12 +13,11 @@ the save is kept for x: its answer names x's scope, the store reads it back at `
 save warns at `False` alone, and r reads it not at all. Where only x and z read the
 namespace, the save is stored labelled, under the user the store names, and read back the
 same way. A row z saved after reading the copy is read by none of x's stores at `"own"` or
-`False` (the LangGraph store's get, list, bulk get and ranked search, the OpenAI Agents
-session, Agno) and by each at `True`. A read at `True` checks those rows' items against the
-mirror, so its answer carries `mirrored` and sets the stores' session protection; no answer
-to a read at `"own"` or `False` carries it, and a session of x's that read no copy records
-no per-item read from them, so its next save is stored plain. A store's delete reaches a
-row kept for x.
+`False` (the LangGraph store's get, list, bulk get and ranked search, Agno) and by each at
+`True`. A read at `True` checks those rows' items against the mirror, so its answer carries
+`mirrored` and sets the stores' session protection; no answer to a read at `"own"` or
+`False` carries it, and a session of x's that read no copy records no per-item read from
+them, so its next save is stored plain. A store's delete reaches a row kept for x.
 
 With `bulk_per_item: off` on the copy's collection the stores read x's saves back the same;
 with `recall_per_item: off` as well, a read at `True` reads back x's kept and labelled saves
@@ -32,8 +31,10 @@ and the LangGraph.js store's and the Mastra storage's kept saves there too, driv
 (`npm` and the SDK's dependencies installed).
 The Java chat memories and the n8n chat memory run against a recorded server in their own
 suites. The OpenAI Agents session appends through `memory.append_batch`, which only the
-Postgres memory authority serves, so its case runs in the Postgres job; its reads are checked
-over the wire in `sdk/python/tests/test_openai_agents.py` and
+Postgres memory authority serves, so its case runs in the Postgres job: after x read the
+copy, its append is refused 422 `per_item_append`, since that op stores every entry for
+every reader of the namespace, and nothing is stored. Its reads are checked over the wire
+in `sdk/python/tests/test_openai_agents.py` and
 `sdk/typescript/src/store-own-scope-reads.test.ts`."""
 
 from __future__ import annotations
@@ -615,50 +616,37 @@ async def test_the_strands_store_finds_a_save_kept_for_its_person(
     _unmarked_below_true(sent)
 
 
-async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
+async def test_the_openai_agents_session_appends_nothing_drawn_from_per_item_content(
     sent: list[_Sent], tmp_path: Path, mint_test_token: Callable[..., str]
 ) -> None:
+    """Fails when the session's append after x read the copy stores its item for every
+    reader of the namespace, or anywhere: the one commit of `memory.append_batch` stores
+    every entry in the namespace, none apart, so the batch is refused 422
+    `per_item_append` and no read, at any setting or by r, finds the item."""
     pytest.importorskip("agents")
+    from loom.errors import ValidationError
     from loom.integrations.openai_agents import LoomSession
 
     item = {"role": "user", "content": "Apply the partner discount"}
     async with _world("stores-kept-openai", mint_test_token) as world:
         await _read_copy(world, "x")
 
-        async def items(namespace: str, setting: per_item.AutomaticPerItem) -> list[Any]:
-            family = tmp_path / f"read-{namespace}-{setting}-{uuid.uuid4().hex[:6]}"
-            async with _store_agent(world, "x", namespace, setting, family, "openai-agents") as a:
+        async def items(setting: per_item.AutomaticPerItem) -> list[Any]:
+            family = tmp_path / f"read-{setting}"
+            async with _store_agent(world, "x", KEPT, setting, family, "openai-agents") as a:
                 return await LoomSession(a, "trip-42").get_items()
 
-        async def add(who: str, namespace: str, added: Any) -> None:
-            family = tmp_path / f"add-{who}-{namespace}"
-            async with _store_agent(world, who, namespace, "own", family, "openai-agents") as a:
-                if not (await a.capabilities()).has("memory.append_batch"):
-                    pytest.skip(
-                        "the session appends through memory.append_batch, which this server"
-                        " does not serve"
-                    )
-                await LoomSession(a, "trip-42").add_items([added])
-
-        await add("x", KEPT, item)
-        assert _kept_in(_saved(sent, "memory.append_batch")) == {"namespace": KEPT, "user_id": "x"}
-        assert [await items(KEPT, s) for s in SETTINGS] == [[item], [], [item]]
+        async with _store_agent(world, "x", KEPT, "own", tmp_path / "w", "openai-agents") as a:
+            if not (await a.capabilities()).has("memory.append_batch"):
+                pytest.skip(
+                    "the session appends through memory.append_batch, which this server"
+                    " does not serve"
+                )
+            with pytest.raises(ValidationError) as refused:
+                await LoomSession(a, "trip-42").add_items([item])
+        assert (refused.value.status, refused.value.reason) == (422, "per_item_append")
+        assert [await items(s) for s in SETTINGS] == [[], [], []]
         await _reads_none(world, "r", KEPT)
-        # Labelled where only x and z read: x's item comes back at "own" and True, and z's,
-        # appended to the same session after z read the copy, at True alone.
-        own = {"role": "user", "content": "Quote the partner discount"}
-        other = {"role": "user", "content": "Confirm the partner discount"}
-        await add("x", LABELLED, own)
-        assert _kept_in(_saved(sent, "memory.append_batch")) is None
-        await _read_copy(world, "z")
-        await add("z", LABELLED, other)
-        assert _kept_in(_saved(sent, "memory.append_batch")) is None
-        assert [await items(LABELLED, s) for s in SETTINGS] == [[own], [], [own, other]]
-        # Popped at True, the item is gone: the delete reaches the kept row.
-        async with _store_agent(world, "x", KEPT, True, tmp_path / "p", "openai-agents") as a:
-            session = LoomSession(a, "trip-42")
-            assert await session.pop_item() == item
-            assert await session.get_items() == []
     _unmarked_below_true(sent)
 
 

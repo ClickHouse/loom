@@ -313,47 +313,50 @@ token's per-item check admits at every setting, its kept documents among them, s
 
 A save that drew on per-item content can be kept in another namespace, or under another
 user, than the store reads; the write's answer then names where in its
-`withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
-`user_id`, so an erasure of that user reaches it. An automatic `memory.get`,
-`memory.list` or `memory.bulk_get` at `"own"` or `True` by a token that reads as a
-person also reads the rows that token kept for the person in the namespace, whatever
-user it names. A key held both by the user it names and in a row kept for the person
-answers once, with the named user's row: `memory.get` serves that row whenever it finds
-one, and `memory.list` lists and counts the key once. A `memory.delete` of the key by
-that token, automatic or not, removes the token's kept row of the key under the same
-agent and session as well as the named user's row. So the LangGraph stores, which read
-under no user (`-`), the OpenAI Agents sessions, Agno and n8n read such a row back at
+`withheld.kept_in`. The OpenAI Agents sessions are the exception: `add_items` appends
+with `memory.append_batch`, which keeps no entry apart, so after a read of per-item
+content in the run it is refused with 422 `per_item_append` and stores nothing;
+`memory.bulk_set` is the write that keeps such entries. A new row Loom keeps for a
+person is stored under that person's `user_id`, so an erasure of that user reaches it.
+An automatic `memory.get`, `memory.list` or `memory.bulk_get` at `"own"` or `True` by a
+token that reads as a person also reads the rows that token kept for the person in the
+namespace, whatever user it names. A key held both by the user it names and in a row
+kept for the person answers once, with the named user's row: `memory.get` serves that
+row whenever it finds one, and `memory.list` lists and counts the key once. A
+`memory.delete` of the key by that token, automatic or not, removes the token's kept row
+of the key under the same agent and session as well as the named user's row. So the
+LangGraph stores, which read under no user (`-`), Agno and n8n read such a row back at
 `"own"` and `True`. A delete of one key with no read first (the LangGraph stores'
-`delete`, Agno's `delete_user_memory`) removes it at every setting. The OpenAI Agents
-sessions' pop and clear, Agno's clear and the n8n chat memory's clear delete only the
-rows their reads serve, so they remove it at `"own"` and `True`, not at `False`. At
-`"own"` and `True` these stores' kept warnings compare the namespace alone. Those reads
-need a server of the SDK's release or later: an older server reads a kept row only under
-the person's user, and against it these stores at `"own"` or `True` neither read such a
-save back nor warn of it. The stores of an earlier release, which send neither the mark
-nor the setting, read such a row back the same way from a server of the SDK's release. A
-reader that recalls under one user reads back at `"own"` and `True` only the rows kept
-under that user: the TypeScript Strands store searches under its scope's `userId` when
-it names one, `Session`'s `resume()` packs a flush's memories under the session's user
-when it names one, and Mastra reads only the rows of its resource's user, so it reads
-back a save kept for the person when its `resourceId` is the person's user. The Python
-Strands store compares the namespace alone. A kept row carries the items it was drawn
-from, so no read at `False` serves it, under any user, and every store and session but
-Haystack warns at `False` of each save Loom kept. Haystack reads a document back by its
-URI, which serves its kept documents at every setting, so it compares the namespace
-alone. A store warns of a save kept in another namespace, or under another user than it
-compares, naming how many rows were kept, each namespace and user they were kept under,
-and the ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
-`UserWarning` that names the first line outside the SDK that led to the save: yours, or
-the framework's where the framework calls the store. A `SyncAgent` call runs on the
-agent's own thread, so the thread that made the call raises the warning once it returns.
-The default `warnings` filter shows it once for each message and line. TypeScript emits
-a process warning of type `LoomKeptWriteWarning` at each such save, or logs one where
-there is no `process`. The n8n node writes it to the execution's memory log and the n8n
-log. At `"own"` and `True` a row kept where the store reads is not warned of: the store
-reads it back, as above. A session's transcript turns and the Java conversation window's
-turns (`conversation.append`) are stored in their thread, where `history()` and the
-window read them, so they warn of nothing.
+`delete`, Agno's `delete_user_memory`) removes it at every setting. Agno's clear and the
+n8n chat memory's clear delete only the rows their reads serve, so they remove it at
+`"own"` and `True`, not at `False`. At `"own"` and `True` these stores' kept warnings
+compare the namespace alone. Those reads need a server of the SDK's release or later: an
+older server reads a kept row only under the person's user, and against it these stores
+at `"own"` or `True` neither read such a save back nor warn of it. The stores of an
+earlier release, which send neither the mark nor the setting, read such a row back the
+same way from a server of the SDK's release. A reader that recalls under one user reads
+back at `"own"` and `True` only the rows kept under that user: the TypeScript Strands
+store searches under its scope's `userId` when it names one, `Session`'s `resume()`
+packs a flush's memories under the session's user when it names one, and Mastra reads
+only the rows of its resource's user, so it reads back a save kept for the person when
+its `resourceId` is the person's user. The Python Strands store compares the namespace
+alone. A kept row carries the items it was drawn from, so no read at `False` serves it,
+under any user, and every store and session but Haystack warns at `False` of each save
+Loom kept. Haystack reads a document back by its URI, which serves its kept documents at
+every setting, so it compares the namespace alone. A store warns of a save kept in
+another namespace, or under another user than it compares, naming how many rows were
+kept, each namespace and user they were kept under, and the ways forward the answer
+offers. Python issues `loom.LoomKeptWriteWarning`, a `UserWarning` that names the first
+line outside the SDK that led to the save: yours, or the framework's where the framework
+calls the store. A `SyncAgent` call runs on the agent's own thread, so the thread that
+made the call raises the warning once it returns. The default `warnings` filter shows it
+once for each message and line. TypeScript emits a process warning of type
+`LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The
+n8n node writes it to the execution's memory log and the n8n log. At `"own"` and `True`
+a row kept where the store reads is not warned of: the store reads it back, as above. A
+session's transcript turns and the Java conversation window's turns
+(`conversation.append`) are stored in their thread, where `history()` and the window
+read them, so they warn of nothing.
 
 Once an answer carries `mirrored`, which Loom sets on the answer of a request that read
 a mirror (documents served through their own access lists), a session's later automatic
@@ -807,10 +810,11 @@ Python and TypeScript additions require a server advertising
 [`memory.append_batch`](../../reference/operations/memory.md#memoryappend_batch) and using the
 Postgres memory authority. A nonempty call encodes every item before sending one request
 of at most 1,000 items. Equal values remain distinct occurrences. A refused entry or an
-existing key refuses the whole batch before any history is appended. An empty call sends
-nothing. Discovery failures, an older replica's missing operation and storage refusals
-propagate without a point-write or bulk-write fallback. Existing history remains readable
-on older servers.
+existing key refuses the whole batch before any history is appended, as does a read of
+per-item content in the run ([kept saves](#stores-sessions-and-chat-memories)). An
+empty call sends nothing. Discovery failures, an older replica's missing operation and
+storage refusals propagate without a point-write or bulk-write fallback. Existing history
+remains readable on older servers.
 
 A committed batch whose publication is pending reports `PUBLICATION_PENDING` with
 `committed=true`; it is not a rollback. Preserve the original request's idempotency key

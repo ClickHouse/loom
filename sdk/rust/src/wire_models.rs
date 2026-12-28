@@ -3872,7 +3872,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "memory.set_from_messages",
-        &[("source_class", ""), ("audience", "audience")],
+        &[
+            ("source_class", ""),
+            ("per_item_outcome", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "namespace.worklist",
@@ -123561,6 +123565,8 @@ pub struct RefusedFact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetFromMessagesOutput {
+    #[serde(default = "default_memory_set_from_messages_output_applied")]
+    pub applied: Option<Vec<Applied>>,
     #[serde(default = "default_memory_set_from_messages_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_memory_set_from_messages_output_written")]
@@ -123639,6 +123645,17 @@ pub struct MemorySetFromMessagesOutput {
     pub llm_cache_hits: Integer,
     #[serde(default = "default_memory_set_from_messages_output_llm_cache_misses")]
     pub llm_cache_misses: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetFromMessagesInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123764,6 +123781,12 @@ impl<'de> Deserialize<'de> for MemorySetFromMessagesInputRecordSchemaValue {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySetFromMessagesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<MemorySetFromMessagesInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -123951,6 +123974,7 @@ pub struct MemorySetFromMessagesInput {
 impl MemorySetFromMessagesInput {
     pub fn new(messages: Vec<Message>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -123983,6 +124007,13 @@ impl MemorySetFromMessagesInput {
             defer: None,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: MemorySetFromMessagesInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -190847,6 +190878,9 @@ fn default_memory_set_aside_output_audience() -> Option<String> {
 }
 fn default_memory_set_aside_output_notes_settled() -> Vec<SettledNote> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_set_from_messages_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_set_from_messages_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

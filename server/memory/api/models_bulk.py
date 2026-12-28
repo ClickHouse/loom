@@ -50,6 +50,7 @@ from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.memory_import import ALONE_OVER_LIMIT, LABEL_REFUSALS
 from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
@@ -266,7 +267,7 @@ class _ChangedFile(BaseModel):
     )
 
 
-class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
+class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Run LLM extraction on `messages` and write the extracted facts.
 
     The right path when the caller can't or shouldn't decide what to save
@@ -356,7 +357,9 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     agent_learnings: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # Store each extracted fact as waiting for review: served only once its writer keeps
     # it. Needs session_id; applies only in a namespace that is the caller's own
-    # (namespace.get own), elsewhere it is named in ignored_args. Default false.
+    # (namespace.get own), elsewhere it is named in ignored_args. A call that per-item
+    # reads attribute is refused 403 `review_required`: its facts would be stored apart,
+    # where nothing is held for review. Default false.
     proposed: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Before writing, reject the caller's waiting session memories in this namespace last
     # written before this instant and older than memory_capture_proposal_ttl_days
@@ -403,7 +406,10 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput):
     # through this same path. The memories are identical, only later — until
     # then memory.search / memory.ask report `pending_extraction` for the
     # scope. Use on the agent hot path; keep False when the caller needs the
-    # written keys back (record_schema flows, tests, backfills that poll).
+    # written keys back (record_schema flows, tests, backfills that poll). A call that
+    # per-item reads attribute is extracted inline whatever `defer` and the deployment's
+    # extraction_defer_agents say: the queue's replay could neither attribute its write
+    # nor answer its outcome.
     defer: bool = False
 
 
@@ -419,11 +425,13 @@ class _RefusedFact(BaseModel):
     # (the namespace requires independent review and the key holds an accepted fact,
     # which a writer who is not a person does not change; or, for a capture held for its
     # writer's review (proposed), the key holds an accepted fact) | rejected_before (its
-    # writer dropped this text in review before; it is not proposed again).
+    # writer dropped this text in review before; it is not proposed again) | the reason its
+    # label refused it, as on memory.bulk_set's result (`per_item_label_over_limit`,
+    # `person_entry_user`, ...).
     verdict: str
 
 
-class MemorySetFromMessagesOutput(AudienceEcho):
+class MemorySetFromMessagesOutput(AudienceEcho, PerItemApplied):
     """One entry per extracted fact that was written. `tokens_in` /
     `tokens_out` are reported back so the caller can attribute LLM cost
     to a save batch."""
@@ -524,6 +532,7 @@ class MemorySetFromMessagesOutput(AudienceEcho):
     degraded: list[str] = Field(default_factory=list)
     # defer=true: nothing extracted yet; `written` is empty and `queue_id` is
     # the handle memory.extraction_status_mine (and memory.extraction_status) report on.
+    # False for a call that per-item reads attribute, which is extracted inline.
     deferred: bool = False
     # The queued batch's id for `memory.extraction_status_mine` and
     # `memory.extraction_status`; '' when inline.
@@ -660,12 +669,23 @@ class _BulkSetResult(LabelReply, PerItemRow):
     _states_facts: bool = PrivateAttr(default=False)
 
 
+# The verdicts of an entry refused for its label (version 0): the reason a write of it
+# alone would be refused, or the call's bound on entries written alone.
+LABEL_VERDICTS = frozenset({*LABEL_REFUSALS, ALONE_OVER_LIMIT})
+
+
+def is_refused(result: _BulkSetResult) -> bool:
+    """Whether a refusal wrote no row for `result`'s entry: one of `REFUSED`, or one its
+    label refused."""
+    return result.conflict_verdict in REFUSED or result.conflict_verdict in LABEL_VERDICTS
+
+
 def refused_facts(results: list[_BulkSetResult]) -> list[_RefusedFact]:
     """The key and verdict of each bulk_set result a refusal wrote no row for."""
     return [
         _RefusedFact(memory_key=r.memory_key, verdict=r.conflict_verdict)
         for r in results
-        if r.conflict_verdict in REFUSED
+        if is_refused(r)
     ]
 
 

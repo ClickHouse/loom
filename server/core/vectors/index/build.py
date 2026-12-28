@@ -271,7 +271,8 @@ _PROGRESS_KEYS = (
 WAITING_FLEET = "waiting_fleet"
 # What the turn of a move to a scan or to clusters answers while it keeps the graph it
 # moves from serving (`_keep_serving`), and once a failed move's partitions are dropped,
-# or a passed one's under a row a set wrote since (`end_move`).
+# or a passed one's or a turned-off unit's under a row a set wrote since (`end_move`,
+# `_off`).
 MOVING = "moving"
 DROPPED = "dropped"
 # What a pass answers for a move whose lost `build` row it queued again (`requeue_move`).
@@ -1889,13 +1890,13 @@ async def _warm(turn: _Turn) -> None:
     changes no other entry: a restarted replica is cold by its start, a slow graph read by
     the search's own time limit, and the next pass reads the graphs again. A read that
     fails otherwise, such as on index files a replica cannot read, marks every replica
-    cold: searches then take the scan rather than a graph read that fails, and the alert
-    on cold indexes fires. Once the pass's budget is spent the turn sends no read and
-    records the replicas as if none answered: a read waits for its slowest replica, and
-    the turns after it still need their stamps. The cold indexes took their turns first
-    (`_turn_order`). A replica that answered and that the pass's replica list lacks
-    leaves the list unread for the rest of the pass. The replicas still cold are counted
-    for the pass's gauge."""
+    cold: searches then read a document namespace's fallback and any other namespace's
+    scan rather than a graph read that fails, and the alert on cold indexes fires. Once
+    the pass's budget is spent the turn sends no read and records the replicas as if none
+    answered: a read waits for its slowest replica, and the turns after it still need
+    their stamps. The cold indexes took their turns first (`_turn_order`). A replica that
+    answered and that the pass's replica list lacks leaves the list unread for the rest
+    of the pass. The replicas still cold are counted for the pass's gauge."""
     env, store = turn.env, turn.store
     org, namespace = turn.org_ns
     answered: dict[str, float] = {}
@@ -2038,9 +2039,15 @@ async def _drop_once_unread(plane: Plane, state: IndexState, since_ms: int) -> b
 
 async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
     """Drop the build unit's partitions once no writer or search reads them
-    (`_drop_once_unread`), and write `off`."""
+    (`_drop_once_unread`), and write `off` over the `build` row `state` read, read again
+    first (`vi.same_row`): a row a set or another process's turn wrote since stands, and
+    a move a set queued meanwhile is checked in a later pass. `dropped` once the
+    partitions are dropped under a row it leaves."""
     if not await _drop_once_unread(plane, state, since_ms):
         return "waiting"
+    now = await index_state.fresh_build_state(plane.spec, state.org, state.namespace, state.scope)
+    if not vi.same_row(state, now):
+        return DROPPED
     return await _write_off(plane, state)
 
 
@@ -2355,8 +2362,9 @@ def _turn_order(state: IndexState, cold: Mapping[tuple[str, str], int]) -> tuple
     searched first, then the indexes catching up and the builds under way, the held
     builds, the queued ones oldest first, and the rest. A build's or a stale index's
     walk may use the pass's budget, a search stops trusting an index whose stamp is ten
-    minutes old, searches of a cold index scan until its graphs are loaded, and the
-    oldest queued build takes the first free slot."""
+    minutes old, searches of a cold index read a document namespace's fallback and any
+    other namespace's scan until its graphs are loaded, and the oldest queued build takes
+    the first free slot."""
     if state.build == vi.READY and state.fresh():
         searches = cold.get((state.org, state.namespace))
         return (0, -1 - searches) if searches is not None else (0, 0)

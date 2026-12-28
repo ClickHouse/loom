@@ -143,14 +143,14 @@ build's own, `ready` under the namespace's current reset (`domain.clustered_rese
 the scan until then: memory's coded copies hold the rows of the namespaces where a
 scope reads `ivf` alone, which that build fills
 ([the memory coded copies](clickhouse.md#the-memory-coded-copies)). It
-then reads the generation of that row's scope, as one cluster with none. A scope of
-any other class that follows a class default of `ivf` is served by the class's scan,
-as its searches read it: they route by no cluster, and no build reads the default; a
-memory scope's reads the namespace's copy only while the other scope's row asks for it
-([memory scopes](#memory-scopes)). An unreadable state serves the scan. A move of the
-documents whole-namespace scope to `exact`, `codes_first` or `ivf` serves the method it
-moves from until the index build's check of it passes
-([below](#moves-to-a-scan-or-to-clusters)). A writer of a slot of another class or
+then reads the generation of that row's scope, as one cluster with none. A documents
+scope that follows a class default of `ivf` is served by the class's scan, as its
+searches read it: they route by no cluster, and no build reads the default; a memory
+scope that follows it reads the namespace's copy while the other scope's row asks for
+that copy's build, and its scan otherwise ([memory scopes](#memory-scopes)). An
+unreadable state serves the scan. A move of the documents whole-namespace scope to
+`exact`, `codes_first` or `ivf` serves the method it moves from until the index build's
+check of it passes ([below](#moves-to-a-scan-or-to-clusters)). A writer of a slot of another class or
 scope, or of a method other than `hnsw` and `brute_force`, waits until every live process
 runs the migration that adds `vector_class` (`METHOD_SLOTS_MIGRATION`,
 [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
@@ -417,19 +417,21 @@ a build row that is no graph's, the class default moves off `hnsw`, or a process
 ## Moves to a scan or to clusters
 
 A set of the documents whole-namespace scope to `exact`, `codes_first` or `ivf` is a
-move (`domain.move_of`) when what the target serves once ready is not what serves now
-(`methods.Switch.moves`): its `queued` `build` row names the target under `method` and
-what serves meanwhile under `serving`, the scan for a scope that follows a class default
-of `ivf`. A cleared override whose class default is `ivf` serves the class's scan once
-ready (`methods.serves_once_ready`), so clearing an override that serves that scan moves
+move (`domain.move_of`) when what the target serves once ready is not what serves now,
+and what serves now is not the target itself (`methods.Switch.moves`): its `queued`
+`build` row names the target under `method` and what serves meanwhile under `serving`,
+the scan for a scope that follows a class default of `ivf`. A cleared override whose
+class default is `ivf` serves the class's scan once ready
+(`methods.serves_once_ready`), so clearing an override that serves that scan moves
 nothing: its `queued` row names `ivf` under both, which holds no move, and the index
 build turns it `off`. Clearing an `ivf` override that its clusters serve goes to that
-scan at once, unchecked: a `ready` one queues no build (`methods.Switch.builds`), so only
-its `method` row is written, and a `failed` one's `queued` row names `ivf` under both
-keys too. A move away from a graph that serves keeps the graph's figures, its warm
-replicas and when it was last verified in that row (`domain.kept_graph`), but only for
-a graph of the namespace's current reset that a pass vouched for in the last ten
-minutes, with no erasure's drop to come; otherwise the scan serves meanwhile.
+scan at once, unchecked: one that has not failed queues no build
+(`methods.Switch.builds`), so only its `method` row is written, and a `failed` one's
+`queued` row names `ivf` under both keys too, what serves now being the target itself.
+A move away from a graph that serves keeps the graph's figures, its warm replicas and
+when it was last verified in that row (`domain.kept_graph`), but only for a graph of the
+namespace's current reset that a pass vouched for in the last ten minutes, with no
+erasure's drop to come; otherwise the scan serves meanwhile.
 `method_for` serves `serving` while the row is `queued`, `verifying` or `failed` (reason
 `moving`, or `failed`), a graph only while the row keeps its figures, and the target
 once it is `ready`. Every other class and scope moves at once. Of the other scopes'

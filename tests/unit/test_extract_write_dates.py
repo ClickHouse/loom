@@ -13,7 +13,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+from server.memory.api.models_bulk import (
+    MemoryBulkSetInput,
+    MemoryBulkSetOutput,
+    _BulkSetEntry,
+    _BulkSetResult,
+)
 
 
 class _StubCH:
@@ -97,6 +102,7 @@ async def test_triple_of_a_fact_that_ended_keeps_no_start() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_extracted_fact_that_ended_before_it_was_said_keeps_no_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -223,11 +229,7 @@ def _schema_mode_entries(monkeypatch: pytest.MonkeyPatch) -> list[_BulkSetEntry]
     async def _fake_bulk(bulk_input):
         assert bulk_input._extracted  # the caller vouches for no text of the model's
         entries.extend(bulk_input.entries)
-
-        class _Out:
-            written: list = []
-
-        return _Out()
+        return MemoryBulkSetOutput(written=[])
 
     async def _fake_evidence(input, msgs, **kw):
         return []
@@ -246,7 +248,7 @@ def _schema_mode_entries(monkeypatch: pytest.MonkeyPatch) -> list[_BulkSetEntry]
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _fake_bulk)
+    monkeypatch.setattr("server.memory.app.bulk_set.handle_memory_bulk_set", _fake_bulk)
     monkeypatch.setattr(mx, "_write_source_evidence", _fake_evidence)
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", _fake_link)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _fake_inline)
@@ -258,7 +260,7 @@ def _schema_mode_entries(monkeypatch: pytest.MonkeyPatch) -> list[_BulkSetEntry]
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.usefixtures("no_blacklisted_values", "no_key_versions")
 @pytest.mark.parametrize("declared", ["imported", None])
 async def test_schema_mode_entry_carries_the_declared_source_class(
     monkeypatch: pytest.MonkeyPatch, declared: str | None
@@ -290,7 +292,7 @@ async def test_schema_mode_entry_carries_the_declared_source_class(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.usefixtures("no_blacklisted_values", "no_key_versions")
 async def test_schema_mode_entry_defaults_valid_at_from_observation_date(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
