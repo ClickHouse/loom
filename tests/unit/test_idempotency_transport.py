@@ -525,6 +525,14 @@ _ROW = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a10"
 _SENT = {
     "memory.update_by_id": {"org": "o", "memory_id": _ROW, "value": "Ship Friday."},
     "memory.set": {**IDENT, "memory_key": "deploy", "value": "Ship Friday."},
+    "skill.decide": {
+        "org": "o",
+        "namespace": "n",
+        "name": "deploy",
+        "decision": "publish",
+        "revision": 2,
+        "approved_sha256": "0" * 64,
+    },
 }
 
 
@@ -723,6 +731,8 @@ def _declared(name: str, runs: list[str]) -> Operation:
         pytest.param("memory.set", _PREVIEWED, 2, id="memory.set-preview"),
         pytest.param("memory.set", _CONFIRMED, 2, id="memory.set-confirm"),
         pytest.param("memory.set", {}, 1, id="memory.set"),
+        pytest.param("skill.decide", {"dry_run": True}, 2, id="skill.decide-dry-run"),
+        pytest.param("skill.decide", {}, 1, id="skill.decide"),
     ],
 )
 def test_a_keyed_call_sent_again_reaches_the_handler_of_an_op_that_keeps_no_answer_of_it(

@@ -121,6 +121,7 @@ def test_an_audited_read_whose_answer_must_not_be_stored_is_safe_to_resend(name:
 # run answers.
 NO_REPLAY_DRY_RUNS = {
     "knowledge.source.update": "a read under the caller's access now",
+    "skill.decide": "what its handler alone judges of its caller",
 }
 
 
