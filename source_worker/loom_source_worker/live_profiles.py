@@ -4,16 +4,18 @@ A live profile is one JSON file the operator mounts under `/etc/loom-source-work
 It names the organizations it serves, the one origin every operation is sent to, over
 HTTP or as tool calls of the protocol server at `mcp_path`, and the operations, written
 as a read mapping writes its `live_ops`. It holds no secret: a `service` operation is
-sent with the record `service_records` names for the caller's organization, or with the
-token the worker mints from the client credentials its `credential` block names
-(`client_credentials`), one token for every organization the profile names; a
-`connected` or `obo` operation is sent with the person's own account on
+sent with the record `service_records` names for the caller's organization as a bearer
+token, with the token of each record `service_headers` names for it in that header in
+place of one, or with the token the worker mints from the client credentials its
+`credential` block names (`client_credentials`), one token for every organization the
+profile names; a `connected` or `obo` operation is sent with the person's own account on
 `account_profile`, an approved profile of the companion's configuration whose endpoint
 is at the same origin.
 
-The profile's digest is the SHA-256 of its canonical JSON without `service_records`, so
-an organization's record can be added without changing the digest the others approved.
-A `credential` block names files and identifiers only, and the digest covers it.
+The profile's digest is the SHA-256 of its canonical JSON without `service_records` and
+with the names of `service_headers` alone, so an organization's record can be added
+without changing the digest the others approved, while a header renamed changes it. A
+`credential` block names files and identifiers only, and the digest covers it.
 Each operation is approved apart by the SHA-256 of its object as written
 (`live_op_sha256`), which Loom computes over the same object.
 """
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -46,6 +48,28 @@ _LIVE_PROFILE_BYTES: Final = 262_144
 
 _Org = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+_Header = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
+# The record of each organization a credential is sent with, by connection id.
+_Records = Annotated[dict[_Org, UUID], Field(max_length=256)]
+# The names a service header never takes, lowercased: the credential headers, and the
+# headers a request of the worker sets itself, which a record's token would replace or be
+# replaced by.
+_RESERVED_HEADERS: Final = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "host",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "content-type",
+        "content-length",
+        "transfer-encoding",
+        "mcp-protocol-version",
+        "mcp-session-id",
+    }
+)
 
 
 class _LiveProfileFile(BaseModel):
@@ -57,7 +81,10 @@ class _LiveProfileFile(BaseModel):
     mcp_path: Annotated[str, StringConstraints(min_length=1, max_length=2048)] | None = None
     bearer_audience: Annotated[str, StringConstraints(min_length=1, max_length=2048)] | None = None
     account_profile: _Digest | None = None
-    service_records: dict[_Org, UUID] = Field(default_factory=dict, max_length=256)
+    service_records: _Records = Field(default_factory=dict)
+    service_headers: Annotated[dict[_Header, _Records], Field(min_length=1, max_length=4)] = Field(
+        default_factory=dict
+    )
     credential: ClientCredentials | None = None
     live_ops: Annotated[tuple[dict[str, Any], ...], Field(min_length=1, max_length=32)]
 
@@ -84,8 +111,12 @@ class LiveProfile:
     # operations read with.
     account_profile: str | None
     service_records: Mapping[str, UUID]
+    # Each header a `service` operation sends a `bearer` record's token in, in place of a
+    # bearer token, with the record it takes for each organization; empty for a profile
+    # that names none.
+    service_headers: Mapping[str, Mapping[str, UUID]]
     # The client credentials whose minted token `service` operations send in place of a
-    # record; None for a profile that names service records.
+    # record; None for a profile that names service records or headers.
     credential: ClientCredentials | None
     ops: Mapping[str, LiveOpEntry]
 
@@ -101,6 +132,34 @@ def _op(raw_op: Any) -> LiveOp:
     mapping's live operation is, then to the model."""
     mapping_budget.check(canonical({"version": 2, "live_ops": [raw_op]}), V2_DEFAULTS)
     return LiveOp.model_validate_json(canonical(raw_op))
+
+
+def _service_headers(
+    written: _LiveProfileFile, entries: Iterable[LiveOpEntry]
+) -> Mapping[str, Mapping[str, UUID]]:
+    """The profile's service headers. Each is named once in any spelling, and never as a
+    credential header or a header a request sets itself: the worker's own, or one an
+    operation's call names. They stand in place of service records, and their records
+    are `bearer` ones for the profile's audience."""
+    headers = written.service_headers
+    if not headers:
+        return MappingProxyType({})
+    if "service_records" in written.model_fields_set or written.bearer_audience is None:
+        raise ValueError(
+            "a profile with service headers names their bearer audience and no service records"
+        )
+    named = [name.lower() for name in headers]
+    taken = _RESERVED_HEADERS | {
+        name.lower()
+        for entry in entries
+        if isinstance(entry.op.call, HttpCall)
+        for name in entry.op.call.headers
+    }
+    if len(set(named)) != len(named) or not taken.isdisjoint(named):
+        raise ValueError("a service header is named once and names no header a request sets")
+    return MappingProxyType(
+        {name: MappingProxyType(dict(records)) for name, records in headers.items()}
+    )
 
 
 def parse_live_profile(
@@ -134,12 +193,17 @@ def parse_live_profile(
         and link_origin(written.bearer_audience) != written.origin
     ):
         raise ValueError("a bearer audience is an https URL at the profile's origin")
-    if not written.service_records.keys() <= set(organizations):
+    if not all(
+        records.keys() <= set(organizations)
+        for records in (written.service_records, *written.service_headers.values())
+    ):
         raise ValueError("a service record serves one of the profile's organizations")
     # A `bearer_audience` is the audience of `bearer` service records.
-    records = {"service_records", "bearer_audience"} & written.model_fields_set
+    records = {"service_records", "service_headers", "bearer_audience"} & written.model_fields_set
     if written.credential is not None and records:
-        raise ValueError("a profile with a credential block names no service records or audience")
+        raise ValueError(
+            "a profile with a credential block names no service records, headers or audience"
+        )
     account = None if written.account_profile is None else approved.get(written.account_profile)
     if written.account_profile is not None and (
         account is None or link_origin(account.config.endpoint) != written.origin
@@ -162,7 +226,10 @@ def parse_live_profile(
             for name, schema in op.parameters["properties"].items()
         }
         ops[op.name] = LiveOpEntry(op, live_op_sha256(raw_op), MappingProxyType(validators))
+    service_headers = _service_headers(written, ops.values())
     hashed = {key: value for key, value in document.items() if key != "service_records"}
+    if service_headers:
+        hashed["service_headers"] = sorted(service_headers)
     return LiveProfile(
         digest=hashlib.sha256(canonical(hashed)).hexdigest(),
         organizations=frozenset(organizations),
@@ -172,6 +239,7 @@ def parse_live_profile(
         bearer_audience=written.bearer_audience,
         account_profile=written.account_profile,
         service_records=MappingProxyType(dict(written.service_records)),
+        service_headers=service_headers,
         credential=written.credential,
         ops=MappingProxyType(ops),
     )

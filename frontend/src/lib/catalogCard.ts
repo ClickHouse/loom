@@ -12,6 +12,7 @@ import type {
   ModeMove,
   ProbeView,
   PushedSet,
+  WordView,
 } from "../api/catalog";
 import { fmtDuration } from "./duration";
 import { fmtInt } from "./format";
@@ -223,12 +224,46 @@ export function clockLine(
   };
 }
 
-/** The capability words a card's source declares, each as "<label>: <state>", in the
- *  server's order; a word it does not declare has no line. */
-export function wordLines(capabilities: CatalogCard["capabilities"]): string[] {
-  return Object.entries(capabilities)
-    .filter(([, view]) => view.declared || view.proven)
-    .map(([word, view]) => `${Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word}: ${wordLine(view)}`);
+/** One capability word of a source: its id, its label (the id, for a word this build has no
+ *  label for) and its state. */
+export interface WordRow {
+  word: string;
+  label: string;
+  view: WordView;
+}
+
+/** `words` in WORD_LABELS order, then any word this build has no label for, as sent. */
+function inLabelOrder(words: readonly string[]): string[] {
+  const held = new Set(words);
+  const later = words.filter((word) => !Object.hasOwn(WORD_LABELS, word));
+  return [...Object.keys(WORD_LABELS).filter((word) => held.has(word)), ...later];
+}
+
+/** A capability word's label, or the word itself for one this build has no label for. */
+const wordLabel = (word: string) => (Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word);
+
+/** A source's capability words in WORD_LABELS order, then any word this build has no label
+ *  for, split into the words it claims (declared or proven) and the rest. The card, the
+ *  Library row and the Contract section print a source's words from these rows. */
+export function wordRows(words: Record<string, WordView>): { claimed: WordRow[]; unclaimed: WordRow[] } {
+  const claimed: WordRow[] = [];
+  const unclaimed: WordRow[] = [];
+  for (const word of inLabelOrder(Object.keys(words))) {
+    const view = words[word];
+    (view.declared || view.proven ? claimed : unclaimed).push({ word, label: wordLabel(word), view });
+  }
+  return { claimed, unclaimed };
+}
+
+/** Capability words as their labels, in `wordRows` order: a spec's declared words. */
+export function wordLabels(words: readonly string[]): string[] {
+  return inLabelOrder(words).map(wordLabel);
+}
+
+/** The capability words a source claims, each as "<label>: <state>", in `wordRows` order;
+ *  a word it does not claim has no line. */
+export function wordLines(words: Record<string, WordView>): string[] {
+  return wordRows(words).claimed.map((row) => `${row.label}: ${wordLine(row.view)}`);
 }
 
 /** The lines of the clocks the answer carries, in their fixed order; a clock left out has

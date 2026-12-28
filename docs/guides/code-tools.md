@@ -483,14 +483,42 @@ name and line range.
 A suggestion identifies a file to inspect. It does not establish that
 the branch ran.
 
+A report can name two classes even when the question asks about one.
+For example, “The TicketLog shows a stale balance. Where does
+AccountData load the balance?” asks about AccountData. The SDK can
+check the requested Python class and method against the catalog.
+This check needs two distinct identifiers that stand out in prose,
+such as `TicketLog` and `AccountData`. A single capital at the start of
+`Ticket` or `Account` does not qualify. The report must be a simple
+statement about a named class without a location constraint.
+Use a direct observation such as “shows a stale balance” or a comparison
+such as “TicketLog and AccountData disagree”. The check skips a lead with “I”
+or “we” because it may ask for another location. An exact action
+and a complete implementation in the live preview can identify a single
+file without a source read.
+
 “Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
-The rankings must agree on the first two files. The live reply must match
-the catalog scope and commit. Both files need matching declarations and
+For a question without a report the rankings must agree on the first
+two files. The live reply must match the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
+
+A problem report can put a third file ahead of an implementation.
+For two “where” questions, the words in the report cannot by themselves
+confirm the first operation. For example, a report about invoices can
+precede questions about rejecting orders and storing receipts.
+
+The SDK can check all three preview rows for a simple report followed
+by two “where does” questions with generic subjects such as “the
+service” and “it”. Two functions must match the operations in word
+order and agree with the names and line ranges in the catalog. Both
+bodies must fit in the preview. Each file must rank first on its own
+action in the checkout, and the two files must lead together. The SDK
+keeps the live order. This check uses the optional Python, TypeScript
+or Go parser for a single language and up to 1 MiB of source.
 
 A question can name a Python class for each operation. For example,
 “Where does Ticket store the receipt and where does Account load the

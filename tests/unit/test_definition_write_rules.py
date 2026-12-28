@@ -279,6 +279,7 @@ def test_consolidation_leaves_a_member_rewritten_as_a_row_judged_alone(judged: s
         created_at=datetime(2026, 1, 1),
         expires_at=None,
     )
-    assert not _held_since(member, "sha")
+    read = {"content_sha256": "sha"}
+    assert not _held_since(member, read)
     # A type-only rewrite keeps the hash; the merge still leaves the row.
-    assert _held_since(member.model_copy(update={"memory_type": judged}), "sha")
+    assert _held_since(member.model_copy(update={"memory_type": judged}), read)

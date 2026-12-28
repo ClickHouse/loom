@@ -22,6 +22,7 @@ from loom.file_selection import (
     _OTHER_OWNER,
     _locations,
     _ordered_anchors,
+    class_report,
 )
 
 if TYPE_CHECKING:
@@ -504,6 +505,27 @@ def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
     return word, modifier
 
 
+def directories_agree(catalog: FileCatalog, query: str, path: str) -> bool:
+    # A bare directory name can also restrict the search to another subtree.
+    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
+    words.difference_update(path.lower().split("/")[:-1])
+    return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
+
+
+def unscoped_report(text: str) -> bool:
+    """A location attached to the class in the report still restricts the answer."""
+    return class_report(text) and not (
+        _SCOPE.search(text)
+        or _SEPARATE.search(text)
+        or re.search(
+            r"\b(?:from|on|against|using|as[ -]+of|checkout|branch|tag|ref|commit|"
+            r"revision|version|fork|HEAD)\b",
+            text,
+            re.I,
+        )
+    )
+
+
 def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
     """Find two named classes that can account for both questions in a report."""
     if "  " in query:
@@ -529,10 +551,7 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     a, b = (indexed_class(catalog, v.name) for v in roles)
     if not a or not b or a.path != b.path or max(a.start, b.start) <= min(a.end, b.end):
         return None
-    # A bare directory name can also restrict the search to another subtree.
-    words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
-    words.difference_update(a.path.lower().split("/")[:-1])
-    if any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules):
+    if not directories_agree(catalog, query, a.path):
         return None
     # Count the requests before collapsing the two declarations into one file.
     if not _locations(query, (a.path, b.path)):

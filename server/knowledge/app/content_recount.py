@@ -380,7 +380,9 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     for shard in shards:
         pass_context.check_stop()
         try:
-            marked += await _marked(shard, await content_directory.client(shard), refused)
+            # On the writer service: the pass writes the corrections its reads decide, and
+            # its whole-range reads stay out of the search service's cache.
+            marked += await _marked(shard, await content_directory.writer_client(shard), refused)
         except Exception as e:  # noqa: BLE001 — one unreachable shard must not stop the others
             pass_context.note_failure(e, f"content shard {shard}")
     if not marked:

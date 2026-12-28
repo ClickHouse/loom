@@ -10,6 +10,7 @@ from server.core.label_scope import LabelScope
 from server.core.vectors.search_settings import codes_first_applies, vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
+    EMBEDDINGS,
     _build_where,
     agent_filter,
     agent_or_shared_predicate,
@@ -100,7 +101,7 @@ def _anchor_pool_where(
     or a cosine against another model's vectors."""
     parts = [
         "e.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="e"),
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS),
         "e.embedding_model = {model:String}",
         "e.tombstoned_at IS NULL",
         "e.embedding_dim > 0",
@@ -454,7 +455,7 @@ def _key_match_where(
     origin and the entity names `etype` (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="e"),
+        label_scope.namespaces_sql(label, params, alias="e", table=EMBEDDINGS),
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -490,7 +491,7 @@ def _digest_descent_where(
     adds."""
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(label, params),
+        label_scope.namespaces_sql(label, params, table=EMBEDDINGS),
         "session_id = {sid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
