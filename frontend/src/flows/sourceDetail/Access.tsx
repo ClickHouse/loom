@@ -44,6 +44,7 @@ import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui
 import { CutList } from "./CutList";
 import { DisclosureSetting } from "./DisclosureSetting";
 import { ExplainAccess } from "./ExplainAccess";
+import { Acknowledgement } from "./Acknowledgement";
 import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 import { TierSetting } from "./TierSetting";
@@ -114,6 +115,7 @@ export function Access({
   onRecheckSaved,
   onTierSaved,
   onDisclosureSaved,
+  onRenewed,
 }: {
   org: string;
   namespace: string;
@@ -142,6 +144,8 @@ export function Access({
   onTierSaved: () => void;
   /** The server stored a disclosure choice: the choice. */
   onDisclosureSaved: (choice: SourceDisclosure) => void;
+  /** The server stored a renewed acknowledgement. */
+  onRenewed: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -216,6 +220,14 @@ export function Access({
             ))}
           </MetaRow>
         )}
+        <Acknowledgement
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          rule={detail.access_rule}
+          admin={caller.admin}
+          onRenewed={onRenewed}
+        />
         {/* Answered to a namespace admin alone: a person target, or one that could not be
             checked, admits no bot. */}
         {mapped.length > 0 && (

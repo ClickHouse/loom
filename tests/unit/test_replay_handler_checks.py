@@ -795,7 +795,9 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def _claimed(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         yield
 
-    async def _join(inp: Any, _subject: str, _others: Any) -> tuple[NamespaceJoinOutput, None]:
+    async def _join(
+        inp: Any, _subject: str, _others: Any
+    ) -> tuple[NamespaceJoinOutput, None, None]:
         joined.append(inp.namespace)
         filed = NamespaceJoinOutput(
             joined=False,
@@ -806,7 +808,7 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             pending_admins=["ann"],
             joined_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
-        return filed, None
+        return filed, None, None
 
     monkeypatch.setattr(namespace_membership, "_caller_rows", _no_rows)
     monkeypatch.setattr(namespace_membership, "grant_change", _claimed)

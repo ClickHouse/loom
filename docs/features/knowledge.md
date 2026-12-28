@@ -427,6 +427,13 @@ operation.
   with the same flags or `--remove-item`; `loom call knowledge.source.add`. Its traversal
   shows in `knowledge.source.inspect`'s `sync.traversal`
   ([a page store's workspace](#a-page-stores-workspace)).
+- A shared `notion` source's permission path (`collection_wide_ack` or `access: observed`
+  on `knowledge.source.add`): in the dashboard, Add a source's **Who reads** after
+  **Check**, with the acknowledgement for Collection-wide;
+  `loom knowledge source add --dry-run`, then the add with
+  `--collection-wide-ack <hash>` or `--access observed`;
+  `loom call knowledge.source.add`. Not served over MCP, as the add is not
+  ([a shared page store's paths](#a-shared-page-stores-paths)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
   `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
   in hours and minutes; `loom knowledge source add` or `update` with
@@ -3479,11 +3486,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   and `result`, its op's answer. A search part's coverage is its op's; a `live` part's
   result is its call's entry less `id`, `status`, `reason` and `receipt`. The
   `live.query` reply's coverage leg of the call counts the items its parts answered as
-  its `hits`, so a call whose parts found some is no empty result. When the audience cut
-  a `live` part and every other part answered or was skipped, that leg reads `partial`
-  with reason `audience`, or `skipped` with it when no part answered, so `asker_note` on
-  the reply tells the asker. With a part that failed, the leg keeps the call's status,
-  which the summary names under any audience. The call keeps its own status.
+  its `hits`, so a call whose parts found some is no empty result. Each `live` part the
+  audience cut counts one in the reply's `coverage.withheld.audience`, so `asker_note` on
+  the reply tells the asker. The leg reads `partial` with reason `audience`, or `skipped`
+  with it when no part answered, only when the cut alone kept the call from `ok`: every
+  other part answered whole, was read partly for the audience alone, was narrowed away, or
+  was skipped `input_unavailable` only because a part it reads from was held back for the
+  audience. With a part that failed on its own, such as a search part read partly for a
+  timeout or for a source that is not current, or a part skipped for a column that a part
+  that answered does not have, the leg keeps the call's status, which the summary names
+  under any audience. The call keeps its own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
   at least 2,000 characters. The entry then fits the call's share: while it is longer,
   the result of the last part that still holds one is left out (`result` null,
@@ -3992,6 +4004,14 @@ states it in `access_rule`, as codes:
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
+- A `recording` source's `config.audience` decides who reads its copies, and an add's
+  `access` only echoes it: none or `namespace` for a `namespace` audience, none or
+  `mirrored` for `participants`. Another is refused 422 `BAD_CONFIG`,
+  `reason: access_audience_mismatch`, before the meeting store is asked. A `namespace`
+  audience answers `collection_wide` and needs no
+  [acknowledgement](#acknowledging-a-collection-wide-source): its readers are the add's
+  own choice, the meetings it names by id or the namespace the participants' notice names
+  as reader, and a meeting has no sharing list for the namespace to read past.
 - A `recording` source whose `config.audience` is `participants` answers
   `source_permission_checked`, with the limit `groups_not_expanded` when it names
   `audience_groups`: each copy's list names the meeting's host, its participants with an
@@ -4002,6 +4022,15 @@ states it in `access_rule`, as codes:
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
   `source_permission_checked`: its copies are still read through their lists and its
   turns run, as a shared chat or tracker source's are.
+- A `recording` source never changes path: its audience is fixed at add, and an update
+  whose `config.audience` differs answers 422 `BAD_CONFIG`
+  `reason: audience_change`, and an update's `access` is named in `ignored_args`. To
+  change it, remove the source and add it again with the other audience. The new source
+  writes again only the meetings within its `backfill_days` that the meeting store still
+  holds, and the removed source's copies retire with it. Decisions a person confirmed,
+  pinned or edited from those copies stay where they are
+  ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)), so after a
+  narrowing a writer deletes any the namespace should no longer read.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -4065,6 +4094,137 @@ read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `di
 and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
 read or store a value this build does not write.
 
+#### A shared page store's paths
+
+A `notion` source that holds its own integration token is read through one of two
+paths, since the page store tells the integration no page's sharing list:
+collection-wide, after a person acknowledges what it exposes
+([acknowledging a collection-wide source](#acknowledging-a-collection-wide-source)), or
+observed, through the people who present their own accounts
+([observed sources](#observed-sources)). Observed is offered only once the kind's
+release proves that it lists per person, and while the deployment serves per-item paths
+and every Loom process runs the build that stores presenters. A dry run of the add
+answers the offers in `paths`. Its `exposure` names the integration's top-level pages
+and data sources, each with the pages under it, beside `reader_count`, and `narrower` is
+`not_reported`: the page store reports no space that fewer people can open than the
+integration. An add that sends neither `collection_wide_ack` nor `access: observed` is
+refused 422 `permission_path_missing` before its probe. The refusal names the offers in
+`paths` and, when observed is not among them, why; a dry run is never refused. An update
+takes no `access`, so it changes no path. A connected `notion` source takes neither: its
+owner alone reads it.
+
+Until the kind proves that it lists per person, a page store whose spaces only some
+people open is read this way: each restricted space goes to a restricted collection as a
+source of its own, each read collection-wide with its own acknowledgement, and people
+read the rest live through their own connected accounts.
+
+In the dashboard, Add a source shows Who reads after **Check** with only the offered
+paths, and the acknowledgement lists the top-level pages and their page counts in a
+table. `loom knowledge source add --kind notion` without a path prints the server's text
+whole and how to name one: `--dry-run` prints the paths and the hash, and the add takes
+`--collection-wide-ack <hash>` or `--access observed`.
+
+### Acknowledging a collection-wide source
+
+A source whose upstream restricts items per person, such as a shared drive or a page
+store, can still be read by every reader of its collection. A person adds it that way only
+after confirming what it exposes and how many people read it, and a grant that adds
+readers later renews that confirmation.
+
+A dry run of `knowledge.source.add` (the dashboard's **Check**) answers `paths`, the Who
+reads offers the add takes as `access`, each with `needs_ack`: `namespace` (the column's
+"Collection-wide"), `mirrored` ("Per item") where the kind keeps each item's permission
+list, and `observed` ("Observed") where the kind offers it. An offer whose write waits on
+a migration (`mirrored`, `observed`) is left out until every live process runs it. When an
+offer needs the acknowledgement, or with no offers the source itself does, the answer also
+carries `exposure` (the roots the source exposes, at most 200 named with their item
+counts, the count of the rest, and whether the read was complete; the acknowledgement
+stores a summary of the first 20), `reader_count` (the people the collection's live grants
+admit, groups expanded and a grant to `everyone` counted as every person granted in the
+org) and `ack_hash`. The hash binds both and no path, so one Check serves a later pick of
+any offer. A connected or crawl add answers no `paths`, since its account sets its access,
+and neither does a `recording` add, whose `config.audience` is its pick.
+
+A person's add that stores such a source collection-wide sends `collection_wide_ack`, the
+dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, or
+`permission_path_missing` for a shared `notion` source, and with another hash 409
+`preview_changed`, which a new dry run answers. A source assigned to a worker
+(`knowledge.source.worker_assign`), and a push or table source, declares its
+upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
+too, or `none`. One that reads mail needs it whatever it declares, from the assignment
+that adds the mailboxes. A person's assignment without a declaration is refused 422
+`upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment is
+stored with the acknowledgement due (`applied` names `collection_wide_ack` with
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared
+`notion` add from any caller still names its path
+([a shared page store's paths](#a-shared-page-stores-paths)). Until every live
+process runs the build that keeps acknowledgements, an add or assignment without a valid
+hash or declaration is stored due too, and refused for nobody, except that a shared
+`notion` add that names no path is still refused 422 `permission_path_missing`. While the
+versions the live processes run cannot be read, a person's add or assignment without them
+is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is
+written.
+
+`access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
+and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
+· acknowledged" with the date. `access_rule.acknowledgement` says whether a
+collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_due` (none
+held, or a grant widened it since) or `declaration_due` (a worker source without
+`upstream_rights`); it is absent for a source that takes none. List and inspect also say,
+in `public_grant`, whether a `public` grant on the source's own collection opens it, and
+the column and the card then name that grant in place of the count. A `public` grant on a
+collection above opens only that collection, so it changes nothing here. The source card's
+Access section shows the row for a source that takes an acknowledgement and, to an admin,
+**Renew**: a dry run of `knowledge.source.update` answers the source's `exposure`,
+`reader_count` and `ack_hash` now, and an update that sends `collection_wide_ack` stores
+the acknowledgement at that count. Only a person over HTTP acknowledges (403 `person_only`
+otherwise). An update takes no `access`, so it never widens a source. The hash binds the
+roots the source exposes, so an assignment that adds an item to an acknowledged source asks
+again, as the first one did (a person's call without the preview's `ack_hash` is refused
+422 `acknowledgement_required`, a bot's is stored due), and an update that adds an item
+naming a new root stamps the source due, for the card's Renew. Removing items keeps the
+acknowledgement. `upstream_rights`
+sent to a source not assigned to a worker is refused 422 `upstream_rights`, a dry run's
+too. A declaration of `none` that leaves the source needing no acknowledgement drops the
+one it held, and so does an assignment that removes its mail or narrows it to `mirrored`.
+
+A grant that adds a reader to a source and would raise its readers past the count its
+acknowledgement names renews it in the same call. The readers of an `everyone` grant and
+of a group change without a grant on the collection; such a change is counted at the next
+renewal, or at the next grant on the collection that adds a reader. `grants.create`,
+`grants.invite` and `grants.approve` take `dry_run`, which writes nothing and answers
+`renewal`: each source with its stored and new count (at most 200, `renewals_truncated`
+past them) and `preview_sha256`. The call sent with that hash, by a person, renews each
+source and grants, and answers `renewed`. Without it, or from an agent, a service account
+or a bot, the call is refused 409 `acknowledgement_stale` naming the sources, and with a
+hash that no longer matches 409 `preview_changed`. A grant that adds no person (an agent,
+a service account, `public`) renews nothing, and neither does a grant that reaches a
+source only on a collection a `public` grant on that same collection opens. A grant that
+adds a reader to a collection under one granted to `public` still renews its sources. An
+address an account verified counts as that account's person, so a grant to the address of
+someone who reads already renews nothing. A join that would widen such a source becomes a
+request for an admin to approve. Writes that grant outside these calls (adopting a
+namespace, a snapshot restore, a repository's maintainers, an instance import, an accepted
+invitation) stamp each widened source's acknowledgement as due. A grant to an agent
+(`grants.share_agent`) adds no reader and stamps nothing. A dry run's audit row records
+`dry_run`, and an invitation's dry run names no invitation. An acknowledgement and a
+declaration store no person: the governance journal's record of the write names who made
+it.
+
+In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print the offers
+and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
+declares the upstream (`per_item` or `none`). On a stored source,
+`loom knowledge source update --namespace <ns> --name <source> --dry-run` prints the hash
+and `--collection-wide-ack <hash>` renews it. In the dashboard, Add a source shows Who
+reads after **Check**, with the acknowledgement for a pick that needs it. Its
+worker-subject form, and Edit the assignment on a switch to everyone in the namespace, ask
+for the upstream's rights, and after the review for the acknowledgement when the
+declaration or the source's mail needs one. A member add, a grant or an approval that
+needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
+**Renew and approve**). A recording source's Who reads is in its form and sets its
+audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
+`namespace`.
+
 ### A shared source read per item
 
 A source added with a shared credential is read by every reader of the namespace unless
@@ -4072,15 +4232,17 @@ its add asks otherwise. `access: "mirrored"` on `knowledge.source.add` (`loom kn
 source add --access mirrored`) keeps each copy in the namespace's mirror, read through the
 permission list the provider gives that item, and the source answers
 `source_permission_checked`. Only a kind whose release proves it keeps each item's
-permission list takes it, which is `gdrive`; another kind answers 422 `BAD_CONFIG`,
+permission list takes it, which is `gdrive`, and `recording` through its
+`config.audience`; another kind answers 422 `BAD_CONFIG`,
 `reason: capability_missing`, and a tracker source reads its private teams per member
 through its `private_teams` option instead. It needs sign-in and mirrored sources on
 (`mirrored_sources_off` otherwise), and until every Loom process runs the build that takes
 it the add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30);
 a dry run is answered. A connected or crawl source is always mirrored, and so is a
-source whose options read a private container's members or whose recording audience is
-`participants`: `access: "namespace"` on any of them is refused (422 `BAD_CONFIG`,
-`reason: access`).
+source whose options read a private container's members: `access: "namespace"` on any of
+them is refused (422 `BAD_CONFIG`, `reason: access`). A `recording` source's access is
+its audience's, and another is refused `reason: access_audience_mismatch`
+([who reads a source's copies](#who-reads-a-sources-copies)).
 
 Drive tells only an account that may share a file who it is shared with, so the service
 account of a source read per item needs a role that may share the files it reads, such as
@@ -4178,7 +4340,8 @@ page](../architecture/document-sources.md#the-listing-pass) describes the pass.
 `knowledge.source.inspect` answers `observed` to an administrator of the source's
 namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
 the bound), `waiting`, `in_progress` (first listing not complete), `cadence_s`,
-`smallest_cadence_s` and `listing_requests_per_day`. The dashboard shows them under the
+`smallest_cadence_s` and `listing_requests_per_day`. When they cannot be read, `observed`
+is null and `degraded` names `observed_unread`. The dashboard shows them under the
 source's **Presenters** row. The namespace's worklist lists each observed source where
 people wait to be listed to its admins, kind `observed_waiting`, with the smallest cadence
 that lists everyone, or, when that is above the most an update takes (half the bound, a
@@ -4289,7 +4452,8 @@ they name, but its overlaps are counted all the same.
 
 ```bash
 loom knowledge source add --namespace team --name wiki --kind notion \
-  --credential-file token.txt --item workspace --duplicate-reason "read by support only"
+  --credential-file token.txt --item workspace --duplicate-reason "read by support only" \
+  --collection-wide-ack <hash>
 loom knowledge source update --namespace team --name wiki --duplicate-reason ""
 loom knowledge source inspect --namespace team --name wiki
 ```
@@ -6426,10 +6590,13 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   page after page, which for a large account can pass the probe's bound and answer "the
   source did not answer within" it. Each turn reads every page of the account's users
   (300 a page), then one listing per user and window, as a users scope does.
-- **The audience.** `namespace` lets every reader of the namespace read every copy.
-  `participants` keeps each meeting's copy for its attendees alone: its host and each
-  participant the store gives an email for. Any scope takes an audience, `namespace` by
-  default; only an account scope must name one. A participants audience needs the
+- **The audience.** `namespace` lets every reader of the namespace read every copy, the
+  Collection-wide path, with no acknowledgement. `participants` keeps each meeting's copy
+  for its attendees alone, the Per item path: its host and each participant the store
+  gives an email for. Any scope takes an audience, `namespace` by default; only an
+  account scope must name one. The audience is the one choice of who reads: an add's
+  `access` may only repeat it (`access_audience_mismatch` otherwise), and the dashboard's
+  Who reads sets it. A participants audience needs the
   `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
   otherwise, at add, at an update of its config and at a rotation of its credential) and
   mirrored sources on and ready with sign-in required (`mirrored_sources_off`
@@ -6451,10 +6618,16 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   emails, which go on each copy's list; a change to them reaches every stored copy at
   the next turn that opens the meeting store. Loom cannot tell a group's email from a
   person's, so the groups are shown and audited as the people are. The meeting store
-  reports no group membership and Loom reads none for the source, so a group admits
-  nobody: `access_rule` answers the limit `groups_not_expanded` for a source that names
-  groups, and the notice says the groups' members read a copy only once Loom holds their
+  reports no group membership, so a group admits its members only once the source takes
+  its group evidence from the [org identity source](#org-identity-source)
+  (`group_evidence: org`), which holds the group; until then it admits nobody.
+  `access_rule` answers the limit `groups_not_expanded` for a source that names groups,
+  and the notice says the groups' members read a copy only once Loom holds their
   membership.
+- **One account, one source.** A second recording source on a store account another
+  active one reads, whatever app its credential belongs to, is added with the
+  `already_registered` warning, and `duplicate_reason` records why both are kept
+  ([items a shared source already gives you](#items-a-shared-source-already-gives-you)).
 - **The listing.** A copy's emails are its meeting's attendees, read when the copy is
   written, and its groups are the source's: every turn that opens the meeting store on
   the source's credential first brings each stored copy's groups to the source's, so a
@@ -6473,7 +6646,9 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   included), are refused `not_governable` with the sentence the add form shows.
   Its copies are never mined for decisions. The audience cannot change once the source
   is added (`audience_change`): remove the source and add it again with the other
-  audience, and the new source writes every meeting again.
+  audience. The new source writes again only the meetings within its `backfill_days`
+  that the meeting store still holds, and decisions a person stood behind stay
+  ([who reads a source's copies](#who-reads-a-sources-copies)).
 - `knowledge.source.list` and `inspect` show every reader of the namespace a
   participants-audience source's progress (`window_phase`, `days_listed`, the users
   walked and when a window last advanced), never its counts of copies or its errors.
@@ -12647,7 +12822,9 @@ a switch keep downloading. A download over 4 MB streams from the bucket; an obje
 missing from the bucket answers `410 BLOB_GONE` and a bucket that fails answers
 `503 BACKEND_UNAVAILABLE`, never an empty file. Each process runs at most 8 bucket
 transfers (uploads, and downloads up to 4 MB) and 4 bucket streams at once; one more
-waits up to `LOOM_CH_POOL_WAIT_MS` and then answers `503 OVERLOADED`.
+waits up to `LOOM_CH_POOL_WAIT_MS` and then answers `503 OVERLOADED`. With
+`LOOM_TENANT_POOL_RESERVE` above 0 one org runs fewer of each at once, six and three at a
+quarter ([tenant reserve](../architecture/failure-and-recovery.md#tenant-reserve)).
 
 `loom knowledge migrate-originals` moves the originals still held in ClickHouse to the
 bucket (`--org`, and `--namespace` with it, narrow it; `--dry-run` counts them and their

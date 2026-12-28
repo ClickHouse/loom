@@ -357,7 +357,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:record_place": "classification",
         # Whether an override holds a recorded change, judged on the row its caller read.
         "server/core/governance_fields.py:_holds_field": "classification",
-        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:stored": "pg:server.core.pg_overrides.rows",
         "server/core/runtime_overrides.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",
         # A replay plans an override from its record and the restored row: it reads no row.

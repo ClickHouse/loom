@@ -241,13 +241,14 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             listed=100,
             conversation_id="t",
             before=(AT, "t", "m"),
+            reach=REACH,
             ch=ch,
         ),
         {},
     ),
     "saved_message_ids": (
         lambda ch: repo.saved_message_ids(
-            "o", "ns", "a", "t", ["m"], scope=WHOLE_NAMESPACE, user_id="u", ch=ch
+            "o", "ns", "a", "t", ["m"], scope=WHOLE_NAMESPACE, user_id="u", reach=REACH, ch=ch
         ),
         {},
     ),
@@ -273,7 +274,7 @@ DIGESTS = {
     "export_conversations": "0eddae3339b3a76e",
     "export_conversations.user": "d815c39efe319c8b",
     "instance_export._left_behind": "a6bb97e78233e42a",
-    "list_saved_messages": "c0c0fa7a3ae9613c",
+    "list_saved_messages": "6e1ee1adbd38a7b5",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",
     "live_messages": "5ec97043fe3e7734",
@@ -286,7 +287,7 @@ DIGESTS = {
     "rank_conversations.saved": "43f63b872838fa0b",
     "recent_threads": "eac0d27a19a897fa",
     "removed_msg_ids": "fa73337cc94a0f2f",
-    "saved_message_ids": "79690d4bb0348cfe",
+    "saved_message_ids": "40d0496ff0809501",
     "term_freq.rebuild": "a104b62e0b14c82d",
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",

@@ -456,6 +456,11 @@ export function SourceDetailsDialog({
                   // Shown in place too: a read that started before the save answers the
                   // choice stored before it, whichever of the two answers first.
                   onDisclosureSaved={(disclosure) => showInPlace((d) => ({ ...d, disclosure }))}
+                  onRenewed={() => {
+                    // Read again: the rule names the renewed count and time.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && (

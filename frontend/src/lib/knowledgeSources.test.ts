@@ -94,6 +94,11 @@ import {
   rpsOf,
   rpsWords,
   sourceAddBody,
+  sourceAddSent,
+  PATH_POLICY,
+  pathWord,
+  readerPolicyShort,
+  renewMessage,
   sourceItemText,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -112,6 +117,7 @@ import {
   type KnowledgeSourceSync,
   type SourceCaller,
   type SourceForm,
+  type SourceExposure,
   effectiveRetentionLine,
   keptWithoutRetention,
   noRetentionLabel,
@@ -1880,6 +1886,87 @@ describe("detailsHidden", () => {
   });
 });
 
+// Fails when the Library column, the Add dialog's radios or the source card name one path
+// two ways, or an acknowledged collection-wide source drops its readers or date.
+describe("readerPolicyShort and pathWord", () => {
+  const rule = (reader_policy: string, more: Record<string, unknown> = {}) => ({
+    reader_policy,
+    reason: "",
+    ...more,
+  });
+
+  it("words each policy in the column's few words", () => {
+    expect(readerPolicyShort(rule("source_permission_checked"))).toBe("Per item");
+    expect(readerPolicyShort(rule("collection_wide"))).toBe("Collection-wide");
+    expect(readerPolicyShort(rule("owner_only"))).toBe("Own account");
+    expect(readerPolicyShort(rule("current_team_access"))).toBe("Own account");
+    expect(readerPolicyShort(rule("presenters_listed"))).toBe("Observed");
+    expect(readerPolicyShort(null)).toBe("—");
+  });
+
+  it("names an acknowledged collection-wide source's readers and date", () => {
+    const at = "2026-12-01T09:30:00Z";
+    expect(readerPolicyShort(rule("collection_wide", { reader_count: 12, acknowledged_at: at }))).toBe(
+      `Collection-wide · 12 readers · acknowledged ${listTimeTitle(at)}`,
+    );
+    expect(readerPolicyShort(rule("collection_wide", { reader_count: 1, acknowledged_at: at }))).toBe(
+      `Collection-wide · 1 reader · acknowledged ${listTimeTitle(at)}`,
+    );
+    expect(readerPolicyShort(rule("collection_wide", { reader_count: 12 }))).toBe("Collection-wide");
+    expect(
+      readerPolicyShort(rule("collection_wide", { reader_count: 12, acknowledged_at: at, public_grant: true })),
+    ).toBe(`Collection-wide · public grant · acknowledged ${listTimeTitle(at)}`);
+    expect(readerPolicyShort(rule("collection_wide", { public_grant: true }))).toBe("Collection-wide · public grant");
+  });
+
+  it("words every offer as the column words its policy", () => {
+    for (const [access, policy] of Object.entries(PATH_POLICY))
+      expect(pathWord({ access })).toBe(readerPolicyShort(rule(policy)));
+    expect(pathWord({ access: "elsewhere" })).toBe("elsewhere");
+  });
+
+  it("states an observed source's rule", () => {
+    expect(accessRuleWords({ reader_policy: "presenters_listed", reason: "" }, "collection")).toMatchObject({
+      stated: true,
+    });
+  });
+
+  it("names the readers and the roots a renewal acknowledges", () => {
+    const exposure: SourceExposure = {
+      roots: [{ id: "r1", title: "Handbook", kind: "space", items: 3 }],
+      more_roots: 2,
+      other: 0,
+      counted: 3,
+      complete: true,
+    };
+    const message = renewMessage(1, exposure);
+    expect(message).toContain("1 reader now");
+    expect(message).toContain("It exposes 3 roots: Handbook.");
+    expect(renewMessage(4, null)).not.toContain("exposes");
+  });
+});
+
+// Fails when the add sends the default path, which an older server names in ignored_args,
+// or drops a narrower pick.
+describe("the add's Who reads pick", () => {
+  const form = (access: string) => ({ ...emptySourceForm(), name: "wiki", access });
+
+  it("sends a pick only when it is not the collection", () => {
+    for (const access of ["", "namespace"]) {
+      expect(sourceAddBody("o", "code-x", form(access), false)).not.toHaveProperty("access");
+      expect(sourceAddSent(form(access))).not.toContain("access");
+    }
+    for (const access of ["mirrored", "observed"]) {
+      expect(sourceAddBody("o", "code-x", form(access), false)).toMatchObject({ access });
+      expect(sourceAddSent(form(access))).toContain("access");
+    }
+  });
+
+  it("keeps the check across a pick", () => {
+    expect(sourceFormFingerprint(form("mirrored"))).toBe(sourceFormFingerprint(form("")));
+  });
+});
+
 describe("accessRuleWords", () => {
   const NOUNS = ["collection", "namespace", "repository"] as const;
   const TOKEN =
@@ -2626,6 +2713,7 @@ describe("an assignment typed in Add a source", () => {
       maxDocuments: "2000",
       paused: false,
       access: "namespace",
+      upstreamRights: "",
       trust: "",
       trustUnit: "hours",
       ownerWebhook: "",

@@ -3964,8 +3964,12 @@ The To decide tabs, in order:
   in the intended namespace and check the ID before deciding.
   **Swap A and B** changes which memory the decision applies to.
   When both entries are loaded and flag each other, **Keep A** retires B and
-  **Allow both** keeps both claims. A new conflict that arrives while you
-  review the pair stays open. The suggested decision covers the same pair.
+  **Allow both** keeps both claims. A kept memory stays in the queue if it
+  disagrees with another memory. For example, allowing A and B leaves both
+  disagreements with C open. A suggestion covers only its pair.
+  Select **Apply to all open conflicts involving A** for a wider decision.
+  Retiring B removes it from every comparison. Swap the two memories to
+  check the other links from B first.
   You can see B's text before its entry loads. Choose **Check next page**
   to look for it. Until Loom finds the pair, it asks before applying a
   decision to every open conflict involving A.
@@ -3975,8 +3979,8 @@ The To decide tabs, in order:
   conflicts that have already been settled and proposals still on trial.
   Those proposals stay on trial. This also applies to **Keep this
   restatement** when a memory repeats a replaced value. Keeping the repeated
-  claim does not restore a deleted memory. Removing the repeated claim also
-  makes any memories still flagged against it active. Only pairs with two
+  claim does not restore a deleted memory. Removing the repeated claim
+  leaves disagreements between other memories open. Only pairs with two
   different, nonempty keys can have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**
   can restore A for 14 days. A restored memory returns to the queue if a live
