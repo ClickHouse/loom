@@ -669,10 +669,18 @@ async def test_one_owed_session_flags_every_peer_sharing_its_key(ch, wired, monk
         assert current.status == "conflicted" and set(map(str, current.conflict_with)) == linked
 
 
-@pytest.mark.parametrize("key", ["office_session", ""])
+@pytest.mark.parametrize(
+    ("other_key", "key"),
+    [
+        ("office_session", "office_session"),
+        ("", ""),
+        ("office_session", ""),
+        ("", "office_session"),
+    ],
+)
 @pytest.mark.parametrize("third_first", [True, False])
 async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again(
-    ch, wired, monkeypatch, third_first: bool, key: str
+    ch, wired, monkeypatch, third_first: bool, other_key: str, key: str
 ) -> None:
     from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
     from server.memory.app import after_write, conflicts
@@ -684,7 +692,7 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
     org, _ = wired
     _policy(monkeypatch, "manual_review")
     monkeypatch.setitem(_SCRIPT, key, ("contradiction", 1.0))
-    await _pair(ch, org, key, key, 211)
+    await _pair(ch, org, other_key, key, 211)
     assert (await run_pass())["flagged"] == 1
     listing = ConflictsListInput(org=org, namespace=NS, fresh=True)
     a, b = (await handle_conflicts_list(listing)).rows

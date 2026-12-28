@@ -2172,7 +2172,9 @@ export function MemoryInspector({
             <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
               {detail?.pinned && <Icon name="star" size="sm" aria-hidden="true" />}
               <Dialog.Title asChild>
-                <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
+                <h2 className="font-mono text-text truncate m-0">
+                  {memoryKey.trim() ? memoryKey : expectedId || detail?.memory_id || "Memory"}
+                </h2>
               </Dialog.Title>
               <LifecycleBadge
                 status={detail?.status}

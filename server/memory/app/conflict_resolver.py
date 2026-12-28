@@ -202,6 +202,13 @@ def _field(r: Any, name: str) -> Any:
     return r.get(name) if isinstance(r, Mapping) else getattr(r, name, None)
 
 
+def _needs_pair_history(row: Any, peer: Any) -> bool:
+    """A key exception needs two distinct, nonempty keys."""
+    key = getattr(row, "memory_key", None)
+    other = _field(peer, "memory_key")
+    return key is not None and other is not None and (key == other or not key or not other)
+
+
 class AssertionOrder(NamedTuple):
     """`_assertion_order`'s answer: {memory_id: (when its statement holds, when its value
     was first asserted)}, in wall-clock ns, and the rows' Undos."""
@@ -217,15 +224,13 @@ async def _assertion_order(org: str, namespace: str, rows: list[Any]) -> Asserti
     row. An explicit valid_at earlier than the assertion moves it back: the fact held
     then."""
     keys = [(str(_field(r, "memory_id")), str(_field(r, "content_sha256") or "")) for r in rows]
-    sessions = []
-    if rows and (key := getattr(rows[0], "memory_key", None)) is not None:
-        # Separate sessions can share a key. If they used to flag each
-        # other, the absence of both links is itself a decision.
-        sessions = [
-            str(_field(peer, "memory_id"))
-            for peer in rows[1:]
-            if _field(peer, "memory_key") == key and not _linked(rows[0], peer)
-        ]
+    # If a pair cannot have a key exception, removing both flags can
+    # itself be a decision to keep the values.
+    sessions = [
+        str(_field(peer, "memory_id"))
+        for peer in rows[1:]
+        if _needs_pair_history(rows[0], peer) and not _linked(rows[0], peer)
+    ]
     if sessions:
         found = await queue.asserted_versions(
             org, namespace, keys, sessions=[keys[0][0], *sessions]
@@ -358,8 +363,8 @@ def _linked(row: Any, peer: Any) -> bool:
 
 
 def _kept_sessions(row: Any, peer: Any, kept: frozenset[tuple[str, str]] = frozenset()) -> bool:
-    """A third claim can put two settled sessions back in the queue."""
-    if row.memory_key != _field(peer, "memory_key"):
+    """A third claim can put two settled memories back in the queue."""
+    if not _needs_pair_history(row, peer):
         return False
     a, b = str(row.memory_id), str(_field(peer, "memory_id"))
     if not _linked(row, peer):
@@ -711,8 +716,9 @@ async def _current_pair(
         counts.skipped_changed += 1
         return None
     if row.version != judged.version or head.version != peer["version"]:
-        # A saved exception covers different keys. Recheck the links for two sessions.
-        if row.memory_key != head.memory_key and await _allowed(org, namespace, row, head):
+        # A review can land during judgement. A key exception outlives
+        # its links, while a decision about just these IDs needs the links checked.
+        if not _needs_pair_history(row, head) and await _allowed(org, namespace, row, head):
             counts.skipped_no_action += 1
             return None
         counts.skipped_changed += 1

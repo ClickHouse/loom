@@ -460,6 +460,37 @@ describe("ReviewQueue", () => {
     useStore.getState().inspect(null);
   });
 
+  it.each(["", " ", "limits"])("opens a memory with a blank key beside %j by its exact ID", async (key) => {
+    const rows = pairOf("first", "second", 5).map((r, i) => ({ ...r, memory_key: i ? key : "" }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    vi.mocked(getMemoryById).mockResolvedValue({
+      ...rows[0],
+      found: true,
+      namespace: "ns-a",
+      agent: "writer",
+      user_id: "user",
+      session_id: "monday",
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByRole(
+        "button",
+        { name: key.trim() ? "Memory id-first and limits" : "Memory id-first and Memory id-second" },
+        WAIT,
+      ),
+    ).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Open memory id-first" }));
+    await waitFor(() =>
+      expect(useStore.getState()).toMatchObject({
+        inspectedMemoryKey: "",
+        inspectedScope: { exact: true, memoryId: "id-first", namespace: "ns-a" },
+        inspectedOwner: { user_id: "user", session_id: "monday" },
+      }),
+    );
+    useStore.getState().inspect(null);
+  });
+
   it.each(["d", "a", "b"])(
     "keeps the last memory opened (%s) when an earlier related link answers late",
     async (last) => {

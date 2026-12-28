@@ -1572,6 +1572,7 @@ type Comparison = Pick<ConflictRow, "memory_id" | "memory_key" | "value" | "sens
 
 /** A key can identify more than one writer's memory. */
 function comparisonLabel(row: Comparison, other?: Comparison): string {
+  if (!row.memory_key.trim()) return `Memory ${row.memory_id}`;
   if (row.memory_key !== other?.memory_key) return row.memory_key;
   const preview = (r: Comparison) =>
     r.sensitivity === "high" || r.value == null ? "" : truncate(formatValue(r.value), 54);
@@ -3200,7 +3201,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           peerKey !== undefined &&
           (!current.memory_key || !peerKey || current.memory_key === peerKey) && (
             <p className="m-0 mb-3 text-sm">
-              {pair && current.memory_key && current.memory_key === peerKey
+              {pair && current.memory_key === peerKey
                 ? "These memories share a key. Open each one to check its writer and session. Allow both settles this pair. An edit can bring it back for review."
                 : "A saved exception requires two different, nonempty keys."}
             </p>
@@ -3588,7 +3589,7 @@ function QueueTable({
                 aria-disabled={!picking || undefined}
                 onClick={() => picking && onPick(i)}
               >
-                {peer ? `${comparisonLabel(c, peer)} and ${comparisonLabel(peer, c)}` : c.memory_key}
+                {peer ? `${comparisonLabel(c, peer)} and ${comparisonLabel(peer, c)}` : comparisonLabel(c)}
               </Link>
             ),
           },
@@ -4720,7 +4721,7 @@ function MemoryKey({
   const inspect = useStore((s) => s.inspect);
   const mounted = useMounted();
   const [opening, setOpening] = useState(false);
-  const label = memKey ?? `Related memory ${memoryId.slice(0, 12)}…`;
+  const label = memKey === undefined ? `Related memory ${memoryId.slice(0, 12)}…` : memKey.trim() ? memKey : memoryId;
   const open = async () => {
     const signal = beginLookup();
     setOpening(true);
@@ -4734,7 +4735,7 @@ function MemoryKey({
         !row.found ||
         row.namespace !== namespace ||
         row.memory_id !== memoryId ||
-        !row.memory_key ||
+        typeof row.memory_key !== "string" ||
         (memKey !== undefined && row.memory_key !== memKey) ||
         typeof row.agent !== "string"
       ) {
@@ -4768,7 +4769,9 @@ function MemoryKey({
       weight="mono"
       data-focus-key={focusKey}
       data-row-open={primary ? "" : undefined}
-      aria-label={kind ? `Open ${kind} memory ${label}` : memKey ? `Open memory ${label}` : `Open ${label}`}
+      aria-label={
+        kind ? `Open ${kind} memory ${label}` : memKey !== undefined ? `Open memory ${label}` : `Open ${label}`
+      }
       aria-disabled={opening || undefined}
       className="max-w-full break-all text-left underline"
       onClick={() => {
