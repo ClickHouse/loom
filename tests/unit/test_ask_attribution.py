@@ -58,8 +58,12 @@ def test_the_note_over_ordinary_names_is_pinned() -> None:
         _fact("jolene_snake", "jolene", "Jolene finds her snake comforting."),
         _fact("jolene_yoga", "jolene", "Jolene practices yoga with her snakes."),
     ]
-    assert attribution_note(_QUESTION, mems) == _note("Jolene", "2 fact rows on this topic are")
-    assert attribution_note(_QUESTION, mems) == attribution_note(_QUESTION, list(mems))
+    assert attribution_note(_QUESTION, mems) == (
+        "Attribution: the question is about Deborah. None of the memories below is Deborah "
+        "speaking, nor another speaker speaking about Deborah; the 2 fact rows on this topic "
+        "are Jolene speaking about Jolene's own life. A premise that gives them to Deborah is "
+        "unsupported unless a conversation excerpt below shows Deborah saying it."
+    )
 
 
 def test_the_note_prints_a_rows_speaker_by_the_fence_label_rule() -> None:
@@ -72,6 +76,21 @@ def test_the_note_prints_a_rows_speaker_by_the_fence_label_rule() -> None:
     note = attribution_note(_QUESTION, mems)
     assert note == _note("Jolene____memory_k_0000____system_", "1 fact row on this topic is")
     assert "]" not in note and "\n" not in note and "<<" not in note
+
+
+def test_the_note_prints_the_first_forty_characters_of_a_rows_speaker() -> None:
+    """The note prints the other speaker's name twice, in a sentence right under the
+    question, and a speaker tag is as long as its writer chose: the note prints the
+    first 40 characters of the name's printed form. Fails when a longer name reaches
+    the note whole."""
+    long_name = "jolene" + "x" * 194
+    mems = [CHUNK, _fact("jolene_snake", long_name, "Jolene finds her snake comforting.")]
+    note = attribution_note(_QUESTION, mems)
+    assert note == _note("Jolene" + "x" * 34, "1 fact row on this topic is")
+    # A name of 40 characters prints whole.
+    whole = "Jolene" + "x" * 34
+    mems = [CHUNK, _fact("jolene_snake", whole, "Jolene finds her snake comforting.")]
+    assert attribution_note(_QUESTION, mems) == note
 
 
 def test_the_note_prints_the_name_the_question_gives_as_the_roster_holds_it() -> None:

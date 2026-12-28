@@ -25297,49 +25297,62 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_proposals_sql.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1018. **`memory.ask` fences each text a writer chose that its synthesis prompt quotes, and
-      the fence sentence says where a block ends** (no migration; no wire field added or
+1018. **`memory.ask` fences each text a writer chose that its prompts quote, and its
+      synthesis prompt says where a block ends** (no migration; no wire field added or
       removed; no stored row changes shape). In the synthesis prompt N fences each
       knowledge passage under its `[knowledge:<source>#<chunk>]` head, with its title or
-      section on the first line inside the fence, and prints the source address and the
-      chunk index by the fence's label rule; N-1 prints the passage, its title and its
-      address as stored on one line. The block's bound
-      (`LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS`) counts each passage with its markers on
-      N, so over the same hits N's block can hold fewer passages than N-1's, and the read
-      receipt names the passages the block held. An answer that cites a passage whose
-      address the rule rewrites cites the printed form on N; neither build reads a passage
-      citation back. N fences every turn the deep pass opens and every dated turn, whatever
-      class its row stores, where N-1 fences only a turn copied from outside Loom, so the
-      answer's `deep_chars`, the length of the deep pass's block, counts the markers of
-      every turn on N and those of a copied turn alone on N-1. N fences the content of each
+      section on the first line inside the fence, and prints the source address by the
+      fence's label rule; N-1 prints the passage, its title and its address as stored on
+      one line. The block's bound (`LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS`) counts
+      each passage with its markers on N, so over the same hits N's block can hold fewer
+      passages than N-1's, and the read receipt names the passages the block held. N
+      leaves out a passage that with its markers is larger than the bound and keeps the
+      passages ranked after it that fit; N-1 drops such a passage and every passage
+      ranked after it, so one at the top empties its block. An answer that cites a
+      passage whose address the rule rewrites cites the printed form on N; neither build
+      reads a passage citation back. N fences every turn the deep pass opens and every
+      dated turn, whatever class its row stores, where N-1 fences only a turn copied
+      from outside Loom, so the answer's `deep_chars`, the length of the deep pass's
+      block, counts the markers of every turn on N and those of a copied turn alone on
+      N-1. The deep pass's total bound (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`)
+      counts each turn on N as the block holds it, with its date, keys, role and
+      markers, so N's block stays inside the bound and over the same turns holds fewer
+      characters of them than N-1's, whose bound counts the turns' text alone. The
+      prompt that selects the memories the deep pass opens fences every candidate's
+      excerpt on N, whatever class its row names, and its instructions always say what
+      the markers mean; N-1 fences the excerpt of a candidate copied from outside Loom
+      and says what the markers mean only then. N fences the content of each
       working-memory block of the run an ask names, under the block's key printed by the
-      label rule, and counts the blocks' bound over their content; N-1 prints the key and
-      the content as stored and cuts the joined text at the bound. In the instructions N
-      quotes the list of amount candidates and a premise check's premise and correction
-      each in a `data` block, beside a sentence that says what those markers mean, and the
-      attribution note under the question prints the name of a speaker read from a row's
-      tag by the label rule; N-1 prints each as it is. N adds the note on authoritative
-      pull request rows only for a row the code leg read; N-1 adds it for a memory whose
-      key starts `code_pr:` or `gh_item:` too. The sentence that says what the memory
-      markers mean (`prompt_fence.FENCE_NOTE`) ends on N with a clause on where a block
-      ends, in every prompt that holds it: the synthesis prompt of `memory.ask`, its
-      consistency and premise checks and the selector of its deep pass, extraction,
-      consolidation, the durability verifier, the curator, link suggestions, the structured
-      profile, user corrections and the assistant's corpus context. So while both builds
-      serve, the same call sends one of two prompts, by the replica that serves it. The
-      response cache (`loom.llm_response_cache`) is keyed by the whole prompt, so a prompt
-      that differs between the builds is cached once by each, and neither build is served
-      the other's reply. An answer stored for reuse keeps the text of the build that stored
-      it. Nothing else is stored, so a rollback needs no step.
+      label rule, and counts the blocks' bound over their content; N-1 prints the key
+      and the content as stored and cuts the joined text at the bound. In the
+      instructions N quotes the list of amount candidates and a premise check's premise
+      and correction each in a `data` block, and says once, after its notes, what those
+      markers mean, and the attribution note under the question prints the name of a
+      speaker read from a row's tag by the label rule, cut at 40 characters; N-1 prints
+      each as it is. N adds the note on authoritative pull request rows only for a row
+      the code leg read; N-1 adds it for a memory whose key starts `code_pr:` or
+      `gh_item:` too. After the sentence that says what the memory markers mean, the
+      synthesis prompt, the one prompt of `memory.ask` that holds blocks under more than
+      one code, adds on N a sentence that says where a block ends
+      (`prompt_fence.BLOCK_END_NOTE`); the consistency check, the premise check and the
+      selector of the deep pass, whose blocks share one code, add none. So while both
+      builds serve, the same ask sends one of two synthesis prompts and one of two
+      selector prompts, by the replica that serves it. The response cache
+      (`loom.llm_response_cache`) is keyed by the whole prompt, so a prompt that differs
+      between the builds is cached once by each, and neither build is served the other's
+      reply. An answer stored for reuse keeps the text of the build that stored it.
+      Nothing else is stored, so a rollback needs no step.
       `tests/unit/test_prompt_fence.py`, `tests/unit/test_ask_knowledge_plane.py`,
       `tests/unit/test_ask_context_blocks.py`,
       `tests/unit/test_memory_ask_deep_evidence.py`,
       `tests/unit/test_ask_when_evidence.py`,
       `tests/unit/test_ask_holds_out_external_turns.py`,
-      `tests/unit/test_ask_run_scratchpad.py`, `tests/unit/test_working_memory_labels.py`,
-      `tests/unit/test_superlative_candidates.py`, `tests/unit/test_ask_premise_check.py`,
-      `tests/unit/test_ask_attribution.py` and `tests/unit/test_pr_record_note.py` check
-      N's side; the mixed-version gate does not check this rule.
+      `tests/unit/test_ask_run_scratchpad.py`,
+      `tests/unit/test_working_memory_labels.py`,
+      `tests/unit/test_superlative_candidates.py`,
+      `tests/unit/test_ask_premise_check.py`, `tests/unit/test_ask_attribution.py` and
+      `tests/unit/test_pr_record_note.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

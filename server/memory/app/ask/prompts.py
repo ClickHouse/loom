@@ -12,7 +12,7 @@ from server.memory.app.ask.question_shapes import (
     is_amount_superlative_question,
     is_span_total_question,
 )
-from server.memory.domain.prompt_fence import QUOTED_NOTE, fence_block, new_nonce, printed_key
+from server.memory.domain.prompt_fence import fence_block, new_nonce, printed_key
 
 _SYNTH_SYSTEM = (
     "You answer a question using ONLY the stored memories provided below. "
@@ -269,7 +269,9 @@ def _amount_candidates_note(question: str, memories: list[Any]) -> str:
 
     A candidate's name is a memory's own words and this note is part of the system
     prompt, so the list is one `data` block (`prompt_fence.fence_block`) under a nonce
-    drawn from it, and the sentences around it, which are this module's, stay outside."""
+    drawn from it, and the sentences around it and the period that ends the note, which
+    are this module's, stay outside. The prompt says once what the markers mean
+    (`synthesis._context_notes`)."""
     if not is_amount_superlative_question(question):
         return ""
     cands = amount_candidates(memories, money=bool(_MONEY_Q_RE.search(question or "")))
@@ -279,13 +281,12 @@ def _amount_candidates_note(question: str, memories: list[Any]) -> str:
         f"{ent} — {amt:g}{' (' + when + ')' if when else ''} [{printed_key(key)}]"
         for ent, amt, key, when in cands
     )
-    items += "."
     return (
         "AMOUNT CANDIDATES, read off the memories and sorted largest first — rank from "
         "this list, verify each against its row, and keep a candidate whose date is "
         "month-precise inside the asked window: "
         + fence_block("data", "amount_candidates", items, new_nonce(items))
-        + f" {QUOTED_NOTE}"
+        + "."
     )
 
 

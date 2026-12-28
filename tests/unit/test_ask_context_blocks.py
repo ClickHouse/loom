@@ -64,6 +64,29 @@ def test_the_block_bound_counts_a_passage_that_repeats_a_closing_marker_whole(
     assert all(marker * 10 in passage for passage in _passages(text))
 
 
+def test_a_passage_larger_than_the_block_bound_is_left_out_and_the_next_are_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A passage that with its markers is larger than the block's bound fits beside no
+    other: the block leaves it out and keeps the passages ranked after it that fit, in
+    order, and the hits it reports are those. Fails when such a passage at the top
+    empties the block."""
+    monkeypatch.setattr(settings, "memory_ask_knowledge_passage_max_chars", 400)
+    monkeypatch.setattr(settings, "memory_ask_knowledge_block_max_chars", 320)
+    oversize, second, third = _hit(1, 400), _hit(2, 50), _hit(3, 50)
+    text, kept = cb.knowledge_block([oversize, second, third])
+    assert kept == [second, third]
+    first, last = _passages(text)
+    opened = re.match(r"\[knowledge:doc2#0\] <<memory knowledge:doc2#0 ([0-9a-f]{8})>>\n", first)
+    assert opened is not None, text
+    nonce = opened.group(1)
+    assert [first, last] == [_fenced("doc2", "x" * 50, nonce), _fenced("doc3", "x" * 50, nonce)]
+    assert len(text.split("\n", 1)[1]) <= 320
+    # Wherever it ranks, and alone: a block of such passages only is empty.
+    assert cb.knowledge_block([second, oversize, third]) == (text, [second, third])
+    assert cb.knowledge_block([oversize]) == ("", [])
+
+
 def test_the_block_reports_the_hits_it_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hits whose passage the text holds, in order: a passage cut to its bound was
     shown; a hit with no content has none, and one dropped at the block's bound was

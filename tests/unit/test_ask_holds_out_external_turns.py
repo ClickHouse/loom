@@ -7,11 +7,11 @@ evidence row stores `external` reaches no synthesis prompt, as an unattested `ex
 memory reaches none: no attestation covers an evidence row. A turn of any other class
 stays, and every kept turn is fenced in the raw-turn block as a memory's text is in the
 window, whatever class its row stores. A turn whose row stores no class Loom knows is
-read by the memory it stands behind. Each reader runs through the entry point memory.ask calls,
-with only its read stubbed; the cases on what a reader's statement returns (the class of
-a turn's latest version, the class of the memory a turn is linked to, the rows a held
-turn takes of a limited read) run that statement on clickhouse-local and skip without
-the `clickhouse` binary.
+read by the memory it stands behind. Each reader runs through the entry point memory.ask
+calls, with only its read stubbed; the cases on what a reader's statement returns (the
+class of a turn's latest version, the class of the memory a turn is linked to, the rows a
+held turn takes of a limited read) run that statement on clickhouse-local and skip
+without the `clickhouse` binary.
 """
 
 from __future__ import annotations

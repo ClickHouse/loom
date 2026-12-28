@@ -1510,7 +1510,7 @@ async def render_run_blocks(
     blocks: list[tuple[str, str]] = []
     left = max_chars
     for row in rows:
-        content = str(row.get("content") or "").strip()[: max(left, 0)]
+        content = str(row.get("content") or "").strip()[:left]
         if not content:
             continue
         kept.append(row)

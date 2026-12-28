@@ -995,10 +995,11 @@ not store it. `memory.recall` called by a client still returns a turn of every c
 answer's `deep_chars`, `pending_evidence` and `when_evidence_turns` count only the turns
 that stay. Every kept turn is fenced in the synthesis prompt as a memory's text is,
 whatever class its row stores, and `deep_chars` is the length of the source turns as the
-prompt holds them, each with its date, keys, role and markers. The prompt names the role
-of a source turn or a dated turn as `user`, `assistant` or `tool`, and as `turn` for any
-other role its row stores, `system` included; a dated turn that stores no role is named
-`user`.
+prompt holds them, each with its date, keys, role and markers. The bound on those turns
+(`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) counts them the same way, so the block they
+form stays inside it. The prompt names the role of a source turn or a dated turn as
+`user`, `assistant` or `tool`, and as `turn` for any other role its row stores, `system`
+included; a dated turn that stores no role is named `user`.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
@@ -1018,7 +1019,9 @@ request `knowledge=false` opts out). The synthesis prompt fences each passage's 
 under that label as a memory's text is, with its title or section on the first line
 inside the fence, and prints the source address by the rule for a fence label
 ([provenance](../provenance.md)), so an address that holds a character the rule rewrites
-is cited as the prompt prints it.
+is cited as the prompt prints it. A passage that with its markers is larger than the
+block's bound (`LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS`) is left out, and the passages
+ranked after it that fit are kept.
 
 With `known_as_of` or `as_of` the answer is written from what was recorded at that time
 in this namespace alone: the hits of the search at that time, with no knowledge

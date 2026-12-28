@@ -5947,7 +5947,8 @@ class MemoryAskSettings(BaseModel):
     # Source-text characters deep evidence may open per memory, so a window-linked
     # memory cannot expand into its whole conversation.
     memory_ask_deep_evidence_max_chars_per_memory: Annotated[int, LIVE] = Field(default=2500, ge=1)
-    # Total source-text characters deep evidence may open across all memories of one ask.
+    # Characters of the source-turn block deep evidence adds to one ask's prompt across
+    # all memories; a turn counts with its date, keys, role and fence markers.
     memory_ask_deep_evidence_max_chars: Annotated[int, LIVE] = Field(default=8000, ge=1)
 
     # Default answer length in characters for asks that pass max_answer_chars=0, except
@@ -6176,7 +6177,8 @@ class MemoryAskSettings(BaseModel):
     # Characters of one knowledge passage in the answer's context block; longer
     # ones are cut and marked.
     memory_ask_knowledge_passage_max_chars: Annotated[int, LIVE] = Field(default=800, ge=100)
-    # Characters of the whole knowledge block; the lowest-ranked passages go first.
+    # Characters of the whole knowledge block; a passage larger than that is left out,
+    # then the lowest-ranked passages go first.
     memory_ask_knowledge_block_max_chars: Annotated[int, LIVE] = Field(default=6000, ge=100)
     # Conversation turns the recent-turns block carries at most, newest last.
     memory_ask_recent_max_turns: Annotated[int, LIVE] = Field(default=40, ge=1)

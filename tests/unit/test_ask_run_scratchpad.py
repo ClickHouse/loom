@@ -94,14 +94,15 @@ async def test_render_run_blocks_scopes_by_run_and_formats_newest_first() -> Non
     from server.memory.app.working_memory import render_run_blocks
 
     class _CH:
-        def __init__(self) -> None:
+        def __init__(self, plan: str = " step 2 ") -> None:
+            self.plan = plan
             self.calls: list[tuple[str, dict[str, Any]]] = []
 
         async def query_all(self, sql: str, params: dict[str, Any] | None = None):
             self.calls.append((sql, params or {}))
             return [
                 {"namespace": "ns", "block_key": "scratchpad", "content": "Goal: fix CI"},
-                {"namespace": "ns", "block_key": "plan", "content": " step 2 "},
+                {"namespace": "ns", "block_key": "plan", "content": self.plan},
                 {"namespace": "ns", "block_key": "empty", "content": "  "},
             ]
 
@@ -112,6 +113,9 @@ async def test_render_run_blocks_scopes_by_run_and_formats_newest_first() -> Non
         [_block("scratchpad", "Goal: fix CI", nonce), _block("plan", "step 2", nonce)]
     )
     assert await render_run_blocks("o", "ns", "run-1", ch=ch) == text  # the same bytes
+    # The code is drawn from the blocks carried: another block's content, another code.
+    other = await render_run_blocks("o", "ns", "run-1", ch=_CH(plan="step 3"))
+    assert _nonce(other) != nonce
     sql, params = ch.calls[0]
     assert "run_id = {run:String}" in sql and params["run"] == "run-1"
     assert not {"agent", "uid", "sid"} & params.keys()  # the run id is the scope

@@ -37,14 +37,7 @@ from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.domain.excerpt import readable_excerpt
-from server.memory.domain.prompt_fence import (
-    FENCE_NOTE,
-    QUOTED_NOTE,
-    fence,
-    fence_block,
-    new_nonce,
-    printed_key,
-)
+from server.memory.domain.prompt_fence import FENCE_NOTE, fence, fence_block, new_nonce, printed_key
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
@@ -382,8 +375,8 @@ def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
 
     The premise and the correction are the judge's words over the question and a
     memory's text, so the note quotes each in a `data` block (`prompt_fence.fence_block`)
-    under one nonce drawn from the two, and says what the markers mean
-    (`prompt_fence.QUOTED_NOTE`) when it quotes either."""
+    under one nonce drawn from the two. The synthesis prompt says once what the markers
+    mean (`synthesis._context_notes`)."""
     if not v.conflict:
         return ""
     label = next((t.label for t in rows if t.memory_key == v.memory_key), "trusted")
@@ -396,8 +389,6 @@ def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
         )
         if said
     ]
-    if quoted:
-        quoted.append(f" {QUOTED_NOTE}")
     return (
         f" The question assumes something that memory [{printed_key(v.memory_key)}] ({label}) "
         f"contradicts.{''.join(quoted)} Do NOT adopt the question's premise. "

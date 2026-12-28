@@ -84,6 +84,9 @@ def test_render_turns_dates_each_turn_and_trims() -> None:
         f"[turn @ date unknown] assistant: <<memory turn {nonce}>>\nNice.\n<</memory {nonce}>>"
     )
     assert awe.render_turns(turns, max_chars=60) == text  # the same turns, the same bytes
+    # The code is drawn from the turns: another turn's words, another code.
+    other = [turns[0], awe.DatedTurn(day="", role="assistant", content="Nice!")]
+    assert _turns_nonce(awe.render_turns(other, max_chars=60)) != nonce
     assert "resolve any relative phrase" in awe.WHEN_EVIDENCE_NOTE
 
 

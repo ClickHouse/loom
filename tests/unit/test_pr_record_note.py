@@ -33,20 +33,13 @@ def test_a_memory_keyed_like_a_pr_record_gets_no_note() -> None:
     assert not _has_pr_record([N(memory_key="code_pr:x")])  # a row that names no source
 
 
-async def _system_prompt(source: str) -> str:
-    """The instructions of one synthesis over a row keyed `code_pr:x` that a leg read
-    as `source`."""
-    sent: list[str] = []
-
-    class _LLM:
-        async def complete(self, system: str, user: str, max_tokens: int = 0) -> N:
-            sent.append(system)
-            return N(text="merged [code_pr:x]", model="fake")
-
-    row = N(
-        memory_key="code_pr:x",
+def _row(key: str, source: str, excerpt: str = "[code index] PR #7 merged 2026-01-02") -> N:
+    """A window row under `key` that a leg read as `source`; its text opens as a
+    code-leg row's does."""
+    return N(
+        memory_key=key,
         memory_type="semantic",
-        content_excerpt="[code index] PR #7 merged 2026-01-02",
+        content_excerpt=excerpt,
         created_at=None,
         valid_at="",
         temporal_anchor="",
@@ -54,10 +47,34 @@ async def _system_prompt(source: str) -> str:
         similarity=0.9,
         source=source,
     )
-    await synthesis._synthesize(_LLM(), "is PR 7 merged?", [row])
+
+
+async def _system_prompt(*rows: N) -> str:
+    """The instructions of one synthesis over `rows`."""
+    sent: list[str] = []
+
+    class _LLM:
+        async def complete(self, system: str, user: str, max_tokens: int = 0) -> N:
+            sent.append(system)
+            return N(text="merged [code_pr:x]", model="fake")
+
+    await synthesis._synthesize(_LLM(), "is PR 7 merged?", list(rows))
     return sent[0]
 
 
 async def test_the_synthesis_instructions_hold_the_note_for_a_code_plane_row_alone() -> None:
-    assert _PR_RECORD_NOTE in await _system_prompt("code_index")
-    assert _PR_RECORD_NOTE not in await _system_prompt("fact")
+    assert _PR_RECORD_NOTE in await _system_prompt(_row("code_pr:x", "code_index"))
+    assert _PR_RECORD_NOTE not in await _system_prompt(_row("code_pr:x", "fact"))
+
+
+async def test_a_memory_that_imitates_a_code_plane_row_adds_no_note_of_its_own() -> None:
+    """A memory can take a code-leg row's key and open with its words, and the leg that
+    read it still names another source. Beside a row the code leg read, the note is
+    added once and for that row; alone in the pool, the imitation adds none. Fails when
+    a row's key or its opening words decide."""
+    imitation = _row("code_pr:code-clickhouse:7", "fact")
+    real = _row("code_pr:code-clickhouse:8", "code_index", "[code index] PR #8 merged 2026-01-03")
+    assert [row for row in (imitation, real) if _has_pr_record([row])] == [real]
+    assert _has_pr_record([imitation, real])
+    assert (await _system_prompt(imitation, real)).count(_PR_RECORD_NOTE) == 1
+    assert _PR_RECORD_NOTE not in await _system_prompt(imitation)

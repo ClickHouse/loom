@@ -1981,7 +1981,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_DEEP_EVIDENCE_SELECT` | `'llm' \| 'top'` | `'llm'` | live | Who picks the memories to open: "llm" = one selection call over the pool; "top" = the top-ranked memories, no LLM call. A request's deep_select overrides. |
 | `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_MEMORIES` | `int` | `5` | live | At most this many memories are opened per ask. |
 | `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY` | `int` | `2500` | live | Source-text characters deep evidence may open per memory, so a window-linked memory cannot expand into its whole conversation. |
-| `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS` | `int` | `8000` | live | Total source-text characters deep evidence may open across all memories of one ask. |
+| `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS` | `int` | `8000` | live | Characters of the source-turn block deep evidence adds to one ask's prompt across all memories; a turn counts with its date, keys, role and fence markers. |
 | `LOOM_MEMORY_ASK_DEFAULT_ANSWER_CHARS` | `int` | `0` | live | Default answer length in characters for asks that pass max_answer_chars=0, except breadth questions and structured count/preference/affect answers. 0 = unbounded (synthesis is 88% of ask median latency). |
 | `LOOM_MEMORY_ASK_TEMPORAL_DEEP_SELECT` | `'llm' \| 'top'` | `'llm'` | live | Selector the temporal trigger uses: "llm" (one selection call, about +3 s p50 on temporal asks only) or "top" (no model call). Per-request deep_select overrides. |
 | `LOOM_MEMORY_ASK_DEEP_SELECT_TIER` | `'cheap' \| 'routed'` | `'cheap'` | live | Client for the deep selector: "cheap" = the cascade's cheap client when configured, else the routed client; "routed" = the client that synthesizes the answer. |
@@ -2038,7 +2038,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_PENDING_EVIDENCE_BATCHES` | `int` | `20` | live | Newest in-flight deferred batches the pending-evidence read scans. |
 | `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS` | `int` | `3` | live | A summary-shaped question ("summarize the report") routes to knowledge.synthesize over the documents the knowledge search concentrates on, falling through to the memory path when none concentrates. Documents that route may synthesize over at most. |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_PASSAGE_MAX_CHARS` | `int` | `800` | live | Characters of one knowledge passage in the answer's context block; longer ones are cut and marked. |
-| `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the whole knowledge block; the lowest-ranked passages go first. |
+| `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the whole knowledge block; a passage larger than that is left out, then the lowest-ranked passages go first. |
 | `LOOM_MEMORY_ASK_RECENT_MAX_TURNS` | `int` | `40` | live | Conversation turns the recent-turns block carries at most, newest last. |
 | `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` | `int` | `1500` | live | Characters of one turn in memory.ask's recent-turns block; longer ones are cut and marked. |
 | `LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS` | `int` | `12000` | live | Characters of the whole recent-turns block; the oldest turns go first. |
