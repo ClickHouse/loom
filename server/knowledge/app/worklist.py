@@ -18,7 +18,13 @@ from typing import Any
 from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
-from server.knowledge.app import copy_freshness, drafts, slack_sources, suite_stores
+from server.knowledge.app import (
+    copy_freshness,
+    drafts,
+    observed_cadence,
+    slack_sources,
+    suite_stores,
+)
 from server.knowledge.app.report_counts import open_report_counts
 from server.knowledge.domain import slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
@@ -376,23 +382,20 @@ async def observed_waiting(
     source, the longest waiting first: the whole count, and at most `limit` of them. The
     kind's listing role already asked the caller for admin, the role that sets a source's
     cadence. An entry names the source and, in its label, the smallest listing cadence
-    that lists every presenter and every waiting person (`observed_listing.waiting`), or,
+    that lists every presenter and every waiting person (`observed_cadence.waiting`), or,
     when that is above the largest a source may set (`cadence_ceiling_s`), that no
     cadence a source may set does and what settles it (`_waiting_label`); it waits since
     the first of them presented. Never a person, and no count of them. The count is
     exact: a namespace holds few observed sources."""
-    # Imported here: the listing pass imports the source handlers.
-    from server.knowledge.app import observed_listing
-
     rows: list[tuple[datetime, str, int]] = []
     # A cadence an admin just set, or a present just made, counts on the next read.
     with own_write_reads():
         for src in await sources_store.list_sources(org, namespace):
-            if is_observed(src) and (found := await observed_listing.waiting(src)) is not None:
+            if is_observed(src) and (found := await observed_cadence.waiting(src)) is not None:
                 rows.append((found.since, src.name, found.smallest_cadence_s))
     rows.sort()
-    ceiling = observed_listing.cadence_ceiling_s()
-    bound_helps = observed_listing.bound_raises_ceiling()
+    ceiling = observed_cadence.cadence_ceiling_s()
+    bound_helps = observed_cadence.bound_raises_ceiling()
     entries = [
         Entry(
             kind=OBSERVED_WAITING,
@@ -416,7 +419,7 @@ def _waiting_label(smallest: int, ceiling: int, *, bound_helps: bool) -> str:
     more, while the largest a source may set (`ceiling`) holds it; else, since no cadence
     an update takes lists everyone, the source's declared rate, and the listing bound
     while raising it raises the ceiling (`bound_helps`,
-    `observed_listing.bound_raises_ceiling`)."""
+    `observed_cadence.bound_raises_ceiling`)."""
     if smallest <= ceiling:
         return f"listing_cadence_s {smallest} or more lists everyone waiting"
     if bound_helps:

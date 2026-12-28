@@ -38,7 +38,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_sources import KnowledgeSourceListInput
-from server.knowledge.app import connected_accounts, observed_listing
+from server.knowledge.app import connected_accounts, observed_cadence
 from server.knowledge.app import presenters as app
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
@@ -177,7 +177,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(authz, "readable_among", _readable)
     monkeypatch.setattr(authz, "row_in_scope", _in_scope)
     monkeypatch.setattr(reach, "login_handle", _handle)
-    monkeypatch.setattr(observed_listing, "join_state", _join_state)
+    monkeypatch.setattr(observed_cadence, "join_state", _join_state)
     return w
 
 

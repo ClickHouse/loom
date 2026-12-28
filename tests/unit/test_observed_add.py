@@ -38,7 +38,7 @@ from server.knowledge.app import (
     item_links_write,
     mirror_readiness,
     mirrors,
-    observed_listing,
+    observed_cadence,
 )
 from server.knowledge.app import sources as app
 from server.knowledge.domain import observed
@@ -398,7 +398,7 @@ def test_an_observed_update_below_what_its_presenters_and_rate_need_is_refused(
         return 0
 
     monkeypatch.setattr(presenter_store, "tally", _tally)
-    monkeypatch.setattr(observed_listing, "_stored_items", _no_items)
+    monkeypatch.setattr(observed_cadence, "_stored_items", _no_items)
     asyncio.run(_wiki())
     key = (ORG, NS, "wiki")
     fake.rows[key] = dataclasses.replace(

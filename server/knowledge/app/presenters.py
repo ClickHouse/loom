@@ -13,7 +13,7 @@ present (`policy_gate.gate_row`). A stop takes no notice, reads no role and asks
 so a person with an old tab, or one who lost the collection, can always stop. A source
 the caller may not present to answers as one that does not exist. A present starts
 `waiting` while the source's rate cannot list one more presenter at its cadence
-(`observed_listing.join_state`), and its first listing runs at the source's next pass
+(`observed_cadence.join_state`), and its first listing runs at the source's next pass
 once it is `presenting`.
 
 The listing pass, which binds no request auth, asks `still_presents` before each
@@ -48,7 +48,7 @@ from server.knowledge.api.models_presenters import (
     PresenterStateName,
 )
 from server.knowledge.api.models_sources import KnowledgeSourceListInput, KnowledgeSourceListOutput
-from server.knowledge.app import connected_accounts
+from server.knowledge.app import connected_accounts, observed_cadence
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain import observed
 from server.knowledge.domain.connected_accounts import KINDS as CONNECTION_KINDS
@@ -189,10 +189,7 @@ async def handle_knowledge_source_presenter_set(
         if held is not None:
             state = held.state  # presenting again keeps their state and their place
         else:
-            # Imported here: the listing pass imports this module.
-            from server.knowledge.app import observed_listing
-
-            state = (await observed_listing.join_state(src, person)).value
+            state = (await observed_cadence.join_state(src, person)).value
         row = _presented(src, person, connection, input, prior, held, state=state)
         await store.write([row])
     return _answer(row, changed=True)

@@ -2644,7 +2644,9 @@ def census_tables(scope_type: str) -> list[str]:
 # by code namespace), and so do its mark events (ordered by repository); a message's state
 # rows go with its loom.conversations rows; a link's end rows go with its loom.item_links
 # row and an alias with its loom.address_alias_owners row, the same rows ordered by end
-# and by alias.
+# and by alias. A presenter's listing rows go with their loom.knowledge_source_presenters
+# row, which a stop keeps and which the source's removal and either erasure delete with
+# them, so the lookup never reads every listed item of every observed source of the org.
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.conversation_states",
@@ -2658,6 +2660,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.document_mark_events",
         "loom.item_link_ends",
         "loom.address_aliases",
+        "loom.knowledge_presenter_listing",
     }
 )
 

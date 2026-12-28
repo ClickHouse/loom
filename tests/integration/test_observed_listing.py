@@ -36,7 +36,7 @@ import pytest
 from server.clients import notion
 from server.core import instances
 from server.core.ch import get_client, sequential_reads
-from server.knowledge.app import connected_accounts, notion_paths, observed_listing, source_sync
+from server.knowledge.app import connected_accounts, notion_paths, observed_cadence, source_sync
 from server.knowledge.app import presenters as presenting
 from server.knowledge.domain import access_list, observed
 from server.knowledge.domain.kinds import ListedItem, NativeDocument
@@ -315,8 +315,8 @@ def test_the_source_s_turns_store_each_page_once_under_its_set_and_retire_it(
         return True
 
     mirrored_sources_on(monkeypatch)
-    monkeypatch.setattr(observed_listing, "adapter_for", lambda src: kind)
-    monkeypatch.setattr(observed_listing, "cadence_of", lambda src: 0)
+    monkeypatch.setattr(observed_cadence, "adapter_for", lambda src: kind)
+    monkeypatch.setattr(observed_cadence, "cadence_of", lambda src: 0)
     monkeypatch.setattr(presenting, "still_presents", still)
     monkeypatch.setattr(connected_accounts, "presenter_access", account)
     monkeypatch.setattr(instances, "fleet_at_cached", every_process_lists)

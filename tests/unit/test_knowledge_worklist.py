@@ -24,7 +24,7 @@ import pytest
 from server.core.ch import sequential_reads_var
 from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import copy_freshness, observed_listing, suite_stores
+from server.knowledge.app import copy_freshness, observed_cadence, suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
@@ -963,7 +963,7 @@ def test_a_namespace_with_no_slack_source_reads_no_state(monkeypatch: pytest.Mon
 def _observed_waiting(
     monkeypatch: pytest.MonkeyPatch,
     sources: list[KnowledgeSource],
-    waiting: dict[str, observed_listing.Waiting],
+    waiting: dict[str, observed_cadence.Waiting],
     limit: int = 10,
 ) -> tuple[tuple[int, bool, list[Entry]], list[tuple[str, bool]]]:
     """The lister over `sources`, where `waiting` holds each source's answer by name; and
@@ -975,12 +975,12 @@ def _observed_waiting(
         asked.append(("list", sequential_reads_var.get()))
         return sources
 
-    async def _waiting(src: KnowledgeSource) -> observed_listing.Waiting | None:
+    async def _waiting(src: KnowledgeSource) -> observed_cadence.Waiting | None:
         asked.append((src.name, sequential_reads_var.get()))
         return waiting.get(src.name)
 
     monkeypatch.setattr(knowledge_worklist.sources_store, "list_sources", _list)
-    monkeypatch.setattr(observed_listing, "waiting", _waiting)
+    monkeypatch.setattr(observed_cadence, "waiting", _waiting)
     found = asyncio.run(knowledge_worklist.observed_waiting("o", "n", limit, ADMIN))
     return found, asked
 
@@ -997,13 +997,13 @@ def test_each_observed_source_with_people_waiting_is_one_entry_the_longest_waiti
     docs = _slack("docs", kind="notion", access=OBSERVED_ACCESS, items=[])
     idle = _slack("idle", kind="notion", access=OBSERVED_ACCESS, items=[])
     shared = _slack("shared", kind="notion", items=[])
-    monkeypatch.setattr(observed_listing, "cadence_ceiling_s", lambda: 3600)
+    monkeypatch.setattr(observed_cadence, "cadence_ceiling_s", lambda: 3600)
     (total, capped, entries), asked = _observed_waiting(
         monkeypatch,
         [docs, idle, shared, wiki],
         {
-            "wiki": observed_listing.Waiting(since, 3600),
-            "docs": observed_listing.Waiting(since + timedelta(hours=1), 3601),
+            "wiki": observed_cadence.Waiting(since, 3600),
+            "docs": observed_cadence.Waiting(since + timedelta(hours=1), 3601),
         },
     )
     assert (total, capped) == (2, False)
@@ -1038,7 +1038,7 @@ def test_past_a_day_the_waiting_label_names_only_the_declared_rate(
         (86_400, "listing_cadence_s 86400 or more lists everyone waiting"),
         (90_000, "no cadence a source may set lists everyone: raise the source's declared rate"),
     ]:
-        waiting = {"wiki": observed_listing.Waiting(since, smallest)}
+        waiting = {"wiki": observed_cadence.Waiting(since, smallest)}
         assert _observed_waiting(monkeypatch, [wiki], waiting)[0][2][0].label == label
 
 
@@ -1049,6 +1049,6 @@ def test_a_count_of_observed_sources_waiting_answers_the_whole_count_and_lists_n
     sources = [
         _slack(f"wiki-{n}", kind="notion", access=OBSERVED_ACCESS, items=[]) for n in range(3)
     ]
-    waiting = {s.name: observed_listing.Waiting(since, 1800) for s in sources}
+    waiting = {s.name: observed_cadence.Waiting(since, 1800) for s in sources}
     assert _observed_waiting(monkeypatch, sources, waiting, limit=0)[0] == (3, False, [])
     assert _observed_waiting(monkeypatch, [], {})[0] == (0, False, [])

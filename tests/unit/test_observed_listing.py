@@ -1,6 +1,6 @@
-"""The listing pass of an observed source (server/knowledge/app/observed_listing.py), on a
-kind fake that lists each person's own items, over in-memory presenter, listing and set
-tables.
+"""The listing pass of an observed source (server/knowledge/app/observed_listing.py) and
+its cadence (observed_cadence.py), on a kind fake that lists each person's own items, over
+in-memory presenter, listing and set tables.
 
 A defect these fail on: a presenter listed before they are due, or not at once on their
 first listing; a person who left or was deactivated whose account still sends a request,
@@ -49,6 +49,7 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import instances
 from server.core.errors import ValidationError
 from server.knowledge.app import connected_accounts, native_write, notion_paths, presenters
+from server.knowledge.app import observed_cadence as cadence
 from server.knowledge.app import observed_listing as listing
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_turn
@@ -351,7 +352,7 @@ def _edges(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
-    monkeypatch.setattr(listing, "adapter_for", lambda src: w.kind)
+    monkeypatch.setattr(cadence, "adapter_for", lambda src: w.kind)
 
     async def _copies(src: Any, turn: sync.TurnResult, **_: Any) -> dict[str, dict[str, str]]:
         # Every copy, and the searchable ones by item id.
@@ -1297,9 +1298,9 @@ def test_the_listing_bound_is_the_setting_up_to_half_the_listing_rows_ttl(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
-    assert listing.listing_bound_s() == 3600
+    assert cadence.listing_bound_s() == 3600
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 30 * 86_400)
-    assert listing.listing_bound_s() == observed.LISTING_BOUND_MAX_S
+    assert cadence.listing_bound_s() == observed.LISTING_BOUND_MAX_S
 
 
 def test_listings_start_in_a_pass_s_mirrored_phase_of_each_interval(
@@ -1309,9 +1310,9 @@ def test_listings_start_in_a_pass_s_mirrored_phase_of_each_interval(
     each interval: 150 s of 900 s with the defaults, all of it at most."""
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
-    assert listing.listing_share() == pytest.approx(1 / 6)
+    assert cadence.listing_share() == pytest.approx(1 / 6)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 60)
-    assert listing.listing_share() == 1.0
+    assert cadence.listing_share() == 1.0
 
 
 def test_the_cadence_is_the_stated_one_within_a_pass_s_interval_and_half_the_bound(
@@ -1319,11 +1320,11 @@ def test_the_cadence_is_the_stated_one_within_a_pass_s_interval_and_half_the_bou
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
-    assert listing.cadence_of(WIKI) == 1800
+    assert cadence.cadence_of(WIKI) == 1800
     stated = dataclasses.replace(WIKI, kind_options={"listing_cadence_s": 86_400})
-    assert listing.cadence_of(stated) == 1800
+    assert cadence.cadence_of(stated) == 1800
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 2400)
-    assert listing.cadence_of(stated) == 2400
+    assert cadence.cadence_of(stated) == 2400
 
 
 @pytest.mark.parametrize(
@@ -1341,8 +1342,8 @@ def test_the_largest_cadence_is_half_the_bound_and_a_day_at_most(
     """Fails when the ceiling passes what the option takes, or raising the bound is
     advised where it no longer raises the ceiling."""
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", stale_s)
-    assert listing.cadence_ceiling_s() == ceiling
-    assert listing.bound_raises_ceiling() is raises
+    assert cadence.cadence_ceiling_s() == ceiling
+    assert cadence.bound_raises_ceiling() is raises
 
 
 def test_a_cadence_the_source_cannot_meet_is_refused_naming_the_smallest(
@@ -1351,15 +1352,15 @@ def test_a_cadence_the_source_cannot_meet_is_refused_naming_the_smallest(
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
-    assert listing.cadence_check(1800, presenters=10, requests=10, rate_rps=3) is None
+    assert cadence.cadence_check(1800, presenters=10, requests=10, rate_rps=3) is None
     with pytest.raises(ValidationError) as above:
-        listing.cadence_check(2400, presenters=0, requests=0, rate_rps=3)
+        cadence.cadence_check(2400, presenters=0, requests=0, rate_rps=3)
     assert above.value.to_detail()["reason"] == "kind_options"
     # 36 listings of 100 requests, four at once at 3 a second, fill the sixth of 1,800 s
     # they start in; a 37th does not fit.
-    listing.cadence_check(1800, presenters=36, requests=100, rate_rps=3)
+    cadence.cadence_check(1800, presenters=36, requests=100, rate_rps=3)
     with pytest.raises(ValidationError) as rate:
-        listing.cadence_check(1800, presenters=37, requests=100, rate_rps=3)
+        cadence.cadence_check(1800, presenters=37, requests=100, rate_rps=3)
     detail = rate.value.to_detail()
     assert (detail["reason"], detail["binds"], detail["smallest_s"]) == (
         "cadence_unmeetable",
@@ -1368,7 +1369,7 @@ def test_a_cadence_the_source_cannot_meet_is_refused_naming_the_smallest(
     )
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 1800)
     with pytest.raises(ValidationError) as turns:
-        listing.cadence_check(1200, presenters=0, requests=0, rate_rps=3)
+        cadence.cadence_check(1200, presenters=0, requests=0, rate_rps=3)
     assert (turns.value.to_detail()["binds"], turns.value.to_detail()["smallest_s"]) == (
         "turns",
         1800,
@@ -1381,18 +1382,18 @@ def test_a_new_present_waits_behind_those_waiting_or_past_what_the_rate_lists(
     async def _items(src: Any) -> int:
         return 10_000
 
-    monkeypatch.setattr(listing, "_stored_items", _items)
+    monkeypatch.setattr(cadence, "_stored_items", _items)
     world.rows = {A: _row(A)}
-    assert asyncio.run(listing.join_state(WIKI, C)) == observed.PresenterState.PRESENTING
+    assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.PRESENTING
     world.rows[B] = _row(B, state="waiting")
-    assert asyncio.run(listing.join_state(WIKI, C)) == observed.PresenterState.WAITING
+    assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.WAITING
     # Listings of 10,000 items, four at once at the store's one request per 0.35 s, take
     # 52.5 s each of the sixth of a 1,800 s cadence a pass's mirrored phase takes: the 34th
     # presenter fits, a 35th waits.
     world.rows = {f"p{n}@example.com": _row(f"p{n}@example.com") for n in range(33)}
-    assert asyncio.run(listing.join_state(WIKI, C)) == observed.PresenterState.PRESENTING
+    assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.PRESENTING
     world.rows = {f"p{n}@example.com": _row(f"p{n}@example.com") for n in range(34)}
-    assert asyncio.run(listing.join_state(WIKI, C)) == observed.PresenterState.WAITING
+    assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.WAITING
 
 
 def test_the_summary_counts_presenters_by_state_and_never_names_one(
@@ -1401,7 +1402,7 @@ def test_the_summary_counts_presenters_by_state_and_never_names_one(
     async def _items(src: Any) -> int:
         return 250
 
-    monkeypatch.setattr(listing, "_stored_items", _items)
+    monkeypatch.setattr(cadence, "_stored_items", _items)
     world.rows = {
         A: _complete(A, "p", timedelta(minutes=5)),
         B: _complete(B, "p", timedelta(hours=2)),
@@ -1409,7 +1410,7 @@ def test_the_summary_counts_presenters_by_state_and_never_names_one(
         "d@example.com": _row("d@example.com", state="waiting"),
         "e@example.com": _row("e@example.com", state="stopped", listing_requests=90),
     }
-    found = asyncio.run(listing.summary(WIKI))
+    found = asyncio.run(cadence.summary(WIKI))
     assert dataclasses.asdict(found) == {
         "presenters": 3,
         "stale": 2,  # B past the bound, C with no complete listing yet
@@ -1422,14 +1423,14 @@ def test_the_summary_counts_presenters_by_state_and_never_names_one(
     }
     # The requests a presenter's last listing sent, past what the stored items take.
     world.rows[A] = dataclasses.replace(world.rows[A], listing_requests=20)
-    assert asyncio.run(listing.summary(WIKI)).listing_requests_per_day == 3 * 20 * 48
+    assert asyncio.run(cadence.summary(WIKI)).listing_requests_per_day == 3 * 20 * 48
 
 
 # -- the page store's scope -----------------------------------------------------------
 
 
 def _scoped(items: list[dict[str, Any]], page: dict[str, Any]) -> bool:
-    adapter = listing.adapter_for(dataclasses.replace(WIKI, items=items))
+    adapter = cadence.adapter_for(dataclasses.replace(WIKI, items=items))
     assert isinstance(adapter, notion_paths.PageStoreListing)
     return adapter.keep(page)
 
@@ -1442,9 +1443,9 @@ def test_the_page_store_listing_keeps_the_pages_the_source_reads() -> None:
     assert _scoped([{"type": "page", "id": named}], {"id": named})
     assert _scoped([{"type": "page", "id": named}], under)
     assert not _scoped([{"type": "page", "id": named}], elsewhere)
-    assert not listing.adapter_for(WIKI).complete_enumeration
+    assert not cadence.adapter_for(WIKI).complete_enumeration
     with pytest.raises(ValueError, match="no listing adapter"):
-        listing.adapter_for(dataclasses.replace(WIKI, kind="gdrive"))
+        cadence.adapter_for(dataclasses.replace(WIKI, kind="gdrive"))
 
 
 # -- the gauges -----------------------------------------------------------------------

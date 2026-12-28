@@ -4980,7 +4980,7 @@ row of them names a person while one could run.
 1. **Admit.** Waiting presenters are set `presenting`, in the order they presented, while
    the source's rate can list them at its cadence beside those presenting
    (`observed.admitted`). A present that the rate cannot list starts `waiting`
-   (`observed_listing.join_state`), and so does any present while someone waits ahead.
+   (`observed_cadence.join_state`), and so does any present while someone waits ahead.
 2. **Check each presenter.** A presenter is due at once until their first listing
    completes or fails, then a cadence after their last listing, complete or failed. Before a due
    presenter's listing the pass reads the person's own standing
@@ -5095,12 +5095,12 @@ own row.
 
 The cadence is the source's `listing_cadence_s` kind option (default 1,800 s), used
 within a sync interval (`knowledge_source_sync_interval_seconds`) and half the bound, at
-most the option's day (`observed_listing.cadence_ceiling_s`). An
+most the option's day (`observed_cadence.cadence_ceiling_s`). An
 add or update with a cadence above half the bound is refused 422 `BAD_CONFIG`
 (`kind_options`), as is either option on a source of any other access. One
 below the smallest cadence the source's rate meets for every presenter and waiting
 person is refused 422 `cadence_unmeetable`, naming that smallest cadence
-(`observed_listing.cadence_check`). An update of an observed source takes these two
+(`observed_cadence.cadence_check`). An update of an observed source takes these two
 options sent alone, which only the listing pass reads; one that sends any other change
 with them answers 422 `SOURCE_NOT_SERVED` (`sources._observed_options_alone`). The estimate takes each listing to send as many
 requests as the most any presenting or waiting person's last complete listing sent, and
@@ -5108,7 +5108,7 @@ at least what listing the stored items takes at the kind's page size, all a sour
 presenter has listed yet has to go on. Each presenter's listing may use half their
 credential's rate (`observed.LISTING_RATE_SHARE`), and every listing, up to
 `observed.LISTINGS_AT_ONCE` at a time, must fit in the share of one cadence that listings
-start in (`observed_listing.listing_share`): the source's turn runs in a pass's mirrored
+start in (`observed_cadence.listing_share`): the source's turn runs in a pass's mirrored
 phase, the first third of the three quarters of `knowledge_source_sync_max_pass_seconds`
 in which a pass starts work, so the share is that phase over the sync interval (150 s of
 each 900 s with the defaults). A listing begun in the phase may run past it, and the
@@ -5121,7 +5121,7 @@ the worklist entry come from one aggregate read of the presenter rows
 (`presenters.tally`). When the smallest cadence that lists everyone is above the most an
 add or update takes, the worklist entry says that no cadence lists everyone, naming the
 declared rate, and the bound while raising it raises that most
-(`observed_listing.bound_raises_ceiling`).
+(`observed_cadence.bound_raises_ceiling`).
 
 `loom.knowledge_presenter_listing` (`MergeTree`, partitioned by day of `listed_at` and
 ordered by org, source, presenter, pass and address) holds one row per item per listing,

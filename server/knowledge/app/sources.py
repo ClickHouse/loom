@@ -3044,10 +3044,10 @@ async def _fill_observed(
     it out and is logged."""
     if not domain.is_observed(src) or not await viewer.admin(src):
         return
-    from server.knowledge.app import observed_listing  # it imports this module
+    from server.knowledge.app import observed_cadence  # it reaches this module
 
     try:
-        found = await observed_listing.summary(src)
+        found = await observed_cadence.summary(src)
     except Exception as e:  # noqa: BLE001 — the counts are detail on an inspect
         log.warning("source inspect: observed presenters did not read: %s", type(e).__name__)
         return
@@ -4860,19 +4860,19 @@ def _require_access_options(kind: str, access: str | None, options: Mapping[str,
 
 def _require_cadence_added(cadence_s: int) -> None:
     """Refuse an observed source's listing cadence an add sent below a pass's interval or
-    above half the listing bound (`observed_listing.bounds_check`): a new source has no
+    above half the listing bound (`observed_cadence.bounds_check`): a new source has no
     presenter yet, so no rate binds."""
-    from server.knowledge.app import observed_listing  # it imports this module
+    from server.knowledge.app import observed_cadence  # it reaches this module
 
-    observed_listing.bounds_check(cadence_s)
+    observed_cadence.bounds_check(cadence_s)
 
 
 async def _require_cadence_settable(src: KnowledgeSource, cadence_s: int) -> None:
     """Refuse a listing cadence the observed `src` cannot list its presenters at
-    (`observed_listing.require_cadence`)."""
-    from server.knowledge.app import observed_listing  # it imports this module
+    (`observed_cadence.require_cadence`)."""
+    from server.knowledge.app import observed_cadence  # it reaches this module
 
-    await observed_listing.require_cadence(src, cadence_s)
+    await observed_cadence.require_cadence(src, cadence_s)
 
 
 def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
