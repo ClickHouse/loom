@@ -142,7 +142,7 @@ async def stale_principals_cache(shards: Mapping[str, int]) -> list[str]:
         made = await content_directory.place(conn, ORG, [mirror], shard=shards["pooled-1"])
     await content_placement.insert_placement(made)
     entry = made[0]
-    client = await content_directory.client(shards["pooled-1"])
+    client = await content_directory.writer_client(shards["pooled-1"])
     src = await _source(mirror, at)
     await _members(src, mirror, ["ana@fg.example"], at)
     source = UUID(src.source_id)

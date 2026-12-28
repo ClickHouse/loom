@@ -8,8 +8,10 @@ Each nonempty addition encodes every native item before discovery or mutation,
 checks that the server advertises `memory.append_batch`, and sends one request.
 The server requires the Postgres memory authority. It prepares every episodic row
 and commits the whole addition only when every key is fresh under the generation
-and head locks. A refused item or existing key refuses the batch. There is no
-point-write or ordinary-bulk fallback; an empty addition sends nothing. The SDKs
+and head locks. A refused item or existing key refuses the batch. An addition drawn
+from per-item reads takes one outcome, kept for its person or labelled for the readers
+its items admit, and the session warns of one kept where it does not read it back. There
+is no point-write or ordinary-bulk fallback; an empty addition sends nothing. The SDKs
 and server come from the same checkout, as the
 [installation instructions](../features/integrations/frameworks.md#openai-agents-sdk)
 require.

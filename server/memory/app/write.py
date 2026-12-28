@@ -83,6 +83,7 @@ from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
+from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL, public_entities
 from server.memory.domain.expire_reasons import carried_reason, is_sweep_tombstone
 from server.memory.domain.files import files_for_set
@@ -1054,13 +1055,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
-    # The server's own trace (`MemorySetInput._trace`) stands in for the caller's.
-    source_trace = getattr(input, "_trace", "") or input.source_trace
-    source_class = _prov.source_class_for(
-        default="asserted",
-        requested=getattr(input, "source_class", None),
-        source_trace=source_trace,
-    )
+    source_trace, source_class, source_resource_id = _stored_source(w)
 
     memory_row = {
         "org": input.org,
@@ -1081,7 +1076,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # restatement keeps the live value's (`_evidence_class`).
         "evidence_class": w.evidence_class,
         # The embedding row below carries it too; the row every mirror copies from must.
-        "source_resource_id": input.source_resource_id,
+        "source_resource_id": source_resource_id,
         "version": version,
         "tombstoned_at": None,
         "expires_at": expires_at,
@@ -1258,6 +1253,30 @@ async def _evidence_class(input: MemorySetInput, restated: MemoryRow | None) -> 
     if not declared and restated is not None:
         return restated.evidence_class
     return declared or ""
+
+
+def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
+    """The source trace, class and resource id the write's row stores. The server's own
+    trace (`MemorySetInput._trace`) stands in for the caller's, and the class is the one
+    the server decides from the op and the trace, which the body may only downgrade
+    (`source_class_for`). A memory.pin that restates the live value
+    (`MemorySetInput._pin_op`) says nothing about where the text came from: for each of
+    the three its request names none of, the row keeps what the version the request is
+    served holds. The trace is kept as a new version of the row carries it
+    (`carried_trace`), one only the server writes included, and the class as it is
+    stored, so a row that stores none keeps none and reads as copied text
+    (`fenced_class`)."""
+    input = w.input
+    trace = getattr(input, "_trace", "") or input.source_trace
+    requested = getattr(input, "source_class", None)
+    decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
+    if w.existing is None or not (w.restated and getattr(input, "_pin_op", False)):
+        return trace, decided, input.source_resource_id
+    return (
+        trace or carried_trace(w.existing.source_trace),
+        decided if (requested or "").strip() else w.existing.source_class,
+        input.source_resource_id or w.existing.source_resource_id,
+    )
 
 
 async def _pin_maker(input: MemorySetInput) -> str:

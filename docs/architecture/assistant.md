@@ -1806,15 +1806,17 @@ fences included. They are whole when they all fit; otherwise each takes at most 
 share of what the shorter ones left, so a long guide never crowds out the others, and one
 over its share is cut at its last line break inside it when that keeps four fifths of it,
 else at the share, with a note after its fence saying it was cut. When the bound cannot
-hold a character of each guide, the last in that order are left out and a last line
-counts them. 0, or a bound too small to hold the heading, a fence and the note, leaves
-the guides out and reads none. Only a corpus answer reads the guides, after the catalogue
-read decides the mode, one read per namespace, all sent together. Neither the guides nor
-the catalogue change the tools, their forced arguments or any bound. A catalogue read
-that fails leaves a line saying the catalogue could not be read, and the answer runs
-outside corpus mode; a guide read that fails leaves a line under its namespace's name
-saying the guide could not be read, and the other guides render as they would. Both
-bounds are read when the answer builds its context.
+hold 200 characters of each guide with the note, or the whole of a shorter one, the last
+in that order are left out and a last line counts them, so a guide shown carries text an
+answer can use. 0, or a bound too small to hold the heading, a fence and the note,
+leaves the guides out and reads none. Only a corpus answer reads the guides, after the
+catalogue read decides the mode, in one statement for the namespaces whose guides the
+process does not keep. Neither the guides nor the catalogue change the tools, their
+forced arguments or any bound. A catalogue read that fails leaves a line saying the
+catalogue could not be read, and the answer runs outside corpus mode; a guide read that
+fails leaves a line under the name of each namespace it read saying the guide could not
+be read, and the kept guides render as they would. Both bounds are read when the answer
+builds its context.
 
 The system block is the same for every answer in the namespace while the cards, the
 guides and the declared facet fields are, so the prompt prefix the provider caches holds:

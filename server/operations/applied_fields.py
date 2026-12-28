@@ -562,7 +562,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind writes the record unconditionally, whatever the key's
     # active record is; `ignored_args` alone tells.
-    "memory.record.write": {"if_record_version": ""},
+    "memory.record.write": {**_RUN_LABEL_FIELDS, "if_record_version": ""},
     "memory.set": {
         **_LABEL_FIELDS,
         **_PER_ITEM_FIELDS,
@@ -581,6 +581,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         **_DISCLOSURE_FIELDS,
         "dry_run": "dry_run",
     },
+    # A server a release behind appends a batch per-item reads attribute for every reader
+    # of the namespace, or refuses it whole, and names `per_item_outcome` in
+    # `ignored_args`.
+    "memory.append_batch": {**_PER_ITEM_FIELDS},
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.

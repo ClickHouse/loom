@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from scripts.codegen import content_schema
 from scripts.gates.testsupport.fault_gate import directory_cases, recount_cases
 from server.core import ch, content_directory
 from server.knowledge.app import content_bm25, content_recount
@@ -51,7 +52,7 @@ async def _namespace(
     """A namespace of an org of its own placed on `shard`, with group 0 namespace-wide."""
     org = unique_org(label)
     entry = await directory_cases.place(org, namespace, shard)
-    c = await content_directory.client(shard)
+    c = await content_directory.writer_client(shard)
     ns = documents.Ns(org, namespace, entry.org_id, entry.ns_id)
     await documents.group(c, ns, "", 0, wide=True)
     return c, ns
@@ -371,7 +372,7 @@ WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term = {term:UInt6
 ORDER BY score DESC
 LIMIT 10
 """
-_GRANULE = 1024  # the `postings` index granularity
+_GRANULE = int(content_schema.tables()["postings"].settings["index_granularity"])
 
 
 def _fill(client: Any, ns: documents.Ns, parts: int) -> None:

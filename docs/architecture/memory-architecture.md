@@ -154,7 +154,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    writes `worker:structured-profile`); other workers with no auth context write an empty
    actor.
    `source_class` is set by the server (`memory/domain/provenance.py`), and the body may
-   only request a downgrade.
+   only request a downgrade. A `memory.pin` that restates the live value keeps, for each
+   of the row's source trace, class and resource id its request does not name, what the
+   version it is served holds (`_stored_source`): the trace as a new version of the row
+   carries it (`delete_marks.carried_trace`), and the class as stored.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -4427,9 +4430,10 @@ both tables (`server/memory/app/webhook_boot.py`).
 - `actor` and `source_class` are stamped by the server on every write path
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
-  downgrade to `derived`, `external` or `imported`. One write path sets an actor that is
-  not the caller's: a worker subject's upload inside a proved turn on an assigned source
-  ([who a copy names](document-sources.md#a-worker-subjects-turn)).
+  downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
+  live value and names no class keeps the class the row stores. One write path sets an
+  actor that is not the caller's: a worker subject's upload inside a proved turn on an
+  assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the

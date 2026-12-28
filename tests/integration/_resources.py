@@ -116,17 +116,19 @@ _DECLARATIONS = ("labels", "derived_from", "derived_from_run")
 @functools.cache
 def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
     """The ops that compute a write's label from its request's declaration, and those
-    that compute one for each bulk entry from the entry's: from the registry."""
+    that compute one for each bulk entry from the entry's: from the registry. A write
+    that takes `derived_from_run` declares, `memory.record.write` among them, which stores
+    no content of its own; an ingest op stands on its implicit `labels: []`."""
     from server.operations.registry import ALL_OPERATIONS
 
     writes: set[str] = set()
     bulk: set[str] = set()
     for op in ALL_OPERATIONS:
-        if not op.stores_content:
-            continue
         fields = op.input_model.model_fields
-        if "labels" in fields:
+        if "derived_from_run" in fields and not op.ingest:
             writes.add(op.name)
+            continue
+        if not op.stores_content:
             continue
         (entry,) = typing.get_args(fields["entries"].annotation)
         if "labels" in entry.model_fields:
