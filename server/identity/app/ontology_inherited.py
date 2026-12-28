@@ -163,6 +163,10 @@ _TEXT = {
         "{name} stays {used} for memory facts in {namespace}, now chosen here; "
         "inherit_memory_facts gives the choice back to {chooser}."
     ),
+    "stays_org": (
+        "{name} stays not used for memory facts in {namespace}, the seed's default; "
+        "use_for_memory_facts uses it where a namespace chose none."
+    ),
     "unchanged": "Nothing to change: {name} already has that state in {namespace}.",
     "hidden_use": (
         "{name} is hidden in {namespace}; once shown, it is {used} for memory facts there."
@@ -573,6 +577,11 @@ async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, af
             **words, used="used" if after.memory_facts else "not used"
         )
     if bool(term.memory_facts) == bool(after.memory_facts):
+        if input.namespace == ORG_LAYER:
+            # At the org layer only a Stop using of a relation it holds no row of keeps the use
+            # (a Use of a used one changes nothing), and the org op has no
+            # inherit_memory_facts to give the choice back with.
+            return _TEXT["stays_org"].format(**words)
         # the org layer's row of a seed relation chooses its use, the seed where it holds none
         chooser = "the seed" if after.inherited is None else f"org {input.org}"
         used = "used" if after.memory_facts else "not used"

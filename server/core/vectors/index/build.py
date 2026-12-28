@@ -2040,9 +2040,11 @@ async def _drop_once_unread(plane: Plane, state: IndexState, since_ms: int) -> b
 async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
     """Drop the build unit's partitions once no writer or search reads them
     (`_drop_once_unread`), and write `off` over the `build` row `state` read, read again
-    first (`vi.same_row`): a row a set or another process's turn wrote since stands, and
-    a move a set queued meanwhile is checked in a later pass. `dropped` once the
-    partitions are dropped under a row it leaves."""
+    first (`vi.same_row`): a row a set or another process's turn wrote before that read
+    stands, and a move a set queued meanwhile is checked in a later pass. The insert is
+    unconditional, so a set that lands in the one round trip between that read and the
+    insert is written over. `dropped` once the partitions are dropped under a row it
+    leaves."""
     if not await _drop_once_unread(plane, state, since_ms):
         return "waiting"
     now = await index_state.fresh_build_state(plane.spec, state.org, state.namespace, state.scope)
@@ -2076,8 +2078,10 @@ async def end_move(plane: Plane, state: IndexState, *, disabled: bool = False) -
     none, its partitions are dropped, from that write, and the row says so
     (`DROPPED_AT`) and stays `failed`. Each write reads the row again first and leaves
     a row that a set or another process's turn wrote since the pass read it
-    (`_same_move`). None when the move asks for nothing; `waiting` while a drop waits;
-    `dropped` once the partitions are dropped under a row it leaves."""
+    (`_same_move`); the write is an unconditional insert, so a set that lands in the one
+    round trip between that read and the write is written over. None when the move asks
+    for nothing; `waiting` while a drop waits; `dropped` once the partitions are dropped
+    under a row it leaves."""
     if state.build == vi.READY:
         if not await _drop_once_unread(plane, state, state.build_age_ms):
             return "waiting"

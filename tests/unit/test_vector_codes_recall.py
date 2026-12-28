@@ -1602,9 +1602,10 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     ):
         assert part in scan and part in counted and part in labelled, part
     # The label count reads the shadows' rows the audience withheld, under the scan's scope
-    # and at its LIMIT.
+    # and at its LIMIT, at full precision where a brute-force request's scans read so.
     assert "_common_where(_with_cut(q), withheld=True)" in labelled
-    assert 'vector_search_settings(limit=int(q.top_k), table="loom.chunks")' in labelled
+    assert "quantized = False if q.brute_force else None" in labelled
+    assert 'limit=int(q.top_k), quantized=quantized, table="loom.chunks"' in labelled
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
     for caller, callee in (

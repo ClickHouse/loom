@@ -366,17 +366,16 @@ export function ReviewTable({
   );
 }
 
-/** The plan's counts for the status line: `Add 2 · Change 1 · Refused 0 · 40 same`. */
+/** The plan's counts for the status line, as a sentence: `Add 2 · Change 1 · Refused 0 · 40 same.`
+ *  The period lets a screen reader read a sentence after it on its own. */
 export function planSummary(plan: OntologyPlan): string {
   const counts = new Map<PlanAction, number>();
   for (const r of plan.rows) counts.set(r.action, (counts.get(r.action) ?? 0) + 1);
   const said = SUMMARY.filter((a) => counts.has(a) || a === "refused").map(
     (a) => `${docsText(`ui.structure.review.action.${a}`)} ${fmtInt(counts.get(a) ?? 0)}`,
   );
-  return [
-    ...said,
-    `${fmtInt(counts.get("same") ?? 0)} ${docsText("ui.structure.review.action.same").toLowerCase()}`,
-  ].join(" · ");
+  const same = `${fmtInt(counts.get("same") ?? 0)} ${docsText("ui.structure.review.action.same").toLowerCase()}`;
+  return `${[...said, same].join(" · ")}.`;
 }
 
 /** What an apply changed, for the status line. */

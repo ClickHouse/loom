@@ -2041,8 +2041,9 @@ section among them. Its `memory_key` and the identifiers, digests and answer fie
 removed or was served such a row keeps no payload (`request_work.args_withheld`,
 `ledger.emit_agent_event`), as the row of an op that retains no payload does: its op, run,
 timing, outcome and spend stay, its `memory_key` is empty, and of the request's work columns
-it keeps the numeric counters and waits, how its idempotency key answered it and the
-writer rule and kind of its label, closed words that name no row
+it keeps the numeric counters and waits, its stage timings and the vector legs it ran, how
+its idempotency key answered it and the writer rule and kind of its label, closed words and
+figures that name no row
 (`event_args.private_work_columns`), never a marked or covering section, which names a
 document's address, nor the cut of its reply. Its `args` hold `args_withheld = "true"`. The
 row of an op that retains no payload and touched no labelled row keeps every work column.
@@ -3926,7 +3927,10 @@ page and takes no `limit`. Each is read as the caller reads the requested versio
 Decline (`memory.publish_decline {request_id}`) closes it as `declined` for every holder; a
 request not naming the caller is answered `declined: false`, as a missing one is. Only the
 holder's own call declines, as only the person's own call requests: an agent's token or a bot
-acting for them is refused 403 `person_only` before anything is read.
+acting for them is refused 403 `person_only` before anything is read. A decline reads its
+request before the requests naming the caller, which read as none while their store does not
+answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the Postgres
+authority, and is not answered `declined: false`.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
