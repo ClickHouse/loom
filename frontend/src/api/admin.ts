@@ -939,6 +939,9 @@ export interface BotFlags {
   companion_writer?: string;
   /** Whether the bot declares what each of its writes was derived from. */
   declares_derivation?: boolean;
+  /** Whether its writes are attributed to the per-item reads made for their own delegating
+   *  person and audience alone. Absent from a server a release behind. */
+  isolates_contexts?: boolean;
   /** Flags this build does not know, kept as saved. */
   unknown: string[];
   delegation?: string;
@@ -961,6 +964,17 @@ export interface AdminBotRow {
   namespace_roles: string[];
   key: boolean;
   issuer: string;
+  /** A CI trust's audience and the claims it takes (`NAME` → `VALUE`). */
+  audience?: string;
+  claims?: Record<string, string>;
+  /** The claim that gives each of a trust's agents its own subject. */
+  agent_claim?: string;
+  jwks_uri?: string;
+  max_token_s?: number;
+  max_agents?: number;
+  max_access_token_s?: number;
+  platform_admin?: boolean;
+  redirect_uris?: string[];
   flags?: BotFlags;
   label?: string;
   audience_groups?: string[];
@@ -1028,6 +1042,82 @@ export async function previewBotReadsAs(
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<BotReadsAsPreview> {
   return post("/v1/admin/bots.create", { name, org, namespace_roles: [], reads_as: labels, dry_run: true }, signal);
+}
+
+/** The body that saves `bot` again with `isolates_contexts` set to `on`: every registration
+ *  field the listing names of it, which a save over the bot would otherwise refuse to drop. */
+function botSaveBody(bot: AdminBotRow, on: boolean): Record<string, unknown> {
+  const flags = bot.flags;
+  return {
+    name: bot.name,
+    org: bot.org,
+    namespace_roles: bot.namespace_roles,
+    issuer: bot.issuer,
+    audience: bot.audience ?? "",
+    claims: Object.entries(bot.claims ?? {}).map(([claim, value]) => `${claim}=${value}`),
+    agent_claim: bot.agent_claim ?? "",
+    jwks_uri: bot.jwks_uri ?? "",
+    max_token_s: bot.max_token_s,
+    max_agents: bot.max_agents,
+    max_access_token_s: bot.max_access_token_s,
+    platform_admin: bot.platform_admin === true,
+    read_only: flags?.read_only === true,
+    grants_only: flags?.grants_only === true,
+    grants_only_max_role: flags?.grants_only_max_role || "viewer",
+    acting_for: flags?.acting_for || "attribution",
+    require_audience: flags?.require_audience === true,
+    delegation: flags?.delegation ?? "",
+    redirect_uris: bot.redirect_uris ?? [],
+    public_client: bot.public_client === true,
+    client_id_url: bot.client_id_url ?? "",
+    reads_as: (bot.reads_as ?? []).map((m) => m.label),
+    audience_groups: bot.audience_groups ?? [],
+    companion_writer: flags?.companion_writer ?? "",
+    declares_derivation: flags?.declares_derivation === true,
+    isolates_contexts: on,
+  };
+}
+
+/** What a listed bot shows beside its registration, which a save sends nothing for. */
+const LISTED_ONLY: ReadonlySet<string> = new Set([
+  "active",
+  "key",
+  "flags",
+  "label",
+  "quota",
+  "updated_by",
+  "reads_as_complete",
+  "use",
+  "answers_unmapped",
+]);
+
+/** A value a registration field holds: not empty, false, zero or absent. */
+const isSet = (v: unknown): boolean =>
+  !(v === undefined || v === null || v === false || v === "" || v === 0) &&
+  !(typeof v === "object" && Object.keys(v).length === 0);
+
+/** What `bot` holds that its save (`saveBotIsolatesContexts`) would not send: each flag this
+ *  build cannot read (`flags.unknown`), and each set field of the listed bot or of its flags
+ *  that the body leaves out, which a later release lists and the save's `clear_flags` would
+ *  drop. */
+export function unsavedBotFields(bot: AdminBotRow): string[] {
+  const sent = botSaveBody(bot, false);
+  const { unknown = [], ...flags }: Partial<BotFlags> = bot.flags ?? {};
+  const left = [...Object.entries(bot), ...Object.entries(flags)].filter(
+    ([field, value]) => !(field in sent) && !LISTED_ONLY.has(field) && isSet(value),
+  );
+  return [...unknown, ...left.map(([field]) => field)];
+}
+
+/** Save `bot` again with `isolates_contexts` set as given (a platform admin's write), through
+ *  the one path a bot flag changes: `/v1/admin/bots.create` with `replace`, which registers it
+ *  whole and ends its tokens. Turning the flag off sends `clear_flags`, which drops whatever
+ *  the body leaves out, so it is refused here for a bot holding what the body cannot send:
+ *  a key, which the listing never holds, or a field `unsavedBotFields` names. */
+export async function saveBotIsolatesContexts(bot: AdminBotRow, on: boolean): Promise<void> {
+  if (bot.key || unsavedBotFields(bot).length > 0)
+    throw new Error(`${bot.name} holds what the dashboard cannot save again: use loom bot create --replace`);
+  await post("/v1/admin/bots.create", { ...botSaveBody(bot, on), replace: true, clear_flags: !on });
 }
 
 /** Disable bot `name` (a platform admin's write): its tokens are revoked and its key leaves

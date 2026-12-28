@@ -545,6 +545,68 @@ def test_an_action_on_a_seed_relation_the_org_hid_names_the_org_admins_unhide(
     )
 
 
+def _org_hidden_copy(**fields: Any) -> dict[str, Any]:
+    """billing's copy of the seed `caused_by`, which the org hides: the copy applies."""
+    return _term(
+        "caused_by",
+        kind="relation_verb",
+        origin="seed",
+        copy_of="seed",
+        org_hidden=True,
+        inverse="cause_of",
+        inherited_sha256="b" * 64,
+        **fields,
+    )
+
+
+@pytest.mark.parametrize("flags", [["--apply"], []])
+def test_follow_of_a_copy_of_a_seed_relation_the_org_hid_names_the_org_admins_unhide(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    """Fails when `follow` sends the drop of billing's copy, which the org's hide would then
+    leave applying nowhere, or says anything but the org admin's show the server names."""
+    server = org_wired(_org_hidden_copy())
+    code, out, err = _run(capsys, "follow", "caused_by", *flags)
+    assert (code, out, server.bodies(SET_INHERITED)) == (1, "", [])
+    assert err == (
+        "loom ontology follow: caused_by is hidden at org acme; an org admin shows it "
+        "with `loom ontology unhide caused_by --scope org`\n"
+    )
+
+
+@pytest.mark.parametrize("argv", [["hide", "caused_by"], ["set", "caused_by", "--memory-facts"]])
+def test_an_action_refused_as_the_orgs_hide_since_the_read_names_the_org_admins_unhide(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    """Fails when a seed relation the org hid after the list was read is called billing's
+    own term with a `retire` to run, as the server's `not_inherited` is for an own term."""
+    server = org_wired(_term("caused_by", kind="relation_verb", origin="seed", sha256="absent"))
+    server.refusal = (422, {"detail": {"reason": "not_inherited", "field": "name"}})
+    code, _, err = _run(capsys, *argv, "--apply")
+    assert code == 1 and server.bodies(SET_INHERITED)
+    assert err == (
+        f"loom ontology {argv[0]}: caused_by is hidden at org acme; an org admin shows it "
+        "with `loom ontology unhide caused_by --scope org`\n"
+    )
+
+
+@pytest.mark.parametrize(("hidden", "said"), [(False, True), (True, False)])
+def test_show_says_billings_copy_of_a_seed_relation_the_org_hides_keeps_applying(
+    org_wired: Callable[..., OrgServer],
+    capsys: pytest.CaptureFixture[str],
+    hidden: bool,
+    said: bool,
+) -> None:
+    """Fails when `show` of billing's copy of a seed relation the org hides leaves out that
+    the copy keeps applying, as the dashboard row says it, or says so of a copy billing
+    hides too."""
+    status = "tombstoned" if hidden else "accepted"
+    org_wired(_org_hidden_copy(status=status, hidden=hidden))
+    code, out, _ = _run(capsys, "show", "caused_by")
+    line = "  Org acme hides caused_by; billing's copy keeps applying here."
+    assert (code, line in out.splitlines()) == (0, said)
+
+
 @pytest.mark.parametrize("flags", [["--apply"], []])
 @pytest.mark.parametrize(("hidden", "status"), [(False, None), (True, "tombstoned")])
 def test_set_of_a_seed_relation_the_org_hid_sends_back_only_the_namespaces_hide(

@@ -152,6 +152,7 @@ export const TermRow = memo(function TermRow({
   confirmReason,
   inheritedReason,
   busy,
+  checking = false,
   expanded,
   settled,
   onEdit,
@@ -179,6 +180,9 @@ export const TermRow = memo(function TermRow({
   confirmReason: Reason;
   inheritedReason: Reason;
   busy: boolean;
+  /** The dry run of an org-scope change of the term runs: its menu button says "Checking
+   *  reach…". */
+  checking?: boolean;
   /** "What changed" is open. */
   expanded: boolean;
   /** The confirmation of this term the page has not read the list again after. */
@@ -366,7 +370,9 @@ export const TermRow = memo(function TermRow({
                 )}
               </Unavailable>
             )}
-            {menu.length > 0 && <RowMenu name={name} items={menu} />}
+            {menu.length > 0 && (
+              <RowMenu name={name} items={menu} busy={checking ? docsText("ui.structure.reach_checking") : undefined} />
+            )}
           </div>
         }
       >
@@ -402,7 +408,12 @@ export const TermRow = memo(function TermRow({
           {seed && <Badge text={docsText("ui.structure.relation_seed")} state="neutral" size="sm" />}
           {fromOrg && <Badge text={docsText("ui.structure.origin_org")} state="neutral" size="sm" />}
           {e.copy_of === "seed" && (
-            <span className="text-xs text-text-muted">{docsText("ui.structure.seed_copy", { namespace: where })}</span>
+            <span className="text-xs text-text-muted">
+              {/* The org hides the seed relation, and its hide stops at this copy, unless hidden here too. */}
+              {e.org_hidden && !e.hidden
+                ? docsText("ui.structure.org_hidden_copy", { org: scope.org, name, namespace: where })
+                : docsText("ui.structure.seed_copy", { namespace: where })}
+            </span>
           )}
           {fromOrg && e.copy_of === "org" && (
             <span className="text-xs text-text-muted">{docsText("ui.structure.org_copy", { namespace: where })}</span>

@@ -4918,10 +4918,12 @@ pub(crate) const STORES_CONTENT: &[&str] = &[
 /// Each refusal reason with an error kind of its own, with the kind's name: the
 /// kind extends the kind of the reason's code.
 pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[
+    ("audience_person_entry", "LabelRefused"),
     ("delegation_required", "DelegationRequired"),
     ("derivation_required", "LabelRefused"),
     ("derivation_unknown", "LabelRefused"),
     ("derived_from_mirror", "LabelRefused"),
+    ("disclosure_incomplete", "LabelRefused"),
     ("label_too_wide", "LabelRefused"),
     ("per_item_label_over_limit", "LabelRefused"),
 ];

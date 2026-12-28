@@ -59,7 +59,9 @@ one, after its kind and class, which hold none.
   `default_not_built`. Its `build` and `generation` rows are those of its clusters'
   build scope (`build_scope`): the memory scopes `private` and `shared` read the
   namespace-wide ones, since one `ivf` build of the namespace fills its copy with both
-  scopes' rows and one generation clusters both;
+  scopes' rows and one generation clusters both. A scope of any other class whose `ivf`
+  is the class default is served by the class's scan, as a search reads it: searches
+  route by no cluster, and no build reads the default;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what
@@ -126,7 +128,6 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeGuard, get_args
 
-from server.core.ch import own_write_reads
 from server.core.naming import is_reserved_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
@@ -480,6 +481,22 @@ async def method_for(
     return method_from(await state.slot_values(spec, org), ns, cls, scope)
 
 
+def _method_row(
+    values: state.SlotValues, ns: str, cls: VectorClass, scope: str
+) -> tuple[str, Source]:
+    """The `method` row a scope follows and who wrote it: a scope with no row of its own
+    takes the namespace-wide row, and `vi.DEFAULT` is no override."""
+    method_slot = (ns, slot("method", cls, scope))
+    raw = values.get(method_slot, "")
+    if scope and not raw:
+        method_slot = (ns, slot("method", cls))
+        raw = values.get(method_slot, "")
+    if not raw or raw == vi.DEFAULT:
+        return "", "default"
+    # An admin's choice, or the upgrade's.
+    return raw, "upgrade" if method_slot in values.by_upgrade else "override"
+
+
 def method_from(
     values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
 ) -> MethodState:
@@ -499,16 +516,7 @@ def method_from(
             source="default",
             reason="state_unread",
         )
-    method_slot = (ns, slot("method", cls, scope))
-    raw = values.get(method_slot, "")
-    if scope and not raw:  # a scope with no row of its own takes the namespace-wide row
-        method_slot = (ns, slot("method", cls))
-        raw = values.get(method_slot, "")
-    if raw == vi.DEFAULT:  # no override, and no namespace-wide fallback
-        raw = ""
-    source: Source = "default"
-    if raw:  # an admin's choice, or the upgrade's
-        source = "upgrade" if method_slot in values.by_upgrade else "override"
+    raw, source = _method_row(values, ns, cls, scope)
     method, reason = _configured(raw, cls)
     serving: Method = method
     phase: MethodPhase = "ready"
@@ -542,13 +550,19 @@ def method_from(
             # scan serves meanwhile, as it does while the graph is built.
             phase = clusters_phase(values.get((ns, slot("clusters", cls, scope)), ""))
             serving, reason = scan, COPY_NOT_CLUSTERED
+    elif method == "ivf" and source == "default" and cls != "memory":
+        # Searches route by no cluster and no build reads the class default: the scan
+        # serves (`serves_once_ready`), and a move away from it moves from that scan.
+        serving = scan
+        phase, reason = _QUEUED
+    elif method == "ivf" and source == "default" and not _copy_asked(values, ns):
+        # No memory scope's row asks for the namespace's copy build: the writes stop
+        # copying into the copy and its sweep deletes it, whatever its `build` row still
+        # says. While one does, that build fills the copy with this scope's rows too.
+        serving, phase, reason = scan, "queued", "default_not_built"
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
-        if source == "default" and cls == "memory" and not _copy_asked(values, ns):
-            # No scope's row asks for the namespace's copy build: the writes stop copying
-            # into the copy and its sweep deletes it, whatever its `build` row still says.
-            serving, phase, reason = scan, "queued", "default_not_built"
-        elif cls not in WHOLE_COPY_CLASSES and (
+        if cls not in WHOLE_COPY_CLASSES and (
             build != vi.READY or build_slot not in values.clustered
         ):
             # The scope's copy holds its rows only once its build filled it; a `ready`
@@ -735,6 +749,16 @@ def served(word: str, cls: VectorClass) -> Method:
     (`_configured`), or the class's scan for one this build does not serve."""
     method = _configured(word, cls)[0]
     return method if method in SERVED[cls] else class_scan(cls)
+
+
+def serves_once_ready(method: str, value: str, cls: VectorClass) -> str:
+    """What `method` serves once ready under a `method` row that holds `value`, as
+    `method_from` reads it: the class's scan for an `ivf` that is the class default (no
+    row, or the word `default`), whose searches route by no cluster; else `method`. A
+    memory scope's such `ivf` reads the namespace's copy while the other scope's row
+    asks for it (`_copy_asked`), but no move of a memory scope is checked
+    (`moves_checked`), so what it serves decides no move."""
+    return class_scan(cls) if method == vi.IVF and value in ("", vi.DEFAULT) else method
 
 
 def _default_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope: str) -> bool:
@@ -981,14 +1005,21 @@ class Switch:
         return self.value != self.stored or self.current.source == "upgrade"
 
     @property
+    def serves(self) -> str:
+        """What the method set serves once ready (`serves_once_ready`)."""
+        return serves_once_ready(self.method, self.value, self.cls)
+
+    @property
     def moves(self) -> bool:
         """Whether the queued build is a move to a scan or to clusters whose check the
         index build runs before searches take it, the method serving now serving until
-        then (`domain.move_of`)."""
+        then (`domain.move_of`): what serves once it is ready (`serves`) is not what
+        serves now. Clearing an override that serves the scan while the class default
+        is `ivf` moves nothing: that default serves the same scan."""
         return (
             self.builds
             and self.method in vi.MOVE_TARGETS
-            and self.current.serving != self.method
+            and self.current.serving != self.serves
             and moves_checked(self.cls, self.scope)
         )
 
@@ -1044,8 +1075,7 @@ async def plan(
         change = replace(change, followers=_followers_rebuilt(values, ns, cls, spec))
     if not (change.moves and current.serving == vi.HNSW):
         return change
-    with own_write_reads():
-        held = await state.build_state(spec, org, ns)
+    held = await state.fresh_build_state(spec, org, ns)
     return replace(change, kept=vi.kept_graph(held))
 
 
@@ -1125,6 +1155,10 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
         stamp: tuple[str, ...] = (vi.QUEUED_AT,)
         if change.moves:
             body, stamp = vi.move_row(change.method, change.current.serving, change.kept)
+        elif change.serves != change.method:
+            # A cleared override's `ivf` moves nothing (`serves`): the row names `ivf`
+            # serving, which `domain.move_of` reads as no move.
+            body = {"method": change.method, "serving": change.method}
         detail = json.dumps(body)
         # A fill statement may still commit: the drop that begins the build waits it out.
         keep = (vi.FILL_STARTED_AT,)

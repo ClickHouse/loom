@@ -200,6 +200,8 @@ describe("TermDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  // Fails if the org save is sent before its dry run's reach is confirmed, or after a Cancel,
+  // or if nothing says "Checking reach…" while the dry run runs.
   it("saves an org term once its dry run's reach is confirmed, and saves nothing on Cancel", async () => {
     const reach = {
       namespaces: 14,
@@ -207,7 +209,10 @@ describe("TermDialog", () => {
       hidden: { total: 0, names: [] },
       lines: ["billing keeps its own copy: the change does not reach it."],
     };
-    vi.mocked(registerOntologyTerm).mockResolvedValue({ registered: true, reach });
+    let dryRun: (a: { registered: boolean; reach: typeof reach }) => void = () => {};
+    vi.mocked(registerOntologyTerm)
+      .mockReturnValueOnce(new Promise((resolve) => (dryRun = resolve)))
+      .mockResolvedValue({ registered: true, reach });
     const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
     const org = { org: "acme", namespace: "_org" };
     render(<TermDialog scope={org} entry={null} entries={[]} delivery={null} verb={null} {...props} />);
@@ -215,7 +220,10 @@ describe("TermDialog", () => {
     await userEvent.type(screen.getByLabelText("Description"), "A paying account.");
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await save();
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Checking reach…"));
+    await act(async () => dryRun({ registered: true, reach }));
     await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
     expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
       title: "Save Customer for 14 namespaces?",
       message: "billing keeps its own copy: the change does not reach it.",
@@ -1194,6 +1202,47 @@ describe("TermDialog", () => {
       expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ sha256: "d".repeat(64) }));
     });
 
+    // Fails if the org's follow, which reaches every namespace following the term, is sent
+    // without its dry run's reach confirmed, or after a Cancel; if nothing says "Checking
+    // reach…" while the dry run runs; or if Follow the seed is disabled meanwhile, which
+    // drops the focus from it in a browser.
+    it("follows the seed at the org scope once the dry run's reach is confirmed", async () => {
+      const reach = { namespaces: 14, copied: { total: 0, names: [] }, hidden: { total: 0, names: [] }, lines: [] };
+      const answer = { entry: seedFixes, previous: fixesCopy, written: true, consequence: "", folds: [], reach };
+      let dryRun: (a: typeof answer) => void = () => {};
+      vi.mocked(setInherited)
+        .mockReturnValueOnce(new Promise((resolve) => (dryRun = resolve)))
+        .mockResolvedValue(answer);
+      const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn(), onSubtypes: vi.fn() };
+      const org = { org: "acme", namespace: ORG_LAYER };
+      render(<TermDialog scope={org} entry={fixesCopy} entries={[]} delivery={null} verb={null} {...props} />);
+      vi.mocked(confirmAction).mockResolvedValueOnce(false);
+      const follow = screen.getByRole("button", { name: "Follow the seed" });
+      await userEvent.click(follow);
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Checking reach…"));
+      expect(follow).toHaveAttribute("aria-busy", "true");
+      expect(follow).toBeEnabled();
+      expect(follow).toHaveFocus();
+      await act(async () => dryRun(answer));
+      await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
+      expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+        title: "Follow the seed's fixes for 14 namespaces?",
+        confirmLabel: "Follow the seed",
+      });
+      expect(vi.mocked(setInherited).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true }]);
+      expect(props.onClose).not.toHaveBeenCalled();
+      await waitFor(() => expect(follow).not.toHaveAttribute("aria-busy"));
+      expect(follow).toHaveFocus();
+      await userEvent.click(follow);
+      await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(setInherited).mock.calls.map((c) => [c[0], c[2], c[3]])).toEqual([
+        [org, "follow", { dryRun: true }],
+        [org, "follow", { dryRun: true }],
+        [org, "follow", undefined],
+      ]);
+    });
+
     it("says the refusal of Follow the seed in the dialog, which stays open", async () => {
       vi.mocked(setInherited).mockRejectedValueOnce(refused({ reason: "relation_spelling_taken", field: "name" }));
       const { onClose } = open(fixesCopy);
@@ -1669,6 +1718,37 @@ describe("TermDialog", () => {
         await waitFor(() => expect(saveButton).toHaveAccessibleDescription(words), PAST_WAIT);
       },
     );
+
+    // Fails if the refusal of a save that drops a copy of a seed relation the org hides, which
+    // the line asks too, is said in the server's words, which name wire ops a dashboard user
+    // cannot act on, or not said before Save.
+    it("says in its own words that the line and a save drop the copy the org's hide leaves applying", async () => {
+      const dropped = refused({ reason: "not_inherited", field: "name" });
+      const words =
+        "Org acme hides blocks, and team's copy is the only way it applies here; keep a relation field " +
+        "that differs from the seed's, or hide it in team from the row menu.";
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.inverse === "blocked_by") throw dropped;
+        return { ...line(), layer_effect: "copies" };
+      });
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(dropped);
+      const { onClose } = open({
+        ...seedFixes,
+        name: "blocks",
+        copy_of: "seed",
+        inverse: "unblocked_by",
+        org_hidden: true,
+        sha256: "c".repeat(64),
+      });
+      const inverse = screen.getByLabelText("Inverse");
+      fireEvent.change(inverse, { target: { value: "blocked_by" } });
+      expect(await screen.findByText(`Couldn't render the preview: ${words}`, {}, PAST_WAIT)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription("");
+      await save();
+      expect(await screen.findByRole("alert")).toHaveTextContent(words);
+      expect(sent()).toMatchObject({ inverse: "blocked_by" });
+      expect(onClose).not.toHaveBeenCalled();
+    });
 
     it("says nothing beside Save of an own term, or while the line has not answered", async () => {
       vi.mocked(previewOntologyEntry).mockResolvedValue({ ...line(), layer_effect: "copies" });

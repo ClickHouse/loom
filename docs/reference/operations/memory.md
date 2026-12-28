@@ -3719,7 +3719,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `entity_types` | `dict[str, str] \| None` | `None` | The types of the entities the new value names, as MemorySetInput.entity_types; None keeps the types of the entities the new value still names, `{}` clears them. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred'] \| None` | `None` | How the writer knows the new value, as MemorySetInput.evidence_class; None keeps the row's. |
 | `per_item_outcome` | `Literal['auto', 'labelled']` | `'auto'` | labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. |
-| `dry_run` | `bool` | `False` | Preview the disclosure sent beside it and store nothing; refused without disclosure. |
+| `dry_run` | `bool` | `False` | Preview the disclosure, or the share (per_item_outcome labelled), sent beside it and store nothing; refused without either. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

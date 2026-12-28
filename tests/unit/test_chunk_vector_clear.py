@@ -4,15 +4,18 @@ vector is in `loom.chunk_ivf`, one partition a pass, and only once nothing can r
 A defect these fail on: a pass that clears while a replica of an older build runs (it
 reads the chunks' vectors), on a coded column (which refuses an empty array), beside an
 unfinished mutation (an erasure's delete waits behind it), sooner after the last clear
-than a purge's interval (a purge that met it waits that long), more than one partition a
-pass, an access mirror's or a derived shadow's vectors, a partition id spliced into the
-mutation unchecked, a read of the vectors themselves to find the partitions, or a
-statement ClickHouse could not answer that fails the pass at once, or one it refused
-that is sent again.
+than a purge's interval (a purge that met it waits that long), a purge that stops at a
+mutation of the table left out of those intervals, more than one partition a pass, an
+access mirror's or a derived shadow's vectors, a partition id spliced into the mutation
+unchecked, a read of the vectors themselves to find the partitions, or a statement
+ClickHouse could not answer that fails the pass at once, or one it refused that is sent
+again.
 """
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import logging
 from collections.abc import Iterator
 from typing import Any
@@ -24,6 +27,7 @@ from server.core.errors import BackendUnavailableError
 from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION, keeps_vector_sql
 from server.knowledge.store import chunk_vector_clear as store
 from server.knowledge.workers import chunk_vector_clear as worker
+from tests.unit._call_graph import Function, callers_of, name_of
 
 
 class _CH:
@@ -177,12 +181,36 @@ async def test_a_table_with_nothing_left_is_read_again_an_hour_later(
 
 def test_the_gap_between_two_clears_outlasts_each_purge_that_yields_to_one() -> None:
     """A purge that meets an unfinished mutation of loom.chunks waits its whole interval,
-    so a gap no shorter than the longest lets each run a pass between two clears."""
+    so a gap no shorter than the longest lets each run a pass between two clears, whatever
+    its interval."""
     from server.workers.registry import worker_spec
 
     gap = worker.yield_seconds()
     intervals = [float(worker_spec(name).interval_seconds) for name in worker.YIELDS_TO]
     assert gap == max(intervals) and gap >= 3600
+
+
+def test_every_worker_whose_purge_stops_at_a_mutation_of_the_chunks_is_yielded_to() -> None:
+    """The gap between two clears waits for each worker whose pass reaches a purge's check
+    for an unfinished mutation of loom.chunks, through any chain of calls of the server,
+    and for no other. The source governance worker reaches it only through the
+    revocation purge. A call through a value handed in, such as a callback, is not
+    followed (`_call_graph.callers_of`)."""
+    from server.knowledge.app import revocation_purge
+    from server.knowledge.store import document_purge, retired_purge
+    from server.knowledge.workers import source_governance
+    from server.workers.registry import _WORKERS
+
+    checks: list[Function] = [
+        document_purge.unfinished_mutations,
+        retired_purge.unfinished_mutations,
+    ]
+    reaching = callers_of(checks)
+    passes = {w.name: getattr(importlib.import_module(w.module), w.pass_attr) for w in _WORKERS}
+    yielding = {name for name, fn in passes.items() if inspect.unwrap(fn) in reaching}
+    assert yielding == set(worker.YIELDS_TO)
+    via = name_of(revocation_purge._PassPurges.purge)
+    assert via in reaching[inspect.unwrap(source_governance.run_pass)]
 
 
 async def test_the_next_clear_waits_a_purge_interval_after_the_last_finished(

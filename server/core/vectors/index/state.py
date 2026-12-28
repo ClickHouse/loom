@@ -1027,6 +1027,15 @@ async def namespace_units(
     }
 
 
+async def fresh_build_state(
+    spec: IndexSpec, org: str, namespace: str, scope: str = "", *, ch: _CHClient | None = None
+) -> IndexState:
+    """`build_state` read now, with sequential consistency, for a caller that writes
+    what it read next: a row another replica wrote a moment ago is in it."""
+    with own_write_reads():
+        return await build_state(spec, org, namespace, scope, ch=ch)
+
+
 async def org_build_states(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[IndexState]:

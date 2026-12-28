@@ -1260,10 +1260,10 @@ and only new builds are held.
 It also fires for 15 minutes of a vector graph table at 80% or more of
 `vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
 `loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
-table with the most room under that budget and stays there; with every table offered
-(`vector_index_tables_per_class`) at the budget, or on a managed service with its tables
-together at four times it (`loom.vector_index.service_parts`), a new documents build is
-held before it starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
+table with the most room under its part budget and stays there: the setting, or half the
+table's `max_parts_in_total` where that is less. With every table offered
+(`vector_index_tables_per_class`) at its budget, a new documents build is held before it
+starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
 `vector_index_parts_per_org_max` of the budget in each table is held the same way, under
 that setting. No insert is refused at the budget, and a held namespace's searches read
 its fallback.

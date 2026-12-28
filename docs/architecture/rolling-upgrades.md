@@ -21570,7 +21570,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      takes the vector from `chunks.embedding` and writes no copy or index row for a
      chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
      point needs an embedding rebuild of the affected namespaces, and a rollback to a
-     build before N-1, which ranks `chunks.embedding`, is not supported.
+     build before N-1, which ranks `chunks.embedding`, is not supported. N-1 also
+     searches a namespace from `chunks.embedding` until its `copy/documents` row says
+     `ready` (rule 878), and N writes that row at its daily count
+     (`vector_copy_state`): a namespace N first wrote after its last count answers
+     N-1's searches without vector hits until a `ready` row is written for it.
      `tests/unit/test_copy_fill_before_migration.py` checks the fill,
      `tests/unit/test_chunk_copy_writes.py` the write gate,
      `tests/unit/test_chunk_vector_clear.py` the clear pass,
@@ -24647,6 +24651,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      step is needed, and a rollback needs none.
      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
      does not check this rule.
+
+993. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
+     refuses** (no migration; no field added). For a caller's `graph` that holds a node
+     or an edge in another shape than the model reads (a node with no `id`, an edge
+     whose `src` or `dst` is no string, a `kind` outside the enum, a value its field's
+     type cannot read, a string longer than its cap) N answers 422 `VALIDATION_FAILED`:
+     the message names where the first fault stands, positions counted from 0
+     (`nodes.3.id`), with the model's message for it, and quotes no value of the graph.
+     N-1 answers 500 `INTERNAL_ERROR`. The same holds for a `procedure.add` with `steps`
+     and no `graph` when a step is longer than a node's text: N names the step's node in
+     the linear graph of the steps (`nodes.1.text`). The check of a correction plan's
+     `procedure` item answers such a graph with the item's 422 on both builds: N's
+     message names the place as those two ops do, and N-1's says
+     `nodes and edges are lists of objects`. Neither build writes a row for such a graph
+     or such steps, so both builds store the same rows and a rollback needs no step.
+     `tests/unit/test_procedure_graph.py`, `tests/unit/test_procedure_ops.py` and
+     `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

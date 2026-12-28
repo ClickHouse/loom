@@ -36,7 +36,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_
 from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.store.rows import next_version
+from server.memory.store.rows import as_uuid, next_version
 from server.settings import settings
 
 KIND = "record.publish"
@@ -1251,14 +1251,6 @@ async def namespaces_holding(
         int(limit),
     )
     return [str(r["namespace"]) for r in rows]
-
-
-def as_uuid(value: str) -> UUID | None:
-    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
-    try:
-        return UUID(str(value))
-    except ValueError:
-        return None
 
 
 def _uuids(values: Iterable[str]) -> list[UUID]:
