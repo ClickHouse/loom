@@ -909,7 +909,6 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
         await decision_cascade.cascade_namespace(org, ns, [ns], counts)
         return counts
 
-    await _published(org)
     first = await cascade()
     assert first["derived_deleted"] == 3
     assert {e["state"] for e in await lineage.edges(org, memory_key=decision)} != {"deleted"}
