@@ -571,9 +571,10 @@ async def test_a_stored_state_carries_every_column_the_table_does_not_fill(
 ) -> None:
     """Fails when a set's row of `loom.label_items_gone` is stored without a column the
     table does not fill: under FINAL the new version would serve that column's DEFAULT.
-    The table fills `version`, and `found_at` with the time of the write: a set is stored
-    again only when its state changes, so a set stored as gone was found then, and the
-    one read of `found_at` takes the sets stored as gone alone."""
+    The table fills `version`, and `found_at` with the time of the write: a pass stores a
+    set again only when its state differs from the one the pass read, so a set stored as
+    gone was found then, and the one read of `found_at` takes the sets stored as gone
+    alone."""
     recorded = RecordingCH().install(monkeypatch)
     await store.write_states("acme", [(SHADOW, 1, True), (SHADOW, 2, False)])
     gone, back = recorded.inserted(store.GONE)
@@ -583,8 +584,10 @@ async def test_a_stored_state_carries_every_column_the_table_does_not_fill(
     assert (back["label_set_id"], back["removed"]) == (2, 1)
     assert schema["found_at"] == "DateTime64(3) DEFAULT now64(3)"
     assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
-    assert "SELECT label_set_id, found_at" in store._GONE_IN_SQL
-    assert "AND removed = 0" in store._GONE_IN_SQL
+    reads = [
+        sql for name, sql in vars(store).items() if name.endswith("_SQL") and "found_at" in sql
+    ]
+    assert reads == [store._GONE_IN_SQL] and "AND removed = 0" in store._GONE_IN_SQL
 
 
 # --- The worklist ---------------------------------------------------------------------------

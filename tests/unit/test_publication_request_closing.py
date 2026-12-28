@@ -45,7 +45,7 @@ from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.observability import degradations
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.schema_ddl import column_names
+from tests.unit.schema_ddl import column_names, columns
 
 X = "x@acme.example"
 ROW = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
@@ -515,6 +515,9 @@ async def test_a_stored_request_carries_every_column_of_its_table(
     assert f"SELECT {store._COLUMNS}\n" in read.sql
     selected = {c.rsplit(" AS ", 1)[-1].strip() for c in store._COLUMNS.split(",")}
     assert selected == schema - {"org", "version"}
+    assert columns("publication_requests")["version"] == (
+        "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+    )
 
 
 # Fails when a close that follows a publication or a revision that landed fails the call,

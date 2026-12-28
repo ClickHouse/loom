@@ -503,6 +503,7 @@ async def test_each_set_write_carries_every_column_its_set_holds() -> None:
     assert set(rewritten) == set(schema) - {"total", "version"}
     assert f"FROM {sets.TABLE} FINAL WHERE {store._MIRROR} AND set_id != 0)" in store.COUNT_SETS
     assert schema["total"] == "UInt64 DEFAULT 0"
+    assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
 
 
 async def test_set_zero_waits_for_a_row_of_every_set_a_copy_row_carries() -> None:

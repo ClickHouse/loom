@@ -139,6 +139,26 @@ def kept(tmp_path: Path) -> KeptCH:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_rewritten_row_keeps_every_column_it_does_not_change(kept: KeptCH) -> None:
+    """Fails when `queue_ripe` or `reopen` stores a row again without a value it held."""
+    held: dict[str, object] = {
+        "tries": 2,
+        "waits": 3,
+        "mined_revision": "r0",
+        "mined_at": T0 + timedelta(hours=2),
+        "spent_usd": 0.25,
+    }
+    ripe = _row(A, "u1", 0, **held)
+    skipped = _row(A, "u2", 1, state="skipped", reason=NOT_SELECTED, **held)
+    asyncio.run(store.write(ORG, [ripe, skipped], ch=kept))
+    asyncio.run(store.queue_ripe(ORG, A, T0, QUEUED_SPENT, 5, ch=kept))
+    asyncio.run(store.reopen(ORG, A, [NOT_SELECTED], 5, ch=kept))
+    found = asyncio.run(store.rows_of(ORG, [ripe.key, skipped.key], ch=kept))
+    queued = _row(A, "u1", 0, state="queued", reason=QUEUED_SPENT, version=5, **held)
+    assert found == {ripe.key: queued, skipped.key: _row(A, "u2", 1, version=5, **held)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_the_ripe_rows_come_newest_said_first_per_source(kept: KeptCH) -> None:
     rows = [_row(A, f"a{i}", i) for i in range(4)] + [_row(B, f"b{i}", i) for i in range(2)]
     # Not ripe yet, settled, or another org's: none is chosen.
