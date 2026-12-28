@@ -287,7 +287,7 @@ strict recall, and the band of the coded copy). `refused` holds, for an admin, t
 sentence each method would be refused with now on that scope: a method the class does
 not serve, a graph of an agent's scope, a deployment state, and while the memory budget
 is 0 a graph or clusters a set queues (not `ivf` on a memory scope whose namespace's
-`ivf` build the other scope asks for). A scope no set writes, memory's `chunks`, holds
+`ivf` build the other scope asks for). Memory's `chunks`, which no set writes, holds
 none. `warnings` holds the facts worth reading, one sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,

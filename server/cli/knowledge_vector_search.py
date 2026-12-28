@@ -25,7 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Context
 from typing import Any, Final
 
 from server.cli._client import (
@@ -77,6 +77,8 @@ FALLBACK_WORDS: Final = {"copy": "coded copy", "exact": "exact scan"}
 _NOTHING: Final = NOTHING_TO_SET.replace("a fallback", "--fallback")
 # A dry run's fallback cost when the server could not read the last day's searches.
 _COST_UNREAD: Final = "its cost could not be read."
+# A cost figure's three significant digits, a half rounded up as the dashboard's are.
+_FIGURE: Final = Context(prec=3, rounding=ROUND_HALF_UP)
 # A scope's phase in the dashboard's words, which the status line prints with a lower-case
 # first letter; frontend/src/lib/vectorStatusProgress.fixture.json holds the same words.
 PHASE_TEXT: Final = {
@@ -414,12 +416,13 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def figure(n: float) -> str:
     """A cost figure as the dashboard prints it: a whole number with separators from
-    1,000 up, else three significant digits, never in exponent form. The branch is taken
-    on the rounded figure, so 999.6 prints as 1,000."""
-    rounded = Decimal(f"{n:.3g}")
+    1,000 up, else three significant digits, never in exponent form. Both round the
+    float's exact value half up, where a format spec rounds a half to even, and the
+    branch is taken on the rounded figure, so 999.6 prints as 1,000."""
+    rounded = _FIGURE.create_decimal_from_float(n)
     if rounded >= 1000:
         return f"{whole(n):,}"
-    return format(rounded, "f")
+    return format(rounded.normalize(), "f")
 
 
 def fallback_cost_line(fallback: str, cost: dict[str, Any] | None) -> str:

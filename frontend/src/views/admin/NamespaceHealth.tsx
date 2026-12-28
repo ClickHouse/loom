@@ -18,6 +18,7 @@ import {
 } from "../../api/maintenance";
 import { type DecisionSample, decisionSample, inOriginOrder } from "../../api/decisionStrata";
 import { vectorSearchStatus, type VectorSearchStatus } from "../../api";
+import { isCollectionName } from "../../lib/namespace";
 import { useIdentity, useStore } from "../../lib/state";
 import { methodAlert, vectorSettingsLink } from "../../lib/vectorMethods";
 import { PageLink } from "../../components/PageLink";
@@ -85,7 +86,10 @@ export function NamespaceHealthPanel() {
   const [batches, rereadBatches] = useRead((signal) => getExtractionBatches(identity, { signal }), deps);
   const [corrections, rereadCorrections] = useRead((signal) => listUserCorrections(identity, { signal }), deps);
   // The threshold watch's findings are an admin's to read: a viewer's status carries none.
-  const admin = useOpReason("knowledge.vector_search_set", identity.namespace) === null;
+  // A collection's role is no row of the namespace list, so its status is read and the
+  // server's redaction decides what it carries, as the Vector search control does.
+  const setReason = useOpReason("knowledge.vector_search_set", identity.namespace);
+  const admin = isCollectionName(identity.namespace) || setReason === null;
   const [vector] = useRead(
     (signal) => (admin ? vectorSearchStatus(identity, { signal }) : Promise.resolve(null)),
     [...deps, admin],

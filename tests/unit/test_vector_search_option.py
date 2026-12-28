@@ -22,8 +22,9 @@ of `ivf` that moves from clusters its searches do not read; a dry run that price
 build no change starts, or another table's parts; a set that reads the budget again for
 its answer, or a failed write that leaves the cached state; a graph that follows the
 class default reported as coming; a scope whose `refused` leaves out a method the set
-refuses on it, or names one the set takes, or any on a scope no set writes; a clustering
-build with no progress; a status field left outside its one home; a scope
+refuses on it, or names one the set takes, or any on memory's `chunks`; a clustering
+build with no progress, or a memory scope on `ivf` with no progress or clusters of its
+copy build; a status field left outside its one home; a scope
 listed for the memory chunk index, which no setting names; a reason without its
 sentence, or a sentence that names a method by its id; a status whose `serving`
 disagrees with what a search does; a graph that waits for its copy's clusters reported
@@ -1771,7 +1772,7 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     """The answer of a set reuses the budget and the deployment states the set read, which
     no write changes, and a dry run, which answers its own class alone, reads no other
     class's presence. The deployment states are read only for a graph or clusters, or an
-    answer that holds the refusals of a class that serves one."""
+    answer that holds a scope's refusals."""
     calls: list[str] = []
     weigh, present, version = (
         budget.weigh,
@@ -2570,6 +2571,49 @@ async def test_a_clustering_ivf_build_reports_the_share_its_rewrite_moved(world:
     world.row.update(build=vi.VERIFYING)
     scope = _scope(await _status())
     assert (scope.phase, scope.progress) == ("verifying", None)
+
+
+async def test_a_memory_scope_reports_its_copy_builds_progress_and_clusters(
+    world: World,
+) -> None:
+    """A memory scope on `ivf` reports what the namespace's one copy build records, as the
+    documents scope does: while it clusters, the share of the copy's rows its rewrite
+    moved, from its `build` row; once it serves, the clusters its `generation` row
+    records, none for a copy read as one cluster. A viewer reads the progress and no
+    count."""
+    world.present = frozenset({"documents", "memory"})
+    served = methods.slot("generation", "memory")
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 420}
+    world.memory_slots.update({(NS, _PRIVATE): vi.IVF, (NS, vi.BUILD): vi.CLUSTERING})
+    world.generation = [{"slot": vi.BUILD, "value": vi.CLUSTERING, "detail": rewriting}]
+    private = _scope(await _status(), "memory", "private")
+    assert (private.serving, private.phase, private.progress, private.clusters) == (
+        "codes_first",
+        "clustering",
+        42,
+        None,
+    )
+
+    world.memory_slots[(NS, vi.BUILD)] = vi.READY
+    world.clustered.add((NS, vi.BUILD))
+    world.generation = [{"slot": served, "value": "", "detail": {"clusters": 812}}]
+    private = _scope(await _status(), "memory", "private")
+    assert (private.serving, private.phase, private.progress, private.clusters) == (
+        "ivf",
+        "ready",
+        None,
+        None,
+    )
+
+    world.memory_slots[(NS, served)] = methods.generation_value(3, "beef")
+    private = _scope(await _status(), "memory", "private")
+    assert (private.serving, private.clusters) == ("ivf", 812)
+    assert _scope(await _status(), "memory", "shared").clusters is None
+    world.admin = False
+    assert _scope(await _status(), "memory", "private").clusters is None
+    world.memory_slots[(NS, vi.BUILD)] = vi.CLUSTERING
+    world.generation = [{"slot": vi.BUILD, "value": vi.CLUSTERING, "detail": rewriting}]
+    assert _scope(await _status(), "memory", "private").progress == 42
 
 
 async def test_a_failed_ivf_build_says_what_its_searches_read(world: World) -> None:

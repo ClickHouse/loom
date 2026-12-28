@@ -417,8 +417,9 @@ class ScopeStatus(BaseModel):
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's
     # size: a method the class does not serve, a graph of an agent's scope, a
-    # deployment state, or a graph or clusters a set queues at budget 0; none on a
-    # scope no set writes. Admin only.
+    # deployment state, or a graph or clusters a set queues at budget 0. Memory's
+    # `chunks` holds none, and the mirror's graph and clusters carry its remedy
+    # sentence. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
     # What the threshold watch last found of the scope, for an admin of the namespace. Null

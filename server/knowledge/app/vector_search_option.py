@@ -120,7 +120,9 @@ while a source's back-fill settles (reason `backfill_pending`) or while its grap
 pass the memory budget (reason `over_budget`), with no build time, verification or
 recall. A graph that waits for its copy's clusters (`methods.clustered_enough`, reason
 `copy_not_clustered`) reports the phase, progress, recall and budget limit of their
-build, from its `clusters` row. A whole-namespace scope the upgrade kept on its scan
+build, from its `clusters` row. A memory scope whose `ivf` serves or clusters reports
+the clusters and progress of its namespace's one copy build, from that build's
+`generation` and `build` rows. A whole-namespace scope the upgrade kept on its scan
 (source `upgrade`, `vector_index_upgrade`) that holds the graph minimum's chunks warns
 `kept_by_upgrade` while its class default is a graph or clusters. The class also carries
 its coded copy (`vector_copy`).
@@ -803,6 +805,32 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     return out
 
 
+async def _memory_clusters(
+    org: str, namespace: str, scope: str, state: methods.MethodState
+) -> dict[str, Any]:
+    """The clusters a memory scope's `ivf` serves and its build's progress while it
+    clusters, from the rows of the namespace's copy build that fills the scope's copy
+    (`methods.build_scope`), as the documents scope reports them (`_clusters`): the
+    clusters its `generation` row records of the serving generation, none for a copy read
+    as one cluster, and the share of the copy's rows its rewrite moved into their
+    clusters, from the `rewritten` and `rows` its `build` row records."""
+    unit = methods.build_scope("memory", scope, vi.IVF)
+    build = methods.slot("build", "memory", unit)
+    generation = methods.slot("generation", "memory", unit)
+    rows = {
+        str(r["slot"]): r["detail"]
+        for r in await index_state.read_slots(
+            scope_spec("memory", scope), [build, generation], org=org, namespace=namespace
+        )
+    }
+    built = rows.get(build) or {}
+    progress = None
+    if state.phase == "clustering" and built.get("method") == vi.IVF:
+        progress = rules.progress(int(built.get("rewritten") or 0), int(built.get("rows") or 0))
+    clusters = int((rows.get(generation) or {}).get("clusters") or 0) if state.generation else 0
+    return {"progress": progress, "clusters": clusters or None}
+
+
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
     """The namespace's coded copy: `ready`, since it is complete (`vector_copy`,
     `vector_copy_state`), with the namespace's live chunk rows of the serving `model`
@@ -837,7 +865,8 @@ async def _scope(
 ) -> ScopeStatus:
     """One scope's status, with what the threshold watch found of it (`threshold`). The
     documents whole-namespace scope (`docs` given) also reads what its index holds, and
-    for an admin (`reads`) the part figures."""
+    for an admin (`reads`) the part figures; a memory scope whose `ivf` serves or
+    clusters, its copy build's clusters and progress."""
     state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
     read_only = rules.READ_ONLY.get((cls, scope))
     # A read-only scope names why it follows others, unless what it serves has a reason
@@ -880,6 +909,8 @@ async def _scope(
             # them (`vector_index_read.plan`): the class's scan serves.
             fields.update(serving=methods.class_scan("documents"), reason=rules.REASON_DISABLED)
         facts = fields.pop("detail_facts", {})
+    if cls == "memory" and (state.serving == vi.IVF or state.phase == "clustering"):
+        fields.update(await _memory_clusters(org, namespace, scope, state))
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]
@@ -1113,16 +1144,13 @@ async def _refused(
     reads `docs` place it in, then at budget 0 any graph or clusters a set queues
     (`_budget_refusal`): a set of `ivf` on a scope whose namespace's one `ivf` build
     another scope asks for queues none (`methods.Switch.namespace_copy`). A scope no set
-    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method. A class
-    that serves no graph or clusters reads no deployment state."""
+    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method."""
     settable = [s for s in scopes if (cls, s) not in rules.READ_ONLY]
     served = methods.SERVED[cls]
     unserved: dict[str, str] = {
         m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
     }
     indexed = [m for m in _INDEXED if m in served]
-    if not indexed:
-        return dict.fromkeys(settable, unserved)
     facts = await reads.facts(docs)
     # Budget 0 refuses every graph and router a set queues, of any size.
     off = rules.SWITCHED_OFF if reads.weight is not None and reads.weight.limit == 0 else ""
@@ -1188,8 +1216,7 @@ class _AdminReads:
     """What an admin's status reads beyond a viewer's: the memory budget, None when
     unread, and the deployment states that refuse a method and the org's parts and the
     part budget of a graph table, each read once when first asked for: an answer with no
-    scope of a class that serves a graph or clusters, and a change that asks for no graph
-    or clusters, read none."""
+    scope, and a change that asks for no graph or clusters, read none."""
 
     org: str
     namespace: str

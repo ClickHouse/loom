@@ -217,6 +217,7 @@ describe("a scope's phase, progress and serving line", () => {
     for (const { seconds, text } of progress.rounding.durations) expect(durationText(seconds)).toBe(text);
     for (const { bytes, text } of progress.rounding.sizes) expect(size(bytes)).toBe(text);
     for (const { org_budget, line } of progress.rounding.budgets) expect(budgetText(org_budget)).toBe(line);
+    for (const { n, text } of progress.rounding.figures) expect(figure(n)).toBe(text);
   });
 
   it("word the org's budget use, and a memory budget switched off", () => {

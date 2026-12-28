@@ -260,6 +260,13 @@
         "org_budget": { "memory_share": null, "parts_share": 0.18 },
         "line": "Organization budget use: index memory budget switched off, parts 18%"
       }
+    ],
+    "figures": [
+      { "n": 1.125, "text": "1.13" },
+      { "n": 0.03125, "text": "0.0313" },
+      { "n": 998.5, "text": "999" },
+      { "n": 999.5, "text": "1,000" },
+      { "n": 0.1, "text": "0.1" }
     ]
   }
 }

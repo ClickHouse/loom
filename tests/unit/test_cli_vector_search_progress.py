@@ -70,3 +70,5 @@ def test_a_half_rounds_up_as_the_dashboard_rounds_it() -> None:
         assert size(case["bytes"]) == case["text"]
     for case in rounding["budgets"]:
         assert cli.budget_line({"org_budget": case["org_budget"]}) == [case["line"]]
+    for case in rounding["figures"]:
+        assert cli.figure(case["n"]) == case["text"], case

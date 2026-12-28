@@ -607,11 +607,12 @@ async def test_the_command_line_prints_a_memory_scopes_dry_run_and_its_clusters(
     async with _in_process.stores():
         await _vector_index.memory_ivf_until_ready(ns.org, NS)
         built = await index_state.copy_state(MEMORY_INDEX, ns.org, NS)
-    assert built.detail["generation"] > 0 and built.detail["clusters"] > 0, built.detail
+    clusters = built.detail["clusters"]
+    assert built.detail["generation"] > 0 and clusters > 0, built.detail
     await _state_read_since(time.monotonic())
 
     # The status `status --class memory` prints is the op's, line for line: the scope
-    # serves its clusters.
+    # serves the clusters its build trained, and both name their count.
     status = await ns.op("knowledge.vector_search_status", vector_class="memory")
     lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "memory")
     assert lines == cli.status_lines(status, "memory"), lines
@@ -621,7 +622,8 @@ async def test_the_command_line_prints_a_memory_scopes_dry_run_and_its_clusters(
         "ivf",
         "ready",
     ), status
-    assert "  private: configured ivf; serving ivf; ready" in lines, lines
+    assert private["clusters"] == clusters, status
+    assert f"  private: configured ivf; serving ivf, {clusters:,} clusters; ready" in lines, lines
 
 
 def _as_missing(r: httpx.Response, name: str) -> tuple[int, Any]:

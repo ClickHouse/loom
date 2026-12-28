@@ -542,6 +542,21 @@ describe("NamespaceHealthPanel", () => {
     expect(screen.queryByRole("heading", { name: "Vector method" })).toBeNull();
   });
 
+  // Fails when a collection's admin, whose role is no row of the namespace list, is read
+  // no status, or its row links anywhere but the collection's settings in the Library.
+  it("reads a collection's status and links its row to the collection's settings", async () => {
+    const collection = { org: "acme", namespace: "col-c", agent: "loom-ui" };
+    useStore.setState({ identity: collection, myNamespaces: [] });
+    vi.mocked(vectorSearchStatus).mockResolvedValue(vectors(THRESHOLD));
+    render(<NamespaceHealthPanel />);
+    const [line] = await lines();
+    expect(within(line).getByRole("link", { name: "Review in Vector search" })).toHaveAttribute(
+      "href",
+      "/library?namespace=col-c&collection=col-c&settings_tab=vector_search",
+    );
+    expect(vectorSearchStatus).toHaveBeenCalledWith(collection, expect.anything());
+  });
+
   // Fails when the page reads the status for a caller whose answer carries no finding.
   it("reads no vector status below admin", async () => {
     vi.mocked(vectorSearchStatus).mockResolvedValue(vectors(THRESHOLD));
