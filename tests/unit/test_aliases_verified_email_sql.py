@@ -1213,8 +1213,8 @@ async def test_the_entry_list_of_a_user_erasure_holds_what_the_users_account_alo
 ) -> None:
     """An account that stores its email unverified has the id alone: erin, and mallory,
     whose alias is not proved. dave has his handle, his verified email and the address of
-    his verified alias, not the alias that was removed. A deactivated account keeps its
-    verified email."""
+    his verified alias, not his alias that is not proved nor the one that was removed. A
+    deactivated account keeps its verified email."""
     from server.erasure.app import saga_steps
 
     # No row stores a proof time: the local client answers one as text, which a read of
@@ -1228,6 +1228,7 @@ async def test_the_entry_list_of_a_user_erasure_holds_what_the_users_account_alo
         f"{insert}"
         f" ('{ORG}', 'dave', 'bob@corp.example', 'admin', 'verified', 'admin', NULL, 1),"
         f" ('{ORG}', 'mallory', 'm@acme.example', 'admin', 'pending', 'admin', NULL, 1),"
+        f" ('{ORG}', 'dave', 'd@wait.example', 'admin', 'pending', 'admin', NULL, 1),"
         f" ('{ORG}', 'dave', 'd@gone.example', 'admin', 'verified', 'admin', NULL, 1)",
         # The removal is its own statement, so the engine holds it in a second part.
         f"{insert} ('{ORG}', 'dave', 'd@gone.example', 'admin', 'removed', 'admin', NULL, 2)",
