@@ -22083,7 +22083,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      its counts a key row for a second row of its key. So N writes no key row until every
      live process runs migration 450, as one read of the heartbeats kept 30 seconds says
      (`instances.fleet_at_cached`); an unread fleet writes none. The memory index's
-     migration is no earlier than 450 (`MEMORY_INDEX.migration`, 491 from rule 984):
+     migration is no earlier than 450 (`MEMORY_INDEX.migration`, 491 from rule 985):
      while a process below it is live no build begins or vouches for an index and N's
      searches read no graph, and once N-1 is gone each index vouched for before its last
      beat is built again from an empty partition, with both legs (`BEGAN_STALE`). The
@@ -24355,7 +24355,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      defaults until their record is written again. `tests/unit/test_record_relabel.py`
      checks N's side; the mixed-version gate does not check this rule.
 
-984. **Each memory scope is a build unit of its own, and a memory set names the scope**
+985. **Each memory scope is a build unit of its own, and a memory set names the scope**
      (`491_memory_scope_builds.sql`, no statement; `vector_index.SCOPE_BUILD_MIGRATION`):
      N builds, checks, moves in, turns off and drops each memory scope's partitions of
      `loom.memory_vectors` under the scope's own `build/memory/<scope>` and
