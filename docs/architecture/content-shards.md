@@ -29,7 +29,7 @@ The rows of `postings` do not depend on the granularity, so on a shard that
 the table again. From the rename to the drop nothing else may reach the shard: no ingestion,
 restore or move, no erasure pass or namespace drop, no masking or compaction pass, no
 recount and no search. A delete in that time misses the rows set aside, which then come
-back, and a search finds no postings. In the shard's database:
+back, and a search fails or finds too few postings. In the shard's database:
 
 ```sql
 RENAME TABLE postings TO postings_kept;
@@ -37,6 +37,10 @@ RENAME TABLE postings TO postings_kept;
 INSERT INTO postings SELECT * FROM postings_kept;
 DROP TABLE postings_kept;
 ```
+
+The `INSERT` commits its parts as it writes them, so one that fails partway leaves some of
+the rows in `postings`, and running it again would copy them twice. If it fails, run
+`TRUNCATE TABLE postings` and the `INSERT` again: `postings_kept` still holds every row.
 
 Before it makes any table, the runner reads the member's database engine, the hosts
 `system.clusters` lists for the database (a row for each replica of each shard of its

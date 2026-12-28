@@ -303,12 +303,12 @@ _POSTINGS = (
     "100 + number % 50, number % 7 FROM numbers(6144)"
 )
 # The operator's step on a refused shard (docs/architecture/content-shards.md#the-schema):
-# the table renamed aside, the files applied with no `postings`, the rows back.
+# the table renamed aside, the files applied with no `postings`, the rows copied back, and
+# on a failed copy the table emptied before the copy runs again.
 _ASIDE = "RENAME TABLE {db}.postings TO {db}.postings_kept"
-_BACK = (
-    "INSERT INTO {db}.postings SELECT * FROM {db}.postings_kept",
-    "DROP TABLE {db}.postings_kept",
-)
+_COPY = "INSERT INTO {db}.postings SELECT * FROM {db}.postings_kept"
+_EMPTY = "TRUNCATE TABLE {db}.postings"
+_DROP = "DROP TABLE {db}.postings_kept"
 
 
 def _postings(ch_client: Any, database: str) -> list[Any]:
@@ -326,7 +326,7 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
 ) -> None:
     """A shard migrated before `postings` took granularity 2,048 refuses it, dropping
     nothing, while `postings` holds a row, and takes it with every row once the rows are
-    moved aside and back."""
+    moved aside and back, the table emptied before a failed copy runs again."""
     files = content_migrate.migration_files()
     [step] = [f.name for f in files if f.name.endswith("_postings_granularity.sql")]
     database = f"cs_{uuid.uuid4().hex[:12]}"
@@ -346,7 +346,12 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
         assert _postings(ch_client, database) == rows
         ch_client.command(_ASIDE.format(db=database))
         assert await _migrate(database) == [f.name for f in files if f.name >= step]
-        for statement in _BACK:
+        # A copy that committed its rows and still failed, as when its reply is lost: run
+        # again, it copies every row twice, so the step empties the table first.
+        ch_client.command(_COPY.format(db=database))
+        ch_client.command(_COPY.format(db=database))
+        assert len(_postings(ch_client, database)) == 2 * len(rows)
+        for statement in (_EMPTY, _COPY, _DROP):
             ch_client.command(statement.format(db=database))
         assert "index_granularity = 2048," in _create_query(ch_client, database, "postings")
         assert _postings(ch_client, database) == rows
