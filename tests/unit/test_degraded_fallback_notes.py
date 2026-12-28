@@ -444,7 +444,11 @@ async def _linked_answer(mp: pytest.MonkeyPatch) -> Any:
 async def _fix_candidate(mp: pytest.MonkeyPatch) -> Any:
     from server.tracker.app import links
 
-    return await links.fix_candidate("o", "t", 5, repo=_src("candidates_for_issue"))
+    async def external() -> bool:
+        return False
+
+    source = SimpleNamespace(reads_loom=external)  # a binding on its external database
+    return await links.fix_candidate(source, "o", "t", 5, repo=_src("candidates_for_issue"))
 
 
 async def _patch_history_timeout(mp: pytest.MonkeyPatch) -> Any:
