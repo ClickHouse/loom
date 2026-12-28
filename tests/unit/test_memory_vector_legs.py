@@ -33,7 +33,7 @@ from tests.unit.clickhouse_local import ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "m", 4
-TARGETS = {"n": (MODEL, WIDTH)}
+TARGETS = {("n", "private"): (MODEL, WIDTH)}
 
 
 def test_the_key_leg_migration_is_the_file_that_adds_the_leg_to_both_tables() -> None:
@@ -162,11 +162,15 @@ def _key(name: str, leg: str) -> memory_index.Key:
 
 def _turn(store: _Store, spent: Any = lambda: False, detail: dict | None = None) -> Any:
     plane = SimpleNamespace(
-        store=store, parse_key=memory_index.parse_key, leg_of=memory_index.leg_of, spare_keys=10
+        parse_key=memory_index.parse_key, leg_of=memory_index.leg_of, spare_keys=10
     )
     env = SimpleNamespace(model=MODEL, width=WIDTH, spent=spent)
     return SimpleNamespace(
-        env=env, detail={} if detail is None else detail, plane=plane, scope=("o", "n")
+        env=env,
+        detail={} if detail is None else detail,
+        plane=plane,
+        store=store,
+        org_ns=("o", "n"),
     )
 
 
@@ -200,19 +204,25 @@ def test_a_kept_count_that_is_not_one_reads_as_none() -> None:
         assert vi.kept_legs(other) == {}
 
 
-def test_memory_serves_hnsw_and_its_scopes_read_the_namespace_wide_build_row() -> None:
-    """One build of the namespace fills both scopes' partitions and writes the bare
-    `build` row: a scope that waited for a row of its own would never serve its graph."""
+def test_each_memory_scope_serves_hnsw_by_its_own_build_row() -> None:
+    """Each scope's build fills its own partitions and writes its own `build` row, which
+    its searches read; the namespace-wide `build` row a build of the release before
+    wrote for both is no scope's."""
     assert "hnsw" in methods.SERVED["memory"]
+    namespace_wide = {("n", methods.slot("method", "memory")): "hnsw", ("n", "build"): vi.READY}
     values = index_state.SlotValues(
-        {("n", methods.slot("method", "memory")): "hnsw", ("n", "build"): vi.READY}
+        {**namespace_wide, ("n", methods.slot("build", "memory", "private")): vi.READY}
     )
-    for scope in ("private", "shared"):
-        state = methods.method_from(values, "n", "memory", scope)
-        assert (state.configured, state.serving, state.source) == ("hnsw", "hnsw", "override")
-    # Without the build row both scopes serve the scan.
-    queued = index_state.SlotValues({("n", methods.slot("method", "memory")): "hnsw"})
-    assert methods.method_from(queued, "n", "memory", "private").serving == "codes_first"
+    private = methods.method_from(values, "n", "memory", "private")
+    assert (private.configured, private.serving, private.source) == ("hnsw", "hnsw", "override")
+    shared = methods.method_from(values, "n", "memory", "shared")
+    assert (shared.configured, shared.serving, shared.phase) == ("hnsw", "codes_first", "queued")
+    assert (
+        methods.method_from(
+            index_state.SlotValues(namespace_wide), "n", "memory", "private"
+        ).serving
+        == "codes_first"
+    )
 
 
 def test_a_default_row_returns_the_scope_to_the_class_default() -> None:

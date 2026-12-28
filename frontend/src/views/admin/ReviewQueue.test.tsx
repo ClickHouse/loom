@@ -124,6 +124,8 @@ vi.mock("../../api/labels", async (importOriginal) => ({
     counts: [],
     declared: [],
     external: [],
+    disclosures: [],
+    requests: [],
     next_cursor: null,
   })),
   labelledWaiting: vi.fn(async () => []),
@@ -2678,6 +2680,42 @@ describe("ReviewQueue", () => {
     await waitFor(() => selected(/Labelled outputs/), WAIT);
     expect(tabNames()).toEqual(["Labelled outputs3"]);
     expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+  });
+
+  // Fails if a writer whom publication requests name, and who reviews no labelled output, is
+  // not offered Labelled outputs, or if the tab keeps whoami's count once Labelled outputs
+  // lists fewer requests (one was declined or published since), as the rail's badge does not.
+  it("opens on Labelled outputs for a writer whom publication requests name", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    const nothing = vi.mocked(labelledList).getMockImplementation()!;
+    const asked = {
+      request_id: "r1",
+      memory_id: "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e",
+      title: "deploy-day",
+      target: "ns-a",
+      requester: "x@example.com",
+      opened_at: "2026-03-02T09:30:00Z",
+      items: [],
+      keeps: [],
+    };
+    vi.mocked(labelledList).mockImplementation(async (scope, view, opts) => ({
+      ...(await nothing(scope, view, opts)),
+      requests: view === "requests" ? [asked] : [],
+    }));
+    onTestFinished(() => {
+      vi.mocked(labelledList).mockImplementation(nothing);
+      useStore.setState({ requestsListed: null });
+    });
+    seed("ns-a", "writer");
+    act(() =>
+      useStore.setState({
+        whoami: { ...person, declassifies: false, publication_requests: 2 },
+        requestsListed: null,
+      }),
+    );
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    await waitFor(() => expect(tabNames()).toEqual(["Labelled outputs1"]), WAIT);
   });
 
   // Fails if the tab is offered to a caller who neither reviews labelled outputs nor

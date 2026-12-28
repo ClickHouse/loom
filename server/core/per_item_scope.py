@@ -31,15 +31,20 @@ own, else the deployment default) is `any`, `people` or `off`, and a read the li
 refuses (`refusing`, `admits`) leaves out that collection's per-item content, which the
 answer's entry then names as `clamped` with the limit's name (`note_clamped`).
 
-An automatic read that checks items (`Items.ADMITTED`, as `true` does) by a caller that
-reads as a person carries that person's kept rows of the caller's writer actor
-(`PerItemScope.own_kept`): a write kept for its person is filed under the person's user,
-so a framework store that reads under another user, or under none, would not read its own
-save back. A kept row's label carries the items it was drawn from, so a read that checks
-none could serve no such row. `memory.get`, `memory.bulk_get` and `memory.list` read
-those rows of the namespace's derived shadow whatever user they name, and so do the reads
-built on them (`procedure.list`, a procedure's value); every other read leaves the field
-unread.
+An automatic read that serves the caller's own per-item rows (`Rows.OWN`, as `"own"`
+does, or `Rows.ADMITTED`, as `true` does) by a caller that reads as a person carries that
+person's kept rows of the caller's writer actor (`PerItemScope.own_kept`): a write kept
+for its person is filed under the person's user, so a framework store that reads under
+another user, or under none, would not read its own save back. A `memory.get`,
+`memory.list` or `memory.bulk_get` that sends no field over HTTP from no build at or
+above its client's entry carries them too (`client_build.EARLIER_STORE_READS`): an
+earlier release's stores send such reads, and mark none. A dashboard session's read
+never carries them that way, as no store reads through one. A kept row's label carries
+the items it was drawn from, so a read that serves no per-item row could serve no such
+row. `memory.get`, `memory.bulk_get` and `memory.list` read those rows of the namespace's
+derived shadow whatever user they name, and so do the reads built on them
+(`procedure.list`, a procedure's value) under an automatic request; every other read
+leaves the field unread.
 
 Under a scope that counts, each read that counts what it leaves out says so
 (`note_left_out`), and the answer then carries one `include_per_item` entry in its
@@ -177,12 +182,14 @@ class PerItemScope:
     # The answer carries the `include_per_item` entry of `applied`.
     counts: bool = False
     requested: Sent = None
-    # The caller's own kept rows, carried by every automatic read that checks items
-    # (`Items.ADMITTED`); None for any other read.
+    # The caller's own kept rows, carried by every automatic read, and every earlier store
+    # read that sends no field (`_reads_back_own_saves`), that serves the caller's own
+    # per-item rows (`Rows.OWN` or `Rows.ADMITTED`); None for any other read.
     own_kept: OwnKept | None = None
     # True while a read whose request serves no document checks its rows' items
-    # (`checking_rows`), or while a request that serves its own rows alone checks the
-    # items of the sets holding them (`namespace_labels._readable_item_sets`):
+    # (`checking_rows`), or while a request that serves its own per-item rows alone
+    # (`Rows.OWN`) checks the items of the label sets it reads
+    # (`namespace_labels._readable_item_sets`):
     # `source_access.prepare` marks no mirror, and `namespace_labels._note_taken` notes
     # only the sets that carry no items; the read notes what it serves.
     checks_rows: bool = False
@@ -202,6 +209,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
     def scope(
         items: Items, rows: Rows, *, counts: bool, clamp: frozenset[str] = frozenset()
     ) -> PerItemScope:
+        reads_back = rows is not Rows.NONE and _reads_back_own_saves(sent, facts)
         return PerItemScope(
             items=items,
             rows=rows,
@@ -210,7 +218,7 @@ def resolve(cls: CensusClass | None, sent: Sent, facts: RequestFacts) -> PerItem
             own_actor=facts.own_actor,
             counts=counts,
             requested=sent,
-            own_kept=facts.own_kept if facts.automatic and items is Items.ADMITTED else None,
+            own_kept=facts.own_kept if reads_back else None,
         )
 
     if cls is CensusClass.RENDERED:
@@ -246,10 +254,24 @@ def primer_scope(sent: Sent, facts: RequestFacts) -> PerItemScope:
 def _earlier_client(facts: RequestFacts) -> bool:
     """An HTTP read an earlier release's client makes on its own, by its op and build.
     An MCP tool call is a deliberate read, never one of them."""
-    return (
-        facts.transport == "http"
-        and facts.op in client_build.EARLIER_AUTOMATIC_READS
-        and not client_build.at_least(facts.build)
+    return facts.op in client_build.EARLIER_AUTOMATIC_READS and _earlier_build(facts)
+
+
+def _earlier_build(facts: RequestFacts) -> bool:
+    """An HTTP request that names no build at or above its client's entry."""
+    return facts.transport == "http" and not client_build.at_least(facts.build)
+
+
+def _reads_back_own_saves(sent: Sent, facts: RequestFacts) -> bool:
+    """An automatic read, or an earlier store's read: one of
+    `client_build.EARLIER_STORE_READS` sent over HTTP with no field from no build at or
+    above its client's entry, by a caller other than a dashboard session, through which no
+    store reads."""
+    return facts.automatic or (
+        sent is None
+        and facts.caller_kind != "dashboard"
+        and facts.op in client_build.EARLIER_STORE_READS
+        and _earlier_build(facts)
     )
 
 

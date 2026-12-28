@@ -40,6 +40,9 @@ from tests.unit.test_knowledge_source_slack import (
     _update,
     _World,
 )
+from tests.unit.test_knowledge_source_slack import (
+    _chat_mined_by_default as _chat_mined_by_default,  # the fixture
+)
 from tests.unit.test_knowledge_source_slack import world as world  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -204,9 +207,20 @@ def test_member_access_needs_sign_in_and_is_never_mined(
     refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS)))
     assert refused["reason"] == "members_need_auth"
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    out = _added(world, MEMBERS, mine_decisions=True)
-    assert not mining.served_mines(_stored(world))
+    out = _added(world, MEMBERS)
+    assert not mining.served_mines(_stored(world)) and not _stored(world).mine_decisions
     assert "A language model reads them" not in out.notice
+
+
+@pytest.mark.parametrize("sent", [{"mine_decisions": True}, {"mining": {"daily_budget_usd": 5}}])
+def test_member_access_refuses_mining_before_any_slack_request(
+    world: _World, private: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    """Fails when a source kept in the mirror, whose documents are never mined, stores
+    mining turned on or mining options, or is refused only after Slack was asked."""
+    refused = _refusal(app.handle_knowledge_source_add(_private_add(MEMBERS, **sent)))
+    assert (refused["code"], refused["message"]) == ("BAD_CONFIG", mining.NOT_SHOWN_TO_ALL)
+    assert world.slack.requests == [] and world.store.rows == {}
 
 
 def test_member_access_needs_mirrored_sources_and_namespace_access_does_not(

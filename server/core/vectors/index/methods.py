@@ -26,40 +26,57 @@ one, after its kind and class, which hold none.
 - `codes_first` on a table without a Quantized codec reads as `exact`;
 - `hnsw` serves once its `build` row says `ready`, and the scan serves until then,
   unless the build keeps the graph it replaces serving until it moves its own parts in
-  (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are
-  partitions of one graph table that one build of the namespace fills, so both read the
-  namespace-wide `build` row; so do a conversation's agent scopes (`agent:<agent>`),
-  whose partitions one build of the namespace fills too. A scope whose `hnsw` is the
-  class default has a build only once its graph is asked for
-  (`state.SlotValues.graphs`): a document namespace's discovery queues it past the graph
-  minimum, and a set of the class default over another method queues it at once. A
-  memory or agent scope of the class default reads the namespace-wide graph once the
-  namespace-wide `method` row says `hnsw`, whose build fills its partition
+  (`state.SlotValues.serving_graphs`). The memory scopes `private` and `shared` are build
+  units of their own (`IndexSpec.scopes`): each reads its own `build` row, of the build
+  of its partitions of the graph table. A conversation's agent scopes (`agent:<agent>`)
+  read the namespace-wide `build` row, since one build of the namespace fills every
+  agent's partition. A scope whose `hnsw` is the class default has a build only once its
+  graph is asked for (`state.SlotValues.graphs`): a document namespace's discovery
+  queues it past the graph minimum, and a set of the class default over another method
+  queues it at once. An agent scope of the class default reads the namespace-wide graph
+  once the namespace-wide `method` row says `hnsw`, whose build fills its partition
   (`_namespace_graph`). Until then the scan serves, and a document namespace reads phase
   `below_minimum`, or `queued` while the discovery's row lists it past the minimum with
   its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
-  budget (`state.SlotValues.over_budget`). A mirror, a code store and a derived shadow
-  get no such graph, and read `default_not_built` as any other scope does. A graph of a
-  class whose copy holds every namespace's rows (documents, `WHOLE_COPY_CLASSES`), set
-  or the class default's, whose copy holds the class's scan threshold's rows and is not
-  clustered and verified waits for those clusters (`clustered_enough`), so a search its
-  graph cannot serve reads the probed clusters, never every row, unless it served when
-  its namespace's first clusters build was queued: that graph keeps serving through
-  every later reset and rebuild. A waiting graph's scope serves the scan, in its
-  clusters build's phase (`clusters_phase`), with the reason `copy_not_clustered`;
+  budget (`state.SlotValues.over_budget`). A memory scope, a code store and a derived
+  shadow get no such graph, and read `default_not_built` as any other scope does. A
+  graph of a class whose copy holds every namespace's rows (documents,
+  `WHOLE_COPY_CLASSES`), set or the class default's, whose copy holds the class's scan
+  threshold's rows and is not clustered and verified waits for those clusters
+  (`clustered_enough`), so a search its graph cannot serve reads the probed clusters,
+  never every row, unless it served when its namespace's first clusters build was
+  queued: that graph keeps serving through every later reset and rebuild. A waiting
+  graph's scope serves the scan, in its clusters build's phase (`clusters_phase`), with
+  the reason `copy_not_clustered`;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
   cluster, a scan of the whole coded copy. Its phase is its `build` row's. The memory
-  copies hold the rows of `ivf` scopes alone, filled by the scope's build, so a memory
-  scope serves `ivf` only once its `build` row is the `ivf` build's own and `ready`
-  (`state.SlotValues.clustered`), and the scan until then. Its `generation` row is that
-  of its `build` row's scope (`build_scope`): the memory scopes `private` and `shared`
-  read the namespace-wide one, one generation clustering both;
+  copies hold the rows of the namespaces with an `ivf` scope alone, filled by the
+  namespace's one `ivf` build, so a memory scope serves `ivf` only once its `build` row
+  is the `ivf` build's own and `ready` (`state.SlotValues.clustered`), and the scan
+  until then. A memory scope whose `ivf` is the class default serves it only while a
+  scope's row asks for that build (`_copy_asked`): with none, no write copies into the
+  copy and the build's sweep deletes it, so the scan serves, with the reason
+  `default_not_built`. Its `build` and `generation` rows are those of its clusters'
+  build scope (`build_scope`): the memory scopes `private` and `shared` read the
+  namespace-wide ones, since one `ivf` build of the namespace fills its copy with both
+  scopes' rows and one generation clusters both. A scope of any other class whose `ivf`
+  is the class default is served by the class's scan, as a search reads it: searches
+  route by no cluster, and no build reads the default;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what
   serves, the graph it moves from only while the row keeps that graph's figures
   (`domain.kept_graph`, `state.SlotValues.serving_graphs`), the scan otherwise. A move
-  of any other scope serves at once: no build checks it.
+  of any other scope serves at once: no build checks it;
+- the memory scope `chunks` has no `method` row: it is configured with
+  `classes.chunks_method` of the two memory scopes, from the source of the one that
+  names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
+  as its scan while the other's builds. Its `hnsw` is the chunk graph's, built while
+  either scope's method row, or the namespace's it falls back to, says `hnsw`, and its
+  `ivf` the chunk copy's (`loom.memory_chunk_ivf`), built while neither says `hnsw` and
+  one says `ivf`; each is read by its own `build` row (`build/memory/chunks`), its `ivf`
+  by its own `generation` row too. Any other method is served as its table's scan
+  (`scan_method`), which the chunk leg reads whatever the method.
 
 What a graph scope of documents reads while its graph cannot serve a search is its
 `fallback` row's choice, else the deployment's `vector_graph_fallback` (`fallback_of`):
@@ -82,13 +99,25 @@ that waits for a slot and for a move whose row was lost (`build.requeue_move`).
 `classes_present` and `scopes_of` are what the status reads to list a namespace's
 classes and scopes.
 
+A memory scope's set writes that scope's rows alone: a reset of its own before a queued
+graph, its queued build row and its method row. A set of `ivf` queues the namespace's
+one `ivf` build instead, on the namespace-wide `build` row (`build_scope`), unless the
+other scope already reads `ivf` and that build did not fail (`Switch.namespace_copy`).
+A namespace-wide memory `method` row an admin wrote before stays the override of a scope
+with no row of its own, for its search and for its build (`method_from`,
+`state.build_state_sql`); no set writes it.
+
 Memory's write-time conflict check reads `method_for` to pick its candidate read, and
 memory search's vector leg (`memory_vector_leg.plan_leg`) to pick its read of a scope.
 The document read plan (`vector_index_read.plan`) reads the org's slots once and ranks
-each namespace of a search by `method_from` over them. A build begins only for a
-namespace whose graph is asked for (`domain.indexed_namespaces`) or whose `method` row
-says `ivf`, so both rank a scope whose `ivf` is the class default, or whose default
-`hnsw` no build is asked for, by its scan.
+each namespace of a search by `method_from` over them. A build begins only for a build
+unit whose graph is asked for (`domain.asks_graph`: its `method` row, or the
+namespace-wide one it reads, says `hnsw`, or it holds a graph's build with no override)
+or for a namespace where a scope's row says `ivf` (`domain.asks_clusters`), so a scope
+whose default `hnsw` no build is asked for is ranked by its scan, and so is a document
+namespace whose `ivf` is the class default. A memory scope whose `ivf` is the class
+default reads the namespace's copy while the other scope's row asks for its build,
+which fills the copy with both scopes' rows, and its scan otherwise.
 """
 
 from __future__ import annotations
@@ -99,19 +128,21 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeGuard, get_args
 
-from server.core.ch import own_write_reads
-from server.core.naming import is_reserved_name
+from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf, state, thresholds
 from server.core.vectors.index.classes import (
+    CHUNKS_SCOPE,
     CLASS_TABLES,
+    MEMORY_SCOPES,
     VECTOR_CLASSES,
     WHOLE_COPY_CLASSES,
     Method,
     VectorClass,
+    chunks_method,
     scanned_columns,
 )
 from server.settings import settings
@@ -161,14 +192,15 @@ SERVED: Final[Mapping[VectorClass, frozenset[Method]]] = MappingProxyType(
         "memory": frozenset({"exact", "codes_first", "hnsw", "ivf"}),
     }
 )
-# The memory scopes whose rows one graph table holds, a partition each: one build of the
-# namespace fills both, under the namespace-wide `build` row.
-_MEMORY_GRAPH_SCOPES: Final = frozenset({"private", "shared"})
-# The memory scope of the chunk index, whose `build` and purge rows are its own
-# (`IndexSpec.own_slots`).
-MEMORY_CHUNK_SCOPE: Final = "chunks"
+# The table of the memory scope `chunks`, whose graph is the chunk index's
+# (`memory.domain.vector_index.MEMORY_CHUNK_INDEX`, whose `build` row is
+# `build/memory/chunks`) and whose scan its leg reads otherwise.
+_CHUNKS_TABLE: Final = CLASS_TABLES["memory"][1].base
 # The scopes whose graph indexes a base table other than their class's first.
-_SCOPE_BASES: Final = {("memory", MEMORY_CHUNK_SCOPE): "loom.memory_chunks"}
+_SCOPE_BASES: Final = {("memory", CHUNKS_SCOPE): _CHUNKS_TABLE}
+# The scopes of a class whose index follows the class's scope build units
+# (`IndexSpec.follows`): the chunk index follows the memory scopes.
+_FOLLOWERS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType({"memory": (CHUNKS_SCOPE,)})
 # The prefix of a conversation's agent scope, whose partition one build of the namespace
 # fills beside every other agent's (`classes.BaseSpec.agent_scoped`).
 AGENT_SCOPE: Final = "agent:"
@@ -185,7 +217,9 @@ Source = Literal["default", "override", "upgrade"]
 # document namespace below the graph minimum (`below_min_size`) or past it with its
 # back-fill unsettled (`backfill_pending`) or its graph past the memory budget
 # (`over_budget`), or any other scope (`default_not_built`), whose class default no build
-# reads: a mirror's, a code store's or a derived shadow's whole namespace among them.
+# reads: a code store's or a derived shadow's whole namespace among them. A memory
+# scope whose `ivf` is the class default reads `default_not_built` too while no scope's
+# row asks for the namespace's copy (`_copy_asked`).
 Reason = Literal[
     "method_not_served",
     "unknown_method",
@@ -206,7 +240,7 @@ Fallback = Literal["copy", "exact"]
 FALLBACKS: Final[tuple[Fallback, ...]] = get_args(Fallback)
 COPY_NOT_CLUSTERED: Final = "copy_not_clustered"
 # The reasons of a scope whose `hnsw` is the class default and whose graph no build is
-# asked for (`_unasked`).
+# asked for (`_unasked`), and of a memory scope whose `ivf` is, with no copy asked for.
 UNASKED: Final[frozenset[Reason]] = frozenset(
     {"below_min_size", "backfill_pending", "over_budget", "default_not_built"}
 )
@@ -253,13 +287,7 @@ def slot(kind: SlotKind, cls: VectorClass, scope: str = "") -> str:
         return f"{kind}/{cls}"
     if not scope:
         return kind
-    return scope_prefix(kind, cls) + scope
-
-
-def scope_prefix(kind: SlotKind, cls: VectorClass) -> str:
-    """What the slot name of a scope of (kind, class) begins with, the scope following
-    it: `<kind>/<class>/`."""
-    return f"{kind}/{cls}/"
+    return vi.scope_prefix(kind, cls) + scope
 
 
 # The namespace-wide rows of a document namespace's `ivf` method: the centroid
@@ -376,14 +404,17 @@ def clusters_phase(value: str) -> MethodPhase:
     return "queued" if phase == "ready" else phase
 
 
-def build_scope(cls: VectorClass, scope: str) -> str:
-    """The scope whose `build` row says whether a scope's graph or clusters are ready,
-    and whose `generation` row an `ivf` scope reads: the namespace-wide one for a memory
-    scope and for a conversation's agent scope, since one build of the namespace fills
-    every such scope's partition or rows; the scope's own for any other."""
-    if cls == "memory" and scope in _MEMORY_GRAPH_SCOPES:
-        return ""
+def build_scope(cls: VectorClass, scope: str, method: str) -> str:
+    """The scope whose `build` row says whether a scope's graph (`method` `hnsw`) or
+    clusters (`ivf`) are ready, and whose `generation` row an `ivf` scope reads: the
+    namespace-wide one for a conversation's agent scope, since one build of the
+    namespace fills every agent's partition, and for a memory scope's clusters, since
+    one `ivf` build of the namespace fills its coded copy with both scopes' rows; the
+    scope's own for any other, a memory scope's graph included, which a build unit of
+    its own fills (`IndexSpec.scopes`)."""
     if cls == "conversations" and scope.startswith(AGENT_SCOPE):
+        return ""
+    if cls == "memory" and scope in MEMORY_SCOPES and method == vi.IVF:
         return ""
     return scope
 
@@ -450,12 +481,44 @@ async def method_for(
     return method_from(await state.slot_values(spec, org), ns, cls, scope)
 
 
+def _method_row(
+    values: state.SlotValues, ns: str, cls: VectorClass, scope: str
+) -> tuple[str, Source]:
+    """The `method` row a scope follows and who wrote it: a scope with no row of its own
+    takes the namespace-wide row, and `vi.DEFAULT` is no override."""
+    method_slot = (ns, slot("method", cls, scope))
+    raw = values.get(method_slot, "")
+    if scope and not raw:
+        method_slot = (ns, slot("method", cls))
+        raw = values.get(method_slot, "")
+    if not raw or raw == vi.DEFAULT:
+        return "", "default"
+    # An admin's choice, or the upgrade's.
+    return raw, "upgrade" if method_slot in values.by_upgrade else "override"
+
+
 def method_from(
     values: state.SlotValues | None, ns: str, cls: VectorClass, scope: str = ""
 ) -> MethodState:
     """`method_for` over an org's slot values as `state.slot_values` read them, for a
     caller that resolves many namespaces from one read; None, an unread state, serves
-    the class's scan."""
+    the class's scan. An access mirror reads no slot: it serves `codes_first`, its one
+    method in this release, as its default, the compressed scan of the access lists that
+    may admit the reader with the per-row access check, which reads the whole mirror by
+    exact scan where those lists do not narrow the read."""
+    if is_mirror_name(ns):
+        fixed = served("codes_first", cls)
+        return MethodState(
+            cls,
+            scope,
+            configured=fixed,
+            serving=fixed,
+            phase="ready",
+            source="default",
+            reason=None,
+        )
+    if cls == "memory" and scope == CHUNKS_SCOPE:
+        return _chunks(values, ns)
     scan = class_scan(cls)
     if values is None:
         return MethodState(
@@ -467,22 +530,13 @@ def method_from(
             source="default",
             reason="state_unread",
         )
-    method_slot = (ns, slot("method", cls, scope))
-    raw = values.get(method_slot, "")
-    if scope and not raw:  # a scope with no row of its own takes the namespace-wide row
-        method_slot = (ns, slot("method", cls))
-        raw = values.get(method_slot, "")
-    if raw == vi.DEFAULT:  # no override, and no namespace-wide fallback
-        raw = ""
-    source: Source = "default"
-    if raw:  # an admin's choice, or the upgrade's
-        source = "upgrade" if method_slot in values.by_upgrade else "override"
+    raw, source = _method_row(values, ns, cls, scope)
     method, reason = _configured(raw, cls)
     serving: Method = method
     phase: MethodPhase = "ready"
     # The `build` row that says whether the scope's method is ready (`build_scope`): a
     # move is of the documents namespace-wide scope alone, whose own row it is.
-    build_slot = (ns, slot("build", cls, build_scope(cls, scope)))
+    build_slot = (ns, slot("build", cls, build_scope(cls, scope, method)))
     build = values.get(build_slot, "")
     move = values.moves.get(build_slot) if moves_checked(cls, scope) else None
     if method not in SERVED[cls]:
@@ -510,6 +564,16 @@ def method_from(
             # scan serves meanwhile, as it does while the graph is built.
             phase = clusters_phase(values.get((ns, slot("clusters", cls, scope)), ""))
             serving, reason = scan, COPY_NOT_CLUSTERED
+    elif method == "ivf" and source == "default" and cls != "memory":
+        # Searches route by no cluster and no build reads the class default: the scan
+        # serves (`serves_once_ready`), and a move away from it moves from that scan.
+        serving = scan
+        phase, reason = _QUEUED
+    elif method == "ivf" and source == "default" and not _copy_asked(values, ns):
+        # No memory scope's row asks for the namespace's copy build: the writes stop
+        # copying into the copy and its sweep deletes it, whatever its `build` row still
+        # says. While one does, that build fills the copy with this scope's rows too.
+        serving, phase, reason = scan, "queued", "default_not_built"
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
         if cls not in WHOLE_COPY_CLASSES and (
@@ -520,18 +584,14 @@ def method_from(
             serving = scan
             if phase == "ready":
                 phase = "queued"
-            reason = (
-                "failed"
-                if build == vi.FAILED
-                else "building"
-                if build in (vi.CLUSTERING, vi.VERIFYING)
-                else "not_built"
-            )
+            reason = _ivf_unready(build)
     # The generation a graph scope's fallback reads through: none for a scope of the class
     # default whose graph is not asked for.
     graph = method == "hnsw" and reason not in UNASKED and cls in WHOLE_COPY_CLASSES
     generation = (
-        generation_of(values.get((ns, slot("generation", cls, build_scope(cls, scope))), ""))
+        generation_of(
+            values.get((ns, slot("generation", cls, build_scope(cls, scope, method))), "")
+        )
         if serving == "ivf" or graph
         else 0
     )
@@ -549,6 +609,109 @@ def method_from(
         generation=generation,
         fallback=fallback_of(cls, values.get((ns, slot("fallback", cls, scope)), "")),
     )
+
+
+def _chunks(values: state.SlotValues | None, ns: str) -> MethodState:
+    """The memory scope `chunks`: configured with `chunks_method` of the two memory
+    scopes, from the source of the one that names it (`private` on a tie), which reads
+    `codes_first` as `exact` where the table has no codec. Its `hnsw` is the chunk
+    graph's, built while either scope's own `method` row, or with none the namespace's,
+    says `hnsw`, and its `ivf` the chunk copy's, built while neither says `hnsw` and one
+    says `ivf` (`IndexSpec.follows`, `domain.follows_method`). The graph serves once its
+    own `build` row says `ready`, or while that build keeps the graph it replaces
+    serving; the clusters once that row is the `ivf` build's own and `ready` under the
+    reset the chunk index reads (`state.SlotValues.clustered`), at the generation its
+    own `generation` row names; the scan of its table until then. A scope whose `hnsw`
+    or `ivf` is the class default builds nothing: while the other scope's asks for a
+    build it ranks as its scan, so the chunks scope serves what the chunk build builds,
+    and while neither asks for one the chunks scope reads as theirs: `default_not_built`,
+    for a default `hnsw` and a default `ivf` alike. Any other method is served as that
+    scan, which the chunk leg reads whatever the method: `method_not_served` names a
+    configured method it does not read. An unread state
+    serves the scan. `values` are the chunk index's state's, which reads its own `build`
+    row's graph (`state.SlotValues.serving_graphs`)."""
+    scopes = [method_from(values, ns, "memory", s) for s in MEMORY_SCOPES]
+    private, shared = scopes
+    # The chunk build follows the scopes' rows alone (`domain.follows_method`): while one
+    # asks for a build, a scope whose `hnsw` or `ivf` asks for none ranks as its scan.
+    asking = any(m.configured in ("hnsw", "ivf") and _asked(m) for m in scopes)
+    ranked = [class_scan("memory") if asking and not _asked(m) else m.configured for m in scopes]
+    configured = chunks_method(*ranked)
+    picked = private if ranked[0] == configured else shared
+    serving: Method = scan_method(_CHUNKS_TABLE)
+    if configured == "codes_first" and serving == "exact":
+        configured = "exact"
+    phase: MethodPhase = "ready"
+    reason: Reason | None = "method_not_served" if serving != configured else None
+    build_slot = (ns, slot("build", "memory", CHUNKS_SCOPE))
+    build = "" if values is None else values.get(build_slot, "")
+    generation = 0
+    if values is None:
+        reason = "state_unread"
+    elif configured in ("hnsw", "ivf") and not asking:
+        # No scope's `hnsw` or `ivf` asks for a build: nor does the chunk build, which
+        # follows their rows.
+        phase, reason = picked.phase, picked.reason
+    elif configured == "hnsw":
+        reason = None
+        if build != vi.READY:
+            phase, reason = _NOT_READY.get(build, _QUEUED)
+        if build == vi.READY or build_slot in values.serving_graphs:
+            serving, reason = "hnsw", None
+    elif configured == "ivf":
+        phase = _IVF_PHASES.get(build, "queued")
+        if build == vi.READY and build_slot in values.clustered:
+            serving, reason = "ivf", None
+            generation = generation_of(
+                values.get((ns, slot("generation", "memory", CHUNKS_SCOPE)), "")
+            )
+        else:
+            phase = "queued" if phase == "ready" else phase
+            reason = _ivf_unready(build)
+    return MethodState(
+        "memory",
+        CHUNKS_SCOPE,
+        configured=configured,
+        serving=serving,
+        phase=phase,
+        source=picked.source,
+        reason=reason,
+        # The chunk index has one graph table (`IndexSpec.tables`): no slot names another.
+        table=_graph_table("memory", CHUNKS_SCOPE, "") if serving == "hnsw" else None,
+        generation=generation,
+    )
+
+
+def _asked(state: MethodState) -> bool:
+    """Whether a memory scope's `hnsw` or `ivf` asks for a build: an `hnsw` whose graph
+    no build reads (`UNASKED`) and an `ivf` of the class default ask for none. Such an
+    `ivf` still serves the namespace's copy while the other scope's row asks for its
+    build (`_copy_asked`)."""
+    if state.configured == "ivf":
+        return state.source != "default"
+    return state.reason not in UNASKED
+
+
+def _copy_asked(values: Mapping[tuple[str, str], str], ns: str) -> bool:
+    """Whether the namespace's one memory `ivf` build, which fills its coded copy with
+    both scopes' rows (`build_scope`), is asked for: a memory scope's own `method` row,
+    or with none the namespace-wide one, says `ivf`, as `domain.asks_clusters` reads the
+    memory index's rows. While it is, the writes copy into the copy and the build keeps
+    it (`copy_writes.ivf_bands`); a scope whose `ivf` is the class default reads that
+    copy then, and the scan otherwise."""
+    bare = values.get((ns, slot("method", "memory")), "")
+    return any(
+        (values.get((ns, slot("method", "memory", scope)), "") or bare) == vi.IVF
+        for scope in MEMORY_SCOPES
+    )
+
+
+def _ivf_unready(build: str) -> Reason:
+    """Why the scan serves a scope whose clusters are not ready, from the `build` row
+    that says whether they are: their build failed, is under way, or has not begun."""
+    if build == vi.FAILED:
+        return "failed"
+    return "building" if build in (vi.CLUSTERING, vi.VERIFYING) else "not_built"
 
 
 def _graph_table(cls: VectorClass, scope: str, placed: str) -> str:
@@ -602,6 +765,16 @@ def served(word: str, cls: VectorClass) -> Method:
     return method if method in SERVED[cls] else class_scan(cls)
 
 
+def serves_once_ready(method: str, value: str, cls: VectorClass) -> str:
+    """What `method` serves once ready under a `method` row that holds `value`, as
+    `method_from` reads it: the class's scan for an `ivf` that is the class default (no
+    row, or the word `default`), whose searches route by no cluster; else `method`. A
+    memory scope's such `ivf` reads the namespace's copy while the other scope's row
+    asks for it (`_copy_asked`), but no move of a memory scope is checked
+    (`moves_checked`), so what it serves decides no move."""
+    return class_scan(cls) if method == vi.IVF and value in ("", vi.DEFAULT) else method
+
+
 def _default_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope: str) -> bool:
     """Whether a scope whose `hnsw` is the class default reads a graph whose build is
     asked for: the documents whole-namespace scope's own (`builds_default`) once the
@@ -617,7 +790,7 @@ def _namespace_graph(values: state.SlotValues, ns: str, cls: VectorClass, scope:
     has that build asked for: the namespace-wide `method` row says `hnsw`."""
     return (
         bool(scope)
-        and not build_scope(cls, scope)
+        and not build_scope(cls, scope, vi.HNSW)
         and values.get((ns, slot("method", cls)), "") == vi.HNSW
     )
 
@@ -629,8 +802,9 @@ def _unasked(
     no build is asked for: a document namespace waits for the graph minimum, or with the
     discovery's row listing it past the minimum for its back-fill or for room in the
     memory budget; any other scope has no build that the default begins
-    (`builds_default`), and neither has a mirror, a code store or a derived shadow, which
-    the build's discovery leaves out whatever its size and a set of a graph refuses."""
+    (`builds_default`), and neither has a code store or a derived shadow, which the
+    build's discovery leaves out whatever its size and a set of a graph refuses. A mirror
+    never reaches here: its method is fixed (`method_from`)."""
     if not builds_default(cls, scope, vi.HNSW) or is_reserved_name(ns):
         return "queued", "default_not_built"
     if ns in values.waiting:
@@ -698,7 +872,7 @@ async def scopes_of(
     `/`, and the scope, which may hold one, is the rest."""
     found: dict[VectorClass, set[str]] = {cls: set() for cls in classes}
     whole = {slot(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
-    prefixes = {scope_prefix(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
+    prefixes = {vi.scope_prefix(kind, cls): cls for cls in classes for kind in _SCOPE_KINDS}
     for name, value in ((await state.namespace_slots(spec, org, ns)) or {}).items():
         if not value:
             continue
@@ -726,30 +900,46 @@ class Switch:
     # word `default` for a cleared override.
     stored: str
     value: str
+    # What the scope's build reads as its method before the change: its `method` row,
+    # or for a build unit with none of its own (`IndexSpec.scopes`) the namespace-wide
+    # row, which its build reads in its place.
+    built: str
     # What a move away from the graph that serves keeps of it in the queued row, so the
     # graph serves until the move's check passes (`domain.kept_graph`); none otherwise.
     kept: Mapping[str, Any] = field(default_factory=dict)
+    # The scopes whose graph follows the class's scopes (`IndexSpec.follows`) and is
+    # built again by the set's reset too (`_followers_rebuilt`); none for a set that
+    # writes no reset.
+    followers: tuple[str, ...] = ()
     # Whether a cleared override of a class default `hnsw` leaves the scope on the graph
     # the namespace-wide `hnsw` row asks for, whose one build fills its partition
     # (`_namespace_graph`).
     namespace_graph: bool = False
+    # Whether a set of `ivf` on a scope of a class whose scopes build apart finds the
+    # namespace's one `ivf` build, which fills its copy with every scope's rows, asked for
+    # by another scope and not failed (`_namespace_copy`).
+    namespace_copy: bool = False
 
     @property
     def builds(self) -> bool:
         """Whether a build is queued: the method changes, a failed build of it is begun
-        again, or the row newly names a graph or clusters; for a cleared override, never
-        where it leaves the scope on its class's scan (`unbuilt_default`) or on the graph
-        the namespace's build already fills (`namespace_graph`). A build reads the row as
-        written, so the queued row is what keeps it from stamping a `ready` row an
-        earlier build left, which vouches for none of the rows written meanwhile. An
+        again, or the row the scope's build reads newly names a graph or clusters
+        (`built`); for a cleared override, never where it leaves the scope on its class's
+        scan (`unbuilt_default`) or on the graph the namespace's build already fills
+        (`namespace_graph`); for `ivf`, never where the namespace's `ivf` build already
+        fills the copy with the scope's rows (`namespace_copy`), whose clusters keep
+        serving the other scope. A build reads the row as written, so the queued row is what
+        keeps it from stamping a `ready` row an earlier build left, which vouches for none
+        of the rows written meanwhile. A scope whose build already read `hnsw` through the
+        namespace-wide row writes its own row alone: its graph vouches for those rows. An
         `hnsw` row over the class default's graph, its build asked for, queues none: the
         build reads the namespace as asking for that graph either way (`vi.asks_graph`),
         and goes on."""
-        if self.unbuilt_default or self.namespace_graph:
+        if self.unbuilt_default or self.namespace_graph or self.namespace_copy:
             return False
         newly = (
             self.value in (vi.HNSW, vi.IVF)
-            and self.value != self.stored
+            and self.value != self.built
             and not (self.value == vi.HNSW and self._default_graph_asked)
         )
         return self.method != self.current.configured or self.current.phase == "failed" or newly
@@ -830,14 +1020,21 @@ class Switch:
         return self.value != self.stored or self.current.source == "upgrade"
 
     @property
+    def serves(self) -> str:
+        """What the method set serves once ready (`serves_once_ready`)."""
+        return serves_once_ready(self.method, self.value, self.cls)
+
+    @property
     def moves(self) -> bool:
         """Whether the queued build is a move to a scan or to clusters whose check the
         index build runs before searches take it, the method serving now serving until
-        then (`domain.move_of`)."""
+        then (`domain.move_of`): what serves once it is ready (`serves`) is not what
+        serves now. Clearing an override that serves the scan while the class default
+        is `ivf` moves nothing: that default serves the same scan."""
         return (
             self.builds
             and self.method in vi.MOVE_TARGETS
-            and self.current.serving != self.method
+            and self.current.serving != self.serves
             and moves_checked(self.cls, self.scope)
         )
 
@@ -872,14 +1069,65 @@ async def plan(
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method
     )
     stored = values.get((ns, slot("method", cls, scope)), "")
+    built = stored
+    if not stored and spec.builds_scope(cls, scope):
+        built = values.get((ns, slot("method", cls)), "")
     value = vi.DEFAULT if clear else method
     shared = clear and effective == vi.HNSW and _namespace_graph(values, ns, cls, scope)
-    change = Switch(cls, scope, effective, current, stored, value, namespace_graph=shared)
+    copy = not clear and effective == vi.IVF and _namespace_copy(values, ns, cls, scope, spec)
+    change = Switch(
+        cls,
+        scope,
+        effective,
+        current,
+        stored,
+        value,
+        built,
+        namespace_graph=shared,
+        namespace_copy=copy,
+    )
+    if change.builds and value == vi.HNSW and spec.builds_scope(cls, scope):
+        change = replace(change, followers=_followers_rebuilt(values, ns, cls, spec))
     if not (change.moves and current.serving == vi.HNSW):
         return change
-    with own_write_reads():
-        held = await state.build_state(spec, org, ns)
+    held = await state.fresh_build_state(spec, org, ns)
     return replace(change, kept=vi.kept_graph(held))
+
+
+def _namespace_copy(
+    values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, scope: str, spec: vi.IndexSpec
+) -> bool:
+    """Whether the namespace's one `ivf` build of a class whose scopes build apart
+    (`IndexSpec.scopes`), which fills its copy with every scope's rows (`build_scope`),
+    is asked for by another scope, whose own `method` row, or with none the
+    namespace-wide one, says `ivf`, and its `build` row says no failure."""
+    if not spec.builds_scope(cls, scope):
+        return False
+    bare = values.get((ns, slot("method", cls)), "")
+    others = (values.get((ns, slot("method", cls, s)), "") or bare for s in spec.scopes)
+    built = values.get((ns, slot("build", cls, build_scope(cls, scope, vi.IVF))), "")
+    return built != vi.FAILED and any(
+        method == vi.IVF for s, method in zip(spec.scopes, others, strict=True) if s != scope
+    )
+
+
+def _followers_rebuilt(
+    values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, spec: vi.IndexSpec
+) -> tuple[str, ...]:
+    """The scopes whose index follows the class's scopes (`_FOLLOWERS`) that a set of
+    `hnsw` on one scope builds again: each one's method, `hnsw` while a followed scope's
+    is (`domain.follows_method`), turns to `hnsw` from another, so its graph holds none of
+    the rows written meanwhile; or its build failed, which only a reset begins again. A
+    graph that serves before the set and after it holds every row and keeps serving."""
+    bare = values.get((ns, slot("method", cls)), "")
+    before = vi.follows_method(
+        [values.get((ns, slot("method", cls, s)), "") or bare for s in spec.scopes]
+    )
+    return tuple(
+        scope
+        for scope in _FOLLOWERS.get(cls, ())
+        if before != vi.HNSW or values.get((ns, slot("build", cls, scope)), "") == vi.FAILED
+    )
 
 
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:
@@ -893,9 +1141,12 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     graph of the namespace-wide scope, which the index build reads, writes a reset before
     both: a pass that read the graph `ready` before the change may still stamp it `ready`
     over the queued row, and that row then names an older reset, which vouches for
-    nothing. For a cleared override (`Switch.asks_index`) the reset and the queued row
-    are what ask for the class default's graph (`vi.asks_graph`). Whether a row was
-    written. Its caller waits for `METHOD_SLOTS_MIGRATION` first."""
+    nothing. A scope that is a build unit of its own (`IndexSpec.scopes`: a memory
+    scope) writes its own reset, for the same reason, and the reset of each graph that
+    follows the scopes which the set builds again (`Switch.followers`). For a cleared
+    override (`Switch.asks_index`) the reset and the queued row are what ask for the
+    class default's graph (`vi.asks_graph`). Whether a row was written. Its caller waits
+    for `METHOD_SLOTS_MIGRATION` first."""
     try:
         await _write(org, ns, change, spec=spec, actor=actor)
     finally:
@@ -907,12 +1158,22 @@ async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
 
 async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> None:
     cls, scope = change.cls, change.scope
-    method_slot, build_slot = slot("method", cls, scope), slot("build", cls, scope)
+    method_slot = slot("method", cls, scope)
+    # A memory scope's `ivf` queues the namespace's one copy build, whose row is the
+    # namespace-wide one (`build_scope`); any other set queues the scope's own row, a
+    # clear to a class default `ivf` included: no build reads `default` as `ivf`, so the
+    # pass turns that row off and the other scope's copy build goes on.
+    copy = spec.builds_scope(cls, scope) and change.value == vi.IVF
+    build_slot = slot("build", cls, "" if copy else scope)
     if change.builds:
         body: Mapping[str, Any] = {"method": change.method, "serving": change.current.serving}
         stamp: tuple[str, ...] = (vi.QUEUED_AT,)
         if change.moves:
             body, stamp = vi.move_row(change.method, change.current.serving, change.kept)
+        elif change.serves != change.method:
+            # A cleared override's `ivf` moves nothing (`serves`): the row names `ivf`
+            # serving, which `domain.move_of` reads as no move.
+            body = {"method": change.method, "serving": change.method}
         detail = json.dumps(body)
         # A fill statement may still commit: the drop that begins the build waits it out.
         keep = (vi.FILL_STARTED_AT,)
@@ -923,6 +1184,10 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
                 spec, org, ns, vi.QUEUED, detail=detail, keep=keep, stamp=stamp, actor=actor
             )
         else:
+            if change.method == vi.HNSW and change.asks_index and spec.builds_scope(cls, scope):
+                await state.write_scope_reset(
+                    spec, org, ns, scope, vi.RESET_SET, followers=change.followers, actor=actor
+                )
             await state.write_slot(
                 spec,
                 org,

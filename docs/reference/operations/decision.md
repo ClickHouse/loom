@@ -139,8 +139,8 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `alternatives` | `list[str]` | *(computed)* | What was considered and not chosen — the field every "why not X" question needs and most decision logs omit. |
 | `confidence` | `float` | `0.0` | The decider's confidence, 0-1; 0 records none (the memory row and edges then carry 1.0). |
 | `stage` | `Literal['decided', 'proposed']` | `'decided'` | "decided" (default), or "proposed" for an option put forward and not yet chosen or built (a proposal, a plan, an action item); unrelated to memory.set's `proposed`, a fact on trial. |
-| `decision_maker` | `str` | `''` | Who decided, a person or an agent; "" records the calling `agent`. |
-| `owner` | `str` | `''` | Who carries the decision out; "" records none. |
+| `decision_maker` | `str` | `''` | Who decided: an agent, or a person's name, email or address; "" records the calling `agent`. |
+| `owner` | `str` | `''` | Who carries the decision out: a person's name, email or address; "" records none. |
 | `due` | `date \| None` | `None` | The date the owner committed to; null records none. |
 | `evidence` | `list[EvidenceRef]` | *(computed)* | Stored meeting or chat turns that state the decision maker, the owner or the due date, at most 10: the only way a field is stored as `stated`. |
 | `caused_by` | `list[str]` | *(computed)* | What prompted the decision; never flagged. |

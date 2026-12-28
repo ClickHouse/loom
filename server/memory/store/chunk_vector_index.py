@@ -259,11 +259,13 @@ def _reads(table: str) -> staging.BuildReads:
 
 
 # Every namespace that holds a row of the index table, each with whether a `method` row
-# names it: the chunk index follows the namespace-wide memory method.
+# it reads names it: the namespace's or a memory scope's, which the chunk index follows
+# (`MEMORY_CHUNK_INDEX.follows`).
 INDEXED_NAMED = (
     "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
-    f"loom.memory_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM "
-    f"(SELECT org, namespace FROM {_INDEX} GROUP BY org, namespace) "
+    "loom.memory_vector_state FINAL "
+    f"WHERE {index_state.slot_is(index_state.unit_slots(MEMORY_CHUNK_INDEX, METHOD))}) AS named "
+    f"FROM (SELECT org, namespace FROM {_INDEX} GROUP BY org, namespace) "
     "ORDER BY org, namespace"
 )
 
@@ -289,13 +291,13 @@ class Targets(NamedTuple):
 async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     """The index and copy targets of the orgs of a batch of `loom.memory_chunks` rows,
     from each org's cached state of the chunk index (`index_state.index_targets`) and of
-    the memory index (`copy_writes.ivf_bands`: the chunk copy follows the
-    namespace's memory method), every read concurrent. An org whose state cannot be read
+    the memory index (`copy_writes.ivf_bands`: the chunk copy follows the memory scopes'
+    methods, `IndexSpec.follows`), every read concurrent. An org whose state cannot be read
     takes none: the build's walk, and the `ivf` build's audit, copy its rows. With the
     index turned off for the deployment the copies' targets alone are read."""
     orgs = sorted({str(r["org"]) for r in rows})
     copy_bands, targets = await asyncio.gather(
-        copy_writes.ivf_bands(rows, band_slot=copy_writes.CHUNK_BAND_SLOT),
+        copy_writes.ivf_bands(rows, MEMORY_CHUNK_INDEX, band_slot=copy_writes.CHUNK_BAND_SLOT),
         _index_targets(orgs),
     )
     return Targets(targets, copy_bands)
@@ -309,7 +311,12 @@ async def _index_targets(orgs: Sequence[str]) -> dict[str, dict[str, tuple[str, 
     found = await asyncio.gather(
         *(index_state.index_targets(MEMORY_CHUNK_INDEX, org) for org in orgs)
     )
-    return {org: of_org for org, of_org in zip(orgs, found, strict=True) if of_org}
+    # One build unit a namespace, of scope '', which no namespace-wide build precedes.
+    return {
+        org: {ns: target for (ns, _), target in of_org.own.items()}
+        for org, of_org in zip(orgs, found, strict=True)
+        if of_org is not None
+    }
 
 
 async def write_index_rows(

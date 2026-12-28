@@ -66,6 +66,7 @@ from server.erasure.store import hold_waits as wait_store
 from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_access_sets as access_set_steps
 from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_compliance_exports as compliance_export_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
@@ -740,10 +741,11 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, the entries that name the user on the rows of other callers of the org,
-    under a spelling that names the user and nobody else (`naming_spellings`), and spend
-    rollup rows, then this process's cached spend of the org, which may hold the user's
-    figure (`budget.forget_org`)."""
+    included, the rows whose `subject` or `impersonated_by` is a spelling that names the
+    user and nobody else (`naming_spellings`), the entries that name the user under such
+    a spelling on the rows of other callers of the org, and spend rollup rows, then this
+    process's cached spend of the org, which may hold the user's figure
+    (`budget.forget_org`)."""
     spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
         org, user_id, spellings, await naming_spellings(org, user_id, spellings)
@@ -1862,7 +1864,9 @@ async def _drop_and_rebuild(
     that makes an overlapping build one no search uses (`_drop_index_by_user`). A class
     index's `build` row leaves with the partitions, before that request: its cursor and
     recall sample may be keys of the erased rows, and the build the request starts
-    begins with no row."""
+    begins with no row. So does the namespace-wide `build` row of an index whose scopes
+    build apart (`IndexSpec.scopes_migration`), which a build below that migration or the
+    namespace's `ivf` build wrote and no build of its scopes rewrites."""
     if not namespaces:
         return 0
     await index_state.request_reset(
@@ -1872,7 +1876,7 @@ async def _drop_and_rebuild(
     dropped = await index_vector_steps.drop_index_by_namespace(
         org, namespaces, table=spec.index_table
     )
-    if spec.state_table in _CLASS_STATE_TABLES:
+    if spec.state_table in _CLASS_STATE_TABLES or spec.scopes_migration:
         await ledger_steps.delete_index_build_row(org, namespaces, table=spec.state_table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
@@ -2477,9 +2481,14 @@ async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str
     )
 
 
-async def delete_class_vector_build_row(cls: VectorClass, org: str, namespace: str) -> None:
-    """The class index's `build` row of a namespace that holds no `method` row."""
-    await ledger_steps.delete_index_build_row(org, namespace, table=CLASS_INDEXES[cls].state_table)
+async def delete_class_vector_build_row(
+    cls: VectorClass, org: str, namespace: str | Sequence[str], slot: str = BUILD
+) -> None:
+    """The class index's `build` row in `slot` of a namespace that holds no `method`
+    row, or of several of the org."""
+    await ledger_steps.delete_index_build_row(
+        org, namespace, table=CLASS_INDEXES[cls].state_table, slot=slot
+    )
 
 
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
@@ -2522,27 +2531,32 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 
 
 async def drop_vector_partitions_of_build(
-    org: str, namespace: str, table: str, keep: Collection[str]
+    org: str, namespace: str, table: str, keep: Collection[str], scope: str = ""
 ) -> int:
-    """The namespace's partitions of `table`, a graph table or a staging table, but
-    those whose id `keep` names, for the index build: a staging table's rows it no
-    longer needs, the graph table's partitions that the staging table's parts do not
-    replace, and the rows a graph table holds of a namespace whose index is in another."""
+    """The namespace's partitions of `table`, a graph table or a staging table, or those
+    of its `scope` alone for an index built per scope, but those whose id `keep` names,
+    for the index build: a staging table's rows it no longer needs, the graph table's
+    partitions that the staging table's parts do not replace, and the rows a graph table
+    holds of a namespace whose index is in another."""
     return await index_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=table, keep=keep
+        org, namespace, table=table, keep=keep, scope=scope
     )
 
 
-async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The `off` build row of a namespace that holds no `method` row, which the index
-    build's sweep deletes: what the build left of a row a build wrote after an erasure
-    deleted the namespace's state, or of a graph of the class default it turned off."""
+async def delete_chunk_vector_build_row(
+    org: str, namespace: str | Sequence[str], slot: str = BUILD
+) -> None:
+    """The `build` row in `slot` of a namespace, or of several of the org, that the index
+    build's sweep deletes: an `off` row with no `method` row beside it, what the build
+    left of a row a build wrote after an erasure deleted the namespace's state, or of a
+    graph of the class default it turned off."""
     from server.core import pg
 
     if pg.enabled():
-        await pg_state.delete_build_row(org, namespace)
+        for each in [namespace] if isinstance(namespace, str) else namespace:
+            await pg_state.delete_build_row(org, each, slot)
     else:
-        await ledger_steps.delete_index_build_row(org, namespace)
+        await ledger_steps.delete_index_build_row(org, namespace, slot=slot)
 
 
 async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
@@ -2554,9 +2568,15 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     )
 
 
-async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
-    """The memory index's `build` row of a namespace that holds no `method` row."""
-    await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+async def delete_memory_vector_build_row(
+    org: str, namespace: str | Sequence[str], slot: str = BUILD
+) -> None:
+    """The memory index's `build` row in `slot`, a scope's (`unit_slot`) or the
+    namespace's, of a build unit that has no `method` row it reads, or of several
+    namespaces of the org."""
+    await ledger_steps.delete_index_build_row(
+        org, namespace, table=MEMORY_INDEX.state_table, slot=slot
+    )
 
 
 async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
@@ -2568,13 +2588,13 @@ async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
     )
 
 
-async def delete_memory_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The memory chunk index's `build` row of a namespace that holds no `method` row."""
+async def delete_memory_chunk_vector_build_row(
+    org: str, namespace: str | Sequence[str], slot: str = MEMORY_CHUNK_INDEX.slot(BUILD)
+) -> None:
+    """The memory chunk index's `build` row, in `slot`, of a namespace that holds no
+    `method` row it reads."""
     await ledger_steps.delete_index_build_row(
-        org,
-        namespace,
-        table=MEMORY_CHUNK_INDEX.state_table,
-        slot=MEMORY_CHUNK_INDEX.slot(BUILD),
+        org, namespace, table=MEMORY_CHUNK_INDEX.state_table, slot=slot
     )
 
 
@@ -3089,6 +3109,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_ivf.recentre", _step_delete_chunk_ivf_by_ns),
     # The centroids of the namespace's clustered copies: means of the vectors above.
     ("vector_centroids.delete", memory_steps.delete_vector_centroids_by_namespace),
+    # The access sets of the namespace's mirrors, after the copy rows above.
+    ("vector_access_sets.delete", access_set_steps.delete_access_sets_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),

@@ -43,6 +43,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import ivf, methods, staging, vector_centroids
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.erasure.store import census
@@ -406,7 +407,7 @@ async def _memory_copies(org: str, namespace: str, users: tuple[str, ...], *, fa
         for user in users
     ]
     await copy_writes.insert_copy_rows(memory_copy.CHUNK_COPY_TABLE, chunks)
-    for scope in ("", methods.MEMORY_CHUNK_SCOPE):
+    for scope in ("", CHUNKS_SCOPE):
         await vector_centroids.write_generation(
             org,
             namespace,
@@ -457,8 +458,9 @@ async def test_a_user_erasure_deletes_the_memory_copies_and_centroids_it_reaches
     assert await _copied(org) == {(table, UNTOUCHED): 1 for table in MEMORY_COPY_TABLES}
     for namespace in (SHARED, CHUNKED, UNTOUCHED):
         kept = 1 if namespace == UNTOUCHED else 0
-        for scope in ("", methods.MEMORY_CHUNK_SCOPE):
+        for scope in ("", CHUNKS_SCOPE):
             held = await vector_centroids.latest_generation(org, namespace, "memory", scope)
             assert held == kept, (namespace, scope)
-        state = await index_state.build_state(MEMORY_INDEX, org, namespace)
+        # The namespace's `ivf` build reads the namespace-wide reset the step wrote.
+        state = await index_state.copy_state(MEMORY_INDEX, org, namespace)
         assert (state.reset > 0, state.reset_pending) == (not kept, False), namespace

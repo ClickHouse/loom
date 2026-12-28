@@ -74,7 +74,7 @@ def test_run_begin_stores_the_role_and_the_reflection_carries_it(monkeypatch) ->
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
     captured: list[Any] = []
 
-    async def fake_set(inp):
+    async def fake_set(inp, *, labelled=False):
         captured.append(inp)
 
     from server.memory.app import write as write_mod

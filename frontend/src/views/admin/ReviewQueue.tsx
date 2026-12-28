@@ -681,8 +681,12 @@ export function ReviewQueue() {
   const memory = isMemoryNamespace(identity.namespace, myNamespaces);
   // The labelled outputs: counted by the sidebar's poll for a caller whose whoami says it
   // reviews some, and offered to it and to a namespace's admin, who reaches the targets it
-  // answers for from there.
+  // answers for from there. The publication requests naming the caller, which whoami
+  // counts, are offered there too; the tab counts them as the rail's badge does, from the
+  // last list Labelled outputs read, else from whoami.
   const declassifies = whoami?.declassifies === true;
+  const requestsWaiting = whoami?.publication_requests ?? 0;
+  const requestsCount = useStore((s) => s.requestsListed) ?? requestsWaiting;
   const labelledCount = useStore((s) => s.adminBadges?.labelled);
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
@@ -760,19 +764,19 @@ export function ReviewQueue() {
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
     link_audits: linkAuditsReason === null,
     entity_suggestions: entityAdmin,
-    labelled: wholeNamespace && (declassifies || role === "admin"),
+    labelled: wholeNamespace && (declassifies || requestsWaiting > 0 || role === "admin"),
   };
   // What the Labelled outputs tab holds, which the worklist's answer does not count: the
-  // sidebar's poll counts it for a caller whose whoami says it reviews some, and nothing
-  // waits for any other caller's review.
+  // sidebar's poll counts it for a caller whose whoami says it reviews some, with the
+  // publication requests naming the caller, and nothing else waits for a caller's review.
   const labelledWork: ReturnType<typeof tabWork> = !roleKnown
     ? null
     : !reads.labelled
       ? "hidden"
       : !declassifies
-        ? { n: 0, capped: false, settleRole: "" }
+        ? { n: requestsCount, capped: false, settleRole: "" }
         : typeof labelledCount === "number"
-          ? { n: labelledCount, capped: false, settleRole: "" }
+          ? { n: labelledCount + requestsCount, capped: false, settleRole: "" }
           : "unknown";
   const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
@@ -789,7 +793,11 @@ export function ReviewQueue() {
   const [requested, setTab] = useState<QueueTab | null>(readTab);
   // A link into a code or tracker namespace can only open labelled outputs.
   // Check current access for an explicit link even if the initial lookup failed.
-  const view = memory ? requested : requested || (roleKnown && (declassifies || role === "admin")) ? "labelled" : null;
+  const view = memory
+    ? requested
+    : requested || (roleKnown && (declassifies || requestsWaiting > 0 || role === "admin"))
+      ? "labelled"
+      : null;
   const tab = parentTab(view);
   const [choose, setChoose] = useState(() => readTab() === null);
   // A link or browser history can change the tab without remounting the page. An address
@@ -959,6 +967,8 @@ export function ReviewQueue() {
     if (t !== "corrections") for (const key of ["correction", "for_report"]) setViewParam(key, null);
     // The name the differing definitions are filtered to belongs to Definitions.
     if (t !== "definitions") setViewParam("term", null);
+    // The Requests list asked for belongs to Labelled outputs.
+    if (t !== "labelled") setViewParam("labelled_view", null);
     // The states the checks are filtered to belong to Schema checks.
     if (t !== "schema_checks") setViewParam("check_state", null);
     // The upstream shown alone belongs to Upstream changes.

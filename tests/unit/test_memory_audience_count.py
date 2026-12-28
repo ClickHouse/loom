@@ -603,6 +603,9 @@ async def test_the_fact_leg_of_a_cut_namespace_whose_graph_read_fails_reports_no
     nested = _ctx(planes=("fact",))
     # The request names its key axis: the automatic choice probes the namespace's keys,
     # a read the fake would answer with the row before the fact statement asks for it.
+    # It names the shared scope too: under the default private scope the statement
+    # carries the agent term, `plan_leg` weighs it with a count the fake answers 0, and
+    # the scan ranks the namespace as `filtered` with no graph read for the case to fail.
     nested.input = nested.input.model_copy(update={"scope": "shared", "key_axis": False})
     with vector_index_read.reporting() as report, degradations.scoped() as notes:
         namespace, hits = await audience_count._read(nested, GRAPH_NS)

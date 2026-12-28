@@ -294,7 +294,13 @@ for question in questions:
 The catalog checks declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
-that declares the type. For pairs inferred from search, the client
+that declares the type. It can also suggest the file where a named
+function keeps callable entries in an object. For example, “Where does
+`collectHandlers` exclude non-function entries from the handlers?”
+needs an indexed function that checks and copies the same property to
+a new object.
+
+For pairs inferred from search, the client
 waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
@@ -319,6 +325,15 @@ source index can suggest files for a question of up to 256 ASCII
 characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
+
+For a Python checkout with `include_links=True`, two location questions
+can name their classes directly. For example, “Where does Courier dispatch
+the transfer payload and where does Ledger store the invoice balance?”
+can point to the two class definitions. The index must show a call from
+a method on Courier to the Ledger class. The client checks the import
+and call in the checkout. Each action must match a method name, a call or
+a check. The same method must use identifiers from that part of the
+question. Verify the behavior in the suggested files before relying on it.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does
@@ -371,6 +386,15 @@ must return a constant of the named class under a matching condition.
 A question about restoring a setting needs a matching getter and a
 setter in `finally`. Inspect both files to check the runtime behavior.
 Missing syntax support or ambiguous calls leave the choice to live search.
+
+A Java trace can also start with a builder option. For example, “Trace
+`addMarker` from the builder to the write that prepends a prefix to the
+CSV output.” The catalog can suggest the builder and output files when
+it sees the option set a flag, the constructor copy it and a method
+check it before writing to the same stream it passes to `CsvWriter`.
+The classes must be final and belong to the same package. The builder
+needs an empty public constructor with no arguments. The prefix must
+be a private string constant.
 
 For a Rust library, the Python SDK's `scip` extra can help trace two
 operations past public methods in `src/lib.rs`. For example, “How does

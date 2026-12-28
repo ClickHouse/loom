@@ -2342,6 +2342,20 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _mirror_readiness_green() -> Iterator[None]:
+    """Mirror readiness reads the census, the fleet and the label migrations, which unit
+    fakes do not hold: each test starts with readiness kept green, so the mirrored sources
+    switch alone decides what it serves. `test_mirror_readiness` starts from none kept.
+    (Set by hand, not through `monkeypatch`, as the fixtures above.)"""
+    from server.knowledge.app import mirror_readiness
+
+    kept = mirror_readiness._kept
+    mirror_readiness._kept = (math.inf, True)
+    yield
+    mirror_readiness._kept = kept
+
+
+@pytest.fixture(autouse=True)
 def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """Platform authority covers a check at writer or above (an org admin's at viewer
     too) only where the repository registry holds no active row for the namespace that

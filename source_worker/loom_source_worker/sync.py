@@ -82,7 +82,13 @@ check, the first included, so a check that calls nothing spends no step; any oth
 sends the rest at its own pace. The exchanges with the server renew the share when it
 is due, and `renew` does when none is; a server that answers no share leaves the steps
 unpaced. A renewal the server does not answer, from a build without the op or over its
-rate limit, is a wait and never ends the turn.
+rate limit, is a wait and never ends the turn. A turn whose share runs out while its
+reader waits to send a call inside a step (`sync_types.CallsPerStep`), before the turn
+moved its source on, ends `timeout` when the share's rate alone, one interval for each
+step since the listing's first (`budget.Pacer.spaced_s`), reaches the turn's length
+(`_Turn._stalled`): the next turn would start that step again and stop at the same
+call. A pause or a share of 0 the server answered, and a qualification before the
+listing, do not count, as the next turn may read on without them.
 
 A reader whose own pace lets its next request start only past the turn's deadline
 (`sync_types.StepSpent`) ends the step at once: `_Turn._note_rest` and `_Turn._stalled`
@@ -107,11 +113,11 @@ its cursor are, and the last commit reports the limit.
 
 A reader that says `removal_needs_proof` (`sync_types.RemovalNeedsProof`) proves a
 removal only once the conformance harness proved it for the spec, as the claim's
-`proven` names: the turn acts on its `gone` answers only under `removal_evidence`, and
-retires the copies a complete listing leaves unnamed only under
-`complete_enumeration`, as for a reader whose absence retires nothing otherwise. A
-server that names neither proves nothing, and the turn retires nothing on such a
-reader's word.
+`proven` names and, in a turn that qualifies the spec, its own report proves too: the
+turn acts on its `gone` answers only under `removal_evidence`, and retires the copies a
+complete listing leaves unnamed only under `complete_enumeration`, as for a reader whose
+absence retires nothing otherwise. A server that names neither proves nothing, and the
+turn retires nothing on such a reader's word.
 
 A reader whose upstream reports another API version than its mapping was reviewed
 against ends the turn `api_version_changed`, with the version reported as
@@ -357,15 +363,6 @@ UPSTREAM_DISABLED = "upstream_disabled"
 REMOVAL_EVIDENCE: Final[Word] = "removal_evidence"
 COMPLETE_ENUMERATION: Final[Word] = "complete_enumeration"
 
-# A failed document is counted under a reason, which a commit's `failed_reasons` names:
-# its fetch's code of ONE_DOCUMENT or TRANSIENT, FOLLOW_UP_FAILED, INVALID_TEXT or a
-# refusal of _ONE_PUT in lower case (FAILED_REASONS). The server takes a closed set of
-# reasons and refuses a commit that names another, so a reason added later is sent only
-# to a server that lists a `server_features` word for it, as UPSTREAM_DISABLED is for its
-# error. A file whose upload the server lost before the put that names it, and one
-# passed for a put no extractor answered (`_Turn._give_up`), count `failed` under no
-# reason: the set names none for either.
-
 # The codes of a fetch whose failure the next pass may not meet: the upstream fails or a
 # call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
 TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})
@@ -505,11 +502,16 @@ _TURN_ERRORS = frozenset(
 # recorded. The document is counted failed under the code in lower case, the turn goes
 # on, and it is sent again when a listing names it: the next full listing at the latest.
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
-# Every reason a turn counts a failed document under (`_Turn._fail`): a code of a fetch
-# that costs its document and is no count of its own, a follow-up's failure, a text that
-# is not UTF-8, an issue thread's record the server's format refused and a refusal of a
-# put of that document alone. A record's three reach only a server that lists
-# `issue_thread_put`.
+# Every reason a turn counts a failed document under (`_Turn._fail`), which a commit's
+# `failed_reasons` names: a code of a fetch that costs its document and is no count of its
+# own, a follow-up's failure, a text that is not UTF-8, an issue thread's record the
+# server's format refused and a refusal of a put of that document alone. The server takes
+# a closed set of reasons and refuses a commit that names another, so a reason added
+# later is sent only to a server that lists a `server_features` word for it, as
+# UPSTREAM_DISABLED is for its error: a record's three reach only a server that lists
+# `issue_thread_put`. A file whose upload the server lost before the put that names it,
+# and one passed for a put no extractor answered (`_Turn._give_up`), count `failed` under
+# no reason: the set names none for either.
 FAILED_REASONS: Final[frozenset[str]] = frozenset(
     {
         *(ONE_DOCUMENT | TRANSIENT) - _HELD_BACK - {"profile_refused"},
@@ -1105,7 +1107,8 @@ class _Turn(_Paced):
         self._hold_left = hold_left if type(hold_left) is int and hold_left > 0 else 0
         self._cursor_held = False
         # The capability words proven for the spec; a server that names none, or the
-        # generic op tool that leaves an empty list out, proves none.
+        # generic op tool that leaves an empty list out, proves none. The turn's own
+        # qualification drops a removal word its report does not prove (`_qualify_spec`).
         proven = source.get("proven")
         self._proven = frozenset(
             one for one in (proven if isinstance(proven, list) else []) if isinstance(one, str)
@@ -1138,13 +1141,14 @@ class _Turn(_Paced):
         # the last commit says so, and only such a listing clears a held retirement or
         # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
-        # Whether the bound reader's answers prove a removal only once the claim names
-        # its word proven (`RemovalNeedsProof`).
+        # Whether the bound reader's answers prove a removal only once its word is proven
+        # (`RemovalNeedsProof`): the claim names it, and the turn's own qualification, if
+        # it runs one, does not fail it (`_proven`).
         self._needs_proof = False
         # Whether the turn retires a copy the bound reader's listing does not name: not
         # for a reader whose absence retires nothing, nor for one that needs a proof of
-        # `complete_enumeration` the claim does not name. The last commit of such a turn
-        # says so, and clears a retirement held before.
+        # `complete_enumeration` the turn does not hold (`_removes`). The last commit of
+        # such a turn says so, and clears a retirement held before.
         self._absence_retires = True
         # Until when, on `now`, the claims leave the profile out for its reader's pace
         # (`_note_rest`).
@@ -1163,6 +1167,11 @@ class _Turn(_Paced):
         # The reader's `StepSpent` that cut the turn, with when on `now` its pace lets the
         # request it did not send start (`_bound`, `_note_rest`, `_stalled`).
         self._cut: tuple[StepSpent, float] | None = None
+        # Whether the turn's deadline came while its reader waited for the share to send a
+        # call inside a step (`_call_step`, `_stalled`), and the share's spacing before the
+        # listing's first step (`budget.Pacer.spaced_s`).
+        self._call_cut = False
+        self._spaced_from = 0.0
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -1313,8 +1322,8 @@ class _Turn(_Paced):
 
     def _removes(self, word: Word) -> bool:
         """Whether the turn retires a copy on what the bound reader reports of a removal,
-        which `word` proves: a reader that needs no proof, or the claim names `word`
-        proven."""
+        which `word` proves: a reader that needs no proof, or `word` is proven
+        (`_proven`)."""
         return not self._needs_proof or word in self._proven
 
     def _report(
@@ -1415,13 +1424,11 @@ class _Turn(_Paced):
             self._profiled = reader
         self._fields_digest = self._profiled.fields_digest if self._profiled else ""
         self._needs_proof = isinstance(reader, RemovalNeedsProof) and reader.removal_needs_proof
-        self._absence_retires = reader.absence_retires and self._removes(COMPLETE_ENUMERATION)
+        self._gate_absence(reader)
         if isinstance(reader, FollowsMoves) and reader.follows_moves():
             self._mover = reader
         if isinstance(reader, ReadsThreads):
             self._thread_type = reader.thread_type
-        if self._absence_retires and isinstance(reader, ConfirmsAbsence):
-            self._confirms = reader
         self._paced = reader if isinstance(reader, Paced) else None
         if self._declares:
             self._contract = self._backend.declared_contract(self._binding)
@@ -1438,17 +1445,32 @@ class _Turn(_Paced):
             self._length_s += self._last_batch_s
             self._last_batch_s = 0.0
         if self._qualify:
-            await self._qualify_spec()
+            try:
+                await self._qualify_spec()
+            finally:
+                # Also when a live check ended the turn: its last commit carries the report,
+                # and `absence_retires` as that report leaves it.
+                self._gate_absence(reader)
         if isinstance(reader, CallsPerStep):
             # Each call of a step after its first waits for the share too. Set after the
             # qualification, whose live readers wait through its own steps.
-            reader.before_call = self._step
+            reader.before_call = self._call_step
             self._counter = reader
         if self._revision_turn:
             return "partial"
         if self._mail:
             self._mailbox_evidence = await self._mailboxes(reader)
         return await self._sync(reader)
+
+    def _gate_absence(self, reader: SourceReader) -> None:
+        """Whether the turn retires a copy `reader`'s listing does not name
+        (`_absence_retires`), and the reader that confirms such an absence first
+        (`_confirms`): set once the reader is bound, and again after the turn's own
+        qualification, which may leave `complete_enumeration` unproven."""
+        self._absence_retires = reader.absence_retires and self._removes(COMPLETE_ENUMERATION)
+        self._confirms = (
+            reader if self._absence_retires and isinstance(reader, ConfirmsAbsence) else None
+        )
 
     async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
         """The evidence of a mail source's mailboxes, as the reader reports it. A reader of
@@ -1499,6 +1521,11 @@ class _Turn(_Paced):
                 return
             result = harness.failed(subject, "harness_error", stage="live", now=_utc_now)
         self._qualification = result.wire()
+        # The report is of the spec the turn binds and newer than the claim's: a removal
+        # word it does not prove proves no removal in this turn either.
+        self._proven -= {
+            word for word in (REMOVAL_EVIDENCE, COMPLETE_ENUMERATION) if not result.proves(word)
+        }
         if self._links:
             self._link_check = result.link_pattern_check()
         # The access probe goes with a report that passes `document_permissions`: only
@@ -1758,13 +1785,14 @@ class _Turn(_Paced):
         complete = more = False
         # A removal the reader reports before the harness proved its removals is no
         # evidence.
-        gone_counts = self._removes(REMOVAL_EVIDENCE)
+        gone_is_evidence = self._removes(REMOVAL_EVIDENCE)
         pages = reader.list_since(
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
         try:
             with self._bound():
                 # A page is a step: the first, and each after a page with more.
+                self._spaced_from = self.pacer.spaced_s
                 await self._step()
                 self._paced_from = self._pace_s()
                 while True:
@@ -1773,7 +1801,7 @@ class _Turn(_Paced):
                     except StopAsyncIteration:
                         break
                     page = self._kept(listed)
-                    if not gone_counts:
+                    if not gone_is_evidence:
                         page = dataclasses.replace(page, gone=[])
                     self._counts["listed"] += len(page.items)
                     if listed.total_estimate is not None:
@@ -1976,6 +2004,16 @@ class _Turn(_Paced):
         with self._bound():
             return await reader.removed(document_id, deadline=self._deadline) != "gone"
 
+    async def _call_step(self) -> None:
+        """`_step` for a call the bound reader sends inside a step
+        (`sync_types.CallsPerStep`), noting a deadline that cut the step there
+        (`_stalled`)."""
+        try:
+            await self._step()
+        except _Spent:
+            self._call_cut = True
+            raise
+
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:
         """Raise `_Spent` for a reader's `timeout` at or past the turn's deadline once a
@@ -2018,25 +2056,32 @@ class _Turn(_Paced):
             self._paced_until = back
 
     def _stalled(self) -> bool:
-        """Whether a turn its reader's pace cut (`_bound`) stalled, which then ends
-        `timeout`.
+        """Whether a turn that moved nothing on stalled, which then ends `timeout`: the
+        source backs off rather than being due again at once to stop at the same place.
 
         The turn moved its source on once it committed a page or passed a file, or once
         the server stored one of its uploads or answered `unchanged` for a copy the
         source held: the next turn finds that copy current. An `unchanged` answer for a
         document with no copy, as for one the server keeps out, stored nothing.
 
-        A turn that moved nothing on is stalled when the pace alone, from the listing's
-        first request, would start the unsent request at or past the turn's length: no
-        turn reads further at that pace, so the turn ends `timeout` and the source backs
-        off. The pace counts the turn's own requests alone, not those of a turn beside
-        it on the same profile. What else held the listing back (a qualification, the
-        share, a slow answer, another turn's requests) does not count, as a turn
-        without it reads on."""
-        return (
-            self._cut is not None
-            and not self._moved_on
-            and self._pace_s() - self._paced_from >= self._length_s
+        Such a turn stalled when its share ran out inside a step its reader had started
+        (`_call_step`), as a listing page read in parts, and the share's rate alone, one
+        interval for each step since the listing's first, would start the unsent call at
+        or past the turn's length: the next turn starts that step again from the same
+        checkpoint and stops at the same call. It stalled too when its reader's pace cut
+        it (`_bound`) and the pace alone, from the listing's first request, would start
+        the unsent request at or past the turn's length: no turn reads further at that
+        pace. The pace counts the turn's own requests alone, not those of a turn beside
+        it on the same profile. Each rule counts its own intervals alone: what else held
+        the listing back (a qualification, a pause or a share of 0 the server answered,
+        the other rule's waits, a slow answer, another turn's requests) does not count,
+        as a turn without it reads on."""
+        if self._moved_on:
+            return False
+        shared_s = self.pacer.spaced_s - self._spaced_from
+        paced_s = self._pace_s() - self._paced_from
+        return (self._call_cut and shared_s >= self._length_s) or (
+            self._cut is not None and paced_s >= self._length_s
         )
 
     def _current(self, held: _Copy | None, revision: str) -> bool:

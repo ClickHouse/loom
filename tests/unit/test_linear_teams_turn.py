@@ -2126,6 +2126,28 @@ def test_a_copy_whose_issue_moved_into_a_private_team_and_was_not_written_is_rem
     assert _bound(1) not in world.docs and len(removals) == 1
 
 
+def test_a_write_that_meets_mirror_readiness_not_green_ends_the_turn(
+    world: _World, tracker: FakeTracker, lists: _Lists, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is no refusal of the issue: the
+    turn ends on it, which the pass reads as a wait (`source_sync._sync_turn`), with
+    nothing given up."""
+    from server.knowledge.app import connected_accounts
+
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    world.sources = [_mirrored(_team(eng))]
+
+    async def _not_serving(src: KnowledgeSource, doc: Any, **kw: Any) -> str:
+        raise connected_accounts.NotServing()
+
+    monkeypatch.setattr(source_sync_linear_teams.native_write, "write_native", _not_serving)
+    with pytest.raises(connected_accounts.NotServing):
+        _turn(world)
+    assert _bound(1) not in world.docs
+
+
 def test_a_moved_issue_whose_write_waits_is_removed_and_the_retry_writes_it_back(
     world: _World,
     tracker: FakeTracker,

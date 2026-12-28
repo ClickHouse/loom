@@ -432,6 +432,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:ranked",
             "server.knowledge.store.vector_copy:ranked_in_runs",
             "server.knowledge.store.vector_copy:ranked_within",
+            "server.knowledge.store.vector_copy:set_candidates",
             "server.knowledge.store.vector_index:filter_matches",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
@@ -544,6 +545,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.restore_reconcile:_newest_versions",
             "server.knowledge.app.restore_reconcile:documents_ahead",
             "server.knowledge.app.state_retention:_visit",
+            "server.knowledge.store.access_sets:refresh",
+            "server.knowledge.store.access_sets:restamp",
+            "server.knowledge.store.access_sets:stamp_drift",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
             "server.knowledge.store.chunk_terms:batch_end",
@@ -834,6 +838,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:turns_to_embed",
             # the decision mining pass's heads of the documents it pends and mines
             "server.knowledge.store.documents:mining_heads",
+            # the decision mining backfill's page of a namespace's live upload addresses
+            "server.knowledge.store.sources:upload_addresses",
             "server.knowledge.store.thread_turns:has_live_turn",
             "server.knowledge.store.thread_turns:opening_turns",
             # the promotion pass's count of a live source's statement shapes

@@ -76,6 +76,7 @@ from server.memory.app import (
     link_suggestions,
     names_replaced,
     names_replaced_worklist,
+    publish_requests,
     upstream_worklist,
     user_corrections_worklist,
 )
@@ -250,6 +251,8 @@ FIXED_ORDER = [
     "question",
     "correction",
     "labelled_output",
+    "publication_requested",
+    "publication_declined",
     "names_replaced",
 ]
 
@@ -1328,6 +1331,8 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "question",
         "correction",
         "labelled_output",
+        "publication_requested",
+        "publication_declined",
         "names_replaced",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1442,6 +1447,8 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
+        ("publication_requested", 0),
+        ("publication_declined", 0),
         ("names_replaced", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -1629,6 +1636,8 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
+        ("publication_requested", 0),
+        ("publication_declined", 0),
         ("names_replaced", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -2240,6 +2249,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A memory that names something of a replaced decision is every reader's to see and
         # a writer's to confirm once a person says it holds.
         "names_replaced": ("viewer", "memory.verify", "writer", 1),
+        "publication_declined": ("viewer", "memory.publish_request", "viewer", 1),
+        "publication_requested": ("viewer", "memory.publish_decline", "viewer", 1),
         # An entity kind's suggestions are its admins' to list and to decide.
         "entity_suggestion": ("admin", "entity.decide", "admin", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
@@ -2283,7 +2294,11 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
     assert "correction" not in worklist_app.ANY_CALLER
     # The labelled outputs come after the corrections, and their lister reads its caller.
-    assert KINDS[-2].kind == "labelled_output"
+    assert KINDS[-4].kind == "labelled_output"
+    # Then the publication requests naming the caller and the caller's declined ones.
+    assert [k.kind for k in KINDS[-3:-1]] == ["publication_requested", "publication_declined"]
+    assert worklist_app.LISTERS["publication_requested"] is publish_requests.requested_waiting
+    assert worklist_app.LISTERS["publication_declined"] is publish_requests.declined_waiting
     assert worklist_app.LISTERS["labelled_output"] is labelled_list.labelled_outputs_waiting
     assert "labelled_output" not in worklist_app.ANY_CALLER
     # The kind is the table's last, so its read takes the time the others left.
@@ -2295,8 +2310,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
     # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
     # the kinds of the change requests and of the replaced decisions for its label scope,
-    # and the kind of owners who left counts and names the decisions the caller's label
-    # condition admits, whatever its role.
+    # the kind of owners who left counts and names the decisions the caller's label
+    # condition admits, whatever its role, and the publication kinds list the requests
+    # naming the caller, or the caller's own, whatever its role.
     by_reach = {
         "upstream_changed",
         LINK_SUGGESTION,
@@ -2304,6 +2320,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "misleading_memory",
         "names_replaced",
         "decision_owner_inactive",
+        "publication_requested",
+        "publication_declined",
     }
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
     assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
@@ -3127,6 +3145,8 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
+        ("publication_requested", 0),
+        ("publication_declined", 0),
         ("names_replaced", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -3302,6 +3322,8 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "question",
         "correction",
         "labelled_output",
+        "publication_requested",
+        "publication_declined",
         "names_replaced",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [

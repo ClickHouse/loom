@@ -138,6 +138,12 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "publishes a record head again at its version with the label columns of its "
             "writer's memory row, which every Postgres read of the head judges it by",
         ),
+        "capture_sweep": (
+            "carries",
+            "lands the captures observe.record accepted into the capture inbox: each entry "
+            "holds the memory row its request built, written with that row's label columns "
+            "as the op's own write stores them",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),
@@ -228,6 +234,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "extracts memories from a session's observations, which observe.record stores "
             "with no label yet, into the namespace with no label",
         ),
+        "capture_sweep": (
+            "unlabelled",
+            "lands the captures observe.record left in loom.capture_inbox: the tool call its "
+            "caller sent, stored as that op stores it, with no label yet",
+        ),
         "extraction_queue": (
             "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
@@ -272,6 +283,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "carries",
             "tombstones a removed document still live, keeping its label columns, then "
             "deletes its versions",
+        ),
+        "content_recount": (
+            "no_content",
+            "writes a content shard's term counts and clears its recount marks, no labelled table",
         ),
         "knowledge_source_governance": (
             "carries",

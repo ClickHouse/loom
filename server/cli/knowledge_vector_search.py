@@ -28,6 +28,7 @@ from server.cli._client import print_notes, refuse_unapplied, stored_without, un
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import (
+    MIRROR_SCOPE,
     NOTHING_TO_SET,
     REASON_DEFAULT_NOT_BUILT,
     duration_text,
@@ -113,8 +114,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_set.add_argument(
         "--scope",
         default="",
-        help="The scope: '' for the whole namespace (default), agent:<agent> for one "
-        "agent's conversations",
+        help="The scope: '' for the whole namespace (default), private or shared for "
+        "memory, agent:<agent> for one agent's conversations, mirror for the namespace's "
+        "mirrored sources, which take no method",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -131,7 +133,10 @@ def _class_option(p: argparse.ArgumentParser, default: str | None, text: str) ->
 
 
 def scope_name(scope: dict[str, Any]) -> str:
-    """A scope as the lines name it: `whole namespace`, its label, or its id."""
+    """A scope as the lines name it: `whole namespace`, `mirrored sources`, its label, or
+    its id."""
+    if scope.get("scope") == MIRROR_SCOPE:
+        return "mirrored sources"
     return scope.get("label") or scope.get("scope") or "whole namespace"
 
 

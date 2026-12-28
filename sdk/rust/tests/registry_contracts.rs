@@ -4935,10 +4935,61 @@ fn governance_labelled_list() {
         "governance.labelled_list:disclosures"
     );
     assert_eq!(
+        encoded["requests"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:requests"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "governance.labelled_list:next_cursor"
     );
+}
+#[test]
+fn memory_publish_request() {
+    let value: clickhouse_loom::MemoryPublishRequestInput =
+        serde_json::from_str("{\"org\":\"sample\",\"memory_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryPublishRequestOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["found"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "memory.publish_request:found"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.publish_request:dry_run"
+    );
+    assert_eq!(
+        encoded["requested"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.publish_request:requested"
+    );
+    assert_eq!(
+        encoded["holders"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.publish_request:holders"
+    );
+    assert_eq!(
+        encoded["request"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.publish_request:request"
+    );
+}
+#[test]
+fn memory_publish_decline() {
+    let value: clickhouse_loom::MemoryPublishDeclineInput =
+        serde_json::from_str("{\"org\":\"sample\",\"request_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemoryPublishDeclineOutput =
+        serde_json::from_str("{\"declined\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn memory_brief() {
@@ -7389,6 +7440,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:mine_decisions"
     );
     assert_eq!(
+        encoded["mining"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:mining"
+    );
+    assert_eq!(
         encoded["discover_org_wide"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:discover_org_wide"
@@ -7863,6 +7919,16 @@ fn knowledge_source_add() {
         encoded["tier_check"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.add:tier_check"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:applied"
+    );
+    assert_eq!(
+        encoded["mining_origin"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.add:mining_origin"
     );
 }
 #[test]
@@ -8353,6 +8419,16 @@ fn knowledge_source_worker_assign() {
         encoded["contract"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_assign:contract"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker_assign:applied"
+    );
+    assert_eq!(
+        encoded["mining_origin"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker_assign:mining_origin"
     );
 }
 #[test]

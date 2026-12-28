@@ -10,10 +10,11 @@ candidate read whose `WHERE` does not lead with the tenant prefix of the sort ke
 the probed clusters; a dead-row delete that is not keyed, or whose wait for its replicas
 is not the caller's, or a dead-row read with no bound or not paged by key; a memory
 scope served from clusters while its `build` row is a graph's, building, of an older
-reset or under an erasure's drop to come; a reset row's detail parsed on a request's
-path where it names no drop; a clustered read that skips the fresh tier or hides the
-clamp that cut its probes; and an `ivf` scope read while a process below the copies'
-migration is live.
+reset or under an erasure's drop to come, or while it follows a class default of `ivf`
+that no scope's row asks to build, whatever its `build` row says; a reset row's detail
+parsed on a request's path where it names no drop; a clustered read that skips the
+fresh tier or hides the clamp that cut its probes; and an `ivf` scope read while a
+process below the copies' migration is live.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain import vector_copy as copies
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import copy_writes
 from server.memory.store import vector_copy as store
 from server.settings import settings
@@ -167,9 +168,11 @@ async def test_a_write_files_each_copys_rows_under_the_band_its_band_row_names(
 
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     rows = [{"org": ORG, "namespace": ns} for ns in ("team", "held", "other")]
-    facts = await copy_writes.ivf_bands(rows, band_slot=copy_writes.BAND_SLOT)
+    facts = await copy_writes.ivf_bands(rows, MEMORY_INDEX, band_slot=copy_writes.BAND_SLOT)
     assert facts == {(ORG, "team"): 72, (ORG, "held"): 0}
-    chunks = await copy_writes.ivf_bands(rows, band_slot=copy_writes.CHUNK_BAND_SLOT)
+    chunks = await copy_writes.ivf_bands(
+        rows, MEMORY_CHUNK_INDEX, band_slot=copy_writes.CHUNK_BAND_SLOT
+    )
     assert chunks == {(ORG, "team"): 0, (ORG, "held"): 0}
     assert [copies.band_of(v) for v in ("72", "0", "", "-8", "x")] == [72, 0, 0, 0, 0]
     # The build writes the rows a write reads.
@@ -312,6 +315,25 @@ def test_a_scanned_ivf_scope_names_building_unless_its_ivf_is_the_class_default(
     monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
     default = methods.method_from(_state(), NS, "memory", "shared")
     assert (default.configured, default.source, default.graph_skip()) == ("ivf", "default", None)
+
+
+def test_a_scope_that_follows_an_ivf_class_default_is_scanned_over_a_ready_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the class default's `ivf` is served by the clusters of a `ready` `ivf`
+    # build row and its generation, which the branch that serves a set `ivf` reads: with
+    # no scope's row asking for the copy, no write copies into it and its sweep deletes
+    # it, so the default is resolved ahead of that branch.
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    generation = {"slot": "generation", "value": "3:a1", "detail": "{}"}
+    state = methods.method_from(_state(_built(), generation), NS, "memory", "shared")
+    assert (state.configured, state.source) == ("ivf", "default")
+    assert (state.serving, state.phase, state.reason) == (
+        methods.class_scan("memory"),
+        "queued",
+        "default_not_built",
+    )
+    assert state.generation == 0
 
 
 def test_the_chunk_copy_reads_its_own_build_row() -> None:

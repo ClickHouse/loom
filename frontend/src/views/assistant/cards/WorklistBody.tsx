@@ -36,10 +36,15 @@ import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
+  ASKED_TO_PUBLISH,
+  ASKS_TO_PUBLISH,
+  DECLINED,
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
+  PUBLICATION_DECLINED,
+  PUBLICATION_REQUESTS,
   REST_UNREAD,
   RETRY,
   retryName,
@@ -323,6 +328,27 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: () => WAITING_FOR_REVIEW,
   },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A person's request to publish a memory kept for them, naming the caller: the Review
+  // queue's Labelled outputs tab on its Requests list, which publishes or declines it.
+  publication_requested: {
+    label: PUBLICATION_REQUESTS,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled", labelled_view: "requests" },
+      name: `Open the publication request of ${e.label} in the Review queue`,
+    }),
+    name: (e) => e.label,
+    fact: () => ASKS_TO_PUBLISH,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // The caller's request a holder declined, named by its target; the memory's drawer shows
+  // it, which the entry, holding the memory's id and not its key, cannot open.
+  publication_declined: {
+    label: PUBLICATION_DECLINED,
+    name: (e) => e.label,
+    fact: () => ASKED_TO_PUBLISH,
+    stateWords: () => DECLINED,
+  },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
   // answers it.
   question: {

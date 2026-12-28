@@ -52,7 +52,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
-from server.memory.domain.decision_people import served_record
+from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
@@ -1523,17 +1523,19 @@ async def _records_by_ids(
     *,
     history: bool = False,
     schema_name: str = "",
+    memory_keys: Sequence[str] = (),
 ) -> list[MemoryRecordRow]:
     if not record_ids:
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
-    if pg.enabled():
-        # No version of a record whose head's writer's row the request may not read.
-        hidden = await pg_records.hidden_heads(org, namespace, record_ids)
-        record_ids = [r for r in record_ids if r not in hidden]
-        if not record_ids:
-            return []
+    # No version of the key's active record whose writer's row the request may not read.
+    hidden = await record_query.hidden_records(
+        org, namespace, record_ids, schema_name=schema_name, memory_keys=memory_keys
+    )
+    record_ids = [r for r in record_ids if r not in hidden]
+    if not record_ids:
+        return []
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -1661,14 +1663,14 @@ def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) ->
     except json.JSONDecodeError:
         record = {}
     rid, schema = str(row["rid"]), str(row.get("schema_name") or "")
-    record, held = served_record(schema, record, states.get(rid, {}))
+    record, field_states = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
         schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=held,
+        field_states=field_states,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),
@@ -1687,8 +1689,14 @@ async def handle_memory_record_query(
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():
         rows = await get_client().query_all(sql, params=params)
-    ids = [str(r["record_id"]) for r in rows[: input.limit]]
-    served = await _records_by_ids(input.org, input.namespace, ids, schema_name=input.schema_name)
+    page = rows[: input.limit]
+    served = await _records_by_ids(
+        input.org,
+        input.namespace,
+        [str(r["record_id"]) for r in page],
+        schema_name=input.schema_name,
+        memory_keys=[str(r["memory_key"]) for r in page],
+    )
     return MemoryRecordQueryOutput(
         rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
     )
@@ -1751,7 +1759,9 @@ async def handle_memory_record_conflicts(
         )
         for r in rows[: input.limit]
     ]
-    return MemoryRecordConflictsOutput(rows=out, truncated=len(rows) > input.limit)
+    return MemoryRecordConflictsOutput(
+        rows=served_conflicts(out), truncated=len(rows) > input.limit
+    )
 
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

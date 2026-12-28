@@ -243,8 +243,10 @@ reports an invalid successful response.
 kind of its own under its code, then by the code, then by the HTTP status, and
 `ApiError::reason` returns the reason. `ErrorKind::DelegationRequired` (`AUTH_INVALID`
 with reason `delegation_required`) carries `ApiError::consent_link`, the page to show the
-person the call acts for and no one else; the client neither renews the token nor resends
-the call for it. `ErrorKind::LabelRefused` (`VALIDATION_FAILED` with a label refusal
+person the call acts for and no one else. The error's message never holds it, and `Debug`
+of `ApiError`, which `unwrap` and a `main` returning the error print, shows the detail's
+`consent_link` as `<redacted>`. The client neither renews the token nor resends the call
+for it. `ErrorKind::LabelRefused` (`VALIDATION_FAILED` with a label refusal
 reason) carries `ApiError::namespaces`, what the refused write read. `ErrorKind::is_auth`
 and `ErrorKind::is_validation` count each with its code's kind
 ([refusal reasons](./errors.md#refusal-reasons)).

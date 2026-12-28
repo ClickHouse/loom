@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  addedNotMined,
+  MIRRORED_NOT_MINED,
+  ROLLING_NOT_MINED,
   takesUnfurl,
   unfurlCountsLine,
   unfurlLine,
@@ -44,7 +47,6 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   hasExclusionList,
-  hasMiningSwitch,
   isRolling,
   rollingChoice,
   rollingDaysValid,
@@ -1243,15 +1245,38 @@ describe("the comments choice", () => {
   });
 });
 
-describe("a rolling Drive source", () => {
-  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+// Fails when an add offers a mining choice for a source the server never mines, or sends
+// the choice made before the form's audience made it one.
+describe("a new source never mined", () => {
+  const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+  it("is rolling, or kept for its channels' or teams' members or its meetings' attendees", () => {
+    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe(ROLLING_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
+    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
+    expect(addedNotMined({ ...teams, privateTeams: "members" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...teams, privateTeams: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe(MIRRORED_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "recording", audience: "namespace" })).toBe("");
+  });
+
+  it("sends no mining switch, whatever was chosen", () => {
+    const sent = (f: SourceForm) => sourceAddBody("acme", "eng", f, true);
+    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
+    expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" } as const;
+
+  it("is every Drive source but one assigned to a worker subject", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
-    expect(hasMiningSwitch(shared)).toBe(false);
-    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
   });
 
   it("answers its window only where the server states it", () => {
@@ -1722,7 +1747,8 @@ describe("accessRuleWords", () => {
       });
       expect(policy("unavailable", "mirrored_sources_off")).toMatchObject({
         stated: true,
-        policy: "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+        policy:
+          "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
         token: "",
       });
       for (const reason of ["", "a_later_reason", "toString"]) {
@@ -1860,7 +1886,7 @@ describe("accessRuleWords", () => {
       expect(policy("unavailable", "worker_paused").policy).toBe("Nobody can read this source while it is paused.");
       // A live registration keeps no copy for the sentence to name.
       expect(policy("unavailable", "mirrored_sources_off").policy).toBe(
-        "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs.",
+        "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet.",
       );
       // A reason it does not know keeps the fallback, and a registration that does not
       // decode states no rule.

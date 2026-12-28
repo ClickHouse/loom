@@ -122,6 +122,7 @@ class LoomClientTest {
     assertEquals("Bearer tok", s.header("Authorization"));
     assertEquals("application/json", s.header("Content-Type"));
     assertEquals(LoomClient.USER_AGENT, s.header("User-Agent"));
+    assertEquals("loom-java/0.1.0", s.header("X-Loom-SDK"));
     assertTrue(s.header("X-Request-Id").matches("[0-9a-f-]{36}"));
     assertEquals("dev", s.body().get("org").asText());
     assertEquals("local", s.body().get("namespace").asText());
