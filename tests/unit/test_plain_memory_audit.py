@@ -334,9 +334,7 @@ async def test_failed_receipt_still_retires_a_high_revisions_graph(plain, monkey
     monkeypatch.setattr(set_commit, "project_stated_relations", reconcile)
     w = _write(kind="semantic", high=True)
     w.had_existing_row = True
-    w.existing = MemoryRow.from_snapshot(
-        {**w.memory_row, "memory_type": "semantic", "sensitivity": "low", "value": "public"}
-    )
+    w.existing = MemoryRow.from_snapshot({**w.memory_row, "sensitivity": "low", "value": "public"})
     task = asyncio.create_task(set_commit.finished(w, set_commit._set_plain_insert(w, object())))
     await entered.wait()
     if cancel:
