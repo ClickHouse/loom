@@ -1382,9 +1382,12 @@ describe("the comments choice", () => {
 describe("a new source never mined", () => {
   const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is kept for its channels' or teams' members or its meetings' attendees", () => {
+  it("is kept for its channels' or teams' members, its meetings' attendees or per item", () => {
     expect(addedNotMined({ ...on, kind: "gdrive" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "mirrored" })).toBe(MIRRORED_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "notion", access: "mirrored" })).toBe(MIRRORED_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
     const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
@@ -1399,6 +1402,8 @@ describe("a new source never mined", () => {
     expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
     expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
     expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
+    const perItem = { ...on, kind: "gdrive" as const, access: "mirrored", mineRolling: true };
+    expect(sent(perItem)).not.toHaveProperty("mine_decisions");
   });
 });
 

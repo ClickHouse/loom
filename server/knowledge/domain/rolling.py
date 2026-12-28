@@ -57,7 +57,8 @@ MAX_ATTESTED_DAYS: Final = 365  # not a setting: wire contract with a terms atte
 ALERT_GRACE: Final = timedelta(hours=2)
 # not a setting: how long before a copy's expire age the decisions mined from it are
 # stamped, so the decision cascade deletes them and their vectors before then: its forced
-# sweep (6 h), the purge's bound (22 h) and a governance sweep's interval
+# sweep (6 h), the purge's bound (22 h) and a governance sweep's interval (1 h), with an
+# hour to spare for a stamp put off while a mining turn holds the lease (`STAMP_WAIT`)
 DECISION_LEAD: Final = timedelta(hours=30)
 # not a setting: the shortest window a mined source may keep, so a decision's stamp falls
 # well after its copy was derived (the expire age less DECISION_LEAD is 42 h or more)
@@ -455,13 +456,13 @@ class Recorded(NamedTuple):
 def _judged_by(
     ranges: Sequence[Mined], revision: int, written_at: datetime | None, since: datetime | None
 ) -> Mined | None:
-    """The range of an address's `ranges` that an edge citing `revision` there, last
-    written at `written_at` (its `changed_at`), is judged by: the one holding it. Revision
-    0 is the decision cascade's backfill's, on an edge the extractor's write left out:
-    written once mining was last turned on for the source (`since`), its decision was mined
-    from a recorded copy no older than the range derived earliest; written before, with
-    mining off or at no known time, it may rest on a copy no range records. None when
-    there is none."""
+    """The range of an address's `ranges` that an edge citing `revision` there, first
+    written at `written_at` (`LineageEdge.first_written_at`, which no state change moves),
+    is judged by: the one holding it. Revision 0 is the decision cascade's backfill's, on
+    an edge the extractor's write left out: written once mining was last turned on for the
+    source (`since`), its decision was mined from a recorded copy no older than the range
+    derived earliest; written before, with mining off or at no known time, it may rest on
+    a copy no range records, whatever state it moved to since. None when there is none."""
     if revision:
         return next((m for m in ranges if m.first <= revision <= m.last), None)
     written = as_aware_utc(written_at)
@@ -479,7 +480,7 @@ def stamp_at(
     written_at: datetime | None,
     since: datetime | None,
 ) -> datetime:
-    """When an edge citing the copy at `revision`, last written at `written_at`, is
+    """When an edge citing the copy at `revision`, first written at `written_at`, is
     stamped: `decision_due` of the range it is judged by (`_judged_by`, mining last turned
     on at `since`), else `now`: an edge mined before mining was turned on, or whose range
     was dropped once due."""
@@ -496,7 +497,7 @@ def window_end(
     since: datetime | None,
 ) -> datetime | None:
     """The end of the window of the copy at `revision`, from the range an edge citing it,
-    last written at `written_at`, is judged by (`_judged_by`, mining last turned on at
+    first written at `written_at`, is judged by (`_judged_by`, mining last turned on at
     `since`), as the decisions mined from it carry it (`Recorded.ends`); None with no such
     range, for an edge `stamp_at` stamps at once."""
     held = _judged_by(ranges, revision, written_at, since)

@@ -747,7 +747,7 @@ async def _stamp_due(
     def due(e: LineageEdge) -> bool:
         mined = ranges.get(e.source_uri, ())
         at = rolling.stamp_at(
-            mined, e.doc_revision, window, now, written_at=e.changed_at, since=since
+            mined, e.doc_revision, window, now, written_at=e.first_written_at, since=since
         )
         return at <= now
 

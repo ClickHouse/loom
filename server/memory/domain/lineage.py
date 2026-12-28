@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
+from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
@@ -197,6 +198,15 @@ class LineageEdge:
     def address(self) -> tuple[str, str]:
         """The cited document: (doc_namespace, source_uri)."""
         return (self.doc_namespace, self.source_uri)
+
+    @property
+    def first_written_at(self) -> datetime | None:
+        """When the edge at its address was first written, or a little before: a version
+        is its first writer's clock in nanoseconds (the backfill's is that of the read that
+        found the edge missing), which a rewrite raises by one and an erasure stamp by a
+        second, so a state change, which moves `changed_at`, leaves it. None for an edge not
+        read from the store."""
+        return UNIX_EPOCH + timedelta(microseconds=self.version // 1_000) if self.version else None
 
 
 def origin_of(md: Mapping[str, Any], *, widened: bool) -> str:

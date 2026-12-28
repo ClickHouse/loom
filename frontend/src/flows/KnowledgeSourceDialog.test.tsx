@@ -2097,6 +2097,25 @@ describe("AddSourceDialog's Who reads", () => {
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBe(HASH);
   });
 
+  // Fails when a per-item pick of a rolling source keeps its mining switch, or sends the
+  // switch turned on before the pick: the server mines only a collection-wide source.
+  it("shows why a per-item rolling source is not mined and sends no switch", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
+    expect(sentBody(1)).not.toHaveProperty("mine_decisions");
+  });
+
   it("drops the check and its offers when another field changes after a pick", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => answer(dryRun, { paths: BOTH }));
     renderAdd();

@@ -1085,7 +1085,7 @@ async def _window_tags(
     others = [e for es in stored.values() for e in es if e.state != "deleted" and e.address != here]
 
     def cited(e: LineageEdge) -> CitedCopy:
-        return (e.doc_namespace, e.source_name, e.source_uri, e.doc_revision, e.changed_at)
+        return (e.doc_namespace, e.source_name, e.source_uri, e.doc_revision, e.first_written_at)
 
     ends = await copy_window_ends(org, {cited(e) for e in others})
     found = {key: [t.window_end] if t.window_end else [] for key in state.keys}

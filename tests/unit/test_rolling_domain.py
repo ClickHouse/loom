@@ -302,12 +302,12 @@ def test_a_mined_decision_comes_due_well_before_its_copy_expires() -> None:
 
 
 def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
-    """Fails when the cascade's forced sweep, the purge's bound or the governance sweep's
-    interval grows past what `DECISION_LEAD` holds: a decision stamped at its revision's
-    due time could then outlive its copy's window. Fails too when the cascade's forced
-    sweep and a governance sweep grow past `MINING_MARGIN`: an edge the cascade's backfill
-    writes for a copy mined just past it could land after the read its range coming due
-    starts, and wait for another range."""
+    """Fails when the cascade's forced sweep, the purge's bound, the governance sweep's
+    interval or the wait for a mining turn's lease grows past what `DECISION_LEAD` holds: a
+    decision stamped at its revision's due time could then outlive its copy's window.
+    Fails too when the cascade's forced sweep and a governance sweep grow past
+    `MINING_MARGIN`: an edge the cascade's backfill writes for a copy mined just past it
+    could land after the read its range coming due starts, and wait for another range."""
     from server.knowledge.app import rolling_sweep
     from server.knowledge.workers import source_governance
     from server.memory.app import decision_cascade, decision_cascade_acts
@@ -316,6 +316,7 @@ def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
         decision_cascade.FORCED_SWEEP_EVERY
         + decision_cascade_acts.PURGE_DUE_BY
         + rolling_sweep.SWEEP_EVERY
+        + rolling.STAMP_WAIT
     )
     assert rolling.DECISION_LEAD >= needed
     assert rolling.MINING_MARGIN >= decision_cascade.FORCED_SWEEP_EVERY + rolling_sweep.SWEEP_EVERY

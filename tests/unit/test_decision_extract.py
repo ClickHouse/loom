@@ -1331,10 +1331,11 @@ async def test_a_decision_carries_the_earliest_window_of_the_copies_it_rests_on(
     world = _World(monkeypatch, [c])
     before = ["decision", window_tag(_ENDS - timedelta(days=2))]
     world.record(_key(c), _same_fields(c), files=[HEADER], tags=before)
-    other = ("ns", "plans", "other.md", 2, None)
-    world.copy_ends[other] = _ENDS + timedelta(days=other_days)
     row = world.rows[-1]
-    world.edges = [_edge(row), _edge(row, "other.md", doc_revision=2, source_name="plans")]
+    cited = _edge(row, "other.md", doc_revision=2, source_name="plans")
+    world.edges = [_edge(row), cited]
+    other = ("ns", "plans", "other.md", 2, cited.first_written_at)
+    world.copy_ends[other] = _ENDS + timedelta(days=other_days)
     if windowed:
         world.metadata = _ROLLING_META
     await _run(rolling_copy=_COPY if windowed else None)

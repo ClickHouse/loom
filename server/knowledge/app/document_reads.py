@@ -228,7 +228,7 @@ async def rolling_window(
 
 
 # A copy a decision rests on: (document namespace, source name, address, revision, when
-# the edge citing it was last written, None unknown).
+# the edge citing it was first written, None unknown).
 CitedCopy = tuple[str, str, str, int, datetime | None]
 
 

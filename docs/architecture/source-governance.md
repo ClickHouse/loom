@@ -380,18 +380,22 @@ The leg stamps the markable edges of the extractor's decisions in the source's n
 that cite its documents with the privacy cause `rolling_expired`, state and keeper
 unchanged ([decision lineage](decision-lineage.md)), each once the revision it cites is
 due: 30 hours before the copy's expire age (`decision_due`: the decision cascade's forced
-sweep, the purge's bound and one sweep), so the cascade has deleted the decision and its
-vectors before the window ends. An edge whose revision no range holds was mined before
-mining was turned on, or its range was dropped once due, so it is stamped at once; a
-decision a later mining moved to a fresher copy's revision is not. An edge the decision
-cascade's backfill wrote cites revision 0, since the extractor's write left it out. One
-last written since mining was turned on for the source comes due with the earliest range
-its address holds, since its decision was mined from a recorded copy no older, and at once
-at an address that holds none. One written before then, or while mining is off, is
-stamped at once: its decision may rest on a copy no range records, as does a confirmed
-decision an earlier step stamped and an older build's cascade kept and released. The
-cascade keeps no decision for this cause, confirmed, pinned or restored ones included, and
-purges the rows derived from it first ([terms causes](decision-lineage.md#terms-causes)).
+sweep, the purge's bound and one sweep, with an hour to spare for a stamp put off while a
+mining turn holds the lease), so the cascade has deleted the decision and its vectors
+before the window ends. An edge whose revision no range holds was mined before mining was
+turned on, or its range was dropped once due, so it is stamped at once; a decision a later
+mining moved to a fresher copy's revision is not. An edge the decision cascade's backfill
+wrote cites revision 0, since the extractor's write left it out. One first written since
+mining was turned on for the source comes due with the earliest range its address holds,
+since its decision was mined from a recorded copy no older, and at once at an address that
+holds none. One written before then, or while mining is off, is stamped at once, whatever
+state it moved to since: its decision may rest on a copy no range records, as does a
+confirmed decision an earlier step stamped and an older build's cascade kept and
+released. An edge's first write is read from its version, its first writer's clock in
+nanoseconds, which a state change raises by one, not from `changed_at`, which every state
+change moves. The cascade keeps no decision for this cause, confirmed, pinned or restored
+ones included, and purges the rows derived from it first
+([terms causes](decision-lineage.md#terms-causes)).
 The leg also writes `live`, with its cause, an edge an earlier build's cascade kept under
 it, and with `rolling_expired` each due edge a person's confirmation kept for another
 cause (the copy's removal by a person, say), which the cascade then purges. With a 4-day

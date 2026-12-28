@@ -4474,20 +4474,22 @@ export function linearTeams(f: SourceForm): boolean {
 }
 
 /** Why the new shared source the form adds is never mined, shown in place of its mining
- *  control, whose choice the add then leaves out: one kept in the namespace's mirror
- *  (private channels or teams for their members, meetings for their attendees); "" when it
- *  may be mined. */
+ *  control, whose choice the add then leaves out: one kept in the namespace's mirror (a
+ *  Who reads pick other than collection-wide, private channels or teams for their members,
+ *  meetings for their attendees), rolling or not; "" when it may be mined. */
 export function addedNotMined(f: SourceForm): string {
   const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
-  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+  const mirrored = f.access !== "" && f.access !== "namespace";
+  return mirrored || members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
 }
 
 /** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
  *  the source's origin or for a source never mined. A rolling source takes no default: it
  *  sends true when its own switch is on, and nothing otherwise. */
 function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
+  if (addedNotMined(f)) return {};
   if (isRolling({ kind: f.kind })) return f.mineRolling ? { mine_decisions: true } : {};
-  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
+  return f.mineDecisions === "default" ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -5945,16 +5947,16 @@ export function sourceFormFingerprint(f: SourceForm): string {
   // keeping it beside another registration are what was checked: changing them keeps the
   // check. A slack source's private access is: the check reads other scopes and channels
   // for it, and its notice names who finds the copies. So is a tracker source's: who reads
-  // the copies, which the check answers, follows from it.
+  // the copies, which the check answers, follows from it. The Who reads pick is made from
+  // the check's own offers: a pick keeps the check, with the mining switch a pick other
+  // than collection-wide leaves out of the add (`addedNotMined`).
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     duplicate_reason: _____,
-    // The Who reads pick is made from the check's own offers: a pick keeps the check.
-    access: ______,
     ...checked
-  } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  } = sourceAddBody("", "", { ...f, access: "" }, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
     // A recording source's statement is not what was checked either.
     const { participants_notified: ____, ...config } = checked.config as Record<string, unknown>;

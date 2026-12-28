@@ -479,8 +479,8 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // Why the new shared source is never mined: kept in the namespace's mirror. A rolling
-  // one is mined only once its own switch is on.
+  // Why the new shared source is never mined: kept in the namespace's mirror. Any other
+  // rolling one is mined only once its own switch is on.
   const notMined = addedNotMined(form);
   const rolling = isRolling({ kind: form.kind });
   // The tracker kind whose issue history the source reads; null for any other source.
@@ -683,13 +683,17 @@ export function SourceRegistrationFields({
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no control.
-                A shared source never mined, mirrored by its audience, shows the reason alone,
-                and a rolling one has its own switch, off until turned on, since it takes no
-                default. The default sends nothing, as the form cannot know the origin's
-                default before the answer. */}
+                A shared source never mined, mirrored by its audience or its Who reads pick,
+                shows the reason alone, and any other rolling one has its own switch, off
+                until turned on, since it takes no default. The default sends nothing, as the
+                form cannot know the origin's default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
-                {rolling ? (
+                {notMined ? (
+                  <p className="text-sm">
+                    {MINE_DECISIONS_LABEL}: {notMined}
+                  </p>
+                ) : rolling ? (
                   <>
                     <Switch
                       label={MINE_DECISIONS_LABEL}
@@ -701,10 +705,6 @@ export function SourceRegistrationFields({
                       {ROLLING_MINING_HELP}
                     </p>
                   </>
-                ) : notMined ? (
-                  <p className="text-sm">
-                    {MINE_DECISIONS_LABEL}: {notMined}
-                  </p>
                 ) : (
                   <>
                     <Select
