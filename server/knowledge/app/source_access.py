@@ -264,6 +264,9 @@ class ReadPlan:
     _checking: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _auth: AuthInfo | None = field(default=None, repr=False)
     _scope_frozen: bool = field(default=False, repr=False)
+    # Prepared for a read at once (`prepare`'s `read_at_once`): the first refresh would read
+    # again what `prepare` just read, so it reads nothing.
+    _just_prepared: bool = field(default=False, repr=False)
     _connected_pins: dict[tuple[str, str], KnowledgeSource] = field(
         default_factory=dict, repr=False
     )
@@ -584,7 +587,11 @@ class ReadPlan:
 
     async def _refresh_scope(self) -> None:
         """Refresh conditional evidence without adding a discovery leg to this request:
-        a source leaves the scope it was first read in, and never joins it."""
+        a source leaves the scope it was first read in, and never joins it. The first
+        refresh of a plan prepared for a read at once reads nothing."""
+        if self._just_prepared:
+            self._just_prepared = False
+            return
         initial = self.discovery_sources
         sources = await store.active_sources(
             self.org,
@@ -1182,6 +1189,7 @@ async def prepare(
     keeps_stale: bool = False,
     counts_left_out: bool = False,
     clamps: bool = True,
+    read_at_once: bool = False,
 ) -> ReadPlan:
     """Read public registrations first, then bind one marked, fail-closed mirror plan.
     `keeps_stale` for a read that counts what it holds back (`ReadPlan.keeps_stale`),
@@ -1189,6 +1197,8 @@ async def prepare(
     search, a pack's knowledge), which the plan's reads then mark (`ReadPlan.counting`).
     `clamps` false for the check of a row's items, which applies the collection limits
     itself (`item_check.check`), since a row the reader wrote is read past them.
+    `read_at_once` for a caller that reads under the plan as soon as it is prepared
+    (`item_check.check`): its first read takes the evidence read here, with no refresh.
 
     The plan follows the items of the request's per-item scope (`per_item_scope.current`).
     Under `Items.NONE` it serves no mirrored copy: it reads nothing, or, for a read that
@@ -1243,6 +1253,7 @@ async def prepare(
                 elif clamps and scope.clamp:
                     await _clamp(plan)
                 _bind(plan)
+                plan._just_prepared = read_at_once
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         if not serves:
             # Nothing was to be served, so the plan binds no source and no mirror goes

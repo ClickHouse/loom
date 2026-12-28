@@ -70,6 +70,14 @@ class Principal:
 READER = Principal("ana")
 
 
+def previous_build(client: str) -> str:
+    """The `X-Loom-SDK` value of `client`'s build in the release already out
+    (`tests/fixtures/previous_release.json`): what that release's SDK and `loom` CLI send
+    (its plugins send none), which reads as an earlier client's."""
+    fixture = Path(__file__).resolve().parents[2] / "fixtures" / "previous_release.json"
+    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
+
+
 def release_build(client: str) -> str:
     """The `X-Loom-SDK` value of `client`'s build in the release that serves the per-item
     read defaults: its entry in `client_build.PER_ITEM_RELEASE`. The Python and TypeScript

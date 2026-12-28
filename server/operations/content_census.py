@@ -1406,6 +1406,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.proposed_channels": "own_name",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.reads_as": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceUpdateOutput.removed": "config",
+    "server.knowledge.api.models_sources:KnowledgeSourceWarning.message": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceWorker.connection_generation": "version",
     "server.knowledge.api.models_sources:KnowledgeSourceWorker.resources": "id",
     "server.knowledge.api.models_sources:KnowledgeSourceWorkerAssignOutput.mining_origin": "enum",

@@ -1147,6 +1147,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 | `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 | `facet_values`        | hidden | Values listed per counted field; at most `knowledge_facet_count_max_values`.                      |
+| `citation_prior`      | hidden | Reorder the knowledge hits served by how many distinct callers cited each document, 0 to 1.       |
 
 #### `loom_fetch` on `context`
 
@@ -1318,7 +1319,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 117,475 | 117.5 | 29,368 |
+| `core`, `full` | 9 | 117,918 | 117.9 | 29,479 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1350,7 +1351,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 727,632 | 727.6 | 181,908 |
+| `all`, `full` | 89 | 728,518 | 728.5 | 182,129 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,514 | 172.5 | 43,128 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |

@@ -3766,7 +3766,7 @@ states it in `access_rule`, as codes:
 
 | `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential and not mirrored, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                           |
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
 | `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -3862,6 +3862,98 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
 not read it.
 `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
+
+### A shared source read per item
+
+A source added with a shared credential is read by every reader of the namespace unless
+its add asks otherwise. `access: "mirrored"` on `knowledge.source.add` (`loom knowledge
+source add --access mirrored`) keeps each copy in the namespace's mirror, read through the
+permission list the provider gives that item, and the source answers
+`source_permission_checked`. Only a kind whose release proves it keeps each item's
+permission list takes it, which is `gdrive`; another kind answers 422 `BAD_CONFIG`,
+`reason: capability_missing`, and a tracker source reads its private teams per member
+through its `private_teams` option instead. It needs sign-in and mirrored sources on
+(`mirrored_sources_off` otherwise), and until every Loom process runs the build that takes
+it the add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30);
+a dry run is answered. A connected or crawl source is always mirrored, and so is a
+source whose options read a private container's members or whose recording audience is
+`participants`: `access: "namespace"` on any of them is refused (422 `BAD_CONFIG`,
+`reason: access`).
+
+Drive tells only an account that may share a file who it is shared with, so the service
+account of a source read per item needs a role that may share the files it reads, such as
+Editor, where a source read by the namespace needs only Viewer; Loom's token still asks
+only to read. The add's probe asks for the permission list of the newest file it
+lists, and an account the store refuses it is refused (422 `BAD_CONFIG`,
+`reason: permissions_unread`), since each copy would be read by nobody.
+
+The choice holds for the source's life: `knowledge.source.update` takes no `access` and
+names one sent in `ignored_args`. To change it, remove the source with its documents and
+add it again; a removed mirrored source keeps its name, so a source read per item comes
+back under another. A Drive source read per item answers `check`, `rotate`, `sync_now`,
+and an `update` of its items, file kinds, kind options or config, with 422
+`SOURCE_NOT_SERVED`, whose message names that removal; its sync passes keep it current.
+An `update` of its card, secret policy, rate budget or `paused` serves it, and so does
+its removal, so a new credential or a change of what it reads takes a removal with its
+documents and a new add.
+`loom knowledge source add --access mirrored` against a server that ignores the field
+says the source was not added that way, and prints the command that removes it with its
+documents.
+
+### Items a shared source already gives you
+
+A connected page store or tracker source does not store an item that an active shared
+source of the same workspace holds and lets its owner read. The owner's own grants must
+give them at least viewer on the shared source's namespace, as for any reader of its
+copies. Then a source added with a shared credential whose copies every reader of its
+namespace reads covers the item while reads serve its copies, which a source set to
+withhold stops while its deletion clock is past its bound or unknown; one whose copies
+are read per item covers it when the copy's access list names the owner by one of their
+verified emails and its last listing is current. A share to a group, a domain or anyone
+with the link does not count, so such an item stays in the owner's source. The owner
+reads a covered item through the shared source; its copy in the connected source is
+retired, and stored again at the next pass once the shared source stops holding it or
+stops admitting the owner. The retirement's removal record names cause `store_retired`
+with mechanism `scope_change`, as a chat channel dropped from a source does, so
+`knowledge.restore` brings the copy back and the next pass retires it again while the
+shared source still covers the item. `knowledge.source.inspect` answers the count to the owner as
+`covered` once a pass that handled every item counted it, which the source's Coverage
+section and Settings → Connected accounts show as Covered when it is above 0.
+
+Adding a shared page store or tracker source of a workspace another active shared source
+already reads stores the source and answers a warning, a dry run's too:
+
+```json
+{
+  "warnings": [
+    {
+      "code": "already_registered",
+      "message": "this upstream is already registered as eng/handbook; adding it stores it all the same, and duplicate_reason records why both are kept",
+      "registrations": [{ "namespace": "eng", "name": "handbook" }],
+      "hidden": 0
+    }
+  ]
+}
+```
+
+A registration in a namespace the caller does not read is counted in `hidden` and named
+"another registration (an org admin can see where)". `duplicate_reason` records why both
+are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
+an update, and `''` clears it. An upstream that does not name the credential's workspace
+checks no other registration: the add stores the source and `degraded` names
+`tenant_unread`. Inspect's `overlaps` counts the items the source and each other
+registration of its workspace both hold, as its last pass counted them. A count of copies
+read per item, such as those of a chat source that reads private channels for their
+members, goes only to a platform admin, as a mirrored source's other counts do. A chat
+source's add does not warn, since sources of one chat workspace each read the channels
+they name, but its overlaps are counted all the same.
+
+```bash
+loom knowledge source add --namespace team --name wiki --kind notion \
+  --credential-file token.txt --item workspace --duplicate-reason "read by support only"
+loom knowledge source update --namespace team --name wiki --duplicate-reason ""
+loom knowledge source inspect --namespace team --name wiki
+```
 
 ### Org-wide and link-shared copies in search
 
@@ -4533,7 +4625,9 @@ was decided: `listing` for an item a complete listing lacked and a lookup found 
 with the listing's item count and digest (the sha256 over its distinct item ids, sorted,
 each followed by a newline); `lookup` for an item its own lookup found gone or at another
 address; `feed` for a copy a source worker reported gone; `scope_change` for an item that
-left what the source reads (a channel dropped, a selection replaced); `privacy_exclusion`
+left what the source reads (a channel dropped, a selection replaced) or, in a connected
+source, an item left to a shared source that gives its owner the same item;
+`privacy_exclusion`
 for a document put on the exclusion list; `source_removed` for a source removed with its
 documents; and `revocation` for a copy whose access was revoked or lapsed. A source a
 worker reads under a reader profile also records the profile's digest, a paused or
@@ -5410,6 +5504,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `comments_cut`                     | `gdrive` with `include_comments`: files the turn wrote with only their first 500 comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `comments_unread`                  | `gdrive` with `include_comments`: files the turn wrote without their comments, which the store refused or failed to list; each gets them at its next change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `parts_left_out`                   | `gdrive` with `include_comments`, a mirrored source: files the turn wrote with their comments left out, since not every reader of the file may read them upstream ([embedded parts](../architecture/document-sources.md#embedded-parts)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `skipped_blocks`                   | `notion`: blocks the pages the turn wrote left out, summed by block type (`child_database`, `file`, `pdf`, ...); a page's own count is its copy's `skipped_blocks` metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `links_written`                    | Link rows the turn's writes stored: new links, and links whose relation, attributes, validity or authority changed. An unchanged item writes none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `links_retracted`                  | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -5517,6 +5612,16 @@ any other. A meeting transcript export carries no comments. From the command lin
 **Comments** checkbox for a shared Drive source. During a rolling upgrade a call that
 sends it answers 503 `OVERLOADED` until every Loom process runs the build that reads
 comments (rule 526).
+
+Drive shows a file's comments to its commenters and editors, never to a viewer. On a
+source added with `access: "mirrored"`, a copy keeps its `# Comments` section only when
+every reader of the file may comment: otherwise the section is replaced by the line
+`[An embedded part with its own access is not shown here.]` and the file counts in
+`sync.parts_left_out`, which the source card's Coverage section shows the namespace's
+administrators. When a listing finds a reader of a file whose copy keeps its comments who
+may not read them, a viewer added or a commenter made a viewer, the copy is read only by
+its commenters and editors until it is fetched again, in the same turn unless the turn's
+pass bound is spent ([embedded parts](../architecture/document-sources.md#embedded-parts)).
 
 #### Rolling Drive sources
 

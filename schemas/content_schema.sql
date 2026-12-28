@@ -318,6 +318,7 @@ CREATE TABLE discussion_turns
     `version` UInt64,
     `person_keys` Array(String) DEFAULT [],
     `ins_time` DateTime64(3) DEFAULT now64(3),
+    `turn_kind` Array(LowCardinality(String)) DEFAULT [],
     INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

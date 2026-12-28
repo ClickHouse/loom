@@ -77,6 +77,7 @@ from server.memory.app import (
     change_requests,
     decision_owners,
     definition_disputes,
+    items_gone,
     link_suggestions,
     publish_requests,
     stewardship,
@@ -110,7 +111,9 @@ from server.memory.domain.worklist import (
     ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
     EXTRACTOR_AUDIT_DUE,
+    KEPT_PERSON_INACTIVE,
     KINDS,
+    LABEL_ITEM_GONE,
     LABELLED_OUTPUT,
     LEARNING,
     LINK_SUGGESTION,
@@ -458,6 +461,8 @@ LISTERS: dict[str, Lister] = {
     NAMES_REPLACED: list_names_replaced,
     PUBLICATION_REQUESTED: publish_requests.requested_waiting,
     PUBLICATION_DECLINED: publish_requests.declined_waiting,
+    LABEL_ITEM_GONE: items_gone.gone_waiting,
+    KEPT_PERSON_INACTIVE: items_gone.kept_inactive_waiting,
 }
 
 # The kinds whose lister answers every caller of a namespace under one label scope the
@@ -467,9 +472,10 @@ LISTERS: dict[str, Lister] = {
 # write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
 # shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
 # the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
-# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope, and
+# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope,
 # `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
-# condition admits.
+# condition admits, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
+# `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         ANSWER_REPORT,
