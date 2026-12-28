@@ -10,7 +10,8 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any, Final
 
-from server.core.vectors.index.domain import READY_AT, IndexSpec, IndexState
+from server.core.vectors.index.classes import DERIVED_SCOPE
+from server.core.vectors.index.domain import READY_AT, IndexSpec, IndexState, scope_prefix
 
 DOCUMENT_INDEX: Final = IndexSpec(
     index_table="loom.chunk_vectors",
@@ -22,6 +23,8 @@ DOCUMENT_INDEX: Final = IndexSpec(
     staging_migration=444,  # tests/unit/test_vector_staging_structure.py ties it to the file
     stamped_migration=448,  # tests/unit/test_vector_index_retention.py ties it to the file
     tables_migration=482,  # tests/unit/test_vector_index_placement.py ties it to the file
+    # A derived shadow's `ivf` build, under its target (`methods.SHADOW_BUILD_SLOT`).
+    side_builds=(scope_prefix("build", "documents") + DERIVED_SCOPE,),
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.

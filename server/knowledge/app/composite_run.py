@@ -10,7 +10,7 @@ one naming a namespace that does not exist), the read-scope rule and the policy 
 direct call of its op passes, and leaves the restricted-access audit row that call leaves.
 A live part in a namespace the caller reads and the request's audience does not answers
 `skipped: audience` instead, as its call sent alone does, and the call reports whether the
-audience alone kept it from `ok` (`audience_alone`). A part that fails answers its own
+audience alone kept it from `ok` (`_audience_alone`). A part that fails answers its own
 status and reason, and the others still return. The parts of one `live.query` request run
 at most `PARTS_AT_ONCE` at a time, across its calls.
 
@@ -49,6 +49,7 @@ from server.core.read_envelope import (
     budget_share,
     current_budget,
     present_coverage,
+    selected_legs,
 )
 from server.identity.app import policy_gate
 from server.identity.app.restricted_access import note_restricted_access
@@ -150,7 +151,7 @@ class CompositeCall:
     parts: list[PartRun] | None = None
     elapsed_ms: int = 0
     upstream_calls: int = 0
-    # Whether the request's audience alone kept the call from `ok` (`audience_alone`).
+    # Whether the request's audience alone kept the call from `ok` (`_audience_alone`).
     audience_alone: bool = False
 
 
@@ -267,7 +268,7 @@ async def run_call(
         parts=runs,
         elapsed_ms=request_work.ms_since(began),
         upstream_calls=sum(_upstream_calls(w) for w in wires),
-        audience_alone=audience_alone(decl, done),
+        audience_alone=_audience_alone(decl, done),
     )
 
 
@@ -633,20 +634,20 @@ def _coverage(runs: list[PartRun]) -> Coverage:
     )
 
 
-def audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
+def _audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
     """Whether the request's audience alone kept the call from `ok`: a live part was
-    skipped for it, and each other part answered whole, was read partly for it, was
-    narrowed away (`NARROWING_REASONS`), or was skipped `input_unavailable` only because a
-    part it reads from was held back for the audience. A part read partly for another
-    reason, or skipped for a column that a part that answered does not have, failed on its
-    own."""
+    skipped for it, and each other part answered whole, was held back for it
+    (`_held_for_audience`), was narrowed away (`NARROWING_REASONS`), or was skipped
+    `input_unavailable` only because a part it reads from was held back for the audience.
+    A part read partly for another reason, or skipped for a column that a part that
+    answered does not have, failed on its own."""
     wires = [done[p.id].wire for p in decl.parts]
     if ("skipped", "audience") not in {(w.status, w.reason) for w in wires}:
         return False
     held: set[str] = set()
     # `parse` refused every forward reference, so a part's sources are decided before it.
     for part, w in zip(decl.parts, wires, strict=True):
-        if (w.reason == "audience" and w.status in ("skipped", "partial")) or (
+        if _held_for_audience(w) or (
             w.reason == "input_unavailable"
             and all(_held_input(b, done, held) for b in part.bindings if b.part)
         ):
@@ -654,6 +655,18 @@ def audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
         elif w.status != "ok" and not (w.status == "skipped" and w.reason in NARROWING_REASONS):
             return False
     return True
+
+
+def _held_for_audience(w: CompositePart) -> bool:
+    """Whether part `w` was skipped or read partly for the audience alone: every leg of its
+    coverage the request selected and that was not searched reads `audience`. A search
+    part's reason is only its first such leg's (`dom.completeness`)."""
+    unsearched = (leg for leg in selected_legs(w.coverage.legs) if leg.state != "searched")
+    return (
+        w.reason == "audience"
+        and w.status in ("skipped", "partial")
+        and all(leg.reason == "audience" for leg in unsearched)
+    )
 
 
 def _held_input(b: dom.Binding, done: Mapping[str, PartRun], held: set[str]) -> bool:

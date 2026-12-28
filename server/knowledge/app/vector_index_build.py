@@ -7,6 +7,7 @@ whose graphs it queues (`vector_index_discovery`), then core's build
 audit log, the worker's pass context and the namespace's retention as its hooks, then
 the check of each namespace's move to a scan or to clusters (`vector_method_move`), then
 the `ivf` build of each namespace whose method is `ivf` (`vector_ivf_build`), then the
+clusters of each derived shadow whose method is `ivf` (`shadow_clusters`), then the
 upkeep of every clustered copy (`vector_ivf_maintenance`), then the count of every
 namespace's coded copy (`vector_copy_state`)."""
 
@@ -18,6 +19,7 @@ from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.identity.app import retention_stamp
 from server.knowledge.app import (
+    shadow_clusters,
     vector_copy_state,
     vector_index_discovery,
     vector_index_upgrade,
@@ -40,19 +42,20 @@ def _model() -> str:
 
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
     """The checks of the moves to a scan or to clusters, then the `ivf` builds, then the
-    upkeep of the clustered copies, then the copy count and the fill of the shadows it
-    lists, over the `hnsw` pass's state read, inside its budget, of which the first two
-    leave the upkeep its end; the `ivf` builds take their slots from the builds in flight
-    it left. The count comes last: it begins only while the budget is unspent, as each
-    turn does, and its read may then take a fill statement's time, which no later turn
-    waits behind; its shadow fill begins no statement past the budget but for its least
-    share. The deletes the build names a journal path for are its own
-    (`vector_index.ivf_build`); the others, copy rows moved into another cluster and
-    centroid generations no read routes by, are the upkeep's housekeeping
-    (`knowledge.vector_upkeep`)."""
+    derived shadows' clusters, then the upkeep of the clustered copies, then the copy
+    count and the fill of the shadows it lists, over the `hnsw` pass's state read, inside
+    its budget, of which the first three leave the upkeep its end; the `ivf` builds take
+    their slots from the builds in flight it left. The count comes last: it begins only
+    while the budget is unspent, as each turn does, and its read may then take a fill
+    statement's time, which no later turn waits behind; its shadow fill begins no
+    statement past the budget but for its least share. The deletes the builds name a
+    journal path for are their own (`vector_index.ivf_build`); the others, copy rows moved
+    into another cluster and centroid generations no read routes by, are the upkeep's
+    housekeeping (`knowledge.vector_upkeep`)."""
     with governance_journal.not_journalled("knowledge.vector_upkeep"):
         outcome = await vector_method_move.run_once(after)
         outcome |= await vector_ivf_build.run_once(after)
+        outcome |= await shadow_clusters.run_once(after)
         outcome |= await vector_ivf_maintenance.run_once(after)
         return outcome | await vector_copy_state.run_once(after)
 

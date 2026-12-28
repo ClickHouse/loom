@@ -600,7 +600,7 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         events.append(("lease", ns))
         yield True
 
-    monkeypatch.setattr(saga_steps.memory_steps, "fill_wait_seconds", copy_fill_wait)
+    monkeypatch.setattr(index_state, "slot_fill_wait_seconds", copy_fill_wait)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_document_centroids", delete_centroids)
@@ -663,7 +663,7 @@ async def test_a_namespace_erasure_waits_out_the_fill_of_each_shadows_copy(
         slept.append(s)
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(saga_steps.memory_steps, "fill_wait_seconds", fill_wait)
+        mp.setattr(saga_steps.index_state, "slot_fill_wait_seconds", fill_wait)
         await saga_steps.wait_out_copy_fill("o", ["kb", "kb~derived", "plain"], sleep)
     assert copy_step == [
         (methods.COPY_SLOT, ("kb", "kb~derived", "plain")),
