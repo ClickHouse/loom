@@ -661,6 +661,10 @@ DISCLOSURE_NO_TARGET_TEXT: Final = (
 DISCLOSURE_NOTHING_TEXT: Final = (
     "This draws on no restricted item, so there is nothing to publish: save it without disclosure."
 )
+NO_PUBLISHER_TEXT: Final = (
+    "No one can publish this to {target}: publishing needs the declassify role on the items' "
+    "collection, writer on {target}, and a place on every item's list."
+)
 DISCLOSURE_INCOMPLETE_TEXT: Final = (
     "The confirm names {n} fewer items than the preview did. Preview again and confirm with "
     "every item it names."

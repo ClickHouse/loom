@@ -136,7 +136,8 @@ import {
 } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { docsText } from "../lib/docsText";
-import { isOwnPlace, kindOf } from "../lib/namespace";
+import { isOwnPlace, isPersonalCollection, kindOf } from "../lib/namespace";
+import { publicationTargets } from "../lib/publicationTargets";
 import { detectEncodedValue } from "../lib/encoded";
 import { roleOnNamespace } from "../lib/namespaceRole";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -266,6 +267,12 @@ const MoveToTeamDialog = lazy(() => import("../flows/MoveToTeamDialog").then((m)
 
 // Publish to <namespace>… loads on its first open, with the labels client its calls use.
 const PublishDialog = lazy(() => import("./PublishDialog").then((m) => ({ default: m.PublishDialog })));
+const RequestPublicationDialog = lazy(() =>
+  import("./RequestPublicationDialog").then((m) => ({ default: m.RequestPublicationDialog })),
+);
+const PublicationStatus = lazy(() =>
+  import("./RequestPublicationDialog").then((m) => ({ default: m.PublicationStatus })),
+);
 
 // The served revisions of the memory are read when their section opens: the chunk loads then.
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
@@ -523,6 +530,10 @@ export function MemoryInspector({
   const [moving, setMoving] = useState(false);
   // Publish to <namespace>…: the row's id and its own target, fixed when the dialog opened.
   const [publishing, setPublishing] = useState<{ memoryId: string; target: string; keeps: string[] } | null>(null);
+  // A kept memory's request for publication: its dialog, and a count the drawer's status
+  // reads again by after a request.
+  const [requesting, setRequesting] = useState(false);
+  const [requests, setRequests] = useState(0);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const moreFocus = useMenuFocusReturn();
@@ -2138,6 +2149,20 @@ export function MemoryInspector({
 
             {!reading && detail && detail.found && (
               <>
+                {/* Offered from the row's own label view: a memory kept for the caller that the
+                    caller cannot publish. A memory kept in a personal collection has no target
+                    of its own, so its status reads the last request to any target. */}
+                {!repository && detail.label?.can_request_publication === true && !!detail.memory_id && (
+                  <Suspense fallback={null}>
+                    <PublicationStatus
+                      org={identity.org}
+                      memoryId={detail.memory_id}
+                      target={isPersonalCollection(identity.namespace) ? null : identity.namespace}
+                      reads={requests}
+                      onRequest={() => setRequesting(true)}
+                    />
+                  </Suspense>
+                )}
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
                 {/* One Still true for these marks: with an event it stands beside Edit and Delete,
                     else with the code mark, else with what it names of a replaced decision. */}
@@ -3191,6 +3216,19 @@ export function MemoryInspector({
                 place={{ org: identity.org, namespace: identity.namespace }}
                 {...reportOf}
                 onClose={() => setReportOf(null)}
+              />
+            </Suspense>
+          )}
+          {requesting && detail?.memory_id && (
+            <Suspense fallback={null}>
+              <RequestPublicationDialog
+                org={identity.org}
+                memoryId={detail.memory_id}
+                memoryKey={memoryKey}
+                targets={publicationTargets(identity.namespace, myNamespaces)}
+                ownFirst={!isPersonalCollection(identity.namespace)}
+                onClose={() => setRequesting(false)}
+                onDone={() => setRequests((n) => n + 1)}
               />
             </Suspense>
           )}

@@ -7819,6 +7819,29 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY config_id
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.publication_requests
+CREATE TABLE IF NOT EXISTS loom.publication_requests
+(
+    `org` LowCardinality(String),
+    `request_id` String,
+    `namespace` String,
+    `memory_id` UUID,
+    `label_set_id` UInt64,
+    `content_sha256` String,
+    `target` String,
+    `requester` String,
+    `holders` Array(String),
+    `state` LowCardinality(String),
+    `opened_at` DateTime64(3),
+    `closed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX holders_bloom holders TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX memory_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, request_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.qa_fail_hours
 CREATE TABLE IF NOT EXISTS loom.qa_fail_hours
 (

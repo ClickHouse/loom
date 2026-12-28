@@ -333,6 +333,31 @@ describe("Sidebar admin drawer", () => {
     expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("3");
   });
 
+  // Fails if a writer of a target that publication requests name is not sent to them, or if
+  // their count, which whoami answers, starts the labelled outputs' poll.
+  it("counts the publication requests naming a writer, with no labelled count read", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({}));
+    seed({ ...viewer, roles: ["WRITER"], declassifies: false, publication_requests: 2 }, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("2");
+    expect(readReviewWork).not.toHaveBeenCalledWith(expect.anything(), ...LABELLED);
+    expect(useStore.getState().adminBadges).toMatchObject({ publicationRequests: 2 });
+  });
+
+  // Fails if a namespace that holds no memory hides the entry from a caller whom publication
+  // requests name.
+  it("lists the entry on a collection for a caller whom publication requests name", async () => {
+    sessionStorage.clear();
+    seed({ ...viewer, publication_requests: 1 }, [{ ...row("col-x", "viewer"), kind: "collection" }]);
+    useStore.setState({ identity: { org: "dev", namespace: "col-x", agent: "loom-ui" } });
+    render(<Sidebar />);
+    await painted();
+    expect(screen.getByRole("link", { name: /^Review queue/ })).toHaveTextContent("1");
+    expect(readReviewWork).not.toHaveBeenCalled();
+  });
+
   // Fails if a collection, which holds no memory, hides the entry from a caller with
   // labelled outputs to review, or reads the memory queues' count there.
   it("lists the entry on a collection for a caller who declassifies, with its count", async () => {

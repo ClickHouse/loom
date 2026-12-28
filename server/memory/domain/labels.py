@@ -382,8 +382,11 @@ Outcome = Literal["auto", "labelled", "kept"]
 Settled = Literal["none", "labelled", "kept", "withheld", "refused"]
 # Why a write was not stored for every reader of its target.
 WithheldReason = Literal["derived_from_mirror", "per_item_label_too_wide"]
-# A way forward such an answer offers: an admin's change of a setting, or a dashboard link.
-Route = Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]
+# A way forward such an answer offers: an admin's change of a setting, or a dashboard link
+# (publish the kept row, or ask the people who could publish it).
+Route = Literal[
+    "isolates_contexts", "label_person_writes", "publish_in_dashboard", "request_publication"
+]
 
 
 @dataclass(frozen=True, slots=True)

@@ -464,6 +464,39 @@ async def test_the_ways_forward_follow_the_outcome_and_the_writer(
     assert await labels._routes(_ctx(auth), resolved) == routes
 
 
+async def test_a_creators_kept_write_offers_request_publication_when_someone_could_publish(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a kept write of a token that reads as its creator is not offered
+    `request_publication` while someone could publish it to its target, or is offered it
+    when no one could, when the holders cannot be read, or in a personal collection, which
+    has no target of its own."""
+    from server.memory.app import publish_requests
+
+    asked: list[tuple[Any, ...]] = []
+    # What the holders' read answers: the holders, or the error it raises.
+    answer: dict[str, Any] = {"holders": ("h@example.com",)}
+
+    async def holders_for(org: str, entries: Any, items: Any, target: str) -> Any:
+        asked.append((tuple(entries), tuple(items), target))
+        if isinstance(answer["holders"], Exception):
+            raise answer["holders"]
+        return answer["holders"]
+
+    monkeypatch.setattr(publish_requests, "holders_for", holders_for)
+    resolved = Resolved("kept", (_item(1),), P1, "derived_from_mirror")
+    both = ("publish_in_dashboard", "request_publication")
+    assert await labels._routes(_ctx(CREATOR), resolved) == both
+    assert asked == [((), (_item(1),), "team")]
+    for answer["holders"] in ((), RuntimeError("the grant store cannot be read")):
+        assert await labels._routes(_ctx(CREATOR), resolved) == ("publish_in_dashboard",)
+    answer["holders"] = ("h@example.com",)
+    monkeypatch.setattr("server.auth.sharing.is_personal", lambda ns: ns == "team")
+    asked.clear()
+    assert await labels._routes(_ctx(CREATOR), resolved) == ("publish_in_dashboard",)
+    assert asked == []
+
+
 async def test_a_bot_write_past_the_width_is_kept_for_the_bot_alone(
     world: World, bot_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1087,7 +1120,9 @@ async def test_memory_set_stores_the_label_it_settles_over_the_served_version(
     label = reads.label
     assert label is not None and label.items == (_item(1), _item(9))
     assert world.stored_sets == [] and world.counted == []
-    w = SimpleNamespace(input=body, label=label, pair=reads.pair, memory_row={})
+    w = SimpleNamespace(
+        input=body, label=label, pair=reads.pair, existing=reads.pair.served, memory_row={}
+    )
     await set_commit._store_label_state(w)  # type: ignore[arg-type]
     if dry_run:
         assert stored == [] and world.stored_sets == [] and world.counted == []

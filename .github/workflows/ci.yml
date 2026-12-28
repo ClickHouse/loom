@@ -2237,6 +2237,7 @@ jobs:
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
           tests/integration/test_doctor_rollback_pg.py
+          tests/integration/test_publication_holder_recheck.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py

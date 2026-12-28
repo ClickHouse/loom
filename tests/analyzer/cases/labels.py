@@ -7,7 +7,8 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. These cases drive the cases that read memory rows again under each form, with
 the loader answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them.
+statement puts them. A read under a scope an open publication request widens renders the
+requested version's term (`label.requested`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import label_scope, per_item_scope
+from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
@@ -182,6 +183,47 @@ _RECORD_WRITERS = rows_by_substring(
 )
 
 
+# An open publication request naming the reader: the version of a kept row its reads admit.
+_REQUESTED = label_scope.RequestedRow("00000000-0000-0000-0000-000000000001", 7, "a" * 64, NS)
+_REQUEST_ROWS = rows_by_substring(
+    {
+        # The org's open requests by holder, so the holder's count is above 0.
+        "ARRAY JOIN holders": [{"holder": "h@acme.example", "ids": ["r1"]}],
+        # A read by id's first phase: the row's key, which the second reads under FINAL.
+        "SELECT created_at, memory_key": [
+            {"created_at": datetime(2026, 1, 1, tzinfo=UTC), "memory_key": "k1"}
+        ],
+    }
+)
+
+
+async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A holder's reads of a requested row: the open requests naming it, a row's requests,
+    one request by id and a person's declined ones, then a read by id and the live heads
+    under a scope whose shadow admits the requested version by its memory id, label set and
+    content hash."""
+    from server.auth import namespace_labels
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import publication_requests, reads
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        shadows = {naming.shadow_of(t): (_REQUESTED,) for t in key or (NS,)}
+        return LabelScope(targets=key, requested=shadows)
+
+    await namespace_labels.open_requests_for(ORG, "h@acme.example")
+    await publication_requests.of_row(ORG, _REQUESTED.memory_id)
+    await publication_requests.by_id(ORG, "r1")
+    await publication_requests.declined_for(ORG, ["x@acme.example"], 10)
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        await reads.get_by_id(_REQUESTED.memory_id, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS)
+        await reads.live_heads(ORG, [_REQUESTED.memory_id], [NS], strong=True, ch=ch)
+    finally:
+        label_scope._loader = previous
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -224,4 +266,5 @@ def cases() -> list[Case]:
             _RECORD_WRITERS,
         )
     )
+    out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     return out
