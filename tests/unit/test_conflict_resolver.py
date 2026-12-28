@@ -2611,6 +2611,22 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The meeting is at 10 am on March 12 instead of 9 am.",
         ),
         (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is on Tuesday at 8 a.m. instead of Monday.",
+        ),
+        (
+            "The meeting is at 8 a.m. on Tuesday.",
+            "The meeting is on Tuesday at 8 a.m. instead of 7 a.m.",
+        ),
+        (
+            "The meeting is at 9:00 p.m. on Tuesday.",
+            "The meeting is on Tuesday at 9:00 p.m. instead of 8:00 p.m.",
+        ),
+        (
+            "The delay is 2ms. The limit is 1/2 second.",
+            "The delay is 2ms. The limit changed from 1/3 second to 1/2 second.",
+        ),
+        (
             "The meeting is on Tuesday at 10:00.",
             "The meeting is on Tuesday at 10:00 instead of 09:00.",
         ),
@@ -3847,6 +3863,27 @@ async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
     assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
 
 
+@pytest.mark.parametrize("service", ["A", "API"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_service_before_a_conjunction_keeps_its_last_letter(
+    row_env: NS, service: str, reverse: bool
+) -> None:
+    a = f"The limit changed from 20 to 40 at 8 a.m. for {service} and on Tuesday we stop."
+    b = f"The limit is 40 at 08:00 for {service} and on Tuesday we stop."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+def test_a_fraction_is_not_the_date_of_a_separate_event() -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    claims = [json.dumps(f"The delay is 2ms. The limit is 1/{d} second.") for d in (2, 3)]
+    assert intra_batch_supersessions(claims, ["one", "two"]) == [(0, 1)]
+
+
 def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
     from server.memory.domain.conflicts import _scheduled_event
 
@@ -3857,6 +3894,10 @@ def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
     assert _scheduled_event(qualified) == _scheduled_event(direct)
     dotted = f"The delay is 2ms for billing at 8 a.m. in production. {event}"
     assert _scheduled_event(dotted) == _scheduled_event(direct)
+    single = f"The delay is 2ms at 8 a.m. for A and {event}"
+    assert _scheduled_event(single) == _scheduled_event(direct)
+    assert _scheduled_event("The delay is 2ms. The limit is 1/2 second.") is None
+    assert _scheduled_event("The delay is 2ms. We stop by 3/12.") is not None
     next_clock = "At 9 a.m. UTC we stop."
     assert _scheduled_event(f"The delay is 2ms at 8 a.m. {next_clock}") == _scheduled_event(
         f"The delay is 2ms. {next_clock}"
@@ -4927,6 +4968,26 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         (
             "The meeting is at 09:00 on 12 March 2025.",
             "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is on Tuesday at 9 a.m. instead of 8 a.m.",
+        ),
+        (
+            "The meeting is at 8 a.m. on Tuesday.",
+            "The meeting is at 8 a.m. on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 8 a.m. on Tuesday.",
+            "The meeting is at 9 a.m. instead of 8 a.m. on Tuesday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is on Wednesday at 8 a.m. instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 8:00 p.m. on Tuesday.",
+            "The meeting is on Tuesday at 9:00 p.m. instead of 8:00 p.m.",
         ),
     ],
 )

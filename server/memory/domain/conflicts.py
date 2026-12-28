@@ -1290,6 +1290,7 @@ def _current_readings(text: str, peer: str) -> str:
 
 def current_claims(a: str, b: str) -> tuple[str, str]:
     """Compare the stated values of a change for duplicate and review decisions."""
+    a, b = _meeting_text(a), _meeting_text(b)
     if _ambiguous_change(a, b) or _ambiguous_change(b, a):
         return a, b
     left = _without_repeated_limit(_current_readings(a, b))
@@ -1953,12 +1954,12 @@ def _review_times(text: str) -> str:
 # Compare the same local time in both spellings, including a following stop.
 _EVENT_CLOCK = re.compile(_REVIEW_TIME.pattern + r"(?:\.(?=\s|$))?", re.I)
 # A deadline can omit “on” or “at”. Require a cue for short numeric
-# dates with a dot or dash, which could also be decimals or ranges.
+# dates that could also be decimals, fractions or ranges.
 _EVENT_TIME = re.compile(
     rf"{_REVIEW_TIME.pattern}|{_SERVICE_DAY.pattern}|"
     rf"\b(?:(?:due|by|before|after|until)\s+(?:{_NUMERIC_DAY}|{_MONTH}|{_ORDINAL}|\d{{4}})|"
     rf"{_WRITTEN_DAY}|{_WEEKDAY}|\d{{4}}[-./]\d{{1,2}}[-./]\d{{1,2}}|"
-    rf"\d{{1,2}}/\d{{1,2}}|\d{{1,2}}:\d\d|\d{{1,2}}\s*{_MERIDIEM}|"
+    rf"\d{{1,2}}/\d{{1,2}}/\d{{2,4}}|\d{{1,2}}:\d\d|\d{{1,2}}\s*{_MERIDIEM}|"
     r"today|tomorrow|tonight|noon|midnight)\b",
     re.I,
 )
@@ -2003,7 +2004,8 @@ def _scheduled_event(text: str) -> str | None:
         and not _EVENT_TIME.match(text, gap.start())
         and (following := _EVENT_GAP.search(text, gap.end()))
     ):
-        site = text[gap.start() : following.start() - 1]
+        end = following.start() if following["joined"] else following.start() - 1
+        site = text[gap.start() : end]
         if _LEADING_SITE.fullmatch(site.strip()) or _FOR_TARGET.fullmatch(site):
             gap = following
     # The current amount in “It is now 40ms until midnight” finishes
@@ -2031,7 +2033,7 @@ def _scheduled_event(text: str) -> str | None:
 
 def _schedule_changed(left: str, right: str) -> bool:
     """A shared measurement cannot decide when a later event happens."""
-    a, b = _scheduled_event(left), _scheduled_event(right)
+    a, b = _scheduled_event(_meeting_text(left)), _scheduled_event(_meeting_text(right))
     if a is None or b is None:
         return a != b
     if a == b:
@@ -2239,6 +2241,23 @@ _SCHEDULE = re.compile(
 )
 
 
+_DOTTED_CLOCK = re.compile(r"(?<=\d)(\s*[ap])\.\s*m\b\.?", re.I)
+
+
+def _meeting_text(text: str) -> str:
+    """Keep a stop inside a clock only when the full meeting accounts for it."""
+    if "." not in text or not _DOTTED_CLOCK.search(text):
+        return text
+    plain = _DOTTED_CLOCK.sub(r"\1m", text)
+    claim = plain.rstrip(".")
+    if (tail := _HISTORY_END.search(plain)) and tail["alternative"]:
+        claim = plain[: tail.start()] + (tail["day"] or "")
+    match = _SCHEDULE.search(claim)
+    if not match or not text.startswith(claim[: match.start()]):
+        return text
+    return plain
+
+
 def _schedule_fields(text: str) -> tuple[str, str, str] | None:
     """Both orders of day and time identify the same meeting."""
     match = _SCHEDULE.search(text)
@@ -2280,6 +2299,7 @@ def explicit_replacement(
     """A shared attribute can be short when the change itself names the prior value."""
     from server.memory.domain.triples_follow_rows import object_substitution
 
+    left, right = _meeting_text(left), _meeting_text(right)
     i, j = _shared_intro(left, right, for_review=True)
     if a.startswith(left[:i]) and b.startswith(right[:j]):
         a, b, left, right = a[i:], b[j:], left[i:], right[j:]
