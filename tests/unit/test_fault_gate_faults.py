@@ -1,7 +1,9 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
 counts each fault's refusals and resumption within its own window, the late-send check
-reads each replica off the loop the workload sends on, and a replica that has not copied
-the only entry of a table's log has not caught up."""
+reads each replica off the loop the workload sends on, F1b's reconcile may miss its recovery
+target only for the journal in the Postgres that failed over, a command passes on the exit
+codes its caller names, and a replica that has not copied the only entry of a table's log has
+not caught up."""
 
 from __future__ import annotations
 

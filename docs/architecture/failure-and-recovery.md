@@ -1826,12 +1826,12 @@ The gate passes on zero violations of these checks:
   deadline writes one.
 
 Where a mode documents a weaker guarantee, its profile checks that bound instead, and the
-census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing token, so
-a statement its deposed holder sent still lands (`server/core/leases.py`). After the
-takeover the gate releases the held statements and judges the other checks, not the
-stale-term one. The `postgres` profile keeps the governance journal in Postgres, so the
-reconcile after its failover passes with exit 3: it cannot show which removals the
-failover lost ([exit
+census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing token, so a
+statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
+the gate releases the held statements and judges the other checks, not the stale-term one.
+
+The `postgres` profile keeps the governance journal in Postgres, so the reconcile after
+its failover passes with exit 3: it cannot show which removals the failover lost ([exit
 codes](../operations/backup-and-recovery.md#replaying-the-governance-journal)). The gate
 takes that one reason and fails on any other. The oracle judges the removals itself, but
 for a deleted key that a later write set again.
