@@ -42,8 +42,8 @@ READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
 IN_FLIGHT = 24
 TIMEOUT_S = 60.0
-# How long a preload call or a person's preview the server refuses as busy, or a read after
-# a quiesce it refuses for its rate, is sent again.
+# How long a call the servers refuse for now is sent again: a preload call, a person's
+# preview, a read or a search after a quiesce, and the list asked for an erasure's row.
 RESEND_S = 120.0
 # How long an erasure request is sent again: under the Postgres authority a web process runs
 # one saga at a time and refuses the others, and F4, which waits longer, sends one server six.
@@ -719,6 +719,7 @@ class Workload:
         has gone on without it for LOST_S. A request refused for good, or that no server took
         within TAKEN_S, leaves `e` refused."""
         end = time.monotonic() + TAKEN_S
+        lost = False
         while True:
             e.t_send = time.time()
             a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
@@ -728,11 +729,14 @@ class Workload:
             self.ledger.other.append(
                 {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
             )
-            if 400 <= a.status < 500 and a.status != 429 and not a.retryable:
+            final = 400 <= a.status < 500 and a.status != 429 and not a.retryable
+            lost = lost or a.unknown
+            if final and not lost:
                 break
             answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)
             again = time.monotonic() + (0.0 if a.unsent or answered else LOST_S)
-            # The list answers for the last request too, whatever that one was told.
+            # The list answers for the last request too, and for an earlier one whose answer
+            # was lost.
             until = max(end, time.monotonic() + RESEND_S)
             row: dict[str, Any] | None = None
             # None is a list that did not answer, which says nothing of the row.
@@ -743,7 +747,7 @@ class Workload:
                 if row:
                     self._registered(e, row)
                     return
-            if time.monotonic() > end:
+            if final or time.monotonic() > end:
                 break
         e.state, e.failure_reason = "refused", str(a)
 
@@ -1293,21 +1297,26 @@ class Workload:
             bound = 60
             if w.verdict == "pending":
                 bound += schedule.ORPHAN_GRACE_S + schedule.ORPHAN_SCAN_S
-            # The bound runs from the first answered search: one refused, or waiting for its
-            # turn, says nothing of the row. The refusals have a bound of their own.
+            # A search refused, or waiting for its turn, says nothing of the row: the bound
+            # runs from the first answered search to one answered past it, and searches
+            # refused one after another have a bound of their own.
             end = refused_until = math.inf
-            while time.monotonic() < min(end, refused_until):
+            while True:
                 async with gate:  # for the call alone: a row not found yet holds no turn
-                    refused_until = min(refused_until, time.monotonic() + RESEND_S + bound)
+                    refused_until = min(refused_until, time.monotonic() + RESEND_S)
                     a = await self.client.call(self.url("A"), "memory.search", body, org=w.org)
-                if 200 <= a.status < 300:
-                    end = min(end, time.monotonic() + bound)
                 if any(w.sentinel in _sentinels(r) for r in _results(a.body)):
                     return
+                now = time.monotonic()
+                if 200 <= a.status < 300:
+                    if now >= end:
+                        what = f"not found by search in {bound} s"
+                        break
+                    end, refused_until = min(end, now + bound), math.inf
+                elif now >= refused_until:
+                    what = f"searches refused for {RESEND_S:.0f} s: {a}"
+                    break
                 await asyncio.sleep(5.0)
-            what = f"not found by search in {bound} s"
-            if end == math.inf:
-                what = f"no search answered in {RESEND_S + bound:.0f} s: {a}"
             missed.append(f"request {w.id} ({w.org}/{w.namespace}/{w.key}) {what}")
 
         await asyncio.gather(*(find(w) for w in sample + near))

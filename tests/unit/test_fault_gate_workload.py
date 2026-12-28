@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -127,8 +128,23 @@ async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
     ]
 
 
-async def test_a_search_no_server_answers_is_told_from_a_row_not_found(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("answered", "found_at", "line"),
+    [
+        # Never answered, and answered once: the refusals after it are no search that missed.
+        ((), math.inf, "searches refused for 120 s: 503 OVERLOADED"),
+        ((0,), math.inf, "searches refused for 120 s: 503 OVERLOADED"),
+        # Answered from 100 s on: the row has 60 s from there.
+        (range(100, 1000), 155.0, ""),
+        (range(100, 1000), 170.0, "not found by search in 60 s"),
+    ],
+)
+async def test_a_refused_search_is_told_from_a_row_not_found(
+    answered: Collection[int],
+    found_at: float,
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """It is one line of the report, so what the oracle found before stays in it."""
     clock = ManualClock()
@@ -138,14 +154,18 @@ async def test_a_search_no_server_answers_is_told_from_a_row_not_found(
         Write(1, "memory.set", "fg-a", "ns-1", "k", "fg:fg-a:1", version=1, verdict="clear")
     )
 
-    async def refuse(*_: Any, **__: Any) -> Answer:
-        return Answer(503, None, "OVERLOADED")
+    async def search(*_: Any, **__: Any) -> Answer:
+        if int(clock.t - start) not in answered:
+            return Answer(503, None, "OVERLOADED")
+        found = clock.t - start >= found_at
+        return Answer(200, {"results": [{"content_excerpt": "fg:fg-a:1"}] if found else []})
 
-    monkeypatch.setattr(load.client, "call", refuse)
+    start = clock.t
+    monkeypatch.setattr(load.client, "call", search)
     with idle_time(asyncio.get_running_loop(), clock):
         missed = await load.visibility([], set())
     await load.client.close()
-    assert missed == ["request 1 (fg-a/ns-1/k) no search answered in 180 s: 503 OVERLOADED"]
+    assert missed == ([f"request 1 (fg-a/ns-1/k) {line}"] if line else [])
 
 
 @pytest.mark.parametrize("name", [name for name, _ in WRITE_OPS])
@@ -234,7 +254,7 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
 @pytest.mark.parametrize(
     "last", [Answer(0, None, "CONNECTION", unknown=True), Answer(503, None, "BACKEND_UNAVAILABLE")]
 )
-async def test_the_last_request_may_have_its_saga_whatever_it_was_told(
+async def test_the_last_request_may_have_its_saga_though_it_was_refused(
     last: Answer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Refused would say its scope was never erased, while the saga goes on. A list that
@@ -254,6 +274,30 @@ async def test_the_last_request_may_have_its_saga_whatever_it_was_told(
 
     monkeypatch.setattr(load.client, "call", call)
     monkeypatch.setattr(workload, "TAKEN_S", 0.0)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert (e.state, e.ref) == ("completed", "e-1")
+
+
+async def test_a_request_refused_for_good_after_a_lost_answer_may_have_a_saga(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first send's row can come after the second send, which the server then refuses
+    for what the first saga did."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    sends = [
+        Answer(0, None, "CONNECTION", unknown=True),
+        Answer(409, None, "PREVIEW_STALE"),
+    ]
+    done = {"erasure_id": "e-1", "status": "completed"}
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        if op == "erasure.request":
+            return sends.pop(0)
+        return Answer(200, {"results": [] if sends else [{**done, "reference": "fg-1"}], **done})
+
+    monkeypatch.setattr(load.client, "call", call)
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         e = await load.erase("user_id", "fg-a", "u-1")
     await load.client.close()
