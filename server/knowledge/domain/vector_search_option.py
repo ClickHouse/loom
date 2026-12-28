@@ -13,8 +13,8 @@ its status lists `chunks` beside them, which follows them and no set writes
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
 a method id or raw seconds. A refusal names the caller's own scope and figures only,
-and of a budget only the setting it would pass: the budget's remainder is other orgs'
-data.
+and of a budget only the setting or table limit it would pass: the budget's remainder
+is other orgs' data.
 
 Fail closed: a fact that could not be read (a ClickHouse replica's version, the vector
 index memory budget, the index tables' part counts) refuses `hnsw`.
@@ -25,12 +25,14 @@ Pure: no I/O.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import CHUNKS_SCOPE, MEMORY_SCOPES, Method, VectorClass
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
@@ -58,6 +60,7 @@ WarningCode = Literal[
     "default_not_built",
     "index_rows_expire",
     "kept_by_upgrade",
+    "rarely_served",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
@@ -90,11 +93,12 @@ FALLBACK_NOT_OFFERED: Final = (
 )
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 # The memory scope `chunks`, which takes the method its two scopes name
-# (`classes.chunks_method`).
-CHUNKS_NOT_SETTABLE: Final = (
-    "The chunks scope follows the namespace's private and shared memory scopes; set "
-    "those scopes to change it."
+# (`classes.chunks_method`): a set of it is refused with these words, and a report of it
+# says them in a recommendation's place (`NO_RECOMMENDATION`).
+_CHUNKS_FOLLOW: Final = (
+    "follows the namespace's private and shared memory scopes; set those scopes to change it."
 )
+CHUNKS_NOT_SETTABLE: Final = f"The chunks scope {_CHUNKS_FOLLOW}"
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
 # An agent's conversations are a partition of the namespace's conversation graph, which
 # one build fills for every agent at once: the graph is set for the whole namespace.
@@ -147,6 +151,13 @@ PART_BUDGET_REFUSAL: Final = (
     "Every index table of this class is at its part budget ({budget} active parts, "
     f"{VECTOR_PART_BUDGET_SETTING}). Ask a platform admin to raise it, or move another "
     "scope off a graph."
+)
+# The same, with each table's part budget half its max_parts_in_total, under the setting
+# (`half_limit_binds`): raising the setting gives no table room.
+PART_LIMIT_REFUSAL: Final = (
+    "Every index table of this class is at its part budget ({budget} active parts, half "
+    "the max_parts_in_total ClickHouse holds each table to). Ask a platform admin to "
+    "raise that limit, or move another scope off a graph."
 )
 ORG_PARTS_REFUSAL: Final = (
     "Your organization holds its share of this class's index parts "
@@ -312,6 +323,118 @@ IVF_FAILED: Final[Mapping[str, str]] = {
 QUEUED_FOR_PASS: Final = (
     "The build is queued for the index worker's next pass; {serving} serves until it is ready."
 )
+
+
+# What a threshold report's `share` is a share of, by its binding: every surface that
+# words a report (the incident, the CLI, the dashboard) reads these templates. `{share}`
+# and `{filtered}` are whole percents, `{method}` the serving method.
+# frontend/src/lib/vectorMethods.ts holds the same map, and both are tested against
+# frontend/src/lib/vectorBindingText.fixture.json.
+BINDING_TEXT: Final[dict[str, str]] = {
+    "vector_rows": "{share}% of the {method} row threshold",
+    "ivf_clusters": "{share}% of the 32,768-cluster cap",
+    "conflict_scan": "write-time conflict check p95 at {share}% of its 200 ms target",
+    "graph_memory": "{share}% of the organization's share of index memory",
+    "graph_parts": "{share}% of the index part budget",
+    "graph_rebuild": "graph rebuild at {share}% of its 22-hour bound",
+    "filtered_share": (
+        "{filtered}% of reads filtered, key-range or version-resolved, which the graph does "
+        "not serve"
+    ),
+    "below_minimum": "fewer rows than the graph minimum",
+}
+# What a report with no recommended method says in its place: a scope's no set writes
+# (`READ_ONLY`), else the phase of the scope's configured method that serves nothing yet,
+# else why a graph or clusters that would help are refused now, else the last.
+NO_RECOMMENDATION: Final[dict[str, str]] = {
+    "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
+    "chunks": f"No method to change: the chunks scope {_CHUNKS_FOLLOW}",
+    "queued": (
+        "No method to change: the graph or cluster index configured for this scope waits "
+        "to be built, and searches scan until it is ready."
+    ),
+    "building": (
+        "No method to change: the graph or cluster index configured for this scope is "
+        "building, and searches scan until it is ready."
+    ),
+    "held": (
+        "No method to change: the build of the graph configured for this scope is held, "
+        "and searches scan until it is ready."
+    ),
+    "moving": (
+        "No method to change: the method set for this scope serves once its recall check "
+        "passes, and the method it moves from serves until then."
+    ),
+    "indexes_off": (
+        "No method to change: a graph or cluster index would bring this scope below its "
+        "threshold, but vector indexes are turned off for this deployment while "
+        "vector_index_memory_budget_bytes is 0."
+    ),
+    "fleet_upgrading": (
+        "No method to change now: a graph or cluster index would bring this scope below its "
+        "threshold, but both are refused until every server runs this release."
+    ),
+    "clickhouse_release": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "graphs are refused while a ClickHouse replica is below Loom's floor or its "
+        "version cannot be read."
+    ),
+    "part_budget": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "every index table it could take is at its part budget or the organization's "
+        "share of it, or their parts cannot be read."
+    ),
+    "memory_budget": (
+        "No method to change now: a graph or cluster index would bring this scope below its "
+        "threshold, but it would pass the vector index memory budget or the organization's "
+        "share of it."
+    ),
+    "other": "No method this release serves would bring this scope below its threshold.",
+}
+
+
+def percent(share: float) -> int:
+    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
+    return math.floor(share * 100 + 0.5)
+
+
+def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
+    """What `share` is a share of, in `BINDING_TEXT`'s words."""
+    return BINDING_TEXT[binding].format(
+        share=percent(share), method=method, filtered=percent(filtered or 0.0)
+    )
+
+
+def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
+    """The sentence a report of `scope` with no recommended method ends with, whose
+    configured method still to serve is in phase `pending_build`, and whose graph or
+    clusters that would help are refused for `graph_refused` (None for none). A scope no
+    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none."""
+    if scope in _READ_ONLY_SCOPES:
+        return NO_RECOMMENDATION[scope]
+    key = pending_build or graph_refused or "other"
+    return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
+
+
+def report_detail(
+    binding: str,
+    share: float,
+    method: str,
+    filtered: float | None,
+    *,
+    recommended: Sequence[str],
+    scope: str,
+    pending_build: str | None,
+    graph_refused: str | None,
+) -> str:
+    """One report as a line: its binding text, then the methods recommended, or the
+    sentence that says why there are none."""
+    text = binding_text(binding, share, method, filtered)
+    if recommended:
+        return f"{text}; recommended: {', '.join(recommended)}"
+    return f"{text}. {no_recommendation(scope, pending_build, graph_refused)}"
+
+
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
 HELD_UNNAMED: Final = (
@@ -331,6 +454,13 @@ _METHOD_KEYS: Final = ("serving", "configured", "default")
 HELD_FOR_PARTS: Final = (
     "The build is held: every index table it could be placed in is at {limit}; {serving} "
     "serves until a table has room or the limit is raised."
+)
+# The same for a build held at the part budget while each table's is half its
+# max_parts_in_total, under the setting (`half_limit_binds`).
+HELD_FOR_PART_LIMIT: Final = (
+    "The build is held: every index table it could be placed in is at its part budget, "
+    "half the max_parts_in_total ClickHouse holds it to; {serving} serves until a table "
+    "has room or that limit is raised."
 )
 _PART_SETTINGS: Final = frozenset({VECTOR_PART_BUDGET_SETTING, VECTOR_ORG_PARTS_SETTING})
 
@@ -360,7 +490,9 @@ def ivf_read(generation: int) -> str:
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
     METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
-    sentence (`read` given) also says what its searches read."""
+    sentence (`read` given) also says what its searches read, and a build held for the
+    part budget (`half_limit` true) names the tables' limit when the setting is not what
+    holds it."""
     limit = str(facts.get("limit") or "")
     if reason in IVF_FAILED and facts.get("read"):
         template = IVF_FAILED[reason]
@@ -370,6 +502,8 @@ def detail(reason: str, **facts: Any) -> str:
         template = HELD_UNNAMED
     elif reason == vi.HELD and limit in _SLOT_SETTINGS:
         template = HELD_FOR_SLOT
+    elif reason == vi.HELD and limit == VECTOR_PART_BUDGET_SETTING and facts.get("half_limit"):
+        template = HELD_FOR_PART_LIMIT
     elif reason == vi.HELD and limit in _PART_SETTINGS:
         template = HELD_FOR_PARTS
     else:
@@ -390,6 +524,9 @@ READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
 }
+# Their scope names, each of one class, which a report names in a recommendation's place
+# (`NO_RECOMMENDATION`).
+_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY)
 
 
 def valid_scope(cls: VectorClass, scope: str) -> bool:
@@ -506,9 +643,19 @@ class Facts(NamedTuple):
     # read.
     part_refusal: str | None = ""
     # The part budget of the index tables (the largest, where they differ:
-    # `budget.part_budget`) and vector_index_parts_per_org_max, for the sentence.
+    # `budget.part_budget`) and vector_index_parts_per_org_max, for the sentence, and
+    # whether half each table's max_parts_in_total bounds that budget, not
+    # vector_index_part_budget (`half_limit_binds`).
     part_budget: int = 0
     org_parts_max: float = 1.0
+    half_limit: bool = False
+
+
+def half_limit_binds(budgets: Iterable[int], setting: int) -> bool:
+    """Whether half its max_parts_in_total, not vector_index_part_budget (`setting`),
+    bounds the part budget of every index table read (`budgets`): raising the setting
+    then gives none of them room. False for no table."""
+    return max(budgets, default=setting) < setting
 
 
 def refusal(facts: Facts, method: Method) -> str:
@@ -535,8 +682,33 @@ def refusal(facts: Facts, method: Method) -> str:
         if facts.part_refusal == VECTOR_ORG_PARTS_SETTING:
             return ORG_PARTS_REFUSAL.format(share=facts.org_parts_max)
         if facts.part_refusal:
-            return PART_BUDGET_REFUSAL.format(budget=f"{facts.part_budget:,}")
+            template = PART_LIMIT_REFUSAL if facts.half_limit else PART_BUDGET_REFUSAL
+            return template.format(budget=f"{facts.part_budget:,}")
     return ""
+
+
+def placed_table(index: vi.IndexState) -> str | None:
+    """The index table a documents namespace's index is in: the one its graph slot names,
+    the first for a build that holds partitions with none; None when it is not placed
+    yet."""
+    if index.placed in DOCUMENT_INDEX.tables:
+        return index.placed
+    if index.asks_graph() and index.holds_partitions():
+        return DOCUMENT_INDEX.index_table
+    return None
+
+
+def kept_table(index: vi.IndexState) -> str | None:
+    """The index table a set of a graph keeps a documents namespace's index in: the one it
+    is in (`placed_table`), but none for an index with no graph slot row whose build
+    failed. A set of `hnsw` begins that build again from a `queued` row
+    (`methods.Switch.builds`), and a build that begins from it with no slot row places
+    the index like a new one (`build._placement`): so the set and the status judge it by
+    the part budget, as the build will."""
+    failed = index.build == vi.FAILED and not index.failed_for_cache()
+    if failed and index.placed not in DOCUMENT_INDEX.tables:
+        return None
+    return placed_table(index)
 
 
 def _failed(index: vi.IndexState) -> bool:

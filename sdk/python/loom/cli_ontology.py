@@ -1297,17 +1297,17 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
             raise _Stop(2, "--reach counts where an org term reaches: add --scope org")
         body["with_reach"] = True
     answer = await agent.call(LIST_OP, body)
-    entries = answer.get("entries") or ()
+    entries = answer.get("entries") or []
     if hidden:
-        answer = {**answer, "entries": [e for e in entries if e.get("hidden")]}
+        entries = [e for e in entries if e.get("hidden")]
     elif args.status == "retired":
         # the wire's tombstoned also holds the terms hidden here and seed relations the org hides
-        kept = [e for e in entries if status_word(e) in ("retired", "rejected")]
-        answer = {**answer, "entries": kept}
+        entries = [e for e in entries if status_word(e) in ("retired", "rejected")]
+    if args.json and args.stale:
+        # the table filters --stale in `render_list`, which also says when none is left
+        entries = [e for e in entries if e.get("possibly_stale")]
+    answer = {**answer, "entries": entries}
     if args.json:
-        if args.stale:
-            entries = answer.get("entries") or []
-            answer = {**answer, "entries": [e for e in entries if e.get("possibly_stale")]}
         print(_dump(answer))
     else:
         print(

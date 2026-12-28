@@ -11,8 +11,9 @@ which is another remover's to it (`handlers._after_checked`).
 
 A copy rule's run stamps the rule and the revision that proposed a copy
 (`copy_rule:<rule_id>@<revision>`). The row keeps it through every version that keeps
-the run's text and carries the row's trace, an accepted one included. A version that
-holds another text, a copy of the row in another namespace and a restored row drop it
+the run's text and carries the row's trace: an accepted one, and a memory.pin that
+restates the text and names no trace (`write._stored_source`). A version that holds
+another text, a copy of the row in another namespace and a restored row drop it
 (`copied_trace`): only a rule's own run says a rule wrote a row's text.
 
 An accepted correction plan stamps each row it publishes with the correction and the

@@ -890,10 +890,11 @@ async def _replay_recorded(
 
 def _with_per_item_entry(result: Any) -> Any:
     """`result` with the per-item scope's `applied` entry after its own, in a copy; as it
-    is when no read of the request counted or the answer has no `applied`. A dict is the
-    JSON-mode dump of an answer that has `applied`, which an MCP reply measured as sent
-    leaves out when it is empty (`mcp_outcome.reply_adds`)."""
-    entry = per_item_scope.applied_entry()
+    is when the running op's answer carries no entry (`per_item_scope.answers_entry`), no
+    read of the request counted or the answer has no `applied`. A dict is the JSON-mode
+    dump of an answer that has `applied`, which an MCP reply measured as sent leaves out
+    when it is empty (`mcp_outcome.reply_adds`)."""
+    entry = per_item_scope.applied_entry() if per_item_scope.answers_entry() else None
     if entry is None:
         return result
     if isinstance(result, dict):
@@ -1214,10 +1215,10 @@ def per_item(
 
 
 def answers_per_item_entry(op: Operation) -> bool:
-    """Whether `op`'s answer carries the per-item scope's entry, which
-    `_with_per_item_entry` adds to its `applied`: it is one of the ops whose reads count
-    what the request leaves out (`content.PER_ITEM_ENTRY`). An answer that has an `applied`
-    and counts nothing (`knowledge.get`) carries none."""
+    """Whether `op`'s answer carries the per-item scope's entry, which `per_item` binds and
+    `_with_per_item_entry` reads: it is one of the ops whose reads count what the request
+    leaves out (`content.PER_ITEM_ENTRY`). An answer that has an `applied` and counts
+    nothing (`knowledge.get`) carries none."""
     from server.operations.content import PER_ITEM_ENTRY
 
     return op.name in PER_ITEM_ENTRY

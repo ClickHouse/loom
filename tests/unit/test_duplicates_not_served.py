@@ -322,7 +322,7 @@ async def test_a_substitute_uses_its_own_tags_and_relevance_at_the_cutoff(
 
     credited: list[str] = []
 
-    async def touch(ctx: Any) -> None:
+    async def touch(ctx: Any, decision: Any) -> None:
         credited.extend(h.memory_key for h in ctx.final_hits)
 
     patch_handler_name(monkeypatch, "guidance_heads", heads)

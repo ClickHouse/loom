@@ -311,15 +311,29 @@ caller's writer to that column: the reads of `memory.get`, `memory.bulk_get`,
 `memory.list`, `memory.keys`, `memory.for_file`, `memory.proposals` (its counts, listing
 and previews), the pinned and recent sections of the memory stack, and the two key reads
 an evidence export and `memory.backlinks` judge links and chunks by name it. The ranked
-legs of `memory.search` and an evidence export's chunk page, which read embeddings and
-chunks that name no writer, let in a document whose memory row of such a set the caller
-wrote, by the row's key (`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an
-anonymous user or session, and a key's point-write chunk by its agent, user and key alone.
-An export keeps each chunk by the row it was cut from, judged by those key reads
-([labels](labels.md#reading-labelled-rows)). A read whose statement names neither serves
-none of the caller's own labelled rows: a read by key and a search at another time are
-among them, and their vector leg lets none in either
-([past-time reads](../features/memory/past-time-reads.md)). The profile reads its
+legs of `memory.search` (the fact leg, the anchor pool, key match, the digest descent and
+the chunk leg) and an evidence export's chunk page, which read embeddings and chunks that
+name no writer, let in a document whose memory row of such a set the caller wrote, by the
+row's key (`label_scope.OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user
+or session, and a key's point-write chunk by its agent, user and key alone. An export
+keeps each chunk by the row it was cut from, judged by those key reads
+([labels](labels.md#reading-labelled-rows)). The reads beside a search's legs render the
+condition on the table each reads, so they keep the rows the legs ranked: the found rows'
+tags and the entities the mention boost weighs on the embeddings, and the found rows'
+usage, the shadow a hit's audience label is read from (`hit_labels._homes`), the status,
+canonical and successor reads that hide a duplicate and name a replaced row's successor,
+and, under the Postgres memory authority, the heads each hit is checked against on the
+memory table. A hit names its target, so its row's tags and usage are matched in the
+shadow the row is stored in, and a duplicate's canonical by its target. The read of a
+chunk's parent classes that `memory.get` and `memory.ask` run after their chunk reads
+takes the same condition on the embeddings. A page served from parked hits tests a fact
+or anchor hit on its row's head, which names its writer, so it serves the caller's own
+rows the first page ranked. A chunk of such a row reaches a page folded into its row's
+hit, tested on that head, and the record and observation legs, whose condition names no
+writer, rank no row of such a set on any page.
+A read whose statement names neither serves none of the caller's own labelled rows: a read
+by key and a search at another time are among them, and their vector leg lets none in
+either ([past-time reads](../features/memory/past-time-reads.md)). The profile reads its
 sections under a scope bound for its statement that serves every row the check admits
 with no collection limit, and a snapshot reads its memories under one that admits every
 item too; each then serves them as the call's `rows` and limits say and counts the rest.
@@ -351,24 +365,29 @@ field, checks the sets that hold its caller's rows as a call that serves them an
 them on those rows alone. A request under `none` items that counts what it leaves out (a
 call at `"own"` or `false`, or a bulk or recall read that does not send the field), in
 any read but `memory.list`, which counts rows (above), also checks the items of every
-label set its scopes read, reading each item's list as a count
-does and serving and marking no copy, and each read that takes such a scope counts the
-items of every set that check admits: `none` leaves out each row of those sets, and
-`own` each row the caller did not write. That check lets no set in. Each item counts
-once, under the key a left-out document is counted by (`per_item_scope.left_out_key`), so
-a document counts once whether its copy or a memory that carries it was left out. The
-count follows the sets, never the rows a read finds, so the answer is the same whether or
-not a row matched. A profile render, a snapshot and `memory.list` check the items of the
-rows they read apart (above and below), and the request's count takes what such a check,
-or the check of the sets that hold the caller's rows, verified of an item instead of
-reading its list again. A set the loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in
-its shadow, past the request's `LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow
-whose sets one read could not load whole), a failed check and a failed read of a set's
-items leave rows out that no count holds, so the answer names no count, and so do label
-sets that cannot be read and a set that carries items refused for a grant the gate could
-not verify. The count's loads take an item rows bound of their own of that size, so a
-count in one scope of a call never refuses the caller's own rows in another. A request
-that counts nothing and serves no such row checks no item.
+label set its scopes read, reading each item's list as a count does and serving and
+marking no copy, and each read that takes such a scope counts the items of every set that
+check admits: `none` leaves out each row of those sets, and `own` each row the caller did
+not write. That check lets no set in, and skips the shadow of a namespace the request's
+audience cut, such as one a search reads to count what the audience withheld: no
+`include_per_item` serves its rows. Each item counts once, under the key a left-out
+document is counted by (`per_item_scope.left_out_key`), so a document counts once whether
+its copy or a memory that carries it was left out. The count follows the sets, never the
+rows a read finds, so the answer is the same whether or not a row matched. A profile
+render, a snapshot and `memory.list` check the items of the rows they read apart (above
+and below), and the request's count takes what such a check, or the check of the sets that
+hold the caller's rows, verified of an item instead of reading its list again. A set the
+loader refuses unchecked (past `SHADOW_IDS_BOUND_MAX` in its shadow, past the request's
+`LABEL_ITEM_ROWS_LOADED_MAX` item rows, or in a shadow whose sets one read could not load
+whole), a failed check and a failed read of a set's items leave rows out that no count
+holds, so the answer names no count, and so do label sets that cannot be read and, once
+the gate could not verify a grant, any set that carries items the scope leaves out, since
+one answer covers every grant. The shadow of a namespace the audience cut, whose rows no
+count holds, takes no number away when it is capped or holds a set refused for an
+unverified grant, and neither do unreadable label sets of a scope of such namespaces
+alone. The count's loads take an item rows bound of their own of that size, so a count in
+one scope of a call never refuses the caller's own rows in another. A request that counts
+nothing and serves no such row checks no item.
 
 A label scope counts toward the answer of a read that counts the rows it leaves out,
 `memory.get`, `memory.search`, `memory.list`, `memory.keys`, `memory.bulk_get`,

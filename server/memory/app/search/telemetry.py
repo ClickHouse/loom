@@ -4,6 +4,7 @@ auto-touch recall credit. Every write here is fire-and-forget; none fails a read
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -20,6 +21,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.domain.search_types import hit_row
 
 if TYPE_CHECKING:
+    from server.memory.app.recall_credit import CreditDecision
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__package__)
@@ -325,7 +327,7 @@ async def _staged(ctx: SearchContext, name: str, coro: Awaitable[None], *, activ
                 pass
 
 
-async def _recall_credit_decision(input: MemorySearchInput) -> Any:
+async def _recall_credit_decision(input: MemorySearchInput) -> CreditDecision:
     """Is this read's recall credit written? The labels, the
     named consumer and the run come from the request; the closer window is
     one cached ledger read per (org, consumer)."""
@@ -343,22 +345,35 @@ async def _recall_credit_decision(input: MemorySearchInput) -> Any:
     )
 
 
+def launch_recall_decision(input: MemorySearchInput) -> asyncio.Task[CreditDecision] | None:
+    """The pass's recall-credit decision, started with the pass so that a read of the closer
+    window runs beside retrieval; None when the pass cannot credit (auto-touch off, or
+    merged into its parent). The task keeps the pass's context, so that read counts on the
+    search's scan slots."""
+    if not input.auto_touch or getattr(input, "_merged_into_parent", False):
+        return None
+    return asyncio.create_task(_recall_credit_decision(input), name="memory.search.recall_decision")
+
+
 def _disclose_and_expose(ctx: SearchContext, output: MemorySearchOutput) -> None:
-    """The served response carries the recall-credit verdict (None = absent from the wire) and
+    """The served response carries the recall-credit decision (None = absent from the wire) and
     lands in the exposure ledger."""
     output.reinforcement = ctx.recall_credit
     _schedule_exposure(ctx.input, list(output.results))
 
 
-async def _schedule_auto_touch(ctx: SearchContext) -> None:
+async def _schedule_auto_touch(
+    ctx: SearchContext, decision_task: asyncio.Task[CreditDecision] | None
+) -> None:
     """Auto-touch. Record recall usage as append-only events; `memory_usage_totals_mv` derives
     recall_count / last_recalled_at without mutating `loom.memory` on the read path. Only for a
-    reader that closes the loop; the verdict rides the response as `reinforcement`, and a
-    refused read writes nothing."""
+    reader that closes the loop; the decision rides the response as `reinforcement`, and a
+    refused read writes nothing. `decision_task` is the one the pass started
+    (`launch_recall_decision`), None when it cannot credit."""
     input = ctx.input
-    if not (input.auto_touch and ctx.final_hits):
+    if decision_task is None or not ctx.final_hits:
         return
-    decision = await _recall_credit_decision(input)
+    decision = await decision_task
     ctx.recall_credit = decision.disclosure
     if decision.credited:
         # Snapshot final_hits since later fallbacks may reassign it.

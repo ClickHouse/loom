@@ -128,6 +128,18 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.reject": ("memory.reject", _KEY),
     "memory.verify": ("memory.verify", {**_IDENT, "memory_id": _ID}),
     "memory.outcome": ("memory.outcome", {**_KEY, "outcome": "positive"}),
+    # A publication request is Postgres's under its authority, as the kept row it names is:
+    # asking for one reads that row's head first, and a decline reads the request it names.
+    "memory.publish_request": (
+        "memory.publish_request",
+        {"org": "o", "memory_id": _ID, "target": "n2"},
+    ),
+    "memory.publish_decline": ("memory.publish_decline", {"org": "o", "request_id": "r"}),
+    # A delete of a memory that reads for nobody reads the row's head first.
+    "memory.delete_unreadable": (
+        "memory.delete_unreadable",
+        {"org": "o", "namespace": "n", "memory_id": _ID},
+    ),
     "memory.get": ("memory.get", _KEY),
     "memory.get_by_id": ("memory.get_by_id", {"org": "o", "memory_id": _ID}),
     "memory.bulk_get": ("memory.bulk_get", {**_IDENT, "memory_keys": ["k"]}),

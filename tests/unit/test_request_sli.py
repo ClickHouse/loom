@@ -1491,6 +1491,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # admitted by the call's own namespace check first: a card whose grant cannot be read
         # is left out, `identity: composite_reach_unverified`)
         ("server/knowledge/app/composites.py", "cards", never),
+        # (the other registrations of a source's upstream, which an add's `already_registered`
+        # warning and a source's overlaps name where the caller reads their namespace and only
+        # count elsewhere: `identity: source_registrations_unverified` and
+        # `identity: source_overlaps_unverified`)
+        ("server/knowledge/app/source_covering.py", "warning_for", never),
+        ("server/knowledge/app/overlap.py", "shown", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified

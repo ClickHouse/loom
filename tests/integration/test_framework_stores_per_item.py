@@ -32,9 +32,8 @@ and the LangGraph.js store's and the Mastra storage's kept saves there too, driv
 The Java chat memories and the n8n chat memory run against a recorded server in their own
 suites. The OpenAI Agents session appends through `memory.append_batch`, which only the
 Postgres memory authority serves, so its case runs in the Postgres job: after x read the
-copy, its append is refused 422 `per_item_append`, since that op stores every entry for
-every reader of the namespace, and nothing is stored. Its reads are checked over the wire
-in `sdk/python/tests/test_openai_agents.py` and
+copy, its append is kept for x as a whole and read back as the other stores' saves are.
+Its reads are checked over the wire in `sdk/python/tests/test_openai_agents.py` and
 `sdk/typescript/src/store-own-scope-reads.test.ts`."""
 
 from __future__ import annotations
@@ -616,15 +615,14 @@ async def test_the_strands_store_finds_a_save_kept_for_its_person(
     _unmarked_below_true(sent)
 
 
-async def test_the_openai_agents_session_appends_nothing_drawn_from_per_item_content(
+async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
     sent: list[_Sent], tmp_path: Path, mint_test_token: Callable[..., str]
 ) -> None:
-    """Fails when the session's append after x read the copy stores its item for every
-    reader of the namespace, or anywhere: the one commit of `memory.append_batch` stores
-    every entry in the namespace, none apart, so the batch is refused 422
-    `per_item_append` and no read, at any setting or by r, finds the item."""
+    """Fails when the session's append after x read the copy is stored for every reader of
+    the namespace, refused, or kept where the session does not read it back: the batch is
+    kept for x, under x's user, its answer names x's scope, the session reads the item
+    back at `"own"` and `True` and not at `False`, and r reads it not at all."""
     pytest.importorskip("agents")
-    from loom.errors import ValidationError
     from loom.integrations.openai_agents import LoomSession
 
     item = {"role": "user", "content": "Apply the partner discount"}
@@ -642,10 +640,9 @@ async def test_the_openai_agents_session_appends_nothing_drawn_from_per_item_con
                     "the session appends through memory.append_batch, which this server"
                     " does not serve"
                 )
-            with pytest.raises(ValidationError) as refused:
-                await LoomSession(a, "trip-42").add_items([item])
-        assert (refused.value.status, refused.value.reason) == (422, "per_item_append")
-        assert [await items(s) for s in SETTINGS] == [[], [], []]
+            await LoomSession(a, "trip-42").add_items([item])
+        assert _kept_in(_saved(sent, "memory.append_batch")) == {"namespace": KEPT, "user_id": "x"}
+        assert [await items(s) for s in SETTINGS] == [[item], [], [item]]
         await _reads_none(world, "r", KEPT)
     _unmarked_below_true(sent)
 

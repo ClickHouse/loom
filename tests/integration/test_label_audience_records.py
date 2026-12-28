@@ -64,7 +64,9 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
     for ns, key in ((t, "a"), (scratch, "b")):
         await _ok(w, admin, "memory_schema.register", {"namespace": ns, **SCHEMA})
         record = {"namespace": ns, "agent": "desk", "memory_key": key, "schema_name": "plan_owner"}
-        await _ok(w, admin, "memory.record.write", {**record, "fields": {"owner": {"value": key}}})
+        # A bot's record from outside Loom, which its write declares.
+        values = {"fields": {"owner": {"value": key}}, "labels": []}
+        await _ok(w, admin, "memory.record.write", {**record, **values})
     # The filter sits in a subquery: beside the REPLACE, `namespace` would name its alias.
     await ch.execute(
         "INSERT INTO loom.memory_records SELECT * REPLACE ({shadow:String} AS namespace,"

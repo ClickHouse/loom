@@ -18,19 +18,52 @@ by `python scripts/codegen/content_schema.py` and checked by `make lint`. The ru
 (`server/core/schema/content_migrate.py`) applies the files to each shard's database against
 that database's own `_migrations` ledger, under the rules of the cell's
 [migrations](../development/migrations.md): additive only, and an applied file never
-edited. ClickHouse retypes no sort-key column, so a file that changes one drops the table
-and makes it again, after a statement that refuses a shard where the table holds a row
-(`005_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
-runner connects to the shard's database, so a warehouse holds several shards, each with its
-tables and ledger.
+edited. ClickHouse retypes no sort-key column and changes no table's index granularity, so a
+file that changes either drops the table and makes it again, after a statement that refuses
+a shard where the table holds a row (`005_lexical_layout.sql`): no such file drops a row.
+Table names are unqualified: the runner connects to the shard's database, so a warehouse
+holds several shards, each with its tables and ledger.
 
-Before it makes any table, the runner reads the member's database engine, the hosts
-`system.clusters` lists for the database (a row for each replica of each shard of its
-cluster) and the merge pool's size. A self-managed `Replicated` database on more than one
-host is refused (`ContentShardReplicated`): there `select_sequential_consistency` covers
-only quorum inserts, and every `placement` and head read relies on it. Every listed host
-counts, an inactive one too, since it comes back. On ClickHouse Cloud the tables are
-SharedMergeTree, where a sequential read sees every acknowledged insert.
+The rows of `postings` do not depend on the granularity, so on a shard that
+`008_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
+the table again. From the rename to the drop nothing else may reach the shard: no ingestion,
+restore or move, no erasure pass or namespace drop, no masking or compaction pass, no
+recount and no search. A delete in that time misses the rows set aside, which then come
+back, and a search fails or finds too few postings. In the shard's database:
+
+```sql
+RENAME TABLE postings TO postings_kept;
+-- run the runner on the shard, then:
+INSERT INTO postings SELECT * FROM postings_kept;
+DROP TABLE postings_kept SETTINGS max_table_size_to_drop = 0;
+```
+
+`max_table_size_to_drop = 0` lifts the size limit past which ClickHouse refuses to drop or
+empty a table. The `INSERT` commits its parts as it writes them, so one that fails partway
+leaves some of the rows in `postings`, and running it again would copy them twice. A failed
+`INSERT` may also still be running: a client or proxy that gives up does not stop it, and
+`TRUNCATE` does not wait for it. After a failure, stop the copy first, then empty `postings`
+and copy again: `postings_kept` still holds every row. The warehouse's other shards may run
+the same statement, so the search for the copy names the shard's database:
+
+```sql
+-- on ClickHouse Cloud: FROM clusterAllReplicas(default, system.processes)
+SELECT query_id FROM system.processes
+WHERE current_database = currentDatabase() AND query LIKE 'INSERT INTO postings%';
+-- on ClickHouse Cloud: KILL QUERY ON CLUSTER default WHERE ...
+KILL QUERY WHERE query_id = '<id>' SYNC;
+TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0;
+INSERT INTO postings SELECT * FROM postings_kept;
+```
+
+Before it makes any table, the runner reads, on the warehouse's writer service, the database
+engine, the hosts `system.clusters` lists for the database (a row for each replica of each
+shard of its cluster) and the merge pool's size. A self-managed `Replicated` database on
+more than one host is refused (`ContentShardReplicated`): there
+`select_sequential_consistency` covers only quorum inserts, and every `placement` and head
+read relies on it. Every listed host counts, an inactive one too, since it comes back. On
+ClickHouse Cloud the tables are SharedMergeTree, where a sequential read sees every
+acknowledged insert.
 
 ## Keys and identity
 
@@ -121,8 +154,8 @@ a delete run with `lightweight_delete_mode = 'lightweight_update_force'` writes 
 part, which reads apply and merges fold in, instead of rewriting a compact part whole.
 `heads` uses granularity 256 and 4 KiB compression blocks; `vectors` and `chunk_terms`
 granularity 8, so a candidate's keyed read is one small granule. `postings` use granularity
-1,024 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
-fewer rows but cost more CPU a granule.
+2,048 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
+fewer rows but cost more CPU a granule, and 2,048 costs less CPU than 1,024.
 
 `segments`, `vectors` and `chunk_terms` lead their keys with `content_version`, which rises
 with the batches that write it, so a merged part holds a run of versions and a key falls in
@@ -151,28 +184,30 @@ while the delete applies, after the done version's part lost its row.
 Every table sets `primary_key_lazy_load = 0`, so a part's primary index is in memory once
 the part is loaded, and leaves `prewarm_mark_cache` at its default, off: marks load as reads
 need them, so the mark cache holds those of the namespaces in use, not every part's. No
-table sets `cache_populated_by_fetch`: the inserting member writes its new and merged parts
-through its cache, and the other members cache parts as searches read them. Merges stop at
-4 GiB (`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit
-the cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every
-part whose range brackets its key, and every heads part spans every document, so a full
-shard's partition keeps to a few big parts. `postings` stop at 128 GiB, so a full shard's
-partition keeps to about 16 parts: the lexical leg reads a range of each term in every part,
-and its cost follows the ranges it reads. `heads` and `vectors` set
+table sets `cache_populated_by_fetch`: the writer service writes its new and merged parts
+through its cache, and the search service caches parts as searches read them ([warehouse
+services](content-directory.md#warehouse-services)). Merges stop at 4 GiB
+(`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit the
+cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every part
+whose range brackets its key, and every heads part spans every document, so a full shard's
+partition keeps to a few big parts. `postings` stop at 128 GiB, so a full shard's partition
+keeps to about 16 parts: the lexical leg reads a range of each term in every part, and its
+cost follows the ranges it reads. `heads` and `vectors` set
 `merge_max_bytes_to_prewarm_cache` to their ceiling and
 `merge_total_max_bytes_to_prewarm_cache` to six merges at it (48 GiB and 24 GiB), so the
-inserting member caches the compact parts it merges.
+writer service caches the compact parts it merges.
 
-Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the member's
-merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse lowers the
-largest merge once fewer entries are free and about six merges run at the ceiling at once.
-The migration files write it as `{free_entries_to_lower_merges}`, which the runner fills in
-from `system.metrics` `BackgroundMergesAndMutationsPoolSize`: the task count ClickHouse
-checks the setting against, which `system.server_settings` overstates where the server
-lowered its pool. ClickHouse checks the figure only at `CREATE` and `ALTER`, so a table
-keeps the figure of the pool it was made on. Every run of the runner therefore sets it again
-on each table whose figure differs (`content_migrate.set_figure`), before it applies a file:
-a run after a member is resized or replaced brings every table to the new pool.
+Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the writer
+service's merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse
+lowers the largest merge once fewer entries are free and about six merges run at the ceiling
+at once. The migration files write it as `{free_entries_to_lower_merges}`, which the runner
+fills in from `system.metrics` `BackgroundMergesAndMutationsPoolSize`: the task count
+ClickHouse checks the setting against, which `system.server_settings` overstates where the
+server lowered its pool. ClickHouse checks the figure only at `CREATE` and `ALTER`, so a
+table keeps the figure of the pool it was made on. Every run of the runner therefore sets it
+again on each table whose figure differs (`content_migrate.set_figure`), before it applies a
+file: a run after the writer service is resized or replaced brings every table to the new
+pool.
 
 ## Access groups
 
@@ -458,12 +493,13 @@ namespace with a `pass_marks` row of pass `recount`
 
 The `content_recount` worker runs under the Postgres authority, at start and then every
 `knowledge_content_recount_interval_seconds`, a pass running up to
-`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`). It
-reads the marks of `active` namespaces whose org takes work and recounts each in steps. What
-`term_df` should hold of a term is counted from the postings of the namespace's live
-versions by the writers' rule: a posting counts when its version's newest head is `live`
-and it carries that head's group index, so a version's postings under its old group, until
-the masking pass deletes them, count once.
+`knowledge_content_recount_pass_seconds` (`server/knowledge/app/content_recount.py`), on
+each shard's writer service ([warehouse services](content-directory.md#warehouse-services)),
+since it writes the corrections its reads decide. It reads the marks of `active` namespaces
+whose org takes work and recounts each in steps. What `term_df` should hold of a term is
+counted from the postings of the namespace's live versions by the writers' rule: a posting
+counts when its version's newest head is `live` and it carries that head's group index, so a
+version's postings under its old group, until the masking pass deletes them, count once.
 
 A step is a term range. The term space is cut into even ranges, as many as
 `knowledge_content_recount_range_postings` goes into the namespace's postings by `term_df`'s

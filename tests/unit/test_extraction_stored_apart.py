@@ -234,8 +234,10 @@ async def test_a_record_stored_apart_gets_no_typed_record(
     """`memory_records` is keyed by namespace alone, so it would serve a typed record kept
     in its person's own scope to every reader; the call says it skipped the projection."""
     import server.memory.app.extract.handler as mx
+    from server.core.label_scope import kept_entry
     from server.llm.client import LLMResult
     from server.memory.app.extract import ExtractedRecord
+    from server.memory.domain.labels import LabelSet
     from server.observability import degradations
 
     degradations.begin()
@@ -245,7 +247,7 @@ async def test_a_record_stored_apart_gets_no_typed_record(
     sent: list[Any] = []
 
     async def attribute(_ctx: Any) -> Attribution:
-        return Attribution(True, "p1")  # kept under its person
+        return Attribution(LabelSet((kept_entry("p1"),), (), "person", "person"), "p1")
 
     async def typed(*_a: Any, **_k: Any) -> tuple[ExtractedRecord, LLMResult]:
         return (

@@ -693,6 +693,34 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
         await _write(BOT, op="memory.copy_to")
 
 
+async def test_a_record_takes_its_runs_reads_and_no_item(world: World, bot_read: Any) -> None:
+    """Fails when memory.record.write's label leaves out a namespace its writer's token run
+    read, or takes per-item reads into it: a record is stored in its namespace, where no
+    item's list is checked, so a mirror read refuses it, as it refuses a copy."""
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, entries=("r1",))
+    got = await _write(BOT, op="memory.record.write")
+    assert (got.entries, got.items, got.stored_apart) == (("r1#0",), (), True)
+    world.records[key] = _record(key, _entry(1, "wid:bot:sa:helper", ""), entries=("r1", MIRROR))
+    with pytest.raises(DerivedFromMirrorError):
+        await _write(BOT, op="memory.record.write")
+
+
+async def test_a_record_drawn_from_items_is_refused_with_its_own_text(
+    world: World, person_read: Any
+) -> None:
+    """Fails when a record per-item reads attribute is written, or refused in a
+    decision's words."""
+    from server.memory.app import records
+
+    ctx = _ctx(PERSON, "memory.record.write")
+    await labels.refuse_drawn_from_items(ctx, records.RECORD_FROM_ITEMS_TEXT)
+    person_read(1)
+    with pytest.raises(DerivedFromMirrorError) as e:
+        await labels.refuse_drawn_from_items(ctx, records.RECORD_FROM_ITEMS_TEXT)
+    assert e.value.to_detail()["message"] == records.RECORD_FROM_ITEMS_TEXT
+
+
 async def test_a_restore_labels_a_row_it_writes_as_content_as_a_write_of_its_text(
     world: World,
 ) -> None:
@@ -1741,7 +1769,8 @@ async def test_attribution_of_attributes_a_write_by_an_entry_and_holds_it_first(
     off = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME[EXTRACT], None, None, "")
     world.records.clear()
     world.unrecorded_until = None  # any read would raise
-    assert await labels.attribution_of(off) == labels.Attribution(False, "-")
+    got = await labels.attribution_of(off)
+    assert (got.apart, got.user_id) == (False, "-")
 
 
 async def test_an_extraction_takes_the_item_reads_of_its_requests_run_past_the_window(
@@ -1821,7 +1850,7 @@ async def test_attribution_of_refuses_a_kept_capture_that_names_another_user(
     the request's `user_id` does not name, which each row's write refuses 422
     `person_entry_user` only after the model call and the evidence write: the call is
     refused so first, and passes for the person's own handle or no user, naming the person's
-    handle as the user each row is stored under."""
+    handle as the user each row is stored under and in its label's `kept_in`."""
     person_read(1)
     world.admitted = frozenset()
     with pytest.raises(ValidationError) as e:
@@ -1829,7 +1858,8 @@ async def test_attribution_of_refuses_a_kept_capture_that_names_another_user(
     assert e.value.to_detail()["reason"] == "person_entry_user" and world.stored_sets == []
     for user in ("-", P1.upper()):
         got = await labels.attribution_of(_ctx(PERSON, op=EXTRACT, user_id=user))
-        assert got == labels.Attribution(True, P1)
+        assert (got.apart, got.user_id) == (True, P1)
+        assert got.label.resolved is not None and got.label.resolved.kept_in == ("team", P1)
 
 
 async def test_unreadable_item_reads_hold_an_extraction(
