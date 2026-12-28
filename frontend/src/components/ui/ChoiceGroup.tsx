@@ -65,9 +65,9 @@ export function ChoiceGroup<V extends string>({
     </RadioGroup>
   );
   // One tree with or without a description, so a description that comes or goes (a switch
-  // of scope) keeps the radios, and the focus in one, mounted. With none, the wrapper takes
-  // the box the group's own root draws, a block of the full width, so a parent's spacing and
-  // flex sizing land on it as they did on the group.
+  // of scope) keeps the radios, and the focus in one, mounted. With none, the wrapper is a
+  // full-width block, the box the group's own root draws, so a parent's spacing and flex
+  // sizing apply to it.
   return (
     <div className={description ? "min-w-0" : "w-full"}>
       {group}

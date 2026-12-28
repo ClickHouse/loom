@@ -1187,10 +1187,10 @@ export interface OntologyExport {
  *  (`isOpAbsent`). */
 export async function exportOntology(
   id: Scope,
-  { format, withMeta }: { format: OntologyFileFormat; withMeta: boolean },
+  { format, withMeta, signal }: { format: OntologyFileFormat; withMeta: boolean; signal?: AbortSignal },
 ): Promise<OntologyExport> {
   const { path, body } = vocabularyOp(id, "export_ontology");
-  return post(path, { ...body, format, with_meta: withMeta });
+  return post(path, { ...body, format, with_meta: withMeta }, signal);
 }
 
 /** What applying a file does to one term (`namespace.plan_ontology`'s rows). */

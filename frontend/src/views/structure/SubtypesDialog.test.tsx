@@ -10,14 +10,14 @@ import { SubtypesDialog } from "./SubtypesDialog";
 
 afterEach(cleanup);
 
-function show(children: string[], below = children.length, checking = false) {
+function show(children: string[], below = children.length, checking = false, busy = false) {
   const calls = { all: vi.fn(), detach: vi.fn(), cancel: vi.fn() };
   render(
     <SubtypesDialog
       name="service"
       children={children}
       below={below}
-      busy={false}
+      busy={busy}
       checking={checking}
       onRetireAll={calls.all}
       onDetach={calls.detach}
@@ -48,6 +48,21 @@ describe("SubtypesDialog", () => {
     cleanup();
     show(["microservice"]);
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  // Fails if an action is disabled while one runs: a browser drops the focus from a disabled
+  // button, and a Cancel of the reach confirm then gives it back to no button.
+  it("keeps both actions focusable while one runs, and ignores their presses", async () => {
+    const calls = show(["microservice"], 1, true, true);
+    for (const name of ["Retire service and its subtype", "Make it top-level, then retire"]) {
+      const action = screen.getByRole("button", { name });
+      expect(action).toBeEnabled();
+      expect(action).toHaveAttribute("aria-busy", "true");
+      await userEvent.click(action);
+      expect(action).toHaveFocus();
+    }
+    expect(calls.all).not.toHaveBeenCalled();
+    expect(calls.detach).not.toHaveBeenCalled();
   });
 
   it("words one subtype, and Escape cancels", async () => {

@@ -2952,7 +2952,8 @@ describe("StructureTab team vocabulary", () => {
       };
 
       // Fails if the parent-type dialog's action applies for every namespace before the
-      // plan's reach is confirmed, says nothing while that reach is checked, or a Cancel
+      // plan's reach is confirmed, says nothing while that reach is checked, disables the
+      // button pressed meanwhile (which drops the focus from it in a browser), or a Cancel
       // there closes the dialog it was asked from.
       it("retires a parent type and its subtypes once the plan's reach is confirmed", async () => {
         typeTree();
@@ -2963,8 +2964,12 @@ describe("StructureTab team vocabulary", () => {
         await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
         const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
         vi.mocked(confirmAction).mockResolvedValueOnce(false);
-        await userEvent.click(within(dialog).getByRole("button", { name: "Make it top-level, then retire" }));
+        const detach = within(dialog).getByRole("button", { name: "Make it top-level, then retire" });
+        await userEvent.click(detach);
         await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Checking reach…"));
+        expect(detach).toHaveAttribute("aria-busy", "true");
+        expect(detach).toBeEnabled();
+        expect(detach).toHaveFocus();
         plan.answer({ rows: [], totals: {}, plan_sha256: "x", expect: [], reach });
         await waitFor(() =>
           expect(asked()).toEqual([
@@ -2978,11 +2983,43 @@ describe("StructureTab team vocabulary", () => {
         expect(api.applyOntology).not.toHaveBeenCalled();
         expect(screen.getByRole("dialog", { name: "Retire service?" })).toBeInTheDocument();
         expect(within(dialog).getByRole("status")).toBeEmptyDOMElement();
+        await waitFor(() => expect(detach).not.toHaveAttribute("aria-busy"));
+        expect(detach).toHaveFocus();
         await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
         await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired service and its subtype.", "ok"));
         expect(asked().at(-1)?.title).toBe("Retire service and its subtype for 14 namespaces?");
         expect(api.applyOntology).toHaveBeenCalledTimes(1);
       });
+
+      // Fails if closing the parent-type dialog while its reach is checked leaves the action
+      // running: the reach confirm then opens after the dialog closed, and a yes applies.
+      it.each(["Cancel", "Escape"])(
+        "ends the parent-type dialog's action on %s while its reach is checked",
+        async (how) => {
+          typeTree();
+          // The plan ends as a fetch does when its signal aborts.
+          vi.mocked(api.planOntology).mockImplementationOnce(
+            (_id, _request, opts) =>
+              new Promise((_answer, fail) => opts?.signal?.addEventListener("abort", () => fail(opts.signal?.reason))),
+          );
+          signInOrgAdmin();
+          render(<StructureTab />);
+          await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
+          const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+          await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+          await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Checking reach…"));
+          if (how === "Cancel") await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+          else await userEvent.keyboard("{Escape}");
+          await waitFor(() => expect(screen.queryByRole("dialog", { name: "Retire service?" })).toBeNull());
+          expect(vi.mocked(api.planOntology).mock.calls[0][2]?.signal?.aborted).toBe(true);
+          const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
+          await waitFor(() => expect(status).not.toHaveTextContent("Checking reach…"));
+          expect(confirmAction).not.toHaveBeenCalled();
+          expect(api.applyOntology).not.toHaveBeenCalled();
+          expect(toast).not.toHaveBeenCalled();
+          expect(toastError).not.toHaveBeenCalled();
+        },
+      );
 
       // Fails if Accept {parent} too asks the namespace's confirm, which names no reach,
       // applies before the plan's reach is confirmed, or says nothing while it is checked.

@@ -884,7 +884,9 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
  * from a starter are pending, a notice above the list accepts them in one apply. Find
  * narrows the rows by name and alias.
  * The rows are one tab stop, drawn a step at a time; a row's name opens TermDialog, and its
- * button and menu change its status at once, a retire or a reject with an Undo. A possibly
+ * button and menu change its status, a retire or a reject with an Undo. In a namespace a
+ * change and its Undo write at once; at the org scope each first asks with the reach of its
+ * dry run (`reachConfirmed`). A possibly
  * stale row shows what changed behind a disclosure, open under its filter, where Still
  * accurate confirms it; the confirmation is said in the list's status line and in the row,
  * and the list is read again only at the person's next action, or at once, said in the
@@ -986,6 +988,8 @@ function Vocabulary({
   // The entity type a retire asks about, with the live types naming it as their parent type.
   const [subtypes, setSubtypes] = useState<{ entry: OntologyEntry; children: string[] } | null>(null);
   const [subtypesBusy, setSubtypesBusy] = useState(false);
+  // The subtypes dialog's action whose export and plan run: closing the dialog ends them.
+  const subtypesRun = useRef<AbortController | null>(null);
   // The org layer is in play: the org holds terms, or the scope switch shows.
   const orgLayer = orgSwitch || (data?.orgLayer ?? false);
   // The copy whose org change Review org change compares.
@@ -1435,10 +1439,13 @@ function Vocabulary({
   // The subtypes dialog's two actions: retire the type with every live type below it, or
   // make its subtypes top-level and then retire it, in one apply. At the org scope the plan's
   // reach asks first, and a no leaves the dialog open for another choice; the apply's export
-  // and plan are its dry run, through which the dialog says "Checking reach…".
+  // and plan are its dry run, through which the dialog says "Checking reach…". Closing the
+  // dialog meanwhile ends them, so nothing is asked and nothing applied (`closeSubtypes`).
   const retireTypes = async (detach: boolean) => {
     if (!subtypes) return;
     const { entry: e, children } = subtypes;
+    const run = new AbortController();
+    subtypesRun.current = run;
     const below = detach ? children : liveBelow(latest.current.entries, e.name);
     const keys = [...below, e.name].map((name) => ({ kind: "entity_type" as const, name }));
     const checking = checkingOf(termKey(e));
@@ -1470,6 +1477,7 @@ function Vocabulary({
           return top as typeof t;
         },
         orgScope ? asked : undefined,
+        run.signal,
       );
       declined = applied === null;
       if (declined) return;
@@ -1484,12 +1492,18 @@ function Vocabulary({
       );
       refresh();
     } catch (err) {
-      multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
+      // The dialog closed during the export or the plan: nothing was applied, nothing failed.
+      const closed = run.signal.aborted && (err as Error).name === "AbortError";
+      if (!closed) multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
     } finally {
       checking(false);
       setSubtypesBusy(false);
       if (!declined) setSubtypes(null);
     }
+  };
+  const closeSubtypes = () => {
+    subtypesRun.current?.abort();
+    setSubtypes(null);
   };
 
   // Accept on a pending subtype whose parent type is pending too: both, parent first, in
@@ -1813,7 +1827,7 @@ function Vocabulary({
           checking={checking.has(termKey(subtypes.entry))}
           onRetireAll={() => void retireTypes(false)}
           onDetach={() => void retireTypes(true)}
-          onCancel={() => setSubtypes(null)}
+          onCancel={closeSubtypes}
         />
       )}
       <BulkAcceptNotice
