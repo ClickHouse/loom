@@ -339,19 +339,28 @@ _SERVICE_DAY = re.compile(
     re.I,
 )
 _MERIDIEM = r"[ap]\.?\s*m"
-# Compare a complete zone. A prefix like "west" in "west-1" belongs to a site.
-# The word "at" can itself introduce a site after the time.
-_SERVICE_ZONE = (
-    r"(?:z|utc|gmt|[ecmp]t|at(?=$|[.!?,;)]|\s+(?:at|in|on|for)\b)|"
+# A zone has to end before the next qualifier. In "east 1" and "west-1"
+# the whole name belongs to the site.
+_ZONE_NAME = (
+    r"(?:z|utc|gmt|[aecmp]t|"
     r"[acehmnp][sd]t|(?:ac|ae|ak|ce|ee|nz|cha)[sd]t|awst|acwst|azost|bst|chst|"
     r"east|idt|ist|jst|kst|sast|pkst|sgt|sst|west|wgst|[cew]et|[cew]at|hkt|msk|pkt|wib|wita?|"
     r"(?:africa|america|antarctica|arctic|asia|atlantic|australia|europe|indian|pacific|etc|us|canada)"
-    r"(?:/[\w+-]+){1,2})(?![./:+-][\w+-])"
+    r"(?:/[\w+-]+){1,2})"
+)
+_SERVICE_ZONE = (
+    _ZONE_NAME + r"(?=$|[!?,;)]|\.(?![\w+-])|"
+    r"\s+(?:at|in|on|for|is|are|was|were|changed|changes|went|moved|rose|fell)\b)"
 )
 _SERVICE_TIME = re.compile(
-    rf"\s+at\s+(?:\d{{1,2}}:\d\d(?::\d\d)?(?:\s*{_MERIDIEM})?|\d{{1,2}}\s*{_MERIDIEM})"
-    rf"(?:\.?\s*(?:(?:(?:utc|gmt)\s*)?[+\-−]\s*\d{{1,2}}(?::?\d\d)?|{_SERVICE_ZONE}))?"
-    r"\b(?:\.(?=\s+(?:at|in|on|for)\b))?",
+    rf"\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d\d)(?::(?P<second>\d\d))?(?:\s*"
+    rf"(?P<period>{_MERIDIEM}))?|\s*(?P<whole>{_MERIDIEM}))"
+    rf"(?:\.?\s*(?:(?:(?:utc|gmt)\s*)?(?P<sign>[+\-−])\s*"
+    rf"(?P<offset>\d{{1,2}})(?::?(?P<offset_minutes>\d\d))?|(?P<zone>{_SERVICE_ZONE})))?"
+    # In “8 a.m. east 1” the last dot belongs to the time. Keep a full
+    # stop before another statement such as “Deployment cancelled.”
+    r"\b(?:\.(?=\s+(?:at|in|on|for)\b)"
+    rf"|(?<=\.m)\.(?=\s+{_ZONE_NAME}\b))?",
     re.I,
 )
 _CHANGE_PREFIX = (
@@ -1518,6 +1527,10 @@ def _joined_readings(text: str) -> dict[str, set[tuple[Decimal | str, str]]] | N
         # change before comparing its amount with the next sentence.
         if _CHANGE_FROM.search(clause):
             clause, _ = _stated_values(clause)
+        # A leading service can include a clock. Its colon does not
+        # introduce a second reading such as "00 east".
+        if _FOR_WORD.match(clause):
+            clause = _SERVICE_TIME.sub("", clause)
         field = _READING_FIELD.search(clause)
         if not field or not (match := _SERVICE_VALUE.match(clause, field.end())):
             continue
@@ -1811,6 +1824,15 @@ def _shared_intro(a: str, b: str, *, for_review: bool = False) -> tuple[int, int
     “applies to” clause with the measurement it qualifies."""
     i = j = 0
     for x, y in zip(_SENTENCE_GAP.finditer(a), _SENTENCE_GAP.finditer(b), strict=False):
+        # A clock can precede the site in a service qualifier.
+        # In "for billing at 8 a.m. west 1", keep the whole qualifier.
+        if (
+            not for_review
+            and a.endswith((".m.", ".M."), i, x.start())
+            and _FOR_WORD.search(a, i, x.start())
+            and not _MEASURE_START.search(a, i, x.start())
+        ):
+            break
         left_scope = _APPLIES.match(a, x.start())
         right_scope = _APPLIES.match(b, y.start())
         if left_scope or right_scope:
@@ -1835,6 +1857,28 @@ def _after_intro(a: str, b: str, *, for_review: bool = False) -> tuple[str, str]
 
 def _names_service(text: str) -> bool:
     return bool(_FOR_WORD.search(text) or _APPLIES.search(text))
+
+
+def _review_clock(match: re.Match[str]) -> str:
+    """Compare local clocks without guessing a zone or a daylight saving rule."""
+    hour, minute, second = int(match["hour"]), int(match["minute"] or 0), int(match["second"] or 0)
+    period = match["period"] or match["whole"]
+    if hour > 23 or minute > 59 or second > 59 or (period and not 1 <= hour <= 12):
+        return match[0]
+    if period:
+        hour = hour % 12 + (12 if period[0].lower() == "p" else 0)
+    zone = (match["zone"] or "").casefold()
+    if match["sign"]:
+        sign = "+" if match["sign"] == "+" else "-"
+        zone = f"{sign}{int(match['offset']):02}{match['offset_minutes'] or '00'}"
+    if zone in ("utc", "z", "gmt", "+0000"):
+        zone = "utc"
+    return f" at {hour:02}:{minute:02}:{second:02} {zone}".rstrip()
+
+
+def _review_times(text: str) -> str:
+    # Only protect a dispute. A clock spelling cannot authorize a replacement.
+    return _SERVICE_TIME.sub(_review_clock, text) if _names_service(text) else text
 
 
 def _service_text(text: str) -> str:
@@ -2040,8 +2084,8 @@ def explicit_replacement(
         a, b, left, right = a[i:], b[j:], left[i:], right[j:]
     if different_targets(a, b):
         return False
-    a, b = _without_shared_target(a, b)
-    left, right = _without_shared_target(left, right)
+    a, b = _without_shared_target(_review_times(a), _review_times(b))
+    left, right = _without_shared_target(_review_times(left), _review_times(right))
     # Match a quoted change against its own sentence. A value repeated for
     # another subject says nothing about which value this change replaced.
     # Preserve a second sentence when it supplies the history ("It was 12").
@@ -2480,7 +2524,7 @@ def _qualifier(value: str) -> str:
 def different_measured_amounts(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     """Compare the quantities even when the words on either side are identical."""
     a, b = _after_intro(a, b, for_review=True)
-    a, b = _scoped_statement(a), _scoped_statement(b)
+    a, b = _scoped_statement(_review_times(a)), _scoped_statement(_review_times(b))
     reading = _compare_amounts(*_without_shared_target(a, b), allow_history=True)
     return reading in ("update", "different_values") and not _keys_name_their_values(
         a, b, old_key, new_key
@@ -2631,7 +2675,9 @@ def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
             elif _VALUE_RE.search(prefix):
                 # An earlier amount can be the reading that changed.
                 prefix = ""
-            return _service_text(prefix + m["context"]).strip()
+            # Even a bare zone can name a site. Keep it when checking whether
+            # two readings would allow an automatic replacement.
+            return _SERVICE_DAY.sub("", prefix + m["context"]).strip()
 
         if context(scope(left)) != context(scope(right)):
             return "different_targets"

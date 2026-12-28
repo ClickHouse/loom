@@ -661,12 +661,9 @@ async def _current_pair(
         )
         or judged_alone(row)
         or judged_alone(head)
-        # Allow both cannot save an exception between sessions sharing
-        # a key. A decision on either row can leave both hashes intact.
-        or (
-            row.memory_key == head.memory_key
-            and (row.version != judged.version or head.version != peer["version"])
-        )
+        # A review or a change of scope, stage or type can keep both hashes.
+        or row.version != judged.version
+        or head.version != peer["version"]
     ):
         # Revised since, or retyped as a row judged alone, such as a definition or a
         # hypothesis (a type-only rewrite keeps the hash).

@@ -868,6 +868,37 @@ async def test_an_allow_during_judgement_keeps_both_sessions_of_one_key(
     assert not row_env.acted
 
 
+@pytest.mark.parametrize("mid", ["m1", "m2"])
+@pytest.mark.parametrize(
+    "change",
+    [{"tags": ["scope:session"]}, {"tags": ["decision:proposed"]}, {"memory_type": "episodic"}],
+)
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+async def test_a_revised_version_of_either_key_invalidates_the_comparison(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, mid: str, change: dict[str, Any], verdict: str
+) -> None:
+    _pair_values(
+        row_env,
+        "The retry delay changed from 2ms to 1ms for billing.",
+        "The retry delay is 2ms for billing.",
+    )
+    row_env.mem.memory_key = "current"
+    row_env.peers[0]["memory_key"] = row_env.heads["m2"].memory_key = "previous"
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    judge = resolver.judge
+
+    async def revise(*args: Any, **kwargs: Any) -> Any:
+        result = await judge(*args, **kwargs)
+        original = row_env.heads[mid]
+        row_env.heads[mid] = NS(**(vars(original) | change | {"version": original.version + 1}))
+        return result
+
+    monkeypatch.setattr(resolver, "judge", revise)
+    counts = await _resolve("newest_wins")
+    assert counts.judged == counts.skipped_changed == 1
+    assert not row_env.acted
+
+
 async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: NS) -> None:
     counts = await _resolve()
     assert row_env.acted == [(cr.RETIRE, "m1", "m2")] and counts.retired == 1
@@ -1065,6 +1096,7 @@ async def test_a_peers_stamp_keeps_a_mark_still_owed(monkeypatch, mark: Any, sta
     ],
 )
 @pytest.mark.parametrize("another_review", [False, True])
+@pytest.mark.parametrize("distinct", [False, True])
 async def test_a_comparison_only_follows_its_own_changes_to_the_target(
     row_env: NS,
     monkeypatch: pytest.MonkeyPatch,
@@ -1072,8 +1104,9 @@ async def test_a_comparison_only_follows_its_own_changes_to_the_target(
     linked: str,
     written: bool,
     another_review: bool,
+    distinct: bool,
 ) -> None:
-    # All three sessions have one key. A human decision can keep the text unchanged.
+    # A human decision can keep the text unchanged on either key.
     if linked in ("both", "target"):
         row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
     if linked in ("both", "peer"):
@@ -1084,6 +1117,10 @@ async def test_a_comparison_only_follows_its_own_changes_to_the_target(
     )
     row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
     row_env.asserted["m3"] = _PEER_AT
+    if distinct:
+        for peer in row_env.peers:
+            mid = peer["memory_id"]
+            peer["memory_key"] = row_env.heads[mid].memory_key = f"office_city_{mid}"
     row_env.answer = _answer(_entry("p1", first, 1.0), _entry("p2", "contradiction", 1.0))
     settle = resolver._settle_pair
 
@@ -1100,6 +1137,18 @@ async def test_a_comparison_only_follows_its_own_changes_to_the_target(
     assert counts.skipped_changed == int(another_review)
     assert ((cr.FLAG, "m1", "m3") in row_env.acted) == (not another_review)
     assert [p["peer_id"] for p in row_env.audits[0]] == (["m2"] if another_review else ["m2", "m3"])
+
+
+def _record_first_flag(row_env: NS, row: Any, peer: Any) -> bool:
+    # The second comparison sees the version written by the first flag.
+    row_env.heads[row.memory_id] = NS(
+        **(
+            vars(row)
+            | dict(version=row.version + 1, status="conflicted", conflict_with=[peer.memory_id])
+        )
+    )
+    row_env.acted.append((cr.FLAG, row.memory_id, peer.memory_id))
+    return True
 
 
 async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_it(
@@ -1119,8 +1168,7 @@ async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_i
     async def flag(org: str, row: Any, peer: Any) -> bool:
         if peer.memory_id == "m3":
             raise RuntimeError("ClickHouse went away")
-        row_env.acted.append((cr.FLAG, row.memory_id, peer.memory_id))
-        return True
+        return _record_first_flag(row_env, row, peer)
 
     monkeypatch.setattr(resolver, "_flag", flag)
     with pytest.raises(RuntimeError):
@@ -1182,7 +1230,7 @@ async def test_a_failed_audit_read_after_a_failed_pair_raises_the_pairs_error(
         if peer.memory_id == "m3":
             failed = True
             raise RuntimeError("ClickHouse went away")
-        return True
+        return _record_first_flag(row_env, row, peer)
 
     async def under_erasure(org: str, **kw: Any) -> bool:
         if failed:
@@ -3419,6 +3467,10 @@ async def test_a_later_limit_can_agree_or_name_two_different_services(
         ("on node 1", "on node 2"),
         ("in production", "in staging"),
         ("at station 1", "at station 2"),
+        ("for billing at 08:00 east 1", "for billing at 08:00 west 1"),
+        ("for billing at 8 a.m. East Station", "for billing at 8 a.m. West Station"),
+        ("for billing at 08:00 east", "for billing at 08:00 west"),
+        ("for billing at 8 pm CAT 1", "for billing at 8 pm WAT 1"),
         ("for billing at 08:00 east-1", "for billing at 08:00 west-1"),
         ("for billing at 8 a.m. east.edge", "for billing at 8 a.m. west.edge"),
         ("for billing at 08:00 east/db", "for billing at 08:00 west/db"),
@@ -3439,6 +3491,43 @@ async def test_different_services_block_retirement_when_the_subject_changes(
     await _resolve("newest_wins")
     assert not row_env.acted
     assert row_env.audits[0][0]["reason"] in {"different_locations", "different_targets"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 p.m.", "08:00"])
+async def test_the_resolver_keeps_the_service_after_a_leading_time(
+    row_env: NS, clock: str, reverse: bool
+) -> None:
+    a = f"For billing at {clock} east 1, the retry window is 12 seconds."
+    b = f"For billing at {clock} west 1, our retry window is 40 seconds."
+    previous, current = (a, b) if reverse else (b, a)
+    _pair_values(row_env, current, previous)
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 p.m.", "08:00."])
+@pytest.mark.parametrize("verdict", ["contradiction", "unrelated"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The retry limit is 15 attempts.", "The retry limit is 5 attempts."),
+        ("Deployment accepted.", "Deployment cancelled."),
+    ],
+)
+async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
+    row_env: NS, clock: str, verdict: str, reverse: bool, first: str, second: str
+) -> None:
+    a = f"The retry delay is 2ms for billing at {clock} {first}"
+    b = f"The retry delay is 2ms for shipping at {clock} {second}"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -3583,6 +3672,44 @@ async def test_a_clock_on_a_service_does_not_change_its_name(
     else:
         assert not row_env.acted
         assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("link", [" for ", ". This applies to "])
+@pytest.mark.parametrize(
+    ("left", "right", "same"),
+    [
+        ("billing at 8 am UTC", "billing at 08:00Z", True),
+        ("billing at 8:00 a.m. GMT", "billing at 08:00:00+00:00", True),
+        ("billing at 8 PM", "billing at 20:00", True),
+        ("billing at 12:05 pm PST", "billing at 12:05 PST", True),
+        ("billing at 12 AM UTC+05:30", "billing at 00:00+0530", True),
+        ("billing at 8am UTC at station 1", "billing at 08:00Z at station 1", True),
+        ("billing at 8am UTC at station 1", "billing at 08:00Z at station 2", False),
+        ("billing at 8 a.m. east 1", "billing at 8 a.m. west 1", False),
+        ("billing at 8:30 p.m. east 1", "billing at 20:30 east 1", True),
+        ("billing at 8 am UTC", "shipping at 08:00Z", False),
+        ("billing at 8 pm UTC", "billing at 08:00Z", False),
+        ("billing at 8 am UTC", "billing at 08:00-07:00", False),
+        ("billing at 8 am", "billing at 08:00Z", False),
+        ("billing at 8:00 am", "billing at 08:00:01", False),
+    ],
+)
+async def test_only_the_same_service_and_clock_keep_a_measurement_dispute(
+    row_env: NS, linked: bool, reverse: bool, link: str, left: str, right: str, same: bool
+) -> None:
+    a = f"The retry delay changed from 2ms to 1ms{link}{left}."
+    b = f"The retry delay is 2ms{link}{right}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    if same == linked:
+        assert not row_env.acted
+    else:
+        assert row_env.acted == [(cr.FLAG if same else cr.CLEAR, "m1", "m2")]
 
 
 @pytest.mark.parametrize("other", ["in staging", "on node 2", "in production for billing"])

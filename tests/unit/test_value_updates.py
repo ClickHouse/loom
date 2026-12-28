@@ -931,6 +931,10 @@ def test_a_new_upper_bound_does_not_replace_the_lower_one(high: str) -> None:
         ("on node 1", "on node 2"),
         ("in production", "in staging"),
         ("at station 1", "at station 2"),
+        ("for billing at 08:00 east 1", "for billing at 08:00 west 1"),
+        ("for billing at 8 a.m. East Station", "for billing at 8 a.m. West Station"),
+        ("for billing at 08:00 east", "for billing at 08:00 west"),
+        ("for billing at 8 pm CAT 1", "for billing at 8 pm WAT 1"),
         ("for billing at 08:00 east-1", "for billing at 08:00 west-1"),
         ("for billing at 8 a.m. east.edge", "for billing at 8 a.m. west.edge"),
         ("for billing at 08:00 east/db", "for billing at 08:00 west/db"),
@@ -946,6 +950,15 @@ def test_different_services_block_imports_when_the_subject_changes(
     else:
         a = f"The retry window is 12 seconds {one}."
         b = f"{subject} is 40 seconds {two}."
+    previous, current = (a, b) if reverse else (b, a)
+    assert not vu.is_value_update(previous, current)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 p.m.", "08:00"])
+def test_an_import_keeps_the_service_after_a_leading_time(clock: str, reverse: bool) -> None:
+    a = f"For billing at {clock} east 1, the retry window is 12 seconds."
+    b = f"For billing at {clock} west 1, our retry window is 40 seconds."
     previous, current = (a, b) if reverse else (b, a)
     assert not vu.is_value_update(previous, current)
 
