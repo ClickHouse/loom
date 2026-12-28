@@ -5,9 +5,10 @@ by default.
 It runs two phases against the endpoint the content settings name, through the content
 embedder's client (`content_embedder`): a BEIR corpus's windows in batch calls and nothing
 else, whose tokens a second on one GPU price a million tokens, then single-text queries at
-random gaps with no batch call in flight, which give the p50 and p99. Exit 0 when a GPU
-run passes or a CPU run (`--gpus 0`) answers every input, else 1. How to run it and how it
-judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
+random gaps with no batch call in flight, which give the p50 and p99. Exit 0 when a GPU run
+passes or a CPU run (`--gpus 0`) answers every input, 3 when the harness itself may have set
+a figure that decides a GPU run (no verdict: run it again from a faster core), else 1. How
+to run it and how it judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
 from __future__ import annotations
@@ -38,6 +39,10 @@ QUERY_P99_MS = 30.0
 # Above this share of a phase's time on the harness's own CPU, its one event loop, not the
 # server, may have set the phase's figure.
 HARNESS_CPU_SHARE = 0.8
+# Below this share of --queries-a-second sent, the server took a lighter load than asked.
+OFFERED_SHARE = 0.95
+# The exit code of a GPU run with no verdict; argparse exits 2 on a refused command.
+NO_VERDICT = 3
 PROVIDER_SMALL = "text-embedding-3-small"
 PROGRESS = 1000  # batches between two progress lines
 
@@ -55,6 +60,7 @@ class Run(NamedTuple):
     tokens: int  # Loom's count of every window sent
     endpoint_tokens: int  # the endpoint's count, 0 when its answers carry no usage
     query_ms: list[float]  # each query's time to its vector
+    offered: float  # the queries a second sent
     ingest_cpu_share: float  # the harness's CPU seconds over the batch calls' wall time
     query_cpu_share: float  # the same over the queries' wall time
 
@@ -80,17 +86,22 @@ def verdict(
     provider: float,
     ingest_bound: bool = False,
     query_bound: bool = False,
+    short: bool = False,
 ) -> str:
     """`provider` above the provider's price a million tokens, else `slow` with a query p99
     above `QUERY_P99_MS`, else `reprice` above `line`, else `pass`. A phase bound by the
     harness's CPU measured a floor of the server's rate or a ceiling of its p99, so its
-    figure can pass the run but not fail it: such a miss is `harness`, no verdict."""
-    if dollars > provider:
-        return "harness" if ingest_bound else "provider"
-    if query_p99_ms > QUERY_P99_MS:
-        return "harness" if query_bound else "slow"
-    if dollars > line:
-        return "harness" if ingest_bound else "reprice"
+    figure can pass the run but not fail it, and queries sent `short` of the asked rate
+    measured a lighter load, so their p99 can do neither. A miss on a figure that can fail
+    the run stands; else a miss, or a `short` p99, is `harness`, no verdict."""
+    if dollars > provider and not ingest_bound:
+        return "provider"
+    if query_p99_ms > QUERY_P99_MS and not (query_bound or short):
+        return "slow"
+    if dollars > line and not ingest_bound:
+        return "reprice"
+    if dollars > line or query_p99_ms > QUERY_P99_MS or short:
+        return "harness"
     return "pass"
 
 
@@ -118,11 +129,16 @@ async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load
     await asyncio.gather(*(call() for _ in range(load.concurrency)))
 
 
-async def ask(embedder: CompatibleEmbedder, queries: Sequence[str], load: Load) -> list[float]:
-    """Time `load.queries` single-text embeds with no batch call in flight, started at
-    random gaps of 1 / `load.queries_a_second` seconds on average, as searches arrive; each
-    one's milliseconds to its vector."""
-    gaps = random.Random(0)  # the same arrivals every run
+async def ask(
+    embedder: CompatibleEmbedder, queries: Sequence[str], load: Load
+) -> tuple[list[float], float]:
+    """Time `load.queries` single-text embeds with no batch call in flight, sent at random
+    gaps that average 1 / `load.queries_a_second` seconds, as searches arrive: each one's
+    milliseconds to its vector, and the queries a second sent, over the seconds until the
+    last one went."""
+    draws = random.Random(0)  # the same arrivals every run
+    gaps = [draws.expovariate(1.0) for _ in range(load.queries)]
+    scale = load.queries / load.queries_a_second / sum(gaps)  # their mean is 1 / the rate
     query_ms: list[float] = []
 
     async def one(text: str) -> None:
@@ -130,13 +146,18 @@ async def ask(embedder: CompatibleEmbedder, queries: Sequence[str], load: Load) 
         await embedder.embed(text)
         query_ms.append((time.perf_counter() - start) * 1000)
 
+    loop = asyncio.get_running_loop()
+    began = due = loop.time()
     asked: list[asyncio.Task[None]] = []
-    for text in itertools.islice(itertools.cycle(queries), load.queries):
-        if asked:
-            await asyncio.sleep(gaps.expovariate(load.queries_a_second))
+    for gap, text in zip(gaps, itertools.cycle(queries), strict=False):
+        # Each query is due at a time counted from the start, so a late wakeup delays that
+        # query alone rather than every one after it.
+        due += gap * scale
+        await asyncio.sleep(max(0.0, due - loop.time()))
         asked.append(asyncio.create_task(one(text)))
+    offered = load.queries / (loop.time() - began)
     await asyncio.gather(*asked)
-    return query_ms
+    return query_ms, offered
 
 
 async def measure(
@@ -148,9 +169,18 @@ async def measure(
     with customer.system():
         with cost_accumulator.isolated_op() as spent:
             _, seconds, ingest_cpu = await phase(ingest(embedder, inputs, load))
-        query_ms, _, query_cpu = await phase(ask(embedder, queries, load))
+        (query_ms, offered), _, query_cpu = await phase(ask(embedder, queries, load))
     tokens = sum(embedder.count_tokens(text) for text in inputs)
-    return Run(seconds, len(inputs), tokens, spent.embed_tokens, query_ms, ingest_cpu, query_cpu)
+    return Run(
+        seconds,
+        len(inputs),
+        tokens,
+        spent.embed_tokens,
+        query_ms,
+        offered,
+        ingest_cpu,
+        query_cpu,
+    )
 
 
 def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> dict[str, Any]:
@@ -164,6 +194,7 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
         "endpoint_tokens": run.endpoint_tokens or None,
         "tokens_a_second": round(run.tokens / run.seconds, 1),
         "queries": len(run.query_ms),
+        "queries_a_second_offered": round(run.offered, 2),
         "query_p50_ms": round(percentile(run.query_ms, 0.5), 2),
         "query_p99_ms": round(p99, 2),
         "ingest_cpu_share": round(run.ingest_cpu_share, 3),
@@ -192,6 +223,7 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
         provider=provider,
         ingest_bound=run.ingest_cpu_share > HARNESS_CPU_SHARE,
         query_bound=run.query_cpu_share > HARNESS_CPU_SHARE,
+        short=run.offered < OFFERED_SHARE * args.queries_a_second,
     )
     result["verdict"] = {
         "outcome": outcome,
@@ -201,6 +233,7 @@ def report(run: Run, args: argparse.Namespace, instrument: dict[str, Any]) -> di
         "provider_usd": provider,
         "query_p99_line_ms": QUERY_P99_MS,
         "harness_cpu_share_line": HARNESS_CPU_SHARE,
+        "offered_share_line": OFFERED_SHARE,
     }
     return result
 
@@ -212,15 +245,16 @@ OUTCOMES = {
     "slow": "fails: the query p99 is above {query_p99_line_ms:g} ms",
     "reprice": "misses the line but costs less than {provider_model}: the self-hosted cost "
     "line is repriced at the measured figure",
-    "harness": "gives no verdict: a phase that missed kept the harness's CPU busy more than "
-    "{harness_cpu_share_line:.0%} of its time, so the harness may have set its figure; run it "
-    "on a faster core",
+    "harness": "gives no verdict: a figure that decides it may be the harness's, from a phase "
+    "that kept the harness's CPU busy more than {harness_cpu_share_line:.0%} of its time or "
+    "from queries sent below {offered_share_line:.0%} of the asked rate; run it again from a "
+    "faster core",
 }
 
 
 def finish(result: dict[str, Any], out: Path | None) -> int:
-    """Write the report to `out`, print it and its outcome; 0 only when a GPU run passes or
-    a CPU run answered every input."""
+    """Write the report to `out`, print it and its outcome; 0 when a GPU run passes or a CPU
+    run answered every input, `NO_VERDICT` when a GPU run gives none, else 1."""
     if out:
         out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=1))
@@ -228,8 +262,11 @@ def finish(result: dict[str, Any], out: Path | None) -> int:
     if judged is None:
         print("a CPU run checks correctness only: no verdict", file=sys.stderr)
         return 0
-    print(OUTCOMES[judged["outcome"]].format(**judged), file=sys.stderr)
-    return 0 if judged["outcome"] == "pass" else 1
+    outcome = judged["outcome"]
+    print(OUTCOMES[outcome].format(**judged), file=sys.stderr)
+    if outcome == "harness":
+        return NO_VERDICT
+    return 0 if outcome == "pass" else 1
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

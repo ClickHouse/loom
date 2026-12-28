@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Any
 
@@ -134,10 +136,14 @@ def test_the_verdict_at_each_line(dollars: float, p99: float, outcome: str) -> N
         (0.01, 5.0, True, False, "harness"),
         (0.0201, 5.0, True, False, "harness"),
         (0.001, 31.0, False, True, "harness"),
-        # A miss on the other phase's figure stands.
+        # A miss on the other phase's figure stands, whatever the bound phase's figure.
         (0.01, 5.0, False, True, "reprice"),
+        (0.01, 31.0, False, True, "reprice"),
         (0.0201, 5.0, False, True, "provider"),
+        (0.0201, 31.0, False, True, "provider"),
         (0.001, 31.0, True, False, "slow"),
+        (0.01, 31.0, True, False, "slow"),
+        (0.0201, 31.0, True, False, "slow"),
     ],
 )
 def test_a_phase_bound_by_the_harness_can_pass_the_run_but_not_fail_it(
@@ -152,6 +158,36 @@ def test_a_phase_bound_by_the_harness_can_pass_the_run_but_not_fail_it(
         query_bound=query_bound,
     )
     assert found == outcome
+
+
+@pytest.mark.parametrize(
+    ("dollars", "p99", "outcome"),
+    [
+        # Queries sent short of the asked rate took a lighter load: their p99 decides nothing.
+        (0.001, 5.0, "harness"),
+        (0.001, 31.0, "harness"),
+        # The price came from the other phase, so its miss stands.
+        (0.01, 5.0, "reprice"),
+        (0.0201, 31.0, "provider"),
+    ],
+)
+def test_queries_sent_short_of_the_rate_neither_pass_nor_fail_the_p99(
+    dollars: float, p99: float, outcome: str
+) -> None:
+    assert ec.verdict(dollars, p99, line=0.0028, provider=0.02, short=True) == outcome
+
+
+async def test_a_phase_records_the_share_of_its_time_on_this_process_cpu() -> None:
+    async def busy() -> str:
+        end = time.perf_counter() + 0.05
+        while time.perf_counter() < end:
+            pass
+        return "busy"
+
+    result, seconds, share = await ec.phase(busy())
+    assert result == "busy" and seconds >= 0.05 and share > 0.5
+    _, seconds, share = await ec.phase(asyncio.sleep(0.05))
+    assert seconds >= 0.05 and share < 0.5
 
 
 def test_the_percentile_is_the_nearest_rank() -> None:
@@ -197,6 +233,21 @@ async def test_each_window_goes_once_in_batch_calls_then_queries_with_none_in_fl
     assert run.ingest_cpu_share >= 0 and run.query_cpu_share >= 0
 
 
+async def test_queries_go_out_at_the_asked_rate(self_hosted: pytest.MonkeyPatch) -> None:
+    # Each send is due at a time counted from the start: a gap counted from the last send
+    # would add each wakeup's lateness, a millisecond or more, to every later query.
+    queries, rate = 200, 400.0
+    async with _serve(self_hosted, Endpoint()):
+        embedder = content_embedding.content_embedder(settings.content_model())
+        assert isinstance(embedder, compatible.CompatibleEmbedder)
+        start = time.perf_counter()
+        query_ms, offered = await ec.ask(embedder, ["what is it"], ec.Load(1, 1, queries, rate))
+        seconds = time.perf_counter() - start
+    assert len(query_ms) == queries
+    assert seconds == pytest.approx(queries / rate, rel=0.05)
+    assert offered == pytest.approx(rate, rel=0.05)
+
+
 async def test_an_endpoint_that_is_down_fails_the_run(self_hosted: pytest.MonkeyPatch) -> None:
     async with _serve(self_hosted, Endpoint(status=503)):
         embedder = content_embedding.content_embedder(settings.content_model())
@@ -208,10 +259,8 @@ async def test_an_endpoint_that_is_down_fails_the_run(self_hosted: pytest.Monkey
 # -- the command -------------------------------------------------------------------------------
 
 
-REQUIRED = [
-    *["--data", "d", "--parameters", "3.35e8", "--batch-tokens", "16384"],
-    *["--queries-a-second", "10"],
-]
+WITHOUT_RATE = ["--data", "d", "--parameters", "3.35e8", "--batch-tokens", "16384"]
+REQUIRED = [*WITHOUT_RATE, "--queries-a-second", "10"]
 
 
 @pytest.mark.parametrize(
@@ -245,7 +294,7 @@ def test_the_command_refuses_what_it_cannot_price_or_send(
 
 def test_the_command_needs_the_query_rate(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
-        ec.parse_args([*REQUIRED[:6], "--gpus", "0"])
+        ec.parse_args([*WITHOUT_RATE, "--gpus", "0"])
     assert "required: --queries-a-second" in capsys.readouterr().err
 
 
@@ -278,17 +327,21 @@ def test_content_settings_that_name_no_url_are_refused(
         ec.main([*REQUIRED, "--gpus", "0"])
 
 
-FEW_QUERIES = ["--queries", "3", "--queries-a-second", "1000"]
-
-
 def _run(
-    argv: list[str], monkeypatch: pytest.MonkeyPatch, out: Path, first_query_s: float = 0
+    argv: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    out: Path,
+    first_query_s: float = 0,
+    queries_a_second: float = 10,
 ) -> tuple[int, dict[str, Any]]:
     # A batch call takes 50 ms, so the toy corpus's few hundred tokens embed far below the
-    # tokens a second that beat the provider's price on one GPU.
+    # tokens a second that beat the provider's price on one GPU. Three queries at 10 a
+    # second take 0.3 s, so a wakeup a few milliseconds late still sends them within 5% of
+    # the asked rate.
     client = _serve(monkeypatch, Endpoint(batch_s=0.05, first_query_s=first_query_s))
+    asked = ["--queries", "3", "--queries-a-second", str(queries_a_second)]
     try:
-        code = ec.main([*argv, *FEW_QUERIES, "--out", str(out)])
+        code = ec.main([*argv, *asked, "--out", str(out)])
     finally:
         asyncio.run(client.aclose())
     return code, json.loads(out.read_text())
@@ -316,11 +369,12 @@ def test_a_cpu_run_reports_its_counts_and_gives_no_verdict(
         "concurrency": 16,
         "batch": 32,
         "queries": 3,
-        "queries_a_second": 1000.0,
+        "queries_a_second": 10.0,
     }
     metrics = found["metrics"]
     assert metrics["inputs"] == 5 and metrics["endpoint_tokens"] == 5
     assert metrics["queries"] == 3
+    assert metrics["queries_a_second_offered"] == pytest.approx(10, rel=0.05)
     assert metrics["ingest_cpu_share"] >= 0 and metrics["query_cpu_share"] >= 0
     assert "dollars_a_million" not in metrics
 
@@ -347,6 +401,7 @@ def test_a_gpu_run_prices_its_tokens_and_judges_them(
         "provider_usd": pytest.approx(0.02),
         "query_p99_line_ms": 30.0,
         "harness_cpu_share_line": 0.8,
+        "offered_share_line": 0.95,
     }
     assert code == 1
     assert "fails: it costs more a million tokens than text-embedding-3-small" in (
@@ -380,24 +435,57 @@ def test_a_gpu_run_under_the_provider_price_is_judged_on_the_line_and_the_p99(
 
 
 @pytest.mark.parametrize(
-    ("dollars", "outcome", "code"),
-    [(0.001, "pass", 0), (0.01, "harness", 1), (0.03, "harness", 1)],
+    ("shares", "dollars", "first_query_s", "outcome", "code"),
+    [
+        # Both phases bound by the harness, within both lines: the run passes.
+        ((0.9, 0.9), 0.001, 0, "pass", 0),
+        # A miss on the figure of the phase the harness bound gives no verdict...
+        ((0.9, 0.1), 0.01, 0, "harness", 3),
+        ((0.9, 0.1), 0.03, 0, "harness", 3),
+        ((0.1, 0.9), 0.001, 0.05, "harness", 3),
+        # ...and a miss on the other phase's figure stands.
+        ((0.9, 0.1), 0.001, 0.05, "slow", 1),
+        ((0.1, 0.9), 0.01, 0, "reprice", 1),
+    ],
 )
-def test_a_gpu_run_bound_by_the_harness_passes_or_gives_no_verdict(
+def test_each_phase_cpu_share_gates_only_its_own_figure(
+    shares: tuple[float, float],
     dollars: float,
+    first_query_s: float,
     outcome: str,
     code: int,
     self_hosted: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    # Below 0, every phase counts as bound by the harness's CPU.
-    self_hosted.setattr(ec, "HARNESS_CPU_SHARE", -1.0)
+    # The harness's CPU share each phase reads: the batch calls', then the queries'.
+    read = iter(shares)
+    measured = ec.phase
+
+    async def phase(work: Awaitable[Any]) -> tuple[Any, float, float]:
+        result, seconds, _ = await measured(work)
+        return result, seconds, next(read)
+
+    self_hosted.setattr(ec, "phase", phase)
     self_hosted.setattr(ec, "dollars_a_million", lambda a_gpu, usd: dollars)
     data = _dataset(tmp_path / "toy")
-    exit_code, found = _run(
-        ["--data", str(data), *GPU_RUN, *PRICES], self_hosted, tmp_path / "r.json"
-    )
+    argv = ["--data", str(data), *GPU_RUN, *PRICES]
+    exit_code, found = _run(argv, self_hosted, tmp_path / "r.json", first_query_s)
+    metrics = found["metrics"]
+    assert (metrics["ingest_cpu_share"], metrics["query_cpu_share"]) == shares
     assert (found["verdict"]["outcome"], exit_code) == (outcome, code)
     if outcome == "harness":
         assert "gives no verdict" in capsys.readouterr().err
+
+
+def test_queries_sent_short_of_the_rate_give_no_verdict(
+    self_hosted: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # No event loop sends three queries within the three microseconds a million a second
+    # asks for.
+    self_hosted.setattr(ec, "dollars_a_million", lambda a_gpu, usd: 0.001)
+    data = _dataset(tmp_path / "toy")
+    argv = ["--data", str(data), *GPU_RUN, *PRICES]
+    exit_code, found = _run(argv, self_hosted, tmp_path / "r.json", queries_a_second=1e6)
+    assert found["metrics"]["queries_a_second_offered"] < 0.95e6
+    assert (found["verdict"]["outcome"], exit_code) == ("harness", 3)

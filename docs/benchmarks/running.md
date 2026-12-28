@@ -1163,9 +1163,10 @@ endpoint the content settings name, through the content embedder's client
   empties;
 - queries: `--queries` of the dataset's test queries, single-text embeds at random gaps,
   `--queries-a-second` of them a second on average, as searches arrive, with no batch call
-  in flight, each timed to its vector. The rate is required: the content searches a second
-  the replica that serves queries takes at its region's peak, since a lighter load measures
-  its best case.
+  in flight, each timed to its vector. Each query is due at a time counted from the phase's
+  start, so a late wakeup delays only that query. The rate is required: the content searches
+  a second the replica that serves queries takes at its region's peak, since a lighter load
+  measures its best case.
 
 The phases run apart because the chart's server keeps one first-in, first-out queue. A query
 sent while batch calls keep the GPU busy waits for the batch it is running and every input
@@ -1176,9 +1177,11 @@ answers them.
 
 The harness sends from one event loop, which caps the rate it can drive, so the report
 records the share of each phase's time it spent on its own CPU (`ingest_cpu_share`,
-`query_cpu_share`). Above 0.8 the harness, not the server, may have set that phase's figure:
-its rate is a floor of the server's and its p99 a ceiling, so the phase can pass the run but
-not fail it.
+`query_cpu_share`) and the queries a second it sent (`queries_a_second_offered`). Above 0.8
+the harness, not the server, may have set that phase's figure: its rate is a floor of the
+server's and its p99 a ceiling, so the phase can pass the run but not fail it. Queries sent
+below 95% of `--queries-a-second` put a lighter load on the server than asked, so their p99
+can do neither.
 
 Tokens are Loom's count of the windows sent, the unit the provider bills, with the
 endpoint's own count beside it. The ingest phase's tokens a second price a million tokens at
@@ -1194,10 +1197,11 @@ order:
   at the measured figure;
 - `pass`: at or below the line, with a query p99 at or below 30 ms.
 
-A miss on the figure of a phase the harness bound is `harness` instead, no verdict: run it
-again from a faster core. The price, the line and the query rate come from the cost model,
-so the command names them, with the model's parameter count and the server's
-`--max-batch-tokens`, which the report records.
+A miss on a figure that can fail the run stands, whatever the other phase's figure.
+Otherwise a miss on a figure only the harness may have set, or queries sent short of the
+rate, is `harness` instead, no verdict: run it again from a faster core. The price, the line
+and the query rate come from the cost model, so the command names them, with the model's
+parameter count and the server's `--max-batch-tokens`, which the report records.
 
 Run the server the chart's `contentEmbedder` runs, its image by digest with the chart's
 model, port and batch arguments, on a GPU host, and the harness from a checkout on the same
@@ -1224,12 +1228,12 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   --line-usd <line> --queries-a-second <peak rate> --out /tmp/embedder_cost.json
 ```
 
-It exits 0 only when the run passes. `--gpus 0` is a CPU run: it checks that the endpoint
-answers every input at the content width and that the harness counts and times them, and
-gives no verdict, since a CPU's rate says nothing of a GPU's. `--windows N` sends only the
-first N windows: the rate is steady, so a sample that keeps the GPU busy for some minutes
-measures it. A CPU serves a light load, such as the first 60 windows and 20 queries in a few
-minutes:
+It exits 0 when the run passes, 3 on `harness` and 1 on any other outcome. `--gpus 0` is a
+CPU run: it checks that the endpoint answers every input at the content width and that the
+harness counts and times them, exits 0 when they do, and gives no verdict, since a CPU's
+rate says nothing of a GPU's. `--windows N` sends only the first N windows: the rate is
+steady, so a sample that keeps the GPU busy for some minutes measures it. A CPU serves a
+light load, such as the first 60 windows and 20 queries in a few minutes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \
