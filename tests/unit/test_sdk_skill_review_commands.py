@@ -467,6 +467,12 @@ def test_diff_follows_the_review_of_the_files_it_showed(
         assert server.ops()[-1] == "skill.review"
         capsys.readouterr()
 
+    service = principal(
+        "writer", subject="importer", org="dev", namespaces=("team",), service_account=True
+    )
+    automated = choices(service)
+    assert "personal account" in automated[0]
+    assert not any(" --apply" in line or "loom call" in line for line in automated)
     pending = choices(author)
     assert "after an administrator approves" in pending[0]
     assert not any(" --apply" in line or "loom call" in line for line in pending)

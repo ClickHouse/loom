@@ -1724,7 +1724,8 @@ def _review_steps(skill: str, review: dict[str, Any], session: Sequence[str]) ->
         lines.append(_shown(reason))
     else:
         lines += [
-            "A contributor can publish after an administrator approves these files.",
+            "A contributor using a personal account can publish after an administrator "
+            "approves these files.",
             "An administrator who did not contribute can use loom skill publish.",
         ]
     return lines

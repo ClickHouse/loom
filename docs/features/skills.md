@@ -592,6 +592,8 @@ The text of a revision that is not published is never in `content`. `skill.get` 
 
 ## Review a draft
 
+Service accounts can save drafts. Only people signed in with their own accounts can approve or publish them. An agent can prepare a draft and point a person to the revision for review.
+
 On **Skills**, open the draft and check its files. When there are two revisions to compare, **Changes** shows the differences. Choose **See review status** to go to **Decision** and check who approved this revision. The review queue lists open drafts for writers. Sending a draft for review does not notify an individual.
 
 | Who acts                         | What they can do                                                                                                                            |

@@ -251,17 +251,26 @@ describe("Import a folder", () => {
   it.each([
     {
       who: "a writer",
+      service: false,
       self_publish: false,
       message:
-        "Saved revision 3 of deploy-notes as a draft. tom@example.com or carol@example.com can publish it. You can also publish after an admin approves this revision.",
+        "Saved revision 3 of deploy-notes as a draft. tom@example.com or carol@example.com can publish it. After an admin approves this revision, a contributor can publish it from a personal account.",
+    },
+    {
+      who: "a service account",
+      service: true,
+      self_publish: false,
+      message:
+        "Saved revision 3 of deploy-notes as a draft. tom@example.com or carol@example.com can publish it. After an admin approves this revision, a contributor can publish it from a personal account.",
     },
     {
       who: "an admin",
+      service: false,
       self_publish: true,
       message:
         "Saved revision 3 of deploy-notes as a draft in the review queue. You or tom@example.com can publish it.",
     },
-  ])("shows $who how to publish and opens the exact draft", async ({ self_publish, message }) => {
+  ])("shows $who how to publish and opens the exact draft", async ({ self_publish, message, service }) => {
     window.history.replaceState(null, "", "/skills?namespace=ns");
     if (!self_publish) {
       useStore.setState({
@@ -271,7 +280,7 @@ describe("Import a folder", () => {
           org: "dev",
           roles: ["writer"],
           namespaces: ["ns"],
-          is_service_account: false,
+          is_service_account: service,
         },
         myNamespaces: [{ namespace: "ns", role: "writer" }] as MyNamespaceEntry[],
       });
@@ -287,6 +296,12 @@ describe("Import a folder", () => {
     pick(FOLDER);
     const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
+    if (service)
+      expect(
+        within(dialog).getByText(
+          "Service accounts can save drafts. Only people signed in with their own accounts can approve or publish them.",
+        ),
+      ).toBeVisible();
     await userEvent.click(saveButton(dialog));
     expect(await screen.findByText(message)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open draft" }));
