@@ -188,8 +188,8 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The content directory: an org whose documents live in content shards, which a move
-    # does not carry.
+    # The content directory and its shard keys: an org whose documents live in content
+    # shards, which a move does not carry.
     **_all(
         "refused",
         "content_namespaces content_orgs content_shards content_source_keys content_speaker_keys",
@@ -507,7 +507,7 @@ CLICKHOUSE: Mapping[str, Table] = {
     "loom.memory_webhook_outbox": Table("drained"),
     "loom.memory_webhook_attempts": Table("drained", finder="the ids of X's memory_webhooks"),
     # `observe.record` queues a capture here only under ClickHouse-only
-    # (`capture_landing.may_queue`), and a cell runs Postgres.
+    # (`capture_landing.may_queue`), and a cell runs the Postgres authority.
     "loom.capture_inbox": Table("empty"),
     **{f"loom.{n}": Table("cache") for n in ("llm_response_cache", "embedding_cache")},
     # context.pack's stored advice and a mentor read under a label scope, which a process
