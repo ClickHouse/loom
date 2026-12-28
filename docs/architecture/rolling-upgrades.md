@@ -26225,12 +26225,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       field takes the value sent, and its `source_id` is the source the request proved**
       (no migration, no stored form or wire field changes): nothing is gated. Each build
       fills the `args` of the rows it writes by its own rule and neither rewrites a row,
-      so until the last N-1 process is gone a row's entries under those names and under
-      `source_id` are as its build filled them. Under `consumer` and `traffic_class` N
-      holds the client's tag and the class word as the server reads them of the call.
-      Both builds store the same digest of the arguments (`_sha256`). `cost.summary` by
-      `source`, a source's spend and a history rule's `args_equal` read each row as
-      written. A rollback needs no step and leaves N's rows.
+      so a row's entries under those names and under `source_id` are as the build that
+      wrote it filled them, for as long as the row is kept. Under `consumer` and
+      `traffic_class` N holds the client's tag and the class word as the server reads
+      them of the call. Both builds store the same digest of the arguments (`_sha256`).
+      `cost.summary` by `source`, a source's spend and a history rule's `args_equal`
+      read each row as written. A rollback needs no step and leaves N's rows.
       `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py` check
       N; the mixed-version gate does not check this rule.
 

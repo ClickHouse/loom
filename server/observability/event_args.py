@@ -39,8 +39,9 @@ when its mark withholds the text sent there, text a secret's screen or the
 of any call, and of an answer only `skill.get`'s `content_sha256` is kept
 (`project_result`): such a hash of a stored text confirms a guess of the text.
 
-Pure: no I/O, never raises on odd input (a projection failure must not drop
-the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
+Pure: no store or network read, never raises on odd input (a projection
+failure must not drop the event). Bounded: at most `_MAX_ENTRIES` keys, each
+value bounded.
 """
 
 from __future__ import annotations
@@ -844,7 +845,8 @@ _STAMPED_KEYS: Final = frozenset({"source_id"})
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _unplaced_fields(model: type[BaseModel]) -> Mapping[str, TypeAdapter[Any]]:
     """The reader of each field `model` declares under a key of `UNPLACED_ROW_KEYS`: the
-    field's type with its constraints."""
+    field's type with its constraints and the validators its annotation carries, which a
+    read runs."""
     return {
         key: TypeAdapter(info.rebuild_annotation())
         for name, info in model.model_fields.items()
