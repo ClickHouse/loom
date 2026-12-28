@@ -927,6 +927,12 @@ changes** sends it. Empty, the row names the defaults it reads as, and **Use the
 defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
 admin reads the list locked, and **Use the defaults** says that only an admin changes it.
 
+Governance's **Mine uploads**, Off or On, sets whether decisions are
+[mined from the namespace's uploads](knowledge.md#mining-uploads); **Save changes** sends
+it. Its help says what is mined and that the spend counts against the deployment's daily
+mining budget and shows on Health under the uploads' name. Anyone but an admin reads it
+locked, and its help says that only an admin changes it.
+
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
 [proposal policy](memory/writing.md#proposals): the counts of passed and failed graded
@@ -3643,9 +3649,10 @@ projection failures, for an org admin), **Decision mining spend** (for an org ad
 **Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
 decisions from each source cost today and over the last 7 days, in UTC, and its
 **Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
-try's included, whatever model calls it made), with an **All sources** row first and
-"Removed source" for a source the registry no longer names
-([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+try's included, whatever model calls it made), with an **All sources** row first, a
+namespace's uploads as `Uploaded files in <namespace>`
+([mining uploads](knowledge.md#mining-uploads)) and "Removed source" for a source the
+registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
 **Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
