@@ -4176,17 +4176,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      older parts without the columns. N-1 names its columns on each insert and leaves
      the three out, so a link it writes, like a link stored before the migration, reads
      with an empty key. A link with an empty key names no row and supports no pair. The
-     first two legs of the `graph_relink` worker, which the first sweep a build begins
-     runs (rule 970), read each link table a slice of 20,000 stored links at a time and
-     write each link whose newest copy has no key again with its row's key. Both tables
-     are ReplacingMergeTree with no version column and the key is outside their sort
-     key, so the keyed copy replaces the stored one at a merge. A link whose row is gone
-     or is stored under another user, and a pair link of a `high` row to a pair the row
-     does not name, is left without a key, and the worker logs how many a pass left. The
-     worker's cursor carries an eighth element, the sweeps finished since sweeps key
-     links. N-1 runs the worker too: it resumes from the first seven elements of N's
-     cursor and stores a cursor without the eighth, which N reads as the start of a
-     sweep that has keyed nothing, so N sweeps every namespace for its keys once it
+     first two legs of the `graph_relink` worker, which a sweep runs in a namespace it
+     reads whole (rule 970), read each link table a slice of 20,000 stored links at a
+     time and write each link whose newest copy has no key again with its row's key.
+     Both tables are ReplacingMergeTree with no version column and the key is outside
+     their sort key, so the keyed copy replaces the stored one at a merge. A link whose
+     row is gone or is stored under another user, and a pair link of a `high` row to a
+     pair the row does not name, is left without a key, and the worker logs how many a
+     pass left. The worker's cursor carries an eighth element, the sweeps finished since
+     sweeps key links. N-1 runs the worker too: it resumes from the first seven elements
+     of N's cursor and stores a cursor without the eighth, which N reads as the start of
+     a sweep that has keyed nothing, so N sweeps every namespace for its keys once it
      holds the worker lease. A namespace reads by rule 195 once such a sweep has gone
      past it; until then N follows every open pair there, also where rule 195 applied
      before the upgrade. An N-1 whose own sweep had passed the namespace keeps testing
@@ -4195,14 +4195,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      so a row a cancelled pass wrote late moves no namespace back. A link N-1 writes
      again while both builds serve is stored without a key beside the keyed copy: the
      link supports its pair while a stored copy carries the key, and supports nothing
-     from the merge that keeps the copy without one until the worker's next sweep keys
-     it. A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S` seconds (default 3600) after the
-     one before it ended; set it to 60 while both builds serve. After a rollback N-1
-     names no key column in a read or an insert: the columns stay, the links keep their
-     keys, and N-1 opens its gate from the first seven elements of the cursor and tests
-     support by its own reads. `tests/integration/test_graph_link_projection.py` checks
-     that the key is read through the projection from a part written before the
-     migration, with the key and without it, also after a merge and after a delete;
+     from the merge that keeps the copy without one until a sweep that reads the
+     namespace whole keys it (rule 970). A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S`
+     seconds (default 3600) after the one before it ended; set it to 60 while both
+     builds serve. After a rollback N-1 names no key column in a read or an insert: the
+     columns stay, the links keep their keys, and N-1 opens its gate from the first
+     seven elements of the cursor and tests support by its own reads.
+     `tests/integration/test_graph_link_projection.py` checks that the key is read
+     through the projection from a part written before the migration, with the key and
+     without it, also after a merge and after a delete;
      `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
      the mixed-version gate checks that a link either build writes is in the projection
      with an empty key or its row's key.
