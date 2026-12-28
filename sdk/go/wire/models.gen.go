@@ -16325,6 +16325,7 @@ type KnowledgeSourceWorkerAssignOutput struct {
 
 // KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
 type KnowledgeSourceWorkerAssignPreviewInput struct {
+	Audience             Optional[string]                              `json:"audience,omitempty"`
 	Org                  string                                        `json:"org"`
 	Namespace            string                                        `json:"namespace"`
 	Name                 string                                        `json:"name"`
@@ -16366,6 +16367,7 @@ type KnowledgeSourceWorkerAssignPreviewOutput struct {
 	DidYouMean                 *map[string]string                 `json:"did_you_mean,omitempty"`
 	Mirrored                   *bool                              `json:"mirrored,omitempty"`
 	Degraded                   *[]string                          `json:"degraded,omitempty"`
+	Audience                   Optional[string]                   `json:"audience,omitempty"`
 	Name                       string                             `json:"name"`
 	SourceID                   *string                            `json:"source_id,omitempty"`
 	Created                    bool                               `json:"created"`

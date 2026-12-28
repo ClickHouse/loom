@@ -91761,6 +91761,8 @@ pub struct WorkerSpecSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerAssignPreviewOutput {
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_audience")]
+    pub audience: Option<String>,
     pub name: String,
     #[serde(default = "default_knowledge_source_worker_assign_preview_output_source_id")]
     pub source_id: String,
@@ -91856,6 +91858,12 @@ pub struct KnowledgeSourceWorkerAssignPreviewInputRequired {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerAssignPreviewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -92020,6 +92028,7 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
 impl KnowledgeSourceWorkerAssignPreviewInput {
     pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
         Self {
+            audience: None,
             org: None,
             namespace: None,
             name: required.name,
@@ -92054,6 +92063,14 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             deletion_lag_action: None,
             include_per_item: None,
         }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());

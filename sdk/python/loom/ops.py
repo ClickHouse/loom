@@ -33493,6 +33493,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     "Preview an assignment of a document source to a worker subject and write nothing."
 
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
@@ -33531,6 +33532,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     "Preview an assignment of a document source to a worker subject and write nothing."
 
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
@@ -33567,6 +33569,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     name: Required[str]
     source_id: NotRequired[str]
     created: Required[bool]
