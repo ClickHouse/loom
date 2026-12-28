@@ -1366,7 +1366,7 @@ def test_left_to_worker_counts_each_taken_over_delivery_once() -> None:
     asyncio.run(scale_load._watch_takeovers(Conn(), orgs, stop, seen, errors))
     assert seen == {("scale-fleet-t-0", "ns0", 2), ("scale-fleet-t-1", "ns0", 4)}
     sql = "SELECT org, namespace, seq FROM loom.memory_deliveries"
-    sql += " WHERE org = ANY($1) AND lease_token > 1"
+    sql += " WHERE org = ANY($1) AND lease_token > greatest(quiet_token, 0) + 1"
     assert asked == [(sql, orgs)] * 3 + ["closed"] and samples == []
     assert errors == []
 

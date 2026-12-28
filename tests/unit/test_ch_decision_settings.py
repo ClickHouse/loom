@@ -233,6 +233,7 @@ from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import screen_terms as screen_terms_store
 from server.knowledge.store import sources as source_store
@@ -2225,6 +2226,7 @@ _REVOCATION = revocation_queue.Revocation(
     "credential_revoked",
     datetime(2026, 4, 1, 9, 0, tzinfo=UTC),
     datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+    "credential_revoked",
 )
 # A worker source, whose sync state says whether it read its upstream again.
 _ASSIGNED = KnowledgeSource(
@@ -2818,6 +2820,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
         contact_keys=[],
         spellings=["ada"],
+    ),
+    # Whether a person already presents to an observed source, and how many others do: a
+    # present is admitted, or refused at the cap, on these.
+    "presenter rows": lambda c: presenter_store.own_rows("acme", ["src-1"], ["ada"], ch=c),  # type: ignore[arg-type]
+    "presenter count": lambda c: presenter_store.joined_count(
+        "acme",
+        "src-1",
+        besides="ada",
+        ch=c,  # type: ignore[arg-type]
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(

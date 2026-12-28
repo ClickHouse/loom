@@ -263,8 +263,9 @@ lost with a server. A take reads the old holder's last row under sequential cons
 SharedMergeTree, or after `SYSTEM SYNC REPLICA … LIGHTWEIGHT` on ReplicatedMergeTree.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
-mutation. A content namespace's drop deletes its rows by `(org_id, ns_id)` and an org's
-deletion every row of its `org_id`; a document's or a user's rows leave with the TTL.
+mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
+content namespace's rows by `(org_id, ns_id)`, and every row of a deleted org's `org_id`
+(`content.drop`), is not built yet: until it is, those rows leave with the TTL too.
 
 ## Forwarding
 

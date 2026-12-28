@@ -107,6 +107,8 @@ from tests.integration._resources import (
     register_rows,
     unique_org,
 )
+from tests.integration.test_derived_shadow_methods import Served as _ShadowServed
+from tests.integration.test_derived_shadow_methods import serving as _shadow_serving
 from tests.integration.test_entity_catalog import live_catalogue_stub as live_catalogue_stub
 from tests.integration.test_knowledge_github_boards import BOARD as GITHUB_BOARD
 from tests.integration.test_knowledge_github_boards import ISSUE as GITHUB_BOARD_ISSUE
@@ -10148,6 +10150,185 @@ def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     assert unlisted(reader) == []
     r = _post(control_plane_url, outsider, "knowledge.source.list", at)
     assert r.status_code in (403, 404) and name not in r.text, r.text[:200]
+
+
+def test_a_terms_attestation_on_another_namespaces_source_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """`knowledge.source.update` with a terms attestation names a Drive source by name.
+    Fails when an admin or a writer of namespace B, naming A's source from B, is answered
+    anything but what a name no source holds gets, above all the org admin refusal, which
+    would confirm the source; or when A's namespace admin, who reads the source, is not
+    refused that way."""
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources
+
+    org, tag = unique_org("terms-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"drive-a-{tag}", f"drive-b-{tag}", f"decks-{tag}"
+
+    async def seeded() -> None:
+        src = KnowledgeSource(
+            org=org, namespace=ns_a, name=name, kind="gdrive", source_id=str(uuid.uuid4())
+        )
+        await sources.insert_source(src)
+
+    _in_process.run(seeded)
+
+    def token(role: str, ns: str) -> str:
+        return mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}")
+
+    def attest(who: str, namespace: str, source: str) -> httpx.Response:
+        body: dict[str, Any] = {"org": org, "namespace": namespace, "name": source}
+        body |= {"kind_options": {"terms_attestation": {"reference": "contract 12"}}}
+        return _post(control_plane_url, who, "knowledge.source.update", body)
+
+    random = f"decks-{uuid.uuid4().hex[:6]}"
+    for who in (token("admin", ns_b), token("writer", ns_b)):
+        theirs, absent = attest(who, ns_b, name), attest(who, ns_b, random)
+        assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+        assert theirs.json()["detail"]["code"] == "SOURCE_NOT_FOUND", theirs.text[:300]
+        assert "org_admin_required" not in theirs.text, theirs.text[:300]
+        assert theirs.text.replace(name, "<n>") == absent.text.replace(random, "<n>")
+    # Positive control: A's namespace admin reads the source, and is no org admin.
+    refused = attest(token("admin", ns_a), ns_a, name)
+    assert refused.status_code == 403, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "org_admin_required", refused.text[:300]
+
+
+def test_a_pin_of_another_namespaces_rolling_document_is_refused_before_any_read(
+    control_plane_url, mint_test_token
+) -> None:
+    """A suite pin may name a document of a rolling source's, which a publish refuses
+    (`pin_rolling`) once it read the document's terms. Fails when a pin that names B's
+    rolling document from A's suite is refused that way, which would confirm the
+    document, rather than as naming another namespace (`pin_outside_namespace`) before
+    any read; when either refusal names B or the document; or when the same key without
+    a namespace is answered other than a key nobody holds."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
+    from server.knowledge.domain import rolling
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
+    from server.memory.domain.provenance import pipeline_actor
+
+    org, tag = unique_org("pin-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"suite-a-{tag}", f"drive-b-{tag}"
+    uri = f"https://docs.example.com/presentation/d/deck-{tag}/edit"
+
+    async def copied() -> None:
+        with pipeline_actor(SYNC_WORKER_ACTOR):
+            out = await writes.handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=org,
+                    namespace=ns_b,
+                    source_uri=uri,
+                    content="The quarterly review moves to the second week.",
+                    title="Quarterly review",
+                    tags=[source_tag("decks")],
+                    metadata={
+                        "source_kind": "gdrive",
+                        "source_name": "decks",
+                        "source_revision": "2026-01-01T00:00:00.000Z",
+                        "ingested_from": f"file-{tag}",
+                        "source_terms": rolling.TERMS,
+                        "derived_at": datetime.now(UTC).isoformat(),
+                    },
+                    source_class="imported",
+                ),
+                review_route="internal:source-sync",
+            )
+        assert out.written, out
+
+    _in_process.run(copied)
+
+    def refused(ns: str, pin: dict[str, str]) -> dict[str, Any]:
+        admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject=f"admin-{ns}")
+        case = {
+            "case_id": "deck-review",
+            "kind": "expect",
+            "prompt": "When is the quarterly review?",
+            "expectation": "The second week.",
+            "pins": [pin],
+        }
+        body: dict[str, Any] = {
+            "org": org,
+            "namespace": ns,
+            "suite": "decks",
+            "expected_revision": 0,
+        }
+        body |= {"memory_keys": ["decks/review"], "memory_key_prefixes": [], "cases": [case]}
+        r = _post(control_plane_url, admin, "knowledge.suites.publish", body)
+        assert r.status_code == 422, r.text[:300]
+        detail: dict[str, Any] = r.json()["detail"]
+        return detail
+
+    # Positive control: B's own suite is refused the pin once it read the terms.
+    held = refused(ns_b, {"kind": "document_revision", "key": uri})
+    assert (held["reason"], held["field"]) == ("pin_rolling", "pins[0].key"), held
+    outside = refused(ns_a, {"kind": "document_revision", "namespace": ns_b, "key": uri})
+    assert (outside["reason"], outside["field"]) == (
+        "pin_outside_namespace",
+        "pins[0].namespace",
+    ), outside
+    assert ns_b not in json.dumps(outside) and uri not in json.dumps(outside)
+    there = refused(ns_a, {"kind": "document_revision", "key": uri})
+    nowhere = refused(ns_a, {"kind": "document_revision", "key": f"{uri}-gone"})
+    assert there["reason"] == nowhere["reason"] == "pin_not_found", there
+    assert json.dumps(there).replace(uri, "<k>") == json.dumps(nowhere).replace(
+        f"{uri}-gone", "<k>"
+    )
+
+
+def test_a_purge_receipt_is_listed_only_to_readers_of_its_namespaces_audit(
+    control_plane_url, mint_test_token
+) -> None:
+    """The `knowledge.source.copies_purged` receipt the revocation leg files in a
+    source's namespace, which Audit log → Erasures → Source purges lists. Fails when an
+    admin of namespace B is listed it, naming A or not, or when A's admin is not."""
+    from server.knowledge.app import revocation_purge
+    from server.knowledge.domain.removals import COPIES_PURGED
+    from server.knowledge.store.revocation_queue import Revocation
+
+    org, tag = unique_org("receipt-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"drive-a-{tag}", f"drive-b-{tag}", f"decks-{tag}"
+    learned = datetime.now(UTC).replace(microsecond=0)
+    entry = Revocation(
+        org=org,
+        namespace=ns_a,
+        name=name,
+        source_id=str(uuid.uuid4()),
+        kind="gdrive",
+        homes=(ns_a,),
+        tag=f"source:{name}",
+        prefix="",
+        cause="credential_revoked",
+        learned_at=learned,
+        due_by=learned + timedelta(hours=1),
+        removal_cause="credential_revoked",
+        state="done",
+        removed=12,
+        purged=12,
+        done_at=learned + timedelta(minutes=5),
+    )
+    _in_process.run(lambda: revocation_purge._receipt(entry))
+
+    def listed(token: str, **scope: str) -> list[dict[str, Any]]:
+        body = {"org": org, "event_type": COPIES_PURGED, **scope}
+        r = _post(control_plane_url, token, "audit.list", body)
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["rows"])
+
+    admin_a = mint_test_token(org=org, namespaces=[ns_a], roles=["admin"], subject="ada")
+    admin_b = mint_test_token(org=org, namespaces=[ns_b], roles=["admin"], subject="ben")
+    # Positive control: A's admin is listed the receipt, by namespace and org-wide.
+    for scope in ({"namespace": ns_a}, {}):
+
+        def shown(scope: dict[str, str] = scope) -> list[dict[str, Any]]:
+            return listed(admin_a, **scope)
+
+        (row,) = wait_until(shown, description="the receipt listed")
+        assert json.loads(row["subject"])["source"] == name, row
+    for scope in ({"namespace": ns_a}, {"namespace": ns_b}, {}):
+        assert listed(admin_b, **scope) == [], scope
 
 
 def test_a_spec_summary_reads_only_the_reports_of_the_callers_namespace(
@@ -27594,13 +27775,15 @@ async def _lapsed_finding(
     finding = (await space.write(found.ISSUE_3))["finding"]
     removed = f"r-{uuid.uuid4().hex[:6]}"
     found.carry_removal(ch_client, space.org, finding, _ENTRY.format(removed=removed))
-    _removals(ch_client, space.org, corpus.ENG, removed)
+    removed_at = _removals(ch_client, space.org, corpus.ENG, removed)
 
     async def hidden() -> bool:
         return not found.findings(await space.graph(space.admin, found.ISSUE_3))
 
     # Each process holds the org's removals for one cache life.
     await eventually(hidden, max_wait=_REMOVALS_ADOPTED_S, interval=1.0, description="lapsed")
+    # The read that hid it shows only that the process it reached read them.
+    await asyncio.sleep(max(0.0, removed_at + _REMOVALS_ADOPTED_S - time.monotonic()))
     holder = space.token(
         f"lee-{removed}@example.com",
         ["admin"],
@@ -28374,7 +28557,9 @@ async def test_a_stateless_call_naming_another_orgs_run_reads_under_no_run(
 
     theirs, mine = begun(tok_a, org_a), begun(tok_b, org_b)
     note = {"org": org_b, "namespace": ns, "agent": "a", "memory_key": "desk_hours"}
-    r = _post(control_plane_url, tok_b, "memory.set", {**note, "value": "Opens at nine."})
+    r = _post(
+        control_plane_url, tok_b, "memory.set", {"labels": [], **note, "value": "Opens at nine."}
+    )
     assert r.status_code == 200, r.text[:300]
     del note["org"]
     read = {"name": "loom_memory_get", "arguments": note}
@@ -28582,14 +28767,14 @@ def test_a_public_clients_token_reads_only_what_its_bot_and_its_person_both_read
     kim = _password_person(org, "kim")
     for ns in (both, person_only):
         _grant(org, ns, kim.email, "viewer", by="owner@example.com")
-    writer = mint_test_token(
-        org=org, namespaces=[both, bot_only, person_only], roles=["writer"], subject="sa:writer"
-    )
     nonces = {ns: _canary() for ns in (both, bot_only, person_only)}
     ids = {}
     for ns, nonce in nonces.items():
         body = {"org": org, "namespace": ns, "agent": "a", "memory_key": f"rota_{tag}"}
-        r = _post(base, writer, "memory.set", {**body, "value": f"The rota code is {nonce}."})
+        fact = {**body, "value": f"The rota code is {nonce}.", "labels": []}
+        # One writer for each namespace: an answer to a write is a read of its namespace.
+        writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"sa:{ns}")
+        r = _post(base, writer, "memory.set", fact)
         assert r.status_code == 200, r.text[:300]
         ids[ns] = str(r.json()["memory_id"])
     bot, url = f"pcr{tag}", host.publish(f"rota-{tag}")
@@ -29056,3 +29241,100 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
     assert await shard_segments.text_at(a, "team", later) == {
         _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
     }
+
+
+@pytest.fixture
+async def shadow_served(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
+) -> AsyncIterator[_ShadowServed]:
+    """A restricted namespace and a target with its derived shadow, served in this process
+    (`test_derived_shadow_methods.serving`)."""
+    async with _shadow_serving(monkeypatch, mint_test_token) as s:
+        yield s
+
+
+async def test_shadow_label_ranges(
+    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filled derived shadow is read codes first as key ranges of the coded copy, set 0
+    and each label set the reader holds there, under the label condition its copy rows
+    carry. A reader of the target alone, who lacks the input namespace, is served no row
+    of the shadow, a row an older writer left in set 0 included, and no search answer
+    carries its text; a reader of both is served it through those ranges (the positive
+    control)."""
+    from server.core import ch
+    from server.core.retention_stamps import STAMP_COLUMNS
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import methods
+    from server.core.vectors.index import state as index_state
+    from server.embedding import get_embedder
+    from server.knowledge.domain.vector_copy import COPY_COLUMNS
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+    from server.knowledge.store import vector_copy as copy_repo
+
+    s = shadow_served
+    nonce = f"heron-{uuid.uuid4().hex[:10]}"
+    bot = s.bot(s.r1, s.c)
+    page = {
+        "namespace": s.c,
+        "source_uri": "notes/ranges.md",
+        "title": "Ranges",
+        "content": f"The {nonce} review lists the follow-ups for the platform team.",
+    }
+    await s.ok(bot, "knowledge.upsert", {**page, "labels": [s.r1]})
+    shadow = f"{s.c}~derived"
+    scope = {"org": s.org, "ns": shadow}
+    labels = await ch.get_client().query_all(
+        "SELECT DISTINCT set_id FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String}",
+        params=scope,
+    )
+    [label] = [int(r["set_id"]) for r in labels]
+    assert label != 0
+    # A second copy row of each chunk in set 0, as an older writer leaves one.
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
+    await ch.get_client().execute(
+        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params=scope,
+    )
+    # The shadow marked filled with its walk's start, which a search needs to read it.
+    await index_state.write_slot(
+        DOCUMENT_INDEX,
+        s.org,
+        s.c,
+        methods.SHADOW_COPY_SLOT,
+        vi.READY,
+        detail=json.dumps({"model": get_embedder().model_name}),
+        stamp=(vi.READY_AT, vi.STARTED_AT),
+        actor=DOCUMENT_INDEX.actor,
+    )
+    # The key ranges each read of the shadow's copy binds: the control must read them.
+    read: list[list[tuple[str, int]]] = []
+    real = copy_repo.shadow_ranges_sql
+
+    def recorded(pairs: Any, whole: Any, params: dict[str, Any]) -> str:
+        read.append(list(pairs))
+        return real(pairs, whole, params)
+
+    monkeypatch.setattr(copy_repo, "shadow_ranges_sql", recorded)
+    index_state.forget(DOCUMENT_INDEX, s.org)
+    admin = s.token(s.c, role="admin")
+    r = await s.set(admin, "documents", "codes_first")
+    assert r.status_code == 200, r.text[:400]
+    asked = {"namespace": s.c, "query": f"{nonce} review", "top_k": 10}
+
+    async def answered(token: str) -> str:
+        r = await s.post(token, "knowledge.search", asked)
+        assert r.status_code == 200, r.text[:400]
+        return r.text
+
+    async def control() -> bool:
+        return nonce in await answered(both)
+
+    both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
+    await eventually(control, max_wait=30.0, description="the control")
+    assert read and read[-1] == [(shadow, 0), (shadow, label)], read
+    for token in (alone, s.token(s.c, role="writer")):
+        assert nonce not in await answered(token)

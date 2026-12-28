@@ -2475,8 +2475,8 @@ _DOCUMENT_PART = (
     "values, tables), written with the document and read through it"
 )
 _SOURCE_STATE = (
-    "a source's sync state (listings, statistics, members, uploads, pushes), written by its "
-    "sync from the upstream"
+    "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "
+    "written by its sync from the upstream or by a person's present"
 )
 _CONFIG = (
     "the registry and configuration of namespaces, sources, grants, rules, live "
@@ -2572,6 +2572,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "loom.memory_chunk_vectors": _INDEX_COPY,
         "loom.memory_chunk_vectors_staging": _INDEX_COPY,
+        "loom.content_batch_logs": (
+            "a content writer's batches, read only by a writer that takes a bucket, to close "
+            "the epoch before its own: no reply carries one, and its rows are served only from "
+            "the shard, through heads that carry their label sets"
+        ),
         "loom.memory_ivf": _CLUSTERED_COPY,
         "loom.memory_chunk_ivf": _CLUSTERED_COPY,
         "loom.vector_centroids": (
@@ -2761,6 +2766,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_kept_items",
                 "loom.knowledge_source_listings",
                 "loom.knowledge_source_passes",
+                "loom.knowledge_source_presenters",
                 "loom.knowledge_source_push",
                 "loom.knowledge_source_stats",
                 "loom.knowledge_source_unread",

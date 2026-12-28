@@ -22,6 +22,7 @@ from server.core.schema import migrate
 from server.core.schema import vector_index_ddl as vid
 from server.core.schema.journal import split_statements
 from server.core.schema.vector_codec_ddl import CODED_TABLES
+from server.core.vectors.index.classes import VectorClass
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
@@ -179,6 +180,28 @@ def test_a_class_quantization_is_declared_for_its_tables_alone(
     monkeypatch.setattr(settings, "vector_hnsw_quantization_code", "b1")
     assert vid.quantization(1024, "code") == "b1"
     assert vid.quantization(1020, "code") == "i8"
+
+
+@pytest.mark.parametrize(
+    ("cls", "name"),
+    [
+        ("conversations", "vector_hnsw_quantization_conversations"),
+        ("entities", "vector_hnsw_quantization_entities"),
+        ("tracker", "vector_hnsw_quantization_tracker"),
+        ("other", "vector_hnsw_quantization_other"),
+    ],
+)
+def test_a_class_quantization_setting_reaches_every_table_of_its_class(
+    monkeypatch: pytest.MonkeyPatch, cls: VectorClass, name: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, name, "b1")
+    tables = vid.class_tables(cls)
+    assert tables
+    for table in vid.INDEX_TABLES:
+        _, add = vid.redeclare_statements(table, 1024)
+        assert vid.index_type(1024, "b1" if table in tables else "i8") in add, table
 
 
 def test_a_new_table_takes_the_quantization_its_class_declares_already(

@@ -1237,22 +1237,23 @@ add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a 
   missing (a text moved to another address), because past a few digests the bloom filter
   on `embed_input_sha256` skips few granules. Outside a mirror, a batch of new documents
   with more inputs than that sends no lookup at all.
-- **Where the vectors are read.** In every namespace but a derived shadow
-  ([the coded copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the
-  vectors from `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were
-  written with; in a shadow, which has no copy, from `loom.chunks`. The copy sorts by its cluster before the
-  address (`set_id`, then `cid`, then `source_uri`), so in a clustered namespace or a
-  mirror a write's addresses are no range of its key: there each address costs about a
-  granule of 256 rows in each cluster, less those the bloom filter on `source_uri` skips,
-  where on `loom.chunks` it costs one or two granules of 8,192 rows. Over 10,000,000
-  rows in 1,000 clusters (the default 10,000 rows a cluster), the address term read
-  6,145 rows for one address (8,193 on `loom.chunks`), 60,170 for ten that sort together
-  (8,202), 257,524 for 500 that sort together (8,692), and every row, in 460 ms, for 500
-  spread across the namespace (4,096,500 in 215 ms). So a bulk call over a clustered copy
-  reads up to the namespace's whole copy range, and about 2.6% of it for addresses that
-  sort together. Unlike the probe, the read by address has no row bound: a lookup that
-  stopped would have the write embed every window again. The probe's row counts below
-  are those of `loom.chunks`.
+- **Where the vectors are read.** In every namespace but a derived shadow ([the coded
+  copy](clickhouse.md#reads-of-a-chunks-vector)), both reads take the vectors from
+  `loom.chunk_ivf`, which holds the same BFloat16 values the chunks were written with;
+  in a shadow, whose copy may lack rows until its fill, from `loom.chunks`. The copy
+  sorts by its cluster before the address (`set_id`, then `cid`, then `source_uri`), so
+  in a clustered namespace or a mirror a write's addresses are no range of its key:
+  there each address costs about a granule of 256 rows in each cluster, less those the
+  bloom filter on `source_uri` skips, where on `loom.chunks` it costs one or two
+  granules of 8,192 rows. Over 10,000,000 rows in 1,000 clusters (the default 10,000
+  rows a cluster), the address term read 6,145 rows for one address (8,193 on
+  `loom.chunks`), 60,170 for ten that sort together (8,202), 257,524 for 500 that sort
+  together (8,692), and every row, in 460 ms, for 500 spread across the namespace
+  (4,096,500 in 215 ms). So a bulk call over a clustered copy reads up to the
+  namespace's whole copy range, and about 2.6% of it for addresses that sort together.
+  Unlike the probe, the read by address has no row bound: a lookup that stopped would
+  have the write embed every window again. The probe's row counts below are those of
+  `loom.chunks`.
 - **Copies in a mirror.** A mirror keeps one copy of a file per mirrored source that
   reaches it, at `<address>#<source id>`. A write there also reads, in the same
   statement, the copies the namespace's other active mirrored sources keep of the files

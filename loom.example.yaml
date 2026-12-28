@@ -1562,7 +1562,8 @@ settings:
   # assistant_max_context_bytes: 100000
 
   # Characters allowed in one tool result; oversize results refuse, and an assistant
-  # connection's worklist answer drops rows to fit. [restart]
+  # connection's worklist answer drops rows, then the text of its kinds, to fit.
+  # [restart]
   # assistant_max_tool_result_chars: 20000
 
   # Characters of provisional answer text allowed across all model turns. [restart]
@@ -4975,6 +4976,11 @@ settings:
   # holds, pending and verified together; an alias past it is refused. [live]
   # knowledge_identity_alias_max_per_person: 10
 
+  # Most people who present their own connected account to one observed source,
+  # presenting or waiting together; a join past it is refused (`limit_reached`), and the
+  # people already presenting keep presenting when it is lowered. [live]
+  # knowledge_observed_presenters_max: 10000
+
   # Most levels of groups held by groups that the org identity source's flattening walks
   # from each group: a member reached only through a deeper path is not a member of that
   # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
@@ -6969,8 +6975,8 @@ settings:
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
   # per key); otherwise synthesize and store. An ask whose prompt holds its run's
   # working-memory blocks neither reuses nor stores one, nor does an ask that shows
-  # source passages, and an ask that read a raw session turn stores none. A per-request
-  # precedents field overrides. [live]
+  # source passages or one for an audience that narrows the read, and an ask that read a
+  # raw session turn stores none. A per-request precedents field overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone

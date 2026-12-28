@@ -133,6 +133,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # A person presents their own connected account to an observed source from their
+        # own sign-in session: a session on their token must not present it.
+        "knowledge.source.presenter_set",
         # An org admin designates the source whose directory every source declaring org
         # group evidence trusts: a person decides it, never a session on their token.
         "org.set_identity_source",
@@ -681,7 +684,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
 # worklist answer that lists rows carries every other kind as its counts and drops listed
-# rows to fit the tool result bound.
+# rows to fit the tool result bound, where one that lists no rows leaves out each kind's
+# null counts and, over the bound, carries kinds as their counts until it fits.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.

@@ -19,6 +19,8 @@ import pytest
 
 from server.clients import notion, upstream_draw
 from server.clients._checked_access import Credential
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.knowledge.app import notion_paths
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_notion as pages
@@ -587,24 +589,37 @@ def test_the_listing_functions_keep_their_signatures() -> None:
 # -- the stored titles ---------------------------------------------------------------
 
 
-def _copy(uri: str, item_id: str, title: str, tag: str) -> str:
+def _copy(uri: str, item_id: str, title: str, tag: str, *removed: str) -> str:
     meta = f'{{"ingested_from": "{item_id}"}}'
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, title, content, tags,"
-        f" metadata, version, actor) VALUES ('acme', 'docs', '{uri}', '{title}', 'x',"
-        f" ['{tag}'], '{meta}', 1, '{SYNC_WORKER_ACTOR}')"
+        f" metadata, version, actor, reach_removed) VALUES ('acme', 'docs', '{uri}',"
+        f" '{title}', 'x', ['{tag}'], '{meta}', 1, '{SYNC_WORKER_ACTOR}', {list(removed)})"
     )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_the_titles_of_a_source_s_copies_are_read_by_item_id() -> None:
+async def test_the_titles_of_a_source_s_copies_are_read_by_item_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the titles keep the plain namespace filter: a copy the caller's label
+    scope leaves out would show its title in the exposure."""
+    entry = "finance#0:default_label"
     ch = LocalCH(
         ddl("documents"),
         _copy(_url(P), P, "Handbook", "src:mine"),
-        _copy(_url(Q), Q, "Notes", "src:mine"),
+        _copy(_url(Q), Q, "Notes", "src:mine", entry),
         _copy(_url(R1), R1, "Elsewhere", "src:other"),
     )
-    found = await store.copy_titles("acme", "docs", "src:mine", [P, R1, ROW], ch=ch)
-    assert found == {P: "Handbook"}
+    monkeypatch.setattr(label_scope, "_loader", None)
+    found = await store.copy_titles("acme", "docs", "src:mine", [P, Q, R1, ROW], ch=ch)
+    assert found == {P: "Handbook", Q: "Notes"}
     assert await store.copy_titles("acme", "docs", "src:mine", [], ch=ch) == {}
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"docs": (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    found = await store.copy_titles("acme", "docs", "src:mine", [P, Q, R1, ROW], ch=ch)
+    assert found == {P: "Handbook"}

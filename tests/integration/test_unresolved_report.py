@@ -85,6 +85,8 @@ async def test_before_the_first_pass_each_source_reports_no_link_and_is_not_comp
         await corpus.seed(org, ch_client, version=time.time_ns() - AN_HOUR_AGO_NS)
     out, _ = listed(control_plane_url, admin, org)
     shown = reports(out)
+    # The mirrored source is listed to its admin too, with no report of its links.
+    assert shown.pop("restricted") is None
     assert set(shown) == {corpus.TRACKER_A, corpus.TRACKER_B}
     for report in shown.values():
         assert report == {

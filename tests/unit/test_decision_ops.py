@@ -941,7 +941,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     """A decision write is stored before its answer lists the documents resting on what
     it changed: where the field classes of those documents cannot be read the decision
     stands, the answer lists no document and names none in `next`, and `degraded` names
-    `decision: resting_documents_unread`."""
+    `decision: resting_documents_unread` with the reason `field_classes_unavailable`."""
     from server.knowledge.app import field_masking, link_targets
     from server.knowledge.app.resting_documents import resting_documents
     from server.knowledge.store import document_links, documents
@@ -984,8 +984,8 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     assert out.superseded_keys == [old] and out.record_id
     assert out.resting_documents == [] and out.resting_documents_total == 0
     assert "rests on" not in out.next and "ACME-7" not in out.model_dump_json()
-    assert [note.split(" (")[0] for note in degradations.current()] == [
-        "decision: resting_documents_unread"
+    assert degradations.current() == [
+        "decision: resting_documents_unread (field_classes_unavailable)"
     ]
 
 

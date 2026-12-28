@@ -1922,22 +1922,23 @@ compares and supersedes the key's versions under both names ([one current versio
 key](#one-current-version-per-key)). A document stored in a shadow keeps its head and
 effects there and takes the target's source claim; a `derived_from` entry that names no
 namespace still names the target; a write that sends `replaces` is refused 422, and a
-write the review would hold as a draft is refused 403 `review_required`, since no reviewer
-of the target reads a draft stored apart. A labelled `memory.set` the review rule would
-hold as a proposal, or that sends `proposed`, is refused 403 `review_required` for the
-same reason, and every other labelled write the rule covers is refused so at its commit: a
-shadow has no rules of its own, and its rows answer to the target's review rule, its
-[memory protection](security.md#memory-protection) and its
-[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the address the caller is
-not served is written over as none, and the reply's `chunks_superseded` counts none of its
-chunks.
-No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
-`write_method` and `write_slot` refuse one, and a chunk write takes no copy row of a
-shadow's chunk (`vector_copy.holds`), which keeps its own vector, so no index, cluster or
-copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
-target through its index, clusters or copy, whose statements name no shadow, scans the
-target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
-reads its shadow in the same statement, so each shadow chunk is ranked once. A search
+write the review would hold as a draft is refused 403 `review_required`, since no
+reviewer of the target reads a draft stored apart. A labelled `memory.set` the review
+rule would hold as a proposal, or that sends `proposed`, is refused 403
+`review_required` for the same reason, and every other labelled write the rule covers is
+refused so at its commit: a shadow has no rules of its own, and its rows answer to the
+target's review rule, its [memory protection](security.md#memory-protection) and its
+[required suites](regression-suites.md#every-write-of-a-memory-row). A document at the
+address the caller is not served is written over as none, and the reply's
+`chunks_superseded` counts none of its chunks. No index is built, and no method or
+cluster kept, for a shadow: `state.write_build`, `write_method` and `write_slot` refuse
+one, so no index or cluster holds its rows. A chunk write takes a copy row of a shadow's
+chunk in its label set once every live process runs migration 508, and the chunk keeps
+its own vector ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
+knowledge search that reads a target through its index, clusters or copy, whose
+statements name no shadow, reads the target's readable shadow beside it
+(`search._shadow_scan`): from the copy by the reader's label sets once the shadow's copy
+is filled, by a scan of its chunks before, so each shadow chunk is ranked once. A search
 under a narrowed audience leaves out the shadow of each namespace the audience cuts with
 that namespace. A shadow counts as restricted (`authz.may_be_restricted`).
 
@@ -3927,14 +3928,21 @@ The confirm then writes:
   dropped; once the label names nothing, it moves from the shadow to the target, and the
   target's webhooks are sent `memory.revised` when the key's version there is live or is
   the deletion the row's revision left unannounced, else `memory.written`;
-- a kept row: a copy into the target over `memory.set`'s path with neither its items nor its
-  kept entry, read by every reader of the target; the kept row stays as it was. A kept
+- a kept row: a copy into the target over `memory.set`'s path with neither its items nor
+  its kept entry, read by every reader of the target; the kept row stays as it was. A kept
   row whose label also names namespaces is copied into the target's shadow under its own
-  name, where the copy is its next version. A copy that merges into a row of the target
-  that states the value already stores nothing, and the confirm is refused 409
-  `already_stated`, with nothing recorded. A value whose text the read did not carry
-  cannot be copied as it is: once the checks above pass, the preview and the confirm
-  refuse it 422;
+  name, where the copy is its next version. The copy declares the row's class where that
+  is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
+  text its publisher did not state stays marked. The copy of an `extracted` or `observed`
+  row carries a trace prefix that implies the class and names nothing; any other copy
+  carries no trace, since its new readers may not be served what a trace names. The copy
+  of a profile built under agent `-` keeps its trace in the row's own target:
+  `memory.redact` of a memory there finds the profiles built from it by the ids the trace
+  names. It finds no copy in another target or in the target's shadow. A copy that merges
+  into a row of the target that states the value already stores nothing, and the confirm
+  is refused 409 `already_stated`, with nothing recorded. A value whose text the read did
+  not carry cannot be copied as it is: once the checks above pass, the preview and the
+  confirm refuse it 422;
 - a new write: stored in the target with neither the items nor a kept entry. A write that
   merges into a row the target already states stores nothing, and its confirm is refused
   409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422

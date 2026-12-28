@@ -197,9 +197,9 @@ _COVERAGE_COLUMNS = (
 _SELECTION_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, owner_subject"
 )
-# What the extractors' serving index lists a source by (`index_sources_of`): its address,
-# kind and access, whether it is a worker's, and when it was registered. No secret,
-# config, item or option is read.
+# What a list of sources names each by (`index_sources_of`, `active_with_access`): its
+# address, kind and access, whether it is a worker's, and when it was registered. No
+# secret, config, item or option is read.
 _INDEX_COLUMNS = (
     "org, namespace, name, source_id, kind, source_kind, access, credential_mode, created_at"
 )
@@ -644,20 +644,22 @@ async def source_kinds(
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, str, str]]:
     """`(namespace, name, source_id, kind)` of each registration, active or not, that one
-    of `names` (`(namespace, name)`) or of `ids` names, as its latest row records it; one
-    statement."""
+    of `names` (`(namespace, name)`) or of `ids` names, as its latest row records it
+    (`MERGED_KIND`: `kind` alone is '' for most sources); one statement."""
     if not names and not ids:
         return []
     if pg.enabled():
         return await pg_sources.kinds_of(org, names, ids)
     rows = await (ch or _default_client()).query_all(
-        f"SELECT namespace, name, toString(source_id) AS source_id, kind FROM {TABLE} FINAL "
+        f"SELECT namespace, name, toString(source_id) AS source_id, {MERGED_KIND} AS merged_kind "
+        f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} "
         "OR toString(source_id) IN {ids:Array(String)})",
         params={"org": org, "names": [tuple(n) for n in names], "ids": list(ids)},
     )
     return [
-        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in rows
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["merged_kind"]))
+        for r in rows
     ]
 
 
@@ -693,6 +695,23 @@ async def active_sources_in(
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
         "ORDER BY namespace, name",
         params={"org": org, "names": namespaces},
+    )
+    return [_source(r) for r in rows]
+
+
+async def active_with_access(
+    org: str, access: str, *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active sources stored with `access`, by namespace and name, with only
+    `_INDEX_COLUMNS`: their secrets, config, items and options are left empty. One
+    statement over the table key's `org` prefix."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.with_access(org, access)]
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_INDEX_COLUMNS} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND active AND access = {access:String} "
+        "ORDER BY namespace, name",
+        params={"org": org, "access": access},
     )
     return [_source(r) for r in rows]
 
@@ -3180,16 +3199,24 @@ async def copy_titles(
     org: str, namespace: str, tag: str, item_ids: Collection[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The title of the live copy the sync wrote under `tag` of each of `item_ids` (its
-    metadata `ingested_from`), by item id; an item with no copy is left out. One statement
-    over the documents' key prefix; the caller bounds the ids. Shown to a person, so not a
-    decision statement."""
+    metadata `ingested_from`), by item id; an item with no copy, or whose copy the caller's
+    label scope leaves out, is left out. One statement over the documents' key prefix; the
+    caller bounds the ids. Shown to a person, so not a decision statement."""
     if not item_ids:
         return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "tag": tag,
+        "actor": SYNC_WORKER_ACTOR,
+        "ids": sorted(item_ids),
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         "SELECT JSONExtractString(metadata, 'ingested_from') AS item_id, any(title) AS title "
-        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
+        f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names} "
+        "AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS NULL "
         "AND item_id IN {ids:Array(String)} GROUP BY item_id",
-        params={**_revision_params(org, namespace, tag, False), "ids": sorted(item_ids)},
+        params=params,
     )
     return {str(r["item_id"]): str(r["title"] or "") for r in rows}
 

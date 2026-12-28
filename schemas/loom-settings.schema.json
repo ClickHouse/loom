@@ -250,7 +250,7 @@
           "maximum": 100000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit."
+          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows, then the text of its kinds, to fit."
         },
         "assistant_model": {
           "default": "",
@@ -5089,6 +5089,13 @@
           "type": "boolean",
           "description": "True: noise sections rank below the knowledge hits close to the query and stay out of context.pack and memory.stack. False: they are served like any section."
         },
+        "knowledge_observed_presenters_max": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most people who present their own connected account to one observed source, presenting or waiting together; a join past it is refused (`limit_reached`), and the people already presenting keep presenting when it is lowered."
+        },
         "knowledge_orphan_chunk_min_age_seconds": {
           "default": 3600,
           "minimum": 60,
@@ -6611,7 +6618,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages or one for an audience that narrows the read, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,

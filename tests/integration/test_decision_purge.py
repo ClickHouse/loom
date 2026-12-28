@@ -34,6 +34,7 @@ from server.memory.app import decision_purge
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
 from tests.integration import _speakers
+from tests.integration._deliveries import published
 from tests.integration._held_insert import HeldInsert
 from tests.integration._resources import unique_org
 
@@ -192,6 +193,8 @@ async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -
     await lineage.add(org, ns, URI)
     gone = sorted(await lineage.mine(org, ns, URI))[0]
     gone_id = (await lineage.rows(org, ns))[gone]["memory_id"]
+    async with pg.connection() as conn:
+        await published(conn, org)  # the search document follows its write's answer
     key = (org, ns, EXTRACTOR_AGENT, "-", "-", gone)
     head = (await pg_memory.heads_by_keys([key]))[key]
     mined = await get_client().query_one(

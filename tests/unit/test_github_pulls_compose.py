@@ -187,6 +187,16 @@ def test_the_ignore_lists_leave_out_an_ignored_author_s_pull_request() -> None:
     assert github.ignore_lists(record, {"ignore_labels": ["export"]}).labels == {"export"}
 
 
+@pytest.mark.parametrize("listed", ["build-helper[bot]", "build-helper"])
+def test_a_bot_s_pull_request_is_left_out_by_its_login_in_either_spelling(listed: str) -> None:
+    """Fails when a pull request a bot opened escapes `ignore_issue_authors` naming it as
+    REST does, `<name>[bot]`: its detail query answers the login without the suffix."""
+    d = github_pulls.detail_of(_node(author=_author("build-helper", 900, "Bot")))
+    record = github_pulls.pull_record_of(d, REPO)
+    item = {"ignore_issue_authors": [listed]}
+    assert compose_issue(record, github.ignore_lists(record, item), store_kind="github") is None
+
+
 def test_the_default_profile_validates_and_reads_each_fact_by_its_metadata_path() -> None:
     profile = SourceProfile.model_validate(github.DEFAULT_PROFILE.model_dump(mode="json"))
     assert [r.id for r in profile.facets] == [

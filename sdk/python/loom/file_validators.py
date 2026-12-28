@@ -403,13 +403,20 @@ def _bindings(
                 pending.extend(n.args.defaults)
                 pending.extend(d for d in n.args.kw_defaults if d is not None)
             continue
-        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-            names[n.id] += 1
-        elif (
-            not namespace_only and isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load)
-        ):
-            names[n.attr] += 1
-        elif isinstance(n, ast.arg):
+        # The context of a name or attribute has no children. Only the
+        # receiver expression of an attribute can contain further writes.
+        if isinstance(n, ast.Name):
+            if not isinstance(n.ctx, ast.Load):
+                names[n.id] += 1
+            continue
+        if isinstance(n, ast.Attribute):
+            if not namespace_only and not isinstance(n.ctx, ast.Load):
+                names[n.attr] += 1
+            pending.append(n.value)
+            continue
+        if isinstance(n, ast.Constant) or not n._fields:
+            continue
+        if isinstance(n, ast.arg):
             names[n.arg] += 1
         elif isinstance(n, ast.alias):
             names[n.asname or n.name.split(".")[0]] += 1

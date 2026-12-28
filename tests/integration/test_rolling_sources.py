@@ -4,16 +4,21 @@ leaves no row of it in any table of `PURGED_TABLES`; `knowledge.restore` answers
 `purged` with that cause in the copy's namespace and as for a missing document in
 another. The same holds for a copy a removed source kept. The leg stamps the decisions
 mined from a source before its window, and the decision cascade then purges the unpinned
-one from every table and keeps the pinned one with its edge's quotes emptied.
+one from every table and keeps the pinned one with its edge's quotes emptied. Removing a
+rolling source queues the purge of every copy it wrote: one pass of the revocation leg
+leaves no row of them in any purged table and files one `knowledge.source.copies_purged`
+receipt with cause `source_removed`, which `audit.list` answers its namespace's admin.
 
 A defect these fail on: a statement of the leg the schema refuses (the stale read, the
 state read and write, the removal), a removal under another cause or mechanism, a copy
 left in a table, a restore that answers another cause or answers in another namespace,
-a removed source's copy left, and a decision stamp the cascade does not act on.
+a removed source's copy left, a decision stamp the cascade does not act on, and a removal
+that leaves a rolling source's copy or files no receipt.
 
 Each case sweeps its own source in-process (`rolling_sweep.sweep`) and runs the purge
 worker's batch on its own records, not a pass, so another test's sources and records are
-left alone. Skips without LOOM_CH_HOST.
+left alone; the removal is the server's, and the revocation leg runs in this process over
+the case's entry alone. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, Knowled
 from server.knowledge.app import document_removals, rolling_sweep, writes
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain import rolling
+from server.knowledge.domain.removals import COPIES_PURGED, SOURCE_REMOVED
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -46,9 +52,16 @@ from server.memory.app import decision_cascade
 from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage as lineage
 from tests.integration._in_process import stores
+from tests.integration._payloads import _post
 from tests.integration._resources import unique_org
 from tests.integration.test_decision_purge import _ids_left
 from tests.integration.test_document_purge import _gone, _left
+from tests.integration.test_revocation_purge import (
+    _entry,
+    _nothing_left,
+    _purged,
+    _receipts_filed,
+)
 
 NAME = "drive"
 EXPIRE = rolling.Rolling(rolling.DEFAULT_DAYS, True).expire_age  # 27 days
@@ -236,3 +249,52 @@ async def test_the_decisions_mined_before_the_window_go_and_a_pinned_one_loses_i
     assert kept["state"] in ("kept", "live") and kept["quotes"] == "[]"
     assert pinned in await lineage.rows(org, ns)
     assert (await lineage.rows(org, ns))[pinned]["tombstoned_at"] is None
+
+
+async def test_a_removal_purges_every_copy_of_a_rolling_source_with_one_receipt(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """Fails when removing a rolling source queues no purge, leaves a copy or a row of one
+    in a purged table past the revocation leg, records a removal under another cause or
+    mechanism, or files no receipt, two, or one `audit.list` does not answer the
+    namespace's admin under `copies_purged`."""
+    org, ns = unique_org("rolling"), f"rl-{uuid.uuid4().hex[:6]}"
+    src = await _source(org, ns, since=_now() - timedelta(days=3))
+    uris = [f"https://docs.example.com/document/d/deck-{i}/edit" for i in range(3)]
+    for uri in uris:
+        await _copy(org, ns, uri, derived=_now() - timedelta(days=1))
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ada@acme.com")
+    at = {"org": org, "namespace": ns}
+
+    removed = _post(
+        control_plane_url, admin, "knowledge.source.remove", {**at, "name": NAME, "confirm": NAME}
+    )
+    assert removed.status_code == 200, removed.text[:300]
+    assert removed.json()["copies"] == "purging", removed.text[:300]
+    entry = await _entry(src)
+    assert entry is not None
+    assert (entry.cause, entry.removal_cause, entry.homes) == (
+        SOURCE_REMOVED,
+        SOURCE_REMOVED,
+        (ns,),
+    )
+
+    done = await _purged(src)
+    assert (done.purged, done.deferred, done.hold_ids) == (3, 0, ())
+    await _nothing_left(ch_client, org, ns, uris)
+    records = await document_removals.removals_where(org, ns, state="purged", limit=100)
+    assert sorted((r.source_uri, r.cause, r.mechanism) for r in records) == sorted(
+        (uri, SOURCE_REMOVED, SOURCE_REMOVED) for uri in uris
+    )
+    (receipt,) = await _receipts_filed(ch_client, org, ns)
+    assert (receipt["source"], receipt["source_id"], receipt["cause"], receipt["purged"]) == (
+        NAME,
+        src.source_id,
+        SOURCE_REMOVED,
+        3,
+    )
+    # The list Audit log → Erasures → Source purges reads.
+    listed = _post(control_plane_url, admin, "audit.list", {**at, "event_type": COPIES_PURGED})
+    assert listed.status_code == 200, listed.text[:300]
+    (row,) = listed.json()["rows"]
+    assert json_object(row["subject"])["source"] == NAME

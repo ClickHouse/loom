@@ -103,7 +103,7 @@ class TurnFilter:
     repo: str | None = None
     # Only the turns a user saved through conversation.save_message (conversations only).
     saved_only: bool = False
-    # The token's read ceiling.
+    # The request's read scope (`request_scope`).
     scope: ReadFilters = WHOLE_NAMESPACE
     # The oldest partition id read; '' reads every one. Set past the candidate cap.
     partition_floor: str = ""

@@ -123,16 +123,18 @@ def receipts(ch: Any, request_id: str) -> list[str]:
 
 
 def commit_settings(ch: Any, request_id: str) -> list[dict[str, str]]:
-    """The settings of each insert into the receipt table that `request_id` sent, as
-    system.query_log holds them: the request's query tag names its id."""
+    """The settings each insert into the receipt table that `request_id` sent ran under:
+    system.query_log, where the request's query tag names its id, holds those that differ
+    from the server's defaults, and the rest ran at their default."""
     ch.command("SYSTEM FLUSH LOGS query_log")
+    defaults = dict(ch.query("SELECT name, default FROM system.settings").result_rows)
     rows = ch.query(
         "SELECT Settings FROM system.query_log WHERE type = 'QueryFinish'"
         " AND query_kind = 'Insert' AND has(tables, 'loom.read_receipts')"
         " AND position(log_comment, {id:String}) > 0",
         parameters={"id": request_id},
     ).result_rows
-    return [dict(sent) for (sent,) in rows]
+    return [defaults | dict(sent) for (sent,) in rows]
 
 
 def request_id(label: str) -> str:

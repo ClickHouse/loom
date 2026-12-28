@@ -560,6 +560,13 @@ async def head_labels(
     )
 
 
+def head_metadata(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The metadata of a head row `head_labels` or `head_columns` answers: a dict under the
+    Postgres authority, JSON text on ClickHouse."""
+    raw = row.get("metadata")
+    return raw if isinstance(raw, dict) else json_object(str(raw or ""))
+
+
 async def head_columns(
     org: str,
     namespace: str,

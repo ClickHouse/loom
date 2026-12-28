@@ -272,6 +272,37 @@ def test_ignored_labels_and_authors_compare_in_any_case() -> None:
     assert composed is not None and "Seen on the main branch" not in composed.text
 
 
+@pytest.mark.parametrize("listed", ["build-helper[bot]", "build-helper"])
+def test_a_bot_s_login_matches_an_ignore_list_with_or_without_its_bot_suffix(
+    listed: str,
+) -> None:
+    """Fails when a bot's comment escapes a list naming it in the other spelling: REST
+    ends a bot's login with `[bot]` and GraphQL, which reads the comments, does not."""
+    rest_bot = {"login": "Build-Helper[bot]", "id": 900, "type": "Bot"}
+    graphql_bot = {"__typename": "Bot", "login": "Build-Helper", "databaseId": 900}
+    assert github.ignored(_entry(user=rest_bot), {"ignore_issue_authors": [listed]}) == (
+        "issue_author"
+    )
+    said = [_comment(author=graphql_bot, body="Build passed."), _comment(url="u2")]
+    record = github.record_of(_entry(), said, REPO)
+    lists = github.ignore_lists(record, {"ignore_comment_authors": [listed]})
+    assert lists.comment_authors == frozenset({"Build-Helper"})
+    composed = compose_issue(record, lists, store_kind="github")
+    assert composed is not None and composed.dropped["ignored_author"] == 1
+    assert "Build passed." not in composed.text and "Seen on the main branch" in composed.text
+
+
+def test_a_bot_s_spelling_in_an_ignore_list_never_names_a_person() -> None:
+    """Fails when `<name>[bot]` drops the person `<name>`, whose login GitHub keeps apart
+    from the bot's."""
+    item = {"ignore_issue_authors": ["ana[bot]"], "ignore_comment_authors": ["ben[bot]"]}
+    assert github.ignored(_entry(), item) == ""
+    record = github.record_of(_entry(), [_comment()], REPO)
+    assert github.ignore_lists(record, item) == IgnoreLists()
+    assert not github.listed_login({"ana[bot]"}, "ana", bot=False)
+    assert github.listed_login({"ana"}, "ANA", bot=False)
+
+
 def _credential(**kw: Any) -> str:
     return json.dumps({"app_id": 12345, "installation_id": 7, "private_key": "PEM", **kw})
 

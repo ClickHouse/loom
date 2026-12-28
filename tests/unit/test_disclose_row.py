@@ -23,6 +23,7 @@ from server.memory.api.models_crud import MemoryUpdateByIdInput
 from server.memory.api.models_labels import Disclosure, DisclosurePreview
 from server.memory.app import disclose_row, disclosure
 from server.memory.domain.labels import RevisedRow
+from server.memory.domain.provenance import class_from_trace
 from tests.unit.memory_rows import memory_head
 
 PERSON = "ana@acme.example"
@@ -143,6 +144,8 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         entities=[],
         confidence=1.0,
         source_trace="",
+        source_class="asserted",
+        memory_type="fact",
         valid_at=None,
         valid_to=None,
         sensitivity="",
@@ -202,21 +205,14 @@ def test_a_kept_rows_copy_is_recorded(kept: dict[str, list[Any]]) -> None:
     assert kept["closed"] == [("m1", "t", 1)]
 
 
-# Fails when a kept row's copy is not a write of the row's key, as it stands, into the
-# target: built with the row's own namespace beside the target, or without a field of the
-# row.
-def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _published(monkeypatch: pytest.MonkeyPatch, target: str = "t", **cols: Any) -> Any:
+    """The `memory.set` input that publishes a kept row of `cols` to `target`."""
     row = memory_head(
         org="acme",
         namespace="t~derived",
-        agent="a",
-        user_id="ana",
         memory_key="deploy-day",
         value="Ship Friday.",
-        tags=["plan"],
-        input_namespaces=["kb", f"user:{PERSON}#kept"],
+        **{"input_namespaces": ["kb", f"user:{PERSON}#kept"], **cols},
     )
     sent: list[Any] = []
 
@@ -225,12 +221,71 @@ def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
         return SimpleNamespace(noop=False, merged_into_key="", _row={"memory_id": "m2"})
 
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
-    assert asyncio.run(disclose_row._publish_copy(row, "t", (P,))) == {"memory_id": "m2"}
+    assert asyncio.run(disclose_row._publish_copy(row, target, (P,))) == {"memory_id": "m2"}
     (copy,) = sent
+    return copy
+
+
+# Fails when a kept row's copy is not a write of the row's key, as it stands, into the
+# target: built with the row's own namespace beside the target, or without a field of the
+# row.
+def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    copy = _published(monkeypatch, agent="a", user_id="ana", tags=["plan"])
     assert (copy.org, copy.namespace, copy.agent, copy.user_id) == ("acme", "t", "a", "ana")
     assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
     # The copy carries the row's label without its kept entry, and the items it discloses.
     assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
+
+
+# Fails when a kept row's copy stores text from outside Loom as text its publisher stated,
+# declares a class only the server decides, loses the marker that says its text was
+# extracted, or hands the target's readers what a trace names.
+@pytest.mark.parametrize(
+    ("stored", "trace", "declared", "carried"),
+    [
+        ("external", "https://wiki.example.com/roadmap", "external", ""),
+        ("imported", "curated_doc://gdrive:plans/roadmap", "imported", ""),
+        ("derived", "", "derived", ""),
+        ("", "", "imported", ""),  # a row that stores no class reads as copied text
+        ("asserted", "wiki:plans/roadmap", None, ""),
+        ("asserted", "correction:c1", None, ""),
+        ("external", "conversation:s1", "external", ""),
+        ("extracted", "conversation:s1", None, "conversation:"),
+        ("extracted", "pipeline:set_from_messages|prompt=p1", None, "pipeline:set_from_messages"),
+        ("observed", "observe.extract:event:k1>k2", None, "observe.extract:event"),
+        ("observed", "observe.extract:hint", None, "observe.extract:"),
+        # A pin that restates the value stores the trace it names and keeps the class.
+        ("extracted", "https://wiki.example.com/plan", None, "conversation:"),
+        ("extracted", "okf:plans/roadmap", None, "conversation:"),
+        ("extracted", "observe.extract:event:k1>k2", None, "conversation:"),
+        ("observed", "", None, "observe.extract:"),
+    ],
+)
+def test_a_kept_rows_copy_keeps_its_class_and_names_no_source(
+    monkeypatch: pytest.MonkeyPatch, stored: str, trace: str, declared: str | None, carried: str
+) -> None:
+    copy = _published(monkeypatch, source_class=stored, source_trace=trace)
+    assert (copy.source_class, copy.source_trace) == (declared, carried)
+    if stored in ("extracted", "observed"):
+        assert class_from_trace(copy.source_trace) == stored
+
+
+# Fails when the copy of a profile built from the target's memories loses the ids
+# `memory.redact` finds it by, which leaves text built from a redacted memory served there,
+# or when a copy no redaction finds by them carries them.
+@pytest.mark.parametrize(
+    ("target", "agent", "kept"), [("t", "-", True), ("u", "-", False), ("t", "a", False)]
+)
+def test_a_published_profile_names_the_memories_of_its_target_it_was_built_from(
+    monkeypatch: pytest.MonkeyPatch, target: str, agent: str, kept: bool
+) -> None:
+    trace = "profile.fold:role:11111111-1111-1111-1111-111111111111"
+    stored = {"memory_type": "profile", "source_class": "derived", "source_trace": trace}
+    kept_only = [f"user:{PERSON}#kept"]  # a namespace entry stores the copy in the shadow
+    copy = _published(monkeypatch, target, agent=agent, input_namespaces=kept_only, **stored)
+    assert (copy.source_class, copy.source_trace) == ("derived", trace if kept else "")
 
 
 # Fails when a disclosure through a request binds another target than the request's the

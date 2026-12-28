@@ -113,16 +113,22 @@ async def test_semantic_conflict_flags_both_rows(
             wait_for_verdict=True,
             labels=[],
         )
-        result = await a.conflicts.list()
-        counted = await a.transport.post(
-            "/v1/conflicts.list",
-            {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
-        )
         advice = await a.transport.post(
             "/v1/conflicts.propose_revision",
             {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
         )
         stored = await a.memory.get("style_v2")
+
+        # The queue follows publication. The writer can already read the advice.
+        async def listed():
+            found = await a.conflicts.list()
+            return found if len(found["rows"]) == 2 else None
+
+        result = await eventually(listed, description="both conflict rows in the queue")
+        counted = await a.transport.post(
+            "/v1/conflicts.list",
+            {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
+        )
     (suggestion,) = advice["suggestions"]
     assert suggestion["decision"] == "allow"
     assert "only if they can all be true" in suggestion["rationale"]
@@ -137,6 +143,313 @@ async def test_semantic_conflict_flags_both_rows(
     keys_to_ids = {r["memory_key"]: r["memory_id"] for r in result["rows"]}
     assert keys_to_peers["style"] == {keys_to_ids["style_v2"]}
     assert keys_to_peers["style_v2"] == {keys_to_ids["style"]}
+
+
+@pytest.mark.asyncio
+async def test_bulk_review_uses_hashes_from_the_compared_objects(
+    control_plane_url, mint_test_token
+) -> None:
+    """The inspector can show 30.0 as 30. Use the same versions for advice and review."""
+    from loom import Agent
+
+    from server.core.hashing import served_content_sha256
+
+    ns = f"limits-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    scope = {"org": ORG, "namespace": ns}
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite",
+            conflict_threshold=0.60,
+            default_conflict_policy="manual_review",
+        )
+        ids = []
+        values = {}
+        for month, limit in enumerate((12, 40), 1):
+            key = f"sync/rule-{month}"
+            value = {
+                "rule": f"The maximum retry count for the sync service is {limit} attempts per batch.",
+                "period_seconds": 30.0,
+                "owner": "billing",
+            }
+            result = await a.memory.set(
+                key,
+                value,
+                valid_at=datetime(2025, month, 2, tzinfo=UTC),
+                memory_type="semantic",
+                labels=[],
+                wait_for_verdict=True,
+            )
+            ids.append(result["memory_id"])
+            values[result["memory_id"]] = value
+            await _wait_for_embedding(a, "maximum retry count", key)
+        old, current = ids
+
+        async def linked():
+            r = await a.transport.post("/v1/conflicts.list", {**scope, "fresh": True})
+            return {v["memory_id"]: v for v in r["rows"]} if len(r["rows"]) == 2 else None
+
+        rows = await eventually(linked, description="the two different limits")
+        pair = {"memory_id": current, "peer_id": old}
+        advice = await a.transport.post("/v1/conflicts.propose_revision", {**scope, **pair})
+        shown = {r["memory_id"]: r for r in advice["memories"]}
+        assert set(shown) == set(rows) == set(ids) and len(advice["suggestions"]) == 1
+        for mid in ids:
+            row = rows[mid]
+            detail = await a.transport.post("/v1/memory.get_by_id", {"org": ORG, "memory_id": mid})
+            assert detail["found"] and detail["namespace"] == ns
+            assert detail["version_text"] == row["version_text"]
+            assert detail["memory_key"] == row["memory_key"] == shown[mid]["memory_key"]
+            assert detail["value"] == row["value"] == shown[mid]["value"] == values[mid]
+            assert served_content_sha256(detail["value"]) == detail["content_sha256"]
+            assert (
+                served_content_sha256(row["value"])
+                == row["content_sha256"]
+                == served_content_sha256(shown[mid]["value"])
+            )
+
+        item = {
+            **pair,
+            "memory_sha256": rows[current]["content_sha256"],
+            "peer_sha256": rows[old]["content_sha256"],
+        }
+        result = await a.transport.post("/v1/conflicts.bulk_accept", {**scope, "items": [item]})
+        assert result["resolved"] == 1, result
+        assert not (await a.transport.post("/v1/conflicts.list", {**scope, "fresh": True}))["rows"]
+        kept = await a.transport.post("/v1/memory.get_by_id", {"org": ORG, "memory_id": current})
+        assert kept["found"] and kept["value"] == values[current]
+
+
+@pytest.mark.asyncio
+async def test_conflict_advice_reads_the_pair_from_the_later_restore(
+    control_plane_url, mint_test_token
+) -> None:
+    """A later snapshot has both flags. The earlier one still holds the first id."""
+    from loom import Agent
+
+    org = unique_org("restored-pair")
+    token = mint_test_token(org=org, namespaces=["*"], roles=["admin", "writer", "org_admin"])
+    ns, target = "rules", "copy"
+    async with Agent(
+        org=org, namespace=ns, agent="first", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite",
+            conflict_threshold=0.60,
+            default_conflict_policy="manual_review",
+        )
+
+        async def restore(agent: str) -> None:
+            payload = await a.transport.post(
+                "/v1/namespace.snapshot", {"org": org, "namespace": ns, "include_audit_tail_n": 0}
+            )
+            restored = await a.transport.post(
+                "/v1/namespace.restore",
+                {"org": org, "target_namespace": target, "rebind_agent": agent, "payload": payload},
+            )
+            assert restored["restored"]
+
+        first = await a.memory.set(
+            "limit",
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            memory_type="semantic",
+            labels=[],
+            wait_for_verdict=True,
+        )
+        await _wait_for_embedding(a, "maximum retry count", "limit")
+        await restore("earlier")
+        second = await a.memory.set(
+            "other",
+            "The maximum retry count for the sync service is 40 attempts per batch.",
+            memory_type="semantic",
+            labels=[],
+            wait_for_verdict=True,
+        )
+        assert (await a.memory.get("limit"))["status"] == "conflicted"
+        await restore("later")
+        left, right = first["memory_id"], second["memory_id"]
+        for mid, peer in [(left, right), (right, left)]:
+            advice = await a.transport.post(
+                "/v1/conflicts.propose_revision",
+                {"org": org, "namespace": target, "memory_id": mid, "peer_id": peer},
+            )
+            assert [r["memory_id"] for r in advice["memories"]] == [mid, peer]
+            assert [s["decision"] for s in advice["suggestions"]] == ["allow"]
+
+
+@pytest.mark.asyncio
+async def test_conflict_advice_reads_only_the_context_its_writer_requested(
+    control_plane_url, mint_test_token
+) -> None:
+    """A private copy gives its writer context. It never calls for a conflict decision."""
+    from loom import Agent
+
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._in_process import stores
+    from tests.integration.per_item_world import AGENT, ENG, R1, add_people, email, grant_people
+
+    org = unique_org("conflict-context")
+    token = mint_test_token(
+        org=org,
+        namespaces=[ENG, R1],
+        roles=["writer"],
+        subject="x",
+        is_service_account=False,
+        session_id=f"s-{uuid.uuid4().hex}",
+        first_party=True,
+    )
+    async with stores() as ch:
+        await add_people(ch, org)
+        await grant_people(ch, org, ["x"], role="writer", version=2)
+        copy = await _mirrored_copy.install(
+            org, ENG, "# Pricing\n\nThe price list.\n", AccessList(emails=(email("x"),))
+        )
+    async with Agent(
+        org=org, namespace=ENG, agent=AGENT, base_url=control_plane_url, api_key=token
+    ) as a:
+        scope = {"org": org, "namespace": ENG}
+        doc = await a.transport.post(
+            "/v1/knowledge.get",
+            {
+                **scope,
+                "source_uri": copy.public_uri,
+                "include_per_item": True,
+            },
+        )
+        assert doc["found"] and "The price list." in doc["content"]
+        text = "The list price rises four percent next quarter."
+        key = {**scope, "agent": AGENT, "memory_key": "kept-note"}
+        sent = await a.transport.post("/v1/memory.set", {**key, "value": text})
+        assert sent["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}
+
+        async def ready() -> str | None:
+            kept = await a.transport.post(
+                "/v1/memory.get", {**key, "user_id": "x", "include_per_item": "own"}
+            )
+            return str(kept["memory_id"]) if kept["found"] else None
+
+        mid = await eventually(ready, description="the copy the writer can read")
+        for mode, expected in (("own", True), (False, False)):
+            advice = await a.transport.post(
+                "/v1/conflicts.propose_revision",
+                {**scope, "memory_id": mid, "include_per_item": mode},
+            )
+            assert advice["found"] is expected
+            assert [row["value"] for row in advice["memories"]] == ([text] if expected else [])
+            assert not advice["suggestions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority can lead its projection")
+@pytest.mark.parametrize("restricted", ["", "target", "peer", "one_way", "settled"])
+async def test_conflict_advice_reads_a_pair_before_it_reaches_the_queue(
+    control_plane_url, mint_test_token, restricted: str
+) -> None:
+    """The advice must match the verdict the writer can already read."""
+    from loom import Agent
+
+    from server.memory.store import pg_memory, pg_publish, rows
+
+    ns = f"before-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        try:
+            left, right = [
+                (await a.memory.set(k, v, user_id=u, labels=[], wait_for_verdict=True))["memory_id"]
+                for k, v, u in [
+                    ("depart", "Book a flight on Monday", "one"),
+                    ("on-call", "Stay until Friday", "two"),
+                ]
+            ]
+            target = {"org": ORG, "namespace": ns, "memory_id": left}
+
+            async def advice(**extra: str):
+                return await a.transport.post("/v1/conflicts.propose_revision", {**target, **extra})
+
+            async def visible():
+                return (await advice())["found"]
+
+            await eventually(visible, description="the first revision at the reader")
+            heads = await pg_memory.heads_by_ids(ORG, ns, [left, right])
+            pair = []
+            for mid, peer in [(left, right), (right, left)]:
+                head = rows._hydrate(heads[mid])
+                pair.append(
+                    rows.build_memory_version_row(
+                        head,
+                        status="active"
+                        if restricted == "settled" and mid == right
+                        else "conflicted",
+                        conflict_with=[] if restricted == "one_way" and mid == right else [peer],
+                        version=rows.version_over(head),
+                        pinned=int(mid == right),
+                        sensitivity="high"
+                        if restricted == ("target" if mid == left else "peer")
+                        else "low",
+                    )
+                )
+            # Hold the writer's lease until the advice has been read.
+            committed = await pg_publish.commit(pair, follow_ups=True)
+            try:
+                assert (await a.memory.get("depart", user_id="one"))["status"] == "conflicted"
+                out = await advice()
+                if restricted in ("one_way", "settled"):
+                    for comparison in [out, await advice(peer_id=right)]:
+                        assert [m["memory_id"] for m in comparison["memories"]] == [left, right]
+                        assert not comparison["suggestions"]
+                        assert "No open pair" in comparison["note"]
+                    return
+                if restricted:
+                    assert out["found"] is (restricted == "peer")
+                    assert [m["memory_id"] for m in out["memories"]] == (
+                        [left] if restricted == "peer" else []
+                    )
+                    assert not out["suggestions"]
+                    if restricted == "peer":
+                        assert (
+                            "still flagged" in out["note"] and "unavailable to you" in out["note"]
+                        )
+                    return
+                assert [m["memory_id"] for m in out["memories"]] == [left, right], out
+                assert [(m["memory_key"], m["value"]) for m in out["memories"]] == [
+                    ("depart", "Book a flight on Monday"),
+                    ("on-call", "Stay until Friday"),
+                ]
+                (suggestion,) = out["suggestions"]
+                assert suggestion["decision"] == "contract"
+                assert suggestion["peer_local_ids"] == [2]
+                narrowed = await advice(peer_id=right)
+                assert narrowed["suggestions"] == out["suggestions"]
+                unrelated = await advice(peer_id=str(uuid.uuid4()))
+                assert [m["memory_id"] for m in unrelated["memories"]] == [left]
+                assert not unrelated["suggestions"]
+                await _check_advice_needs_namespace_access(
+                    control_plane_url, mint_test_token, target
+                )
+            finally:
+                await pg_publish.hand_over(committed, returned=True)
+        finally:
+            await pg.close_pool()
+
+
+async def _check_advice_needs_namespace_access(base, mint, target: dict[str, str]) -> None:
+    from loom import Agent
+    from loom.errors import AuthInsufficient
+
+    ns = target["namespace"]
+    token = mint(
+        org=ORG, namespaces=[ns], roles=["writer"], read_scope="own_user", read_user_id="one"
+    )
+    async with Agent(org=ORG, namespace=ns, agent="t", base_url=base, api_key=token) as reader:
+        # The list accepts a token for one user. The advice operation requires
+        # namespace access even when this user can read the target.
+        with pytest.raises(AuthInsufficient, match="read scope"):
+            await reader.transport.post("/v1/conflicts.propose_revision", target)
 
 
 @pytest.mark.asyncio
@@ -657,6 +970,12 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
         assert (await a.conflicts.list())["rows"] == []
         for key in ("style", "style_v2"):
             assert (await a.memory.get(key))["status"] == "active"
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": flagged["memory_id"]},
+        )
+        assert advice["found"] and not advice["suggestions"]
+        assert "no longer" in advice["note"]
         pairs = await a.conflicts.allowlist_list()
         assert [
             (p["memory_key_a"], p["memory_key_b"], p["allowed_by"], p["reason"]) for p in pairs
