@@ -36,7 +36,7 @@ def _numeric(node: ast.AST) -> bool:
 
 
 def _marked(lines: list[str], node: ast.AST) -> bool:
-    """`# not a setting: <reason>`, in either case, on one of the node's lines, or in the
+    """`# not a setting: <reason>`, in any letter case, on one of the node's lines, or in the
     comment lines directly above it, a reason of several lines included (a marker ending the
     statement before covers that one only, and so does a comment above the statement before)."""
     first = node.lineno - 1  # type: ignore[attr-defined]
