@@ -716,13 +716,15 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # a mirror line is a source of, and its export, which serves no row a mirror stores, the
 # vector copy that leaves a mirror's chunks the vectors its per-item read ranks, the vector
 # methods that serve a mirror its one method, the access sets a mirror's writes keep, the
-# evidence check that reads a mirrored copy's turns as private work, the read notes and run
-# records that keep a mirrored document as a served item and a mirror read with its run,
-# the content directory's check that a name was created, which looks a name up in the
-# mirror registry only when it has a mirror's form, the decision mining that refuses a
-# mirror's document, read through an access list no decision row carries, the derivation
-# census, whose docstring names that rule of the mining leg, and the helpers themselves.
-# Any other module that reads a name's form reads both forms.
+# vector legs of a request's ledger row, which name no mirror, the threshold watch and its
+# report, which name a mirror's scope by the namespace that owns it, the evidence check
+# that reads a mirrored copy's turns as private work, the read notes and run records that
+# keep a mirrored document as a served item and a mirror read with its run, the content
+# directory's check that a name was created, which looks a name up in the mirror registry
+# only when it has a mirror's form, the decision mining that refuses a mirror's document,
+# read through an access list no decision row carries, the derivation census, whose
+# docstring names that rule of the mining leg, and the helpers themselves. Any other module
+# that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
@@ -733,6 +735,9 @@ _MIRROR_ONLY = {
     # registry, a code store's included
     "server/core/content_directory.py",
     "server/core/naming.py",
+    # a request's ledger row names no mirror, so a mirror's vector leg is left out of it; a
+    # code store's leg is kept under the store's name, as a namespace's is under its own
+    "server/core/request_work.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
     # a mirror reads no method row: it serves its one method, the scan of the access lists
     # that may admit the reader; a code store's scope reads its rows as any namespace's
@@ -784,6 +789,10 @@ _MIRROR_ONLY = {
     # their own access lists; a source's home is its namespace or its mirror, never a store
     "server/knowledge/app/source_worker_turns.py",
     "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
+    # a mirror's threshold slots are kept under the mirror's name and reported under the
+    # namespace that owns it, which the mirror registry names; the watch keeps no slot
+    # for a code store
+    "server/knowledge/app/vector_search_report.py",
     "server/knowledge/domain/legal_holds.py",
     # a mirror's document chunks keep their vectors, which its per-item read ranks; a code
     # store holds no document chunk
@@ -792,6 +801,9 @@ _MIRROR_ONLY = {
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
+    # the watch sizes a mirror's scope at its live owner's address, which the mirror
+    # registry names, and gives a code store's scope no address
+    "server/knowledge/workers/vector_method_watch.py",
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency
