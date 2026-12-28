@@ -2121,17 +2121,18 @@ def _ask(
     sent = _send(args, op, body, timeout=timeout)
     if isinstance(sent, int):
         return sent
-    status, out, token = sent
+    status, out, signed = sent
     if status == 200:
         return out
-    return _refuse(args, op, status, out, token, refused=refused, unserved=unserved)
+    return _refuse(args, op, status, out, signed, refused=refused, unserved=unserved)
 
 
 def _send(
     args: argparse.Namespace, op: str, body: dict[str, Any], *, timeout: float | None = None
-) -> tuple[int, dict[str, Any], str] | int:
+) -> tuple[int, dict[str, Any], bool] | int:
     """`op` called with `body`: the HTTP status, 0 when no Loom answer came, the answer
-    and the token it was sent with; 2 for a run with no principal, once it is told so."""
+    and whether it was sent with a token, never the token beside an answer callers print;
+    2 for a run with no principal, once it is told so."""
     principal = _principal(args)
     if principal is None:
         return 2
@@ -2142,7 +2143,7 @@ def _send(
         status, out = post_op(args.server_url, op, request, token)
     else:
         status, out = post_op(args.server_url, op, request, token, timeout)
-    return status, out, token
+    return status, out, bool(token)
 
 
 def _refuse(
@@ -2150,13 +2151,13 @@ def _refuse(
     op: str,
     status: int,
     out: dict[str, Any],
-    token: str,
+    signed: bool,
     *,
     refused: Callable[[argparse.Namespace, str, dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
 ) -> int:
-    """Print why `op`, sent with `token`, answered `status` and not 200, and return the
-    exit code. A refusal prints one line, or what `refused` makes of that line and the
+    """Print why `op`, sent with a token when `signed`, answered `status` and not 200, and
+    return the exit code. A refusal prints one line, or what `refused` makes of that line and the
     refusal's detail, and a 401 to a call sent without a token is followed by
     `not_signed_in`. A refusal with `SESSION_PROTECTION_REQUIRED` of a call that declared
     no session protection is followed by `UNDECLARED_HINT`. A server that does not serve
@@ -2176,7 +2177,7 @@ def _refuse(
     lines = [f"{op} → {line}"] if refused is None else refused(args, f"{op} → {line}", refusal)
     if hint := undeclared_hint(str(refusal.get("code") or "")):
         lines.append(hint)
-    if status == 401 and not token:
+    if status == 401 and not signed:
         lines.append(not_signed_in(args))
     if routeless:
         lines.append(UNSERVED_LINE.format(op=op))
