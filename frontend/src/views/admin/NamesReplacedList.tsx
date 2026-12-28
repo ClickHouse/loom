@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import {
@@ -62,6 +62,7 @@ export function useNamesReplaced({ org, namespace }: { org: string; namespace: s
     page,
     error,
     none: error === null && page !== null && page.entries.length === 0 && !page.cut && !page.unknownKind,
+    retried: reads > 0,
     retry: () => {
       setPage(null);
       setError(null);
@@ -76,7 +77,7 @@ export function useNamesReplaced({ org, namespace }: { org: string; namespace: s
  * true signs a text, and the drawer is what shows it. `focus` moves the focus within the tab.
  */
 export function NamesReplacedList({
-  read: { page, error, retry },
+  read: { page, error, retry, retried },
   focus,
 }: {
   read: ReturnType<typeof useNamesReplaced>;
@@ -87,6 +88,16 @@ export function NamesReplacedList({
   // The row whose memory the drawer shows, and its place in the list.
   const opened = useRef<{ row: string; group: string; groupAt: number; rowAt: number } | null>(null);
   const groups = groupsOf(page?.entries ?? []);
+  const region = useRef<HTMLDivElement>(null);
+  const content = (children: ReactNode) => (
+    <div role="group" aria-label="Memories about earlier decisions" tabIndex={-1} ref={region} className="space-y-4">
+      {children}
+    </div>
+  );
+  const checkAgain = () => {
+    region.current?.focus({ preventScroll: true });
+    retry();
+  };
 
   // The drawer gives the focus back to the button that opened it. Where that row has left,
   // nothing holds the focus, and the next row takes it.
@@ -102,31 +113,35 @@ export function NamesReplacedList({
   });
 
   if (page === null || (error !== null && groups.length === 0))
-    return error === null ? (
-      <TableSkeleton label={U.NAMES_LOADING} />
-    ) : (
-      <ListState kind="error" things={U.NAMES_THINGS} error={error} onRetry={retry} />
+    return content(
+      error === null ? (
+        <TableSkeleton label={U.NAMES_LOADING} />
+      ) : (
+        <ListState kind="error" things={U.NAMES_THINGS} error={error} onRetry={checkAgain} />
+      ),
     );
-  if (page.unknownKind) return <p className="m-0 text-sm text-text-muted">{U.UNKNOWN_KIND}</p>;
-  if (groups.length === 0)
-    return page.cut ? (
+  if (page.unknownKind) return content(<p className="m-0 text-sm text-text-muted">{U.UNKNOWN_KIND}</p>);
+  if (groups.length === 0) {
+    if (!page.cut)
+      return retried
+        ? content(
+            <p role="status" className="m-0 text-sm text-text-muted">
+              No matches for earlier decisions.
+            </p>,
+          )
+        : null;
+    return content(
       <div className="flex flex-wrap items-center gap-2">
         <p role="status" className="m-0 max-w-2xl text-sm text-text-muted">
           {U.NAMES_CUT_SHORT}
         </p>
-        <Button
-          type="secondary"
-          htmlType="button"
-          onClick={() => {
-            focus("empty");
-            retry();
-          }}
-        >
+        <Button type="secondary" htmlType="button" onClick={checkAgain}>
           Check again
         </Button>
-      </div>
-    ) : null;
-  return (
+      </div>,
+    );
+  }
+  return content(
     <>
       <p className="m-0 max-w-2xl text-sm text-text-muted">
         {U.NAMES_INTRO} <strong>Still true</strong>.
@@ -184,6 +199,6 @@ export function NamesReplacedList({
           </ul>
         </section>
       ))}
-    </>
+    </>,
   );
 }

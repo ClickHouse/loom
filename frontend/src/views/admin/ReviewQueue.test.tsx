@@ -1248,10 +1248,15 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it.each([1, 2])("can recheck a missing peer when the count sees %i flagged memories", async (total) => {
+  it.each([
+    [1, false],
+    [2, false],
+    [1, true],
+  ] as const)("can recheck a missing peer with %i flagged memories and another reference %s", async (total, extra) => {
     const pair = pairOf("a", "b", 10);
+    const first = extra ? { ...pair[0], conflict_with: [...pair[0].conflict_with, "settled"] } : pair[0];
     vi.mocked(listConflicts)
-      .mockResolvedValueOnce({ rows: pair.slice(0, 1), next_before_version: null })
+      .mockResolvedValueOnce({ rows: [first], next_before_version: null })
       .mockResolvedValue({ rows: pair, next_before_version: null });
     vi.mocked(countReview).mockResolvedValue({ total, open_conflicts: 1 });
     seed("ns-a", "admin");

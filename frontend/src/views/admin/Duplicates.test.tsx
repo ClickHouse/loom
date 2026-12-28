@@ -563,6 +563,23 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked 1 search row.", "ok"));
   });
 
+  it.each(["gone", ""])("offers a comparison only for an available canonical (%s)", async (canonical_id) => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          canonical_id,
+          canonical_key: "",
+          canonical_agent: "",
+          dup_count: 1,
+          duplicates: [{ memory_id: "o1", memory_key: "old_city", agent: "a" }],
+        },
+      ],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/1 duplicate of an? (deleted|unavailable) memory/)).toBeVisible();
+    expect(screen.queryByText(/Open a copy/)).toBeNull();
+  });
+
   it("offers no decision on a cluster whose canonical is gone, and warns of the siblings a keep orphans", async () => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
       clusters: [
@@ -588,6 +605,7 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     expect(await screen.findByText(/1 duplicate of a deleted memory/)).toBeInTheDocument();
+    expect(screen.getByText(/Open a copy/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Keep both: old_city" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for home_1" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home" }));

@@ -133,9 +133,12 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
         <p className="text-sm text-text-muted">No duplicate memory groups to review.</p>
       ) : (
         <>
-          <p className="mb-2 text-sm text-text-muted">
-            Each group has a canonical memory that Loom keeps in search. Open a copy to compare it with that memory.
-          </p>
+          {list.rows.slice(0, visible).some((c) => c.canonical_key && c.duplicates.length > 0) && (
+            <p className="mb-2 text-sm text-text-muted">
+              Loom calls the memory it keeps in search the canonical memory. Open a copy to compare it with the
+              canonical memory when available.
+            </p>
+          )}
           <DuplicateReview scope={scope} groups={list.rows} held={list.busy} onDone={settled} />
           <ul className="space-y-3">
             {list.rows.slice(0, visible).map((c) => (

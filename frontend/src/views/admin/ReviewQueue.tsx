@@ -2629,9 +2629,9 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const missingMemories = (total?.memories ?? 0) > rows.length;
   const missingConflicts = (total?.conflicts ?? 0) > queued.length;
   // Both the count and the list can see A before B reaches the queue.
-  const absentPeer = unpaired && !!peerId && !byId.has(peerId);
+  const absentPeer = !cut && !restate && !other && !!peerId && !byId.has(peerId);
   const missing = missingMemories || missingConflicts;
-  const refreshBesideWarning = unpaired && next === null && (missingMemories || absentPeer);
+  const refreshBesideWarning = next === null && (absentPeer || (unpaired && missingMemories));
   const held =
     missingMemories && !missingConflicts
       ? null
@@ -2991,6 +2991,11 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
             ) : (
               "The queue has no matching pair for A. A decision here covers all open conflicts involving A."
             )}
+          </p>
+        )}
+        {multiple && refreshBesideWarning && (
+          <p className="m-0 mb-3 text-sm">
+            Memory A links to B, but the queue has no matching flag from B. Refresh to check whether B has changed.
           </p>
         )}
         {!staleResults && refreshBesideWarning && <div className="mb-3">{refreshConflicts}</div>}

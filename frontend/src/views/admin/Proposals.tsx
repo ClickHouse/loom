@@ -892,7 +892,8 @@ export function ProposalsPanel({ scopeReason = null }: { scopeReason?: string | 
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
       <p className="m-0 mb-3 text-sm text-text-muted">
-        A proposal is a suggested memory. {rows?.length ? "Open the name under Fact to review the full text. " : null}
+        A proposal is a suggested memory.{" "}
+        {!error && rows?.length ? "Open the name under Fact to review the full text. " : null}
         {own === false
           ? "A namespace admin can accept or reject it. It stays out of searches until accepted."
           : mine && canDecide

@@ -494,6 +494,7 @@ describe("ProposalsPanel", () => {
     const oldest = within(bar).getByRole("button", { name: "Oldest first" });
     expect(oldest).toHaveFocus();
     expect(oldest).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText(/Open the name under Fact/)).toBeNull();
     // No row is on screen, so the bar counts none.
     expect(within(bar).queryByText(/of 140 proposals/)).toBeNull();
 
@@ -501,6 +502,7 @@ describe("ProposalsPanel", () => {
     expect(await screen.findByRole("button", { name: "deploy_window" })).toBeInTheDocument();
     expect(screen.queryByText("Couldn't load proposals")).toBeNull();
     expect(within(bar).getByText("the newest 1 of 140 proposals")).toBeInTheDocument();
+    expect(screen.getByText(/Open the name under Fact/)).toBeVisible();
   });
 
   it("an empty answer takes the toolbar away and puts the focus its toggle held on the panel", async () => {
