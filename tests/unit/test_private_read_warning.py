@@ -257,6 +257,41 @@ class TestPrivateReadWarning(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertTrue(ident._kept.get(key)[2])
 
+    async def test_identity_cancelled_retry_does_not_overwrite_newer_entry(self) -> None:
+        is_public = [False]
+        ident = _load_isolated(
+            "server/llm/identity.py",
+            "_test_isolated_identity_cancel_newer",
+            _identity_stubs(is_public),
+        )
+        ident._reset_for_tests()
+        key = ("owner", "org", "ns-cancel-newer")
+        ident._kept.put(key, (0.0, "agent-old", False))
+
+        async def immediate_fail() -> str:
+            raise RuntimeError("private fail")
+
+        await ident._kept_read(key, immediate_fail, "ns")
+        self.assertTrue(ident._kept.get(key)[2])
+
+        entered = asyncio.Event()
+        block = asyncio.Event()
+
+        async def hanging_read() -> str:
+            entered.set()
+            await block.wait()
+            return "never"
+
+        is_public[0] = True
+        task = asyncio.create_task(ident._kept_read(key, hanging_read, "ns"))
+        await entered.wait()
+        newer = (time.monotonic() + 10.0, "agent-new", False)
+        ident._kept.put(key, newer)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertIs(ident._kept.get(key), newer)
+
     async def test_identity_warning_state_evicts_with_bounded_cache(self) -> None:
         is_public = [False]
         ident = _load_isolated(

@@ -15,7 +15,6 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 
-
 from server.core.diagnostics import public_diagnostics
 
 

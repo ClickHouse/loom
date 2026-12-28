@@ -158,10 +158,13 @@ async def bearer(provider_key: str, url: str) -> str:
         return provider_key
     now = time.time()
     retry_for_warning = _renew_warn_pending and public_diagnostics()
-    if now < _renew_at and _token and now < _expires_at and not retry_for_warning:  # a retry pause never outlasts it
+    if (
+        now < _renew_at and _token and now < _expires_at and not retry_for_warning
+    ):  # a retry pause never outlasts it
         return _token
     async with _lock:
-        if time.time() >= _renew_at or (_renew_warn_pending and public_diagnostics()):  # 0 at first: the first call renews
+        # 0 at first: the first call renews
+        if time.time() >= _renew_at or (_renew_warn_pending and public_diagnostics()):
             await _renew()
     if not _token or time.time() >= _expires_at:
         raise GatewayUnavailable("the inference gateway's token could not be renewed")

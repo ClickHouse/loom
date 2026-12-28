@@ -42,7 +42,8 @@ log = logging.getLogger(__name__)
 
 # How long a trust's claims and a namespace's owner are kept before they are read again.
 _KEEP_S = 60.0  # not a setting: both change only when an operator re-registers them
-# key -> (read at, value, warn_pending). No expiry: a copy past _KEEP_S still serves a failed re-read.
+# key -> (read at, value, warn_pending). No expiry: a copy past _KEEP_S still
+# serves a failed re-read.
 _kept: TtlCache[tuple[str, str, str], tuple[float, str, bool]] = TtlCache(
     math.inf, name="llm.identity", maxsize=10_000, fresh_s=_KEEP_S
 )
@@ -235,15 +236,17 @@ async def _kept_read(
     retry_for_warning = warn_pending and public_diagnostics()
     if hit is not None and now - hit[0] < _KEEP_S and not retry_for_warning:
         return hit[1]
+    claimed: tuple[float, str, bool] | None = None
     if hit is not None and retry_for_warning:
         # Claim the one-shot retry before awaiting so overlapping callers keep
         # serving the cached value instead of each entering read().
-        _kept.put(key, (now, hit[1], False))
+        claimed = (now, hit[1], False)
+        _kept.put(key, claimed)
     try:
         value = await read()
     except BaseException as e:
         if not isinstance(e, Exception):
-            if hit is not None and retry_for_warning:
+            if claimed is not None and _kept.get(key) is claimed:
                 _kept.put(key, hit)
             raise
         if hit is None:
