@@ -180,7 +180,7 @@ def _held(key: MemoryKey, rid: str, outcome: str, source_class: str, *, day: int
 def _version_read(monkeypatch: pytest.MonkeyPatch, held: list[KindRecord]) -> list[list[Any]]:
     """Put the version read itself back, over the store's active read: the record history
     answers the records of `held` whose writers it is asked for, oldest first, and no
-    memory version, first version or proposal is stored. Answers the history reads sent."""
+    memory version, first version or proposal is stored. Answers the history reads."""
     reads: list[list[Any]] = []
 
     async def history(org: str, ns: str, schema: str, writers: Any) -> list[KindRecord]:
@@ -283,7 +283,7 @@ def _turn_edge() -> LineageEdge:
     return _edge(K1, (_quote("Ship it Friday.", turn_id=2),))
 
 
-async def _found(**kw: Any) -> list[speaker_decisions.FoundDecision]:
+async def _found() -> list[speaker_decisions.FoundDecision]:
     """The decisions found from DOC for a person who holds turn 2 of its revision 3."""
     return await speaker_decisions.find_decisions(
         "acme",
@@ -292,7 +292,6 @@ async def _found(**kw: Any) -> list[speaker_decisions.FoundDecision]:
         person_labels={},
         person_turn_ids={(DOC, 3): frozenset({2})},
         needles=frozenset(),
-        **kw,
     )
 
 
@@ -487,9 +486,9 @@ async def test_a_listed_outcome_names_the_strictest_class_of_its_writer_s_active
 async def test_a_class_read_that_fails_fails_the_read(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A record read that raises fails the read that names a class by it, `served_outcomes`
-    and `find_decisions` over the version read itself alike, so no decision is listed
-    under a class its record was not read for."""
+    """A record read that raises fails the read that names a class by it, so no decision
+    is listed under a class its record was not read for: `served_outcomes`, and
+    `find_decisions` over the version read itself."""
     store.rows = {K1: _row(K1, source_class="asserted")}
     store.edges = [_turn_edge()]
     store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class="imported")]}
