@@ -663,7 +663,7 @@ shadow's turns alone.
 
 ### The shadow's copy
 
-Once every live process runs migration 505 (`vector_copy.SHADOW_COPY_MIGRATION`, a gate
+Once every live process runs migration 506 (`vector_copy.SHADOW_COPY_MIGRATION`, a gate
 with no statement; `chunk_writes.shadow_copied`), every chunk write copies a shadow's
 chunks into `loom.chunk_ivf` as any other's, each copy row in its chunk's label set
 (`chunk_ivf.set_id`, `vi.copy_set_id`): a mirror's row takes its document's access set,
@@ -711,7 +711,7 @@ start. A search reads a shadow through its copy where that row says `ready` for 
 model and is not stale, read with the beats first and kept `vi.STATE_CACHE_SECONDS`, and
 scans its chunks otherwise. An embedding rebuild's publication marks every shadow
 unfilled (`shadow_copy.unmark`), since the copy it publishes holds no shadow's rows
-([rolling upgrades](rolling-upgrades.md), rule 1022), and stamps its time on the row
+([rolling upgrades](rolling-upgrades.md), rule 1023), and stamps its time on the row
 (`shadow_copy.UNMARKED_AT`), which every later write keeps. A walk that began before
 that stamp, such as one a pass under way goes on with, copied the rows behind its place
 into the copy the publication replaced: its row is stale, so no search reads it, and the

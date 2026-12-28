@@ -1933,7 +1933,7 @@ address the caller is not served is written over as none, and the reply's
 `chunks_superseded` counts none of its chunks. No index is built, and no method or
 cluster kept, for a shadow: `state.write_build`, `write_method` and `write_slot` refuse
 one, so no index or cluster holds its rows. A chunk write takes a copy row of a shadow's
-chunk in its label set once every live process runs migration 505, and the chunk keeps
+chunk in its label set once every live process runs migration 506, and the chunk keeps
 its own vector ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
 knowledge search that reads a target through its index, clusters or copy, whose
 statements name no shadow, reads the target's readable shadow beside it

@@ -51,11 +51,11 @@ from server.core.vectors.index.ivf import Assigned
 # tests/unit/test_vector_copy_rows.py.
 VECTORS_IN_COPY_MIGRATION: Final = 441
 # The migration from which a chunk write of a derived shadow takes its copy row, stamped
-# with its label set (schemas/migrations/505_shadow_chunks_in_copy.sql), and a shadow's
+# with its label set (schemas/migrations/506_shadow_chunks_in_copy.sql), and a shadow's
 # copy is filled and read, each only while every live process runs it: an older build
 # writes a shadow's chunks with none, and ranks a shadow's copy rows beside its chunks.
 # Tied to the file by tests/unit/test_vector_copy_rows.py.
-SHADOW_COPY_MIGRATION: Final = 505
+SHADOW_COPY_MIGRATION: Final = 506
 # The count of the migration ledger's rows of that file: 1 once the runner applied it,
 # after it completed every copy no back-fill completed: every copy is then complete.
 VECTORS_IN_COPY_RECORDED: Final = (
