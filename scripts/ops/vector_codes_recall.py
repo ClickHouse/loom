@@ -631,8 +631,8 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         resolved="module constant",
         reason="knowledge_scan's statement, and the audience count's, over every namespace, "
         "a filled derived shadow's within the reader's label ranges, ranked from the copy rows "
-        "under the same scope: the values "
-        "knowledge_copy probes, under the same codec and multiplier",
+        "under the same scope: the values knowledge_copy probes, under the same codec and "
+        "multiplier",
     ),
 )
 

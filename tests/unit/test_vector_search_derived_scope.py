@@ -168,9 +168,7 @@ async def test_a_graph_is_refused_for_a_shadow_with_the_label_predicate(
 
 
 @pytest.mark.parametrize("cls", sorted(SHADOWED_CLASSES))
-async def test_clusters_are_refused_for_a_shadow_no_coded_copy_holds(
-    world: World, cls: str
-) -> None:
+async def test_clusters_are_refused_for_a_shadow_no_build_clusters(world: World, cls: str) -> None:
     for dry_run in (True, False):
         with pytest.raises(ValidationError) as refused:
             await _set(vi.IVF, cls, dry_run=dry_run)

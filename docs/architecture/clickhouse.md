@@ -2989,7 +2989,7 @@ deleted, a namespace erasure deletes it with the namespace's state
 again. A band no row names is taken again once its partitions hold no active part.
 
 **Only `ivf` namespaces have copy rows.** The document copy holds the rows of every
-namespace but a derived shadow; a memory copy holds those of the namespaces where a
+namespace, a derived shadow's by label set; a memory copy holds those of the namespaces where a
 memory scope's method, its own row or with none the namespace-wide one, is `ivf`
 (`domain.asks_clusters`), and the chunk copy those whose chunk method is `ivf`.
 A write sends the copy rows of a batch first, before its index rows and the batch, at

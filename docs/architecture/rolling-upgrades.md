@@ -21521,7 +21521,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`441_chunk_vectors_in_copy.sql`, no statement;
      `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
      runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
-     stamped, a retired version's too, of every namespace but a derived shadow that holds
+     stamped, a retired version's too, of every namespace that holds
      chunk vectors of a model the copies are for (the models the `ready` rows name, or
      every model while none does) and has no `ready` copy of that model
      (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's

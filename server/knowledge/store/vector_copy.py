@@ -896,8 +896,8 @@ async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | No
 
 async def copy_namespaces(*, model: str, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
     """The chunk rows of `model` whose write carried a vector and that no erasure
-    stamped, a retired version's too, of every (org, namespace) but a derived shadow that
-    holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long as a
+    stamped, a retired version's too, of every (org, namespace) that holds one, a derived
+    shadow's too (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long as a
     fill statement."""
     with statement_timeout(FILL_SECONDS):
         rows = await (ch or _default_client()).query_all(
