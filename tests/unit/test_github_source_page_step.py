@@ -137,6 +137,23 @@ def test_a_page_that_fails_answers_smaller_and_the_listing_names_every_issue_onc
     assert clock.sleeps == [1]
 
 
+def test_a_page_answered_200_with_a_body_not_json_is_asked_again_and_written_in_the_turn(
+    world: _World, one: FakeGitHub, clock: ManualClock
+) -> None:
+    """Fails when a listing page GitHub answers 200 with a body that is not JSON (an error
+    page served under load) leaves the repository `no_access` until the next turn: the
+    page is asked again smaller after one pause, and its issues are written in this one."""
+    _issues(one, 3)
+    one.queue(LISTING, httpx.Response(200, text="<html>busy</html>"))
+    result = _sync()
+    assert result.failed == 0
+    _written_once(world, range(1, 4))
+    assert [r.url.params["per_page"] for r in _listing_requests(one)] == ["100", "50"]
+    state = _repositories(world)[API]
+    assert state["status"] == "ok" and "stuck" not in state and state["listed_at"]
+    assert clock.sleeps == [1]
+
+
 def test_a_page_number_link_asked_smaller_starts_after_the_issues_already_read(
     world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:

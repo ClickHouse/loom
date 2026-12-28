@@ -62,8 +62,12 @@ def policy_from_settings(*, until: float = math.inf) -> StepPolicy:
 
 
 def reason_of(status: int) -> str:
-    """A last status as a reason names it: `http_<status>`, or `unreachable` for none."""
-    return f"http_{status}" if status else "unreachable"
+    """A last status as a reason names it: `http_<status>` for an error status,
+    `bad_answer` for a success whose body could not be read (one that is not JSON), and
+    `unreachable` for none."""
+    if not status:
+        return "unreachable"
+    return "bad_answer" if status < 300 else f"http_{status}"
 
 
 class PageStuck(RuntimeError):
