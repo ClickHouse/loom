@@ -29447,12 +29447,11 @@ async def test_shadow_label_ranges_through_clusters(
     of the shadow, a row an older writer left in set 0 included; a reader of both is
     served it through those ranges (the positive control)."""
     from server.core import ch
-    from server.core.retention_stamps import STAMP_COLUMNS
-    from server.knowledge.domain.vector_copy import COPY_COLUMNS
     from tests.integration.test_derived_shadow_methods import (
         build_shadow_clusters,
         cluster_scale,
         clustered_pages,
+        copy_to_set_0,
         mark_filled,
         routes_read,
     )
@@ -29472,13 +29471,7 @@ async def test_shadow_label_ranges_through_clusters(
     [label] = [int(r["set_id"]) for r in labels]
     assert label != 0
     # A second copy row of the marked chunk in set 0, as an older writer leaves one.
-    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
-    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
-    await ch.get_client().execute(
-        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
-        params={**scope, "uri": marked},
-    )
+    await copy_to_set_0(s.org, shadow, marked)
     await mark_filled(s)
     admin = s.token(s.c, role="admin")
     r = await s.set(admin, "documents", "ivf")

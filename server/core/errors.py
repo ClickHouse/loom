@@ -3565,14 +3565,16 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
 
 
 def coded_statuses() -> dict[str, int]:
-    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
-    code alone. Walked on each call, not cached: a subclass imported later must not read
-    as a code no class declares."""
+    """Every `LoomServerError` code and the HTTP status of the class that declares it, for a
+    failure recorded by its code alone: a subclass that inherits its code answers its own
+    status only where it is raised. Walked on each call, not cached: a subclass imported
+    later must not read as a code no class declares."""
     out: dict[str, int] = {}
     stack: list[type[LoomServerError]] = [LoomServerError]
     while stack:
         cls = stack.pop()
-        out[cls.code] = int(cls.status_code)
+        if "code" in vars(cls):
+            out[cls.code] = int(cls.status_code)
         stack.extend(cls.__subclasses__())
     return out
 

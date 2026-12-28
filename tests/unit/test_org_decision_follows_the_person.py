@@ -837,6 +837,8 @@ _ASKS_FOR_A_SUBJECT = {
     ("server/auth/device.py", "device_approve"),
     ("server/auth/org_claims.py", "_redeem_for_email"),
     ("server/knowledge/app/connected_accounts.py", "_standing"),
+    # The listing pass's check of a presenter, in the observed source's own org.
+    ("server/knowledge/app/presenters.py", "still_presents"),
     # The consent page's password sign-in, in the account's own org
     # (`login.password_org(link.org)`, the org host's on one).
     ("server/auth/delegation_page.py", "delegate_password"),
