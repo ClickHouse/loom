@@ -361,7 +361,11 @@ async def test_an_operator_keeps_no_private_notes_in_another_org(
     from server.memory.app import private_echo, private_notes
     from server.settings import settings
 
+    async def ready() -> bool:
+        return True
+
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(private_notes, "ready", ready)  # else `_asker` stops before the person
     monkeypatch.setattr(private_notes, "home_of", lambda *_a, **_k: pytest.fail("home read"))
     monkeypatch.setattr(
         private_notes, "ensure_personal_namespace", lambda *_a: pytest.fail("home made")

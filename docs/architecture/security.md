@@ -2519,10 +2519,10 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   save the note in the namespace it names.
 - **Whose note.** The person behind the token (`own_namespace.person_behind`). Their own
   namespace is the oldest active one they own whose name has a personal form
-  (`private_notes.home_of`); a person who has none gets one. A service account
-  (`no_person`), a token that does not reach the namespace (`no_reach`) and a server without
-  sign-in (`no_sign_in`) are answered 403 `PRIVATE_UNAVAILABLE`, whose message says not to
-  save the text to the team instead.
+  (`private_notes.home_of`); a person who has none gets one. A service account or an
+  operator in an org other than its own (`no_person`), a token that does not reach the
+  namespace (`no_reach`) and a server without sign-in (`no_sign_in`) are answered 403
+  `PRIVATE_UNAVAILABLE`, whose message says not to save the text to the team instead.
 - **The mark.** The tag `private-to:<team>` marks the note. It is a reserved tag
   (`record_kinds.RESERVED`): the server drops one a caller sends, and keeps it through every
   rewrite and rename. A copy to another namespace has none. It is part of the memory's
