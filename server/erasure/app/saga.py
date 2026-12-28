@@ -912,15 +912,17 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
     reach = await _reach(run, census, completed_at)
-    # Before the completed row, so every completed erasure has its record; a run that
-    # stops in between writes the same record id again, and the first body is kept.
+    # Before the completed row, so every erasure this run completes has its record; one
+    # whose wait it ends (`_end_waits`) gets none from it. A run that stops in between
+    # writes the same record id again, and the first body is kept.
     try:
         await governance_journal.record(_receipt_change(run, completed_at, census, reach))
     except GovernanceOutboxUnavailable as e:
         return await _receipt_refused(run, e)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
-    # Before the completed row: a write that fails here leaves this erasure open, and its
-    # next run ends the waits. After that row no run would.
+    # Before the completed row: a read or the write of the waiting rows that fails here
+    # leaves this erasure open, and its next run ends the waits. After that row no run
+    # would.
     await _end_waits(run, completed_at)
     await checkpoint(
         row=row,
@@ -989,10 +991,14 @@ async def _end_waits(run: _Run, completed_at: datetime) -> None:
     reads, and a user's row while it pins no person hash, since its Postgres ledger row
     may hold a pin it lacks; each erasure ended is completed in the Postgres ledger, which
     the policy read lists there. Each gets an `erasure.completed` audit row under its own
-    id that names this erasure. An erasure whose id the write does not answer, its row
-    having stopped waiting since the read, gets neither. None for a speaker erasure,
-    which refuses no memory intake and whose saga owes its removal requests. A read or a
-    ledger write that fails raises."""
+    id that names this erasure. A run that stops after the write leaves that audit row
+    unwritten and the Postgres row to the recovery pass: its next run no longer reads the
+    row as waiting, and completes this erasure at a later time. An erasure whose id the
+    write does not answer, its row having stopped waiting since the read, gets neither.
+    None for a speaker erasure, which refuses no memory intake and whose saga owes its
+    removal requests. A read or the write of the waiting rows that fails raises; a
+    Postgres completion that fails is left to the recovery pass (`_complete_ledger_row`),
+    and the audit write never raises."""
     input, row = run.input, run.row
     if input.scope_type == "speaker":
         return

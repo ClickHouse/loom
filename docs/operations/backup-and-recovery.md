@@ -2023,21 +2023,22 @@ revocations are in force first, each in journal order:
   repositories' mirrors are rebuilt from their heads after;
 - `erasure.request` runs the erasure again in the restored store, under the requester,
   times and mirror mark of its `erasure.receipt`, the record the saga writes once every
-  step ran. An erasure with no receipt did not complete. When its request record was
-  committed in the 88 days before the run started, the five days for a session erasure,
-  the run leaves it to the recovery worker, which runs its saga again once the workers
-  start, under the requester and urgency its `erasure.request` names: those days are a day
-  inside the 89 and six the recovery worker resumes, so a first pass within a day of the
-  run's start still reads the request. Start the workers within that day. The run lists an
-  older one `re-issue`, and skips the record of one the reconcile prints for a new request
-  after a ClickHouse restore. Without the Postgres authority a speaker erasure finds the
-  decisions that quote the person again from the preview record its saga erases by, since
-  the restore took back the items its saga recorded, and its residue census follows, as
-  does every erasure's, counted as the erasure's own census counts it and bounded at the
-  second the erasure was recorded in: what the person wrote after asking is theirs. Under
-  the Postgres authority one store was restored, and a census would count the person's
-  later writes in the other. The evidence records (a checkpoint, a pack's manifest, a
-  receipt, a restore) change nothing and are never made again;
+  step ran. An erasure with no receipt is read as one that did not complete: a later
+  erasure of the same scope that ends its wait writes none for it. When its request record
+  was committed in the 88 days before the run started, the five days for a session
+  erasure, the run leaves it to the recovery worker, which runs its saga again once the
+  workers start, under the requester and urgency its `erasure.request` names: those days
+  are a day inside the 89 and six the recovery worker resumes, so a first pass within a
+  day of the run's start still reads the request. Start the workers within that day. The
+  run lists an older one `re-issue`, and skips the record of one the reconcile prints for
+  a new request after a ClickHouse restore. Without the Postgres authority a speaker
+  erasure finds the decisions that quote the person again from the preview record its saga
+  erases by, since the restore took back the items its saga recorded, and its residue
+  census follows, as does every erasure's, counted as the erasure's own census counts it
+  and bounded at the second the erasure was recorded in: what the person wrote after
+  asking is theirs. Under the Postgres authority one store was restored, and a census
+  would count the person's later writes in the other. The evidence records (a checkpoint,
+  a pack's manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
@@ -2086,14 +2087,17 @@ The run lists for the operator (`re-issue`):
   the same scope, a namespace list with its names in the same order and the same
   `external` flag) once the deployment runs. That request also erases by the person hashes
   of verified emails that the row of the first request pins, and when it completes the
-  first request reads `completed` with the same completion time and the memory intake of
-  the scope is admitted. The row of the first request stays `failed`, and such a refusal
-  lasts, until a run replays or requeues it or the ledger drops it, when it holds another
-  label reach plan than the later request's, and under the Postgres authority when the
-  erasure's ledger row lists shared copies for its ClickHouse steps or, for a user
-  erasure, when it pins no person hash. The row of a speaker erasure, which refuses no
-  memory intake, stays `failed` too. A hold covers documents alone, so a redaction or a
-  clear runs;
+  first request reads `completed` and the memory intake of the scope is admitted. The row
+  of the first request stays `failed`, and such a refusal lasts, until a run replays or
+  requeues it or the ledger drops it, when it pins a person hash the later request's row
+  does not pin, holds another label reach plan than the later request's or stands past the
+  first 100 waiting erasures of the scope, oldest first, and under the Postgres authority
+  when its Postgres row lists shared copies for its ClickHouse steps or, for a user
+  erasure, when the row holds no pin of person hashes. Under the Postgres authority the
+  refusal of a first request the ClickHouse ledger holds no waiting row of lasts in the
+  same way: the later request ends the wait of a row of that ledger alone. The row of a
+  speaker erasure, which refuses no memory intake, stays `failed` too. A hold covers
+  documents alone, so a redaction or a clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

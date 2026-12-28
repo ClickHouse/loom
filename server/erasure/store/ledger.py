@@ -718,9 +718,9 @@ async def end_waits(
     saga writes, which a later clock stamps, wins. Answers the ids of `sagas` whose row
     reads completed at `completed_at` after the write: the rows it wrote, and a row
     another erasure of the scope ended in the same second. A row that stopped waiting
-    any other way before the write is not answered. Decision statements, read with
-    sequential consistency: they decide whether an erasure still refuses intake, over a
-    row written on any replica."""
+    before the write and reads anything else is not answered. Decision statements, read
+    with sequential consistency: they decide whether an erasure still refuses intake, over
+    a row written on any replica."""
     ch = ch or _default_client()
     at = as_aware_utc(completed_at).replace(microsecond=0)
     ended: list[str] = []

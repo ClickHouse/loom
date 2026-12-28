@@ -379,9 +379,10 @@ def entry_from_journal(
     receipt carries the saga's requester, urgency, times, completed steps and mirror mark,
     as given; the request record carries the requester and urgency too, which an earlier
     build's leaves out. `_request` reads either missing, and so a requester both records
-    name by its digest (`governance_journal.text_field`). With no receipt the erasure did
-    not complete: the entry's `completed_at` is None, and its request time is the request
-    record's commit, since the saga writes that record as it starts."""
+    name by its digest (`governance_journal.text_field`). With no receipt the erasure is
+    read as one that did not complete: the entry's `completed_at` is None, and its request
+    time is the request record's commit, since the saga writes that record as it
+    starts."""
     body = request.get("body") or {}
     done = (receipt or {}).get("body") or {}
     completed = done.get("completed_at")

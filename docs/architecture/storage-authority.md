@@ -2862,7 +2862,9 @@ completion time and completes the erasure's ledger row, where the waiting row pi
 it lacks and holds no label reach plan or the one it holds. A waiting row stays while the
 erasure's ledger row lists a shared head or a summary entry for its ClickHouse steps, or
 while it is a user erasure's and pins no person hash; under the ClickHouse authority
-neither applies ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
+neither applies. An erasure whose ledger row is open while the restored ClickHouse ledger
+holds no waiting row of it keeps refusing: no later erasure completes that ledger row
+([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
