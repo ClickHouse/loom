@@ -121,12 +121,14 @@ OLDEST_DAY_CH: Final = (
 # whose move has ended here (removal or an abort cleared its `move_id`). The cell keeps the
 # outbox, and its day delete takes that org's rows as any org's, as the ClickHouse
 # partition drop does; the fence passes that delete.
-FENCED_PG: Final = (
-    "SELECT t.org FROM loom.tenancy t "
-    f"WHERE t.state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) "
+_FENCED_TENANCY: Final = (
+    f"FROM loom.tenancy t WHERE t.state IN ({org_move.sql_list(org_move.REFUSES_WORK)}) "
     "AND NOT (t.state = 'moved' AND t.move_id IS NULL)"
 )
-_UNFENCED: Final = f'NOT EXISTS ({FENCED_PG} AND t.org = governance_outbox.org COLLATE "C")'
+FENCED_PG: Final = f"SELECT t.org {_FENCED_TENANCY}"
+_UNFENCED: Final = (
+    f'NOT EXISTS (SELECT 1 {_FENCED_TENANCY} AND t.org = governance_outbox.org COLLATE "C")'
+)
 # ORDER BY and LIMIT, not min(): Postgres reads min() over the leave-out's anti join by a
 # scan of the whole table instead of the index.
 OLDEST_DAY_PG: Final = (

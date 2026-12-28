@@ -368,6 +368,7 @@ async def test_an_outbox_day_delete_takes_a_moved_orgs_rows_once_its_move_has_en
         try:
             await admin.execute(_OUTBOX_ROW, "x", noon)
             await admin.execute(_OUTBOX_ROW, "y", noon)
+            await admin.execute(_INSERT, "x", "s1")
             await admin.execute(_STATE, "x", "moved")
             assert await outbox.fenced_orgs() == ["x"]
             await _refused(drainer, "DELETE FROM loom.governance_outbox WHERE org = $1", "x")
@@ -382,6 +383,8 @@ async def test_an_outbox_day_delete_takes_a_moved_orgs_rows_once_its_move_has_en
             await outbox.delete_journalled(day, [])
             assert await admin.fetch("SELECT org FROM loom.governance_outbox") == []
             assert (await _refused(drainer, _OUTBOX_ROW, "x", noon))["state"] == "moved"
-            await _refused(drainer, _INSERT, "x", "s1")
+            await _refused(drainer, _INSERT, "x", "s2")
+            # Only the outbox's delete opens when the move ends: other tables stay fenced.
+            await _refused(drainer, _DELETE, "x", "s1")
         finally:
             await drainer.close()
