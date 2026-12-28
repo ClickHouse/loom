@@ -14,6 +14,7 @@ import dataclasses
 from collections import Counter
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -234,13 +235,12 @@ def test_a_read_with_no_mirrored_source_reads_no_controls_for_the_option(
 ) -> None:
     from server.knowledge.store import source_controls as controls_store
 
-    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
-        raise AssertionError(f"read for {list(names)}")
-
+    read_controls = AsyncMock(return_value={})
     monkeypatch.setattr(controls_store, "read_controls", read_controls)
     src = dataclasses.replace(fake.rows[(ORG, NS, NAME)], access=NAMESPACE_ACCESS)
     entry = SimpleNamespace(disclosure="declassify_role")
     asyncio.run(app._fill_disclosure(ORG, NS, [src], [entry]))
+    read_controls.assert_not_awaited()
     assert entry.disclosure == "declassify_role"
 
 
