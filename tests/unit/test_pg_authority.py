@@ -3176,13 +3176,11 @@ async def test_a_hit_is_judged_by_the_content_hash_its_document_carries(
     }
 
 
-def test_a_parked_page_keeps_what_its_hits_are_checked_by(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_parked_page_keeps_what_its_hits_are_checked_by() -> None:
     """A later page checks a parked hit as the first did: its row, chunk and version, and
     whether it shows a chunk's type."""
     from server.memory.app import search_pages
-    from server.settings import settings
 
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
     hit = _hit("long", version=7)
     hit._row_chunk, hit._chunk_typed = ("a", "u", 2, "sha"), True
     back = search_pages.unparked(json.loads(json.dumps(search_pages.parked_row(hit))))
@@ -3230,15 +3228,10 @@ def current_parked_heads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_parked_page_keeps_each_hits_identity(
-    monkeypatch: pytest.MonkeyPatch, current_parked_heads: None
-) -> None:
-    from server.core import pg
+async def test_a_parked_page_keeps_each_hits_identity(current_parked_heads: None) -> None:
     from server.memory.app.search.output import _parked_slice
 
-    with monkeypatch.context() as m:  # parked under the Postgres authority
-        m.setattr(pg, "enabled", lambda: True)
-        payload = _parked_page([_hit("k1", version=42), _hit("k2", user=None)])
+    payload = _parked_page([_hit("k1", version=42), _hit("k2", user=None)])
     hits, nxt, _ = await _parked_slice(_page_input(2), payload, 0, {"n"})
     assert [h._row_identity for h in hits] == [("a", "u", "s")]
     assert nxt == -1
@@ -3316,9 +3309,9 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(namespace: str) 
         )
 
 
-def test_a_page_parked_under_clickhouse_carries_revision_and_chunk_identity() -> None:
-    """A passage's identity is parked under either authority: a later page keeps the row's
-    review off a hit that holds one, since a check of the row's digest cannot attest the
+def test_a_parked_page_row_carries_revision_and_chunk_identity() -> None:
+    """A parked row carries its passage's identity: a later page keeps the row's review
+    off a hit that holds one, since a check of the row's digest cannot attest the
     passage."""
     from server.memory.app.search_pages import parked_row
 
@@ -3332,18 +3325,12 @@ def test_a_page_parked_under_clickhouse_carries_revision_and_chunk_identity() ->
 
 
 @pytest.mark.asyncio
-async def test_a_parked_page_keeps_each_hits_chunk_and_version(
-    monkeypatch: pytest.MonkeyPatch,
-    current_parked_heads: None,
-) -> None:
-    from server.core import pg
+async def test_a_parked_page_keeps_each_hits_chunk_and_version(current_parked_heads: None) -> None:
     from server.memory.app.search.output import _parked_slice
 
     hit = _hit("k1", version=0)
     hit._row_version, hit._row_chunk = 42, ("a", "u", 3, "sha")
-    with monkeypatch.context() as m:  # parked under the Postgres authority
-        m.setattr(pg, "enabled", lambda: True)
-        payload = _parked_page([hit])
+    payload = _parked_page([hit])
     (back,), _, _ = await _parked_slice(_page_input(1), payload, 0, {"n"})
     assert (back._row_version, back._row_chunk) == (42, ("a", "u", 3, "sha"))
     assert "row_version" not in back.model_dump() and back.version == 0

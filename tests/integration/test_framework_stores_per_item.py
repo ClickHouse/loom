@@ -222,7 +222,8 @@ def test_the_agno_database_reads_back_its_memories(
     from loom import SyncAgent
     from loom.integrations.agno import LoomMemoryDb
 
-    with SyncAgent(agent="agno", **identity("stores-agno", setting)) as agent:
+    client = identity("stores-agno", setting)
+    with SyncAgent(agent="agno", base_url=client.pop("base_url"), **client) as agent:
         db = LoomMemoryDb(agent, user_id="alice")
         db.upsert_user_memory(UserMemory(memory="Aisle seats", memory_id="seat"))
         memory = db.get_user_memory("seat")
