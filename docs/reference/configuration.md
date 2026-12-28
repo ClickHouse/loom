@@ -303,10 +303,11 @@ Ceilings for the reads a caller shapes (code.grep, code.search with a pattern or
 
 ### Analysis statements (insights.query)
 
-Caps and pacing for insights.query. The statement caps are pinned as a MAX in the loom_analyst user's caps profile so no statement can raise them; a boot whose ClickHouse user has access management writes that profile when one changed. Elsewhere `loom ch-setup --apply-analyst-sql` applies a change, run in a server's environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access management: no finding says the profile differs.
+The switch, caps and pacing for insights.query. The statement caps are pinned as a MAX in the loom_analyst user's caps profile so no statement can raise them; a boot whose ClickHouse user has access management writes that profile when one changed. Elsewhere `loom ch-setup --apply-analyst-sql` applies a change, run in a server's environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access management: no finding says the profile differs.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
+| `LOOM_CH_ANALYSIS_ENABLED` | `bool` | `True` |  | Whether insights.query runs here. False: no process writes or probes the analyst user, health reports nothing about it, and the op answers ANALYSIS_UNAVAILABLE. |
 | `LOOM_CH_ANALYSIS_MAX_EXECUTION_S` | `float` | `10.0` |  | Seconds one insights.query statement may run. |
 | `LOOM_CH_ANALYSIS_MAX_ROWS_TO_READ` | `int` | `200000000` |  | Rows one statement may scan; past it the statement fails (422), never a partial answer. |
 | `LOOM_CH_ANALYSIS_MAX_MEMORY_BYTES` | `int` | `2000000000` |  | Bytes of memory one statement may use. |

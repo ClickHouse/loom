@@ -322,9 +322,9 @@ class Tools:
         self.live_titles: dict[str, str] = {}
         self.live_sql = False
         self.live_composites = False
-        # The model is not handed a tool that always refuses: SQL without a ClickHouse
-        # user per statement to run it as, or an op the audience's gate refuses.
-        sql = settings.ch_users_per_statement()
+        # The model is not handed a tool that always refuses: SQL where insights.query
+        # does not run (`analysis_runs`), or an op the audience's gate refuses.
+        sql = settings.analysis_runs()
         ops = assistant_ops()
         self.operations = {
             op.mcp_tool_name: op

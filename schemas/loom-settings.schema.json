@@ -671,6 +671,11 @@
           "type": "string",
           "description": "The router's base URL a cell calls to place a new org, and the `loom cell` commands' default router; \"\" = none: in `enforced`, a new org answers 503. With LOOM_CELL set, a value other than an http(s) URL with a host, a port at most 65535 and no '?' or '#' refuses the boot."
         },
+        "ch_analysis_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether insights.query runs here. False: no process writes or probes the analyst user, health reports nothing about it, and the op answers ANALYSIS_UNAVAILABLE."
+        },
         "ch_analysis_max_concurrent": {
           "default": 8,
           "maximum": 256,

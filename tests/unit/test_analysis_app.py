@@ -555,6 +555,90 @@ def test_rewrite_before_the_first_boot_says_to_run_again(
         asyncio.run(app.rewrite())
 
 
+@pytest.mark.parametrize(
+    ("enabled", "storage", "runs"),
+    [(True, "clickhouse", True), (False, "clickhouse", False), (True, "chdb", False)],
+)
+def test_analysis_runs_where_it_is_on_and_a_statement_can_run_as_the_analyst(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, storage: str, runs: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", enabled)
+    monkeypatch.setattr(settings, "storage", storage)
+    assert settings.analysis_runs() is runs
+
+
+def test_the_probe_loop_starts_only_where_insights_query_runs() -> None:
+    # The loop is the one writer and prober of the analyst user at a server's start, and
+    # health reads the state it leaves.
+    import ast
+
+    from tests.unit.lifespan_calls import lifespan_calls, lifespan_node
+
+    assert lifespan_calls().count("_analysis.start_probe_loop") == 1
+    guards = [
+        ast.unparse(node.test)
+        for node in ast.walk(lifespan_node())
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(stmt, ast.Expr) and "start_probe_loop" in ast.unparse(stmt)
+            for stmt in node.body
+        )
+    ]
+    assert guards == ["settings.analysis_runs()"]
+
+
+def test_a_switched_off_deployment_answers_unavailable_and_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No probe runs where the op is off, so the answer does not wait for one.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(app, "_ready", None)
+    with pytest.raises(AnalysisUnavailableError, match="LOOM_CH_ANALYSIS_ENABLED"):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+def test_ch_setup_writes_no_analyst_user_where_the_op_is_switched_off(monkeypatch, capsys):
+    import argparse
+
+    from server.cli import ch_setup
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    # Refused before the first statement.
+    monkeypatch.setattr(app.store, "secrets_table_exists", _failing("a statement was sent"))
+    refusal = "LOOM_CH_ANALYSIS_ENABLED is false: insights.query does not run on this deployment"
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.rstrip() == (
+        f"· loom_analyst (insights.query): not written ({refusal})"
+    )
+    args = argparse.Namespace(print_analyst_sql=False, apply_analyst_sql=True, print_sql=False)
+    assert ch_setup._cmd_ch_setup(args) == 2
+    out = capsys.readouterr()
+    assert not out.out
+    assert out.err.strip() == f"✗ {refusal}"
+
+
+def test_the_assistant_is_handed_no_sql_tool_where_the_op_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.assistant.app.agent import _named
+    from server.assistant.app.tools import Tools
+    from server.assistant.domain import context, instructions
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
+    # Nor told to call it: a model that did would fail the whole answer.
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
+
+
 def test_guarded_apply_does_not_disclose_raw_policy_or_stack_text(monkeypatch, capsys):
     import argparse
 
