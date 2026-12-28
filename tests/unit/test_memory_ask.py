@@ -1599,16 +1599,37 @@ def test_a_key_loom_makes_from_a_writers_text_prints_by_the_fence_label_rule() -
         assert _keys_cited(f"It is x [{printed}].", mems) == [key]
 
 
-def test_the_elision_note_prints_its_keys_by_the_fence_label_rule() -> None:
-    """Fails when the note that stands for the rows left out of the window prints a key
-    as its writer chose it."""
+def test_the_elision_note_names_only_the_keys_that_print_as_stored() -> None:
+    """The note for the rows left out of the window tells its reader to fetch a row by
+    its key, and a key the fence's label rule rewrites fetches nothing in its printed
+    form: its memory is counted and not named. Fails when the note prints a key as its
+    writer chose it, or names a key in a form no row is stored under."""
     from server.memory.app.ask import rendering
 
     note = rendering.elision_note([_written(), _written("ci_cache", "decision")])
     assert note == (
         "[… 2 more retrieved memories not shown, dated 2026-12-09 to 2026-12-09; "
-        f"keys: {_PRINTED_KEY}, ci_cache. Fetch by key if the answer needs them.]"
+        "keys: ci_cache. Fetch by key if the answer needs them.]"
     )
+    assert _PRINTED_KEY not in note and _WRITTEN_KEY not in note
+    assert rendering.elision_note([_written()]) == (
+        "[… 1 more retrieved memories not shown, dated 2026-12-09 to 2026-12-09.]"
+    )
+
+
+def test_a_bare_citation_reads_a_key_over_the_characters_a_printed_key_holds() -> None:
+    """A bare "#key" is read over the characters the prompt prints a key in: a turn's
+    key with its closing number, a key that holds `@` and `+`, and a key in another
+    script are each cited whole. Fails when such a token is cut at one of those
+    characters, or when two tokens joined by one of them stop naming their rows."""
+    from server.memory.app.ask.result import _keys_cited
+
+    keys = ["turn:s1:08:10#2", "owner:a+b@example.test", "café_notes", "ci_cache", "db_pool"]
+    mems = [_hit(k, excerpt="x") for k in keys]
+    for key in keys[:3]:
+        assert _keys_cited(f"It was said #{key}.", mems) == [key]
+    assert _keys_cited("Both #ci_cache+#db_pool hold it.", mems) == ["ci_cache", "db_pool"]
+    assert _keys_cited("Both #ci_cache/#db_pool: yes.", mems) == ["ci_cache", "db_pool"]
 
 
 def test_a_citation_of_a_key_as_printed_names_its_row() -> None:

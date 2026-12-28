@@ -22,7 +22,7 @@ from server.memory.domain.definition_disputes import (
 )
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.memory_types import DEFINITION
-from server.memory.domain.prompt_fence import fence, fence_label
+from server.memory.domain.prompt_fence import fence, fence_label, printed_key
 from server.memory.domain.use_guidance import DefinitionDisputeDetail, OtherClaim
 
 # What stands for the text of a claim whose body the response does not carry.
@@ -92,7 +92,7 @@ def _scope(applies_to: dict[str, str]) -> str:
 
 def _mark(detail: DefinitionDisputeDetail, key: str, other: OtherClaim) -> str:
     """How `other` stands to the definition `key` whose dispute object lists it."""
-    key = fence_label(key)
+    key = printed_key(key)
     if detail.state == ALTERNATIVES:
         return (
             f"ALTERNATIVE to {key}, applies to {_scope(other.applies_to)}; "
@@ -129,7 +129,7 @@ class WindowClaims:
         key stands outside its fence and prints by the fence's label rule
         (`fence_label`), as a window row's does."""
         lines = [
-            f"[undated] [{fence_label(other.memory_key)}] (definition; {mark}) "
+            f"[undated] [{printed_key(other.memory_key)}] (definition; {mark}) "
             f"{_NO_TEXT if other.body is None else fence(other.memory_key, other.body, nonce)}"
             for other, mark in self.printed.get(at, ())
         ]

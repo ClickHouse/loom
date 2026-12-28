@@ -57,8 +57,8 @@ from server.memory.domain.probation import turn_is_probationary
 from server.memory.domain.prompt_fence import (
     FENCE_NOTE,
     fence,
-    fence_label,
     new_nonce,
+    printed_key,
     turn_role,
 )
 from server.memory.domain.provenance import copied_of, hits_copied_class
@@ -120,8 +120,8 @@ class DeepEvidence:
 
 def candidate_lines(memories: list[Any], *, excerpt_chars: int = 200) -> str:
     """The numbered compact list the selector reads (≈ 60 tokens a line), each key
-    printed by the fence's label rule (`prompt_fence.fence_label`) and an empty key
-    empty. The excerpt of a candidate copied from outside Loom
+    printed by the fence's label rule (`prompt_fence.printed_key`). The excerpt of a
+    candidate copied from outside Loom
     (`provenance.hits_copied_class`, which reads a hit that names no class as copied
     unless its `''` names Loom's own text) is fenced on its line as a memory's text is
     in the window (`prompt_fence.fence`), the nonce drawn from the list's own excerpts
@@ -136,8 +136,7 @@ def candidate_lines(memories: list[Any], *, excerpt_chars: int = 200) -> str:
     lines: list[str] = []
     for i, (m, excerpt) in enumerate(zip(memories, excerpts, strict=True)):
         date = str(getattr(m, "temporal_anchor", "") or getattr(m, "valid_at", "") or "")[:10]
-        key = str(getattr(m, "memory_key", "") or "")
-        key = fence_label(key) if key else ""
+        key = printed_key(str(getattr(m, "memory_key", "") or ""))
         if hits_copied_class([m]):
             excerpt = fence(key, excerpt, nonce).replace("\n", " ")
         lines.append(f"[{i}] {date} {key}: {excerpt}")
@@ -487,7 +486,7 @@ def render_raw_evidence(turns: list[EvidenceTurn]) -> str:
 
     parts = [
         f"[{t.observed_at[:10] or 'undated'}]"
-        f" [{'] ['.join(fence_label(k) if k else '' for k in t.memory_keys)}]"
+        f" [{'] ['.join(printed_key(k) for k in t.memory_keys)}]"
         f" ({turn_role(t.role)}) {text(t)}"
         for t in turns
     ]

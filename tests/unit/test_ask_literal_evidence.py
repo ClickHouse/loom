@@ -113,6 +113,26 @@ def test_a_turn_hit_of_a_long_session_id_is_printed_with_its_minute() -> None:
     assert _keys_cited(f"Two events [{second}].", hits) == [second]
 
 
+def test_a_second_turn_of_a_long_session_in_one_minute_is_printed_whole() -> None:
+    """Two turns of one long session said in one minute take the minute's key and that
+    key with a closing number, and the window prints both whole: a key is the first 180
+    characters of the session id, the minute and the number, inside the 200 a printed
+    label keeps. Fails when the closing number is cut from the printed key, or when a
+    citation of the second turn names the first."""
+    from server.memory.app.ask import rendering
+    from server.memory.app.ask.result import _keys_cited
+
+    session = "s" * 250
+    again = {**_turn(session), "content": "A second event that minute is in Boston."}
+    hits = le.turn_hits([_turn(session), again], [], max_hits=10)
+    first, second = (h.memory_key for h in hits)
+    assert (first, second) == (f"turn:{'s' * 180}:08:10", f"turn:{'s' * 180}:08:10#2")
+    assert len(second) <= 200
+    assert f"] [{second}] (episodic) " in rendering._memory_line(hits[1], nonce="abcd1234")
+    assert _keys_cited(f"Two events [{second}].", hits) == [second]
+    assert _keys_cited(f"Two events #{second}.", hits) == [second]
+
+
 def test_literal_complete_reads_each_literal_and_fails_open(monkeypatch) -> None:
     class _SI:
         org = "o"

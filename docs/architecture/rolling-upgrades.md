@@ -24324,36 +24324,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
      N's side; the mixed-version gate does not check this rule.
 
-984. **`memory.ask` prints a key and a type in its prompts by the fence's label rule, and
-     a turn hit's key holds its session id by it** (no migration; no wire field added or
-     removed). The rule is the one for the label inside a fence marker: it keeps letters,
-     digits and `_ . : / # @ + -`, writes any other character as `_` and stops at 200
-     characters. In the synthesis prompt N prints by it each memory key, a row's type and
-     the key of the row that replaced it; N-1 prints them as stored. A key and a type of
-     those characters print alike on both builds, so the prompt over them is the same. N
-     reads a citation of a key as printed or as stored and names the row by its stored
-     key in `memory_keys`, as N-1 does, so over a key the rule rewrites the answer's text
-     differs: N's cites the printed form. Where two keys of one window print alike, N
-     names both rows for a citation of that form, and N-1 the row whose stored key is
-     cited. The key of a turn that states the value a count question asks about
-     (`turn:<session id>:<minute>`), which the answer returns in `memory_keys` and
-     `results`, holds the first 180 characters of the session id by the rule on N, so
-     the prompt prints the key whole, and the session id as stored on N-1. So while both
-     builds serve, the same ask names such a turn by either key, by the replica that
-     serves it, where its session id holds another character or is longer than 180;
-     the key names no stored row, and no build stores an answer that read such a turn.
-     The prompt that selects the memories the deep pass opens prints each candidate's key
-     by the rule on N and fences the excerpt of a candidate copied from outside Loom,
-     with the sentence that says what the markers mean; N-1 prints that excerpt as it
-     is. The response cache (`loom.llm_response_cache`) is keyed by the whole prompt, so
-     a prompt that differs between the builds is cached once by each. A row of it lists
-     the keys of its window (`window_keys`), a turn's in the form of the build that
-     wrote the row; erasure and `memory.redact` match that list against memory keys, and
-     a turn's key names none. Where stored answers are on, N-1 serves an answer N stored
-     with the `memory_keys` N stored, and credits no use to a key the answer cites only
-     as printed. Nothing else is stored, so a rollback needs no step.
+984. **`memory.ask` prints a key and a type in its prompts by the fence's label rule, and a
+     turn hit's key holds its session id by it** (no migration; no wire field added or
+     removed). The rule is the one for the label inside a fence marker: it keeps the letters
+     and digits of any script and `_ . : / # @ + -`, writes any other character as `_` and
+     stops at 200 characters. In the synthesis prompt N prints by it each memory key, a
+     row's type and the key of the row that replaced it; N-1 prints them as stored. A key
+     and a type of those characters, no longer than 200, print alike on both builds, so the
+     prompt over them is the same. The note for the rows left out of the window names every
+     key as stored on N-1, and on N only a key the rule leaves as it is, with no list of
+     keys when none is left. The prompts of the consistency check and the premise check
+     print each key by the rule on N and as stored on N-1; N reads the key a check names
+     back as printed or as stored, and `consistency_note`, `premise_conflict` and
+     `premise_note` name the stored key on both. N reads a citation of a key as printed or
+     as stored and names the row by its stored key in `memory_keys`, as N-1 does, so over a
+     key the rule rewrites the answer's text differs: N's cites the printed form. Where two
+     keys of one window print alike, N names both rows for a citation of that form, and N-1
+     the row whose stored key is cited. A bare `#key` citation is read on N over the rule's
+     characters, a `#` only before a closing number, and on N-1 over ASCII letters, digits
+     and `_ : . / -`, so N alone names the row of a key that holds `@`, `+`, a closing `#2`
+     or a letter of another script when the answer cites it that way. The key of a turn that
+     states the value a count question asks about (`turn:<session id>:<minute>`), which the
+     answer returns in `memory_keys` and `results`, holds the first 180 characters of the
+     session id by the rule on N, so the prompt prints the key whole, and the session id as
+     stored on N-1. So while both builds serve, the same ask names such a turn by either
+     key, by the replica that serves it, where its session id holds another character or is
+     longer than 180; the key names no stored row, and no build stores an answer that read
+     such a turn. The prompt that selects the memories the deep pass opens prints each
+     candidate's key by the rule on N and fences the excerpt of a candidate copied from
+     outside Loom, with the sentence that says what the markers mean; N-1 prints that
+     excerpt as it is. The response cache (`loom.llm_response_cache`) is keyed by the whole
+     prompt, so a prompt that differs between the builds is cached once by each. A row of it
+     lists the keys of its window (`window_keys`), a turn's in the form of the build that
+     wrote the row; erasure and `memory.redact` match that list against memory keys, and a
+     turn's key names none. Where stored answers are on, N-1 serves an answer N stored with
+     the `memory_keys` N stored, and credits no use to a key the answer cites only as
+     printed. Nothing else is stored, so a rollback needs no step.
      `tests/unit/test_memory_ask.py`, `tests/unit/test_memory_ask_deep_evidence.py`,
-     `tests/unit/test_ask_literal_evidence.py` and `tests/unit/test_ask_premise_check.py`
+     `tests/unit/test_ask_literal_evidence.py`, `tests/unit/test_ask_premise_check.py`,
+     `tests/unit/test_answer_consistency.py`, `tests/unit/test_superseded_served.py`,
+     `tests/unit/test_ask_dispute.py`, `tests/unit/test_ask_timeline.py`,
+     `tests/unit/test_superlative_candidates.py` and `tests/unit/test_untrusted_fence.py`
      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them

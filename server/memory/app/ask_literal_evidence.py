@@ -33,7 +33,7 @@ from server.knowledge.app.session_reach import session_reach
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain.probation import UNHELD_TURN_SQL
-from server.memory.domain.prompt_fence import fence_label
+from server.memory.domain.prompt_fence import printed_key
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.question_literals import question_literals
 from server.memory.domain.sensitivity import without_high
@@ -130,7 +130,7 @@ def turn_hits(rows: list[dict[str, Any]], ranked: list[Any], *, max_hits: int) -
         seen_text.add(content.lower())
         observed = str(r.get("observed_at") or "")[:19].replace("T", " ")
         session = str(r.get("session_id") or "")
-        sid = fence_label(session)[:_KEY_SESSION_CHARS] if session else ""
+        sid = printed_key(session)[:_KEY_SESSION_CHARS]
         key = f"turn:{sid}:{observed[11:16] or i}"
         n = 2
         while key in have:

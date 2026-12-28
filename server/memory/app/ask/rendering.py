@@ -15,7 +15,7 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _keys_of
 from server.memory.domain import served_label
 from server.memory.domain.ask_definitions import WindowClaims, window_claims
-from server.memory.domain.prompt_fence import fence, fence_label, new_nonce
+from server.memory.domain.prompt_fence import fence, fence_label, new_nonce, printed_key
 from server.memory.domain.search_types import is_computed_row
 
 logger = logging.getLogger(__name__)
@@ -87,12 +87,16 @@ def elision_note(omitted: list[Any], *, max_keys: int = 8) -> str:
     window: how many, their date span, and their keys, so the model knows
     the record continues. Collapsing rather than dropping keeps a timeline
     continuous. A key is text its writer chose and the note sits outside every fence, so
-    each prints by the fence's label rule (`prompt_fence.fence_label`)."""
+    it names a key only where the fence's label rule prints it as stored
+    (`prompt_fence.printed_key`): a reader fetches a row by the key it reads, and a key
+    the rule rewrites fetches none, so its memory is counted and not named."""
     if not omitted:
         return ""
     dates = sorted(d for d in (_recorded_date(m) for m in omitted) if d != "undated")
     span = f", dated {dates[0]} to {dates[-1]}" if dates else ""
-    keys = [fence_label(k) for k in _keys_of(omitted)]
+    keys = [k for k in _keys_of(omitted) if printed_key(k) == k]
+    if not keys:
+        return f"[… {len(omitted)} more retrieved memories not shown{span}.]"
     shown = ", ".join(keys[:max_keys]) + (", …" if len(keys) > max_keys else "")
     return (
         f"[… {len(omitted)} more retrieved memories not shown{span}; "
@@ -155,13 +159,13 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     # asked for it; it is labelled so the reader states it as history.
     from server.memory.app.served_superseded import superseded_label
 
-    replaced = superseded_label(m, label=fence_label)
+    replaced = superseded_label(m, label=printed_key)
     old = f" {replaced}" if replaced else ""
     undecided = _UNDECIDED_MARK if getattr(m, "stage", "") == "undecided" else ""
     upstream = _UPSTREAM_MARK if getattr(m, "upstream_changed", None) else ""
     marks = [x for x in (mark, undecided, upstream) if x]
     kind = "; ".join([fence_label(getattr(m, "memory_type", "") or "memory"), *marks])
-    key = fence_label(m.memory_key) if m.memory_key else ""
+    key = printed_key(m.memory_key)
     return f"[{_recorded_date(m)}] [{key}] ({kind}){whose}{old} {body}"
 
 

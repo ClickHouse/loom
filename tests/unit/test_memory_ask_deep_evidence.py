@@ -345,6 +345,27 @@ async def test_the_selector_prompt_over_loom_own_text_holds_no_fence() -> None:
     ]
 
 
+async def test_the_selector_prints_a_key_of_looms_own_text_by_the_label_rule_unfenced() -> None:
+    """A candidate of Loom's own text whose key the label rule rewrites prints its key by
+    the rule and its excerpt as it is, and the instructions name no marker. Fails when
+    such a key reaches the selector as its writer chose it, or when the row is fenced."""
+    llm = _ScriptedLLM([""], picks='{"picks": [0]}')
+    own = [
+        _candidate(_WRITTEN_KEY, "User's favorite color is blue.", "asserted"),
+        _candidate("m2", "User's favorite food is sushi.", "extracted"),
+    ]
+    picked, fallback = await deep.select_candidates(llm, "what colour", own, max_memories=1)
+    assert ([m.memory_key for m in picked], fallback) == ([_WRITTEN_KEY], False)
+    assert llm.calls == [
+        (
+            _SELECT_INSTRUCTIONS,
+            "Question: what colour\n\nCandidates:\n"
+            f"[0]  {_PRINTED_KEY}: User's favorite color is blue.\n"
+            "[1]  m2: User's favorite food is sushi.",
+        )
+    ]
+
+
 @pytest.mark.parametrize("source_class", ["imported", "external", "", "a-later-class"])
 async def test_the_selector_fences_the_excerpt_of_a_copied_candidate(source_class: str) -> None:
     """A candidate copied from outside Loom, or one whose row names no class Loom knows,
