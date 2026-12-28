@@ -6,7 +6,7 @@ in place of the two stores' reconciliation, the replicas against each other."""
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -31,6 +31,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     Write,
     judge,
     judge_rung,
+    reconcile,
     request_ref,
     rewritten,
     rung_writes,
@@ -85,9 +86,10 @@ class World:
         self.readback[w.ident()] = replace(rb, **kw)  # type: ignore[arg-type]
         head = (w.memory_id, w.version, False)
         self.snapshot.pg_heads[w.ident()] = head
+        self.snapshot.pg_texts[w.ident()] = w.sentinel  # each write's text is its own
         for replica in range(2):
             self.snapshot.ch_heads[replica][w.ident()] = head
-            self.snapshot.ch_embeddings[replica][w.ident()] = (w.version, 1024)
+            self.snapshot.ch_embeddings[replica][w.ident()] = (w.version, 1024, w.sentinel)
         self.snapshot.present.add(w.sentinel)
 
     def head(self, ident: Ident, head: tuple[str, int, bool] | None) -> None:
@@ -230,8 +232,6 @@ def test_only_the_extractors_rewrite_of_the_last_version_explains_a_later_one() 
     world.writes.append(last)
     world.stored(last, version=500)
     world.head(last.ident(), (last.memory_id, 500, False))
-    for replica in range(2):
-        world.snapshot.ch_embeddings[replica][last.ident()] = (500, 1024)
     _fails(world, "I1", "request 3")
     world.snapshot.extracted[last.ident()] = {500: 400}
     _fails(world, "I1", "request 3")
@@ -476,7 +476,21 @@ def test_a_head_clickhouse_lacks_or_holds_at_another_version_fails(replica: int)
 
 def test_a_live_head_without_its_search_document_fails() -> None:
     world = _world()
-    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0)
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0, f"fg:{A}:1")
+    _fails(world, "R", "k-1")
+
+
+def test_a_search_document_is_judged_by_its_text_not_its_version() -> None:
+    """The entity extractor writes a head a new version and copies its search document to
+    one above the document's own, below the head's."""
+    world = _world()
+    world.head(_ident("k-1"), ("m-1", 500, False))
+    world.snapshot.extracted[_ident("k-1")] = {500: 100}
+    world.readback[_ident("k-1")] = replace(world.readback[_ident("k-1")], version=500)
+    for docs in world.snapshot.ch_embeddings:
+        docs[_ident("k-1")] = (101, 1024, f"fg:{A}:1")
+    _passes(world)
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (600, 1024, "an earlier text")
     _fails(world, "R", "k-1")
 
 
@@ -796,11 +810,8 @@ def _stub_then_fill(world: World) -> list[Snapshot]:
     fill, lost = _ident("k-1"), _ident("k-2")
     del world.snapshot.ch_heads[1][lost]
     reads: list[Snapshot] = []
-    stages: list[tuple[tuple[int, int] | None, tuple[int, int]]] = [
-        (None, (100, 0)),
-        ((100, 0), (100, 1024)),
-        ((100, 1024), (100, 1024)),
-    ]
+    stub, filled = (100, 0, "text"), (100, 1024, "text")
+    stages = [(None, stub), (stub, filled), (filled, filled)]
     for n, docs in enumerate(stages):
         snap = deepcopy(world.snapshot)
         for rows, doc in zip(snap.ch_embeddings, docs, strict=True):
@@ -815,12 +826,16 @@ def _stub_then_fill(world: World) -> list[Snapshot]:
     return reads
 
 
-def _reader(reads: list[Snapshot]) -> tuple[Callable[[Snapshot], None], list[Snapshot]]:
+def _reader(
+    reads: list[Snapshot],
+) -> tuple[Callable[[Snapshot], Awaitable[None]], list[Snapshot]]:
     """A `read` for `settle` that serves `reads` in turn, and the list of those it served."""
     served: list[Snapshot] = []
 
-    def read(snap: Snapshot) -> None:
+    async def read(snap: Snapshot) -> None:
         later = reads[len(served)]
+        snap.pg_heads, snap.pg_texts = deepcopy(later.pg_heads), deepcopy(later.pg_texts)
+        snap.pg_docs = deepcopy(later.pg_docs)
         snap.ch_heads[:] = deepcopy(later.ch_heads)
         snap.ch_embeddings[:] = deepcopy(later.ch_embeddings)
         snap.ch_docs[:] = deepcopy(later.ch_docs)
@@ -829,31 +844,51 @@ def _reader(reads: list[Snapshot]) -> tuple[Callable[[Snapshot], None], list[Sna
     return read, served
 
 
-def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_not() -> None:
+async def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_not() -> None:
     """Workers still run while the gate reads, so a key's search document can differ
     between the replicas in two reads in a row. The third read settles it; a head replica
     2 lost differs in every read, and a key both held alike keeps its first read."""
     world = _clickhouse_only()
     read, served = _reader(_stub_then_fill(world))
-    settle(world.snapshot, read)
+    await settle(world.snapshot, read)
     assert len(served) == 3
     report = world.judge()
     assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-2")))]
     assert world.snapshot.ch_heads[1][_ident("k-1")] == ("m-1", 100, False)
-    assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024)
+    assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024, "text")
     # Two reads leave the second write between the replicas' reads.
     world = _clickhouse_only()
     read, _ = _reader(_stub_then_fill(world))
-    settle(world.snapshot, read, passes=2)
+    await settle(world.snapshot, read, passes=2)
     _fails(world, "R", "/".join(_ident("k-1")))
 
 
-def test_replicas_that_agree_are_read_once() -> None:
+async def test_replicas_that_agree_are_read_once() -> None:
     world = _clickhouse_only()
     read, served = _reader([deepcopy(world.snapshot)] * 3)
-    settle(world.snapshot, read)
+    await settle(world.snapshot, read)
     assert len(served) == 1
     _passes(world)
+
+
+async def test_a_head_rewritten_while_both_stores_are_read_settles() -> None:
+    """The entity extractor goes on after the writers stopped: k-1's head moves once Postgres
+    was read. The next read, of both stores, settles it; k-2, which replica 1 lost, and k-3,
+    which Postgres holds no head for, differ in every read."""
+    world = _world()
+    moved, lost, extra = _ident("k-1"), _ident("k-2"), _ident("k-3")
+    del world.snapshot.ch_heads[0][lost]
+    world.snapshot.ch_heads[1][extra] = ("m-3", 1, False)
+    first = deepcopy(world.snapshot)
+    for heads in (world.snapshot.pg_heads, *world.snapshot.ch_heads, *first.ch_heads):
+        heads[moved] = ("m-1", 500, False)
+    read, served = _reader([first, *[deepcopy(world.snapshot)] * 2])
+    settled = Snapshot()
+    await settle(settled, read, two_stores=True)
+    assert len(served) == 3 and settled.pg_heads[moved] == ("m-1", 500, False)
+    report = Report()
+    reconcile(settled, set(settled.pg_heads), report)
+    assert [v.ref for v in report.violations] == ["/".join(lost), "/".join(extra)]
 
 
 def test_rows_the_workload_did_not_write_are_not_compared() -> None:

@@ -29,10 +29,11 @@ count and sum per partition, reading keys only where they differ.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -328,10 +329,12 @@ class Snapshot:
     """What the stores hold for the gate's orgs after a quiesce (child.py `snapshot`)."""
 
     pg_heads: dict[Ident, tuple[str, int, bool]] = field(default_factory=dict)
+    # Key -> the hash of its Postgres head's text (`content_sha256`).
+    pg_texts: dict[Ident, str] = field(default_factory=dict)
     # Per replica: key -> (memory_id, version, tombstoned).
     ch_heads: list[dict[Ident, tuple[str, int, bool]]] = field(default_factory=list)
-    # Per replica: key -> (version, embedding_dim).
-    ch_embeddings: list[dict[Ident, tuple[int, int]]] = field(default_factory=list)
+    # Per replica: key -> its newest search document's (version, embedding_dim, text hash).
+    ch_embeddings: list[dict[Ident, tuple[int, int, str]]] = field(default_factory=list)
     # Key -> the version of the entity extractor's rewrite of its head -> the version of the
     # same text it rewrote.
     extracted: dict[Ident, dict[int, int]] = field(default_factory=dict)
@@ -811,7 +814,7 @@ def invariant_2(
 def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> None:
     """R: every Postgres head is in ClickHouse at its key, memory_id and version on every
     replica, tombstoned as the head is, and every ClickHouse key has a head; a live head the
-    workload wrote has its search document at that version with a vector; every document
+    workload wrote has a search document of its text with a vector; every document
     head is in loom.documents at its version; the mirrors agree."""
     for i, ch in enumerate(snapshot.ch_heads):
         replica = f"replica {i + 1}"
@@ -827,9 +830,10 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         for ident, (_, version, tombstoned) in snapshot.pg_heads.items():
             if tombstoned or ident not in ledger_keys:
                 continue
-            doc = emb.get(ident)
-            if doc is None or doc[0] != version or doc[1] <= 0:
-                report.add("R", _key(ident), f"search document on replica {i + 1}: {doc}")
+            doc, text = emb.get(ident), snapshot.pg_texts.get(ident)
+            if not _shows(doc, text):
+                at = f"head at {version}, text {text}"
+                report.add("R", _key(ident), f"search document on replica {i + 1}: {doc}, {at}")
     for i, ch_docs in enumerate(snapshot.ch_docs):
         for uri, version in snapshot.pg_docs.items():
             if ch_docs.get(uri) != version:
@@ -840,26 +844,34 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         report.add("R", "mirror", line)
 
 
-def settle(snapshot: Snapshot, read: Callable[[Snapshot], None], passes: int = 3) -> None:
-    """The replicas' heads read into `snapshot` by `read` (replica 1, then each other one
-    once synced, child.py), and read again while some key differs between replicas,
-    `passes` reads at most; a key that differed takes its rows from the latest read.
-    Workers still run while the gate reads, and one may write a key's rows during one read
-    and again during the next, such as an orphan's search document stub and then its fill:
-    such a key agrees by the third read. A row lost or diverged on a replica differs in
-    every read."""
-    read(snapshot)
+async def settle(
+    snapshot: Snapshot,
+    read: Callable[[Snapshot], Awaitable[None]],
+    *,
+    two_stores: bool = False,
+    passes: int = 3,
+    pause_s: float = 0.0,
+) -> None:
+    """The heads read into `snapshot` by `read` (child.py), and read again while some key
+    differs between the stores or the replicas, `passes` reads at most, `pause_s` apart; a
+    key that differed takes its rows from the latest read. Workers still run while the gate
+    reads, and one may write a key's rows during one read and again during the next, such as
+    an orphan's search document stub and then its fill: such a key agrees by the third read.
+    With `two_stores` a head the entity extractor rewrites between the Postgres read and a
+    replica's, or whose publication is on its way, agrees once `pause_s` has passed. A row
+    lost or diverged differs in every read."""
+    await read(snapshot)
     for _ in range(passes - 1):
-        tables = _replica_tables(snapshot)
-        moved = [_differing(replicas) for replicas in tables]
+        moved = [keys for _, keys in _compared(snapshot, two_stores)]
         if not any(moved):
             return
+        await asyncio.sleep(pause_s)
         again = Snapshot()
-        read(again)
-        for replicas, replicas_again, keys in zip(
-            tables, _replica_tables(again), moved, strict=True
+        await read(again)
+        for (tables, _), (later, _), keys in zip(
+            _compared(snapshot, two_stores), _compared(again, two_stores), moved, strict=True
         ):
-            for rows, rows_again in zip(replicas, replicas_again, strict=True):
+            for rows, rows_again in zip(tables, later, strict=True):
                 for key in keys:
                     if key in rows_again:
                         rows[key] = rows_again[key]
@@ -867,8 +879,32 @@ def settle(snapshot: Snapshot, read: Callable[[Snapshot], None], passes: int = 3
                         rows.pop(key, None)
 
 
-def _replica_tables(snapshot: Snapshot) -> list[list[dict[Any, Any]]]:
-    return [snapshot.ch_heads, snapshot.ch_embeddings, snapshot.ch_docs]
+def _compared(snapshot: Snapshot, two_stores: bool) -> list[tuple[list[dict[Any, Any]], set[Any]]]:
+    """The tables R compares that a read again replaces together, each group with the keys
+    that differ in it: with two stores Postgres's rows go with the replicas'."""
+    s = snapshot
+    if not two_stores:
+        return [(t, _differing(t)) for t in (s.ch_heads, s.ch_embeddings, s.ch_docs)]
+    memory = {k for ch in s.ch_heads for k in _differing([s.pg_heads, ch])}
+    for docs in s.ch_embeddings:
+        memory |= {
+            k
+            for k, (_, _, tombstoned) in s.pg_heads.items()
+            if not tombstoned and not _shows(docs.get(k), s.pg_texts.get(k))
+        }
+    documents = {k for ch in s.ch_docs for k in _differing([s.pg_docs, ch])}
+    return [
+        ([s.pg_heads, s.pg_texts, *s.ch_heads, *s.ch_embeddings], memory),
+        ([s.pg_docs, *s.ch_docs], documents),
+    ]
+
+
+def _shows(doc: tuple[int, int, str] | None, text: str | None) -> bool:
+    """Whether a search document has a vector and is of its head's text, by the hash both
+    hold. Not of its version: a copy that changes the entities or another field alone takes
+    a version of its own, one above the document it copies, so it can lie on either side of
+    the head's. Each write of the workload has a text of its own."""
+    return doc is not None and doc[1] > 0 and doc[2] == text
 
 
 def _differing(replicas: list[dict[Any, Any]]) -> set[Any]:
