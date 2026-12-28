@@ -3194,9 +3194,10 @@ request, until it learns it. A connected source keeps its tenant in its sync sta
 page store's is the workspace its owner's connection was granted in, read from the
 connection. A tracker's, whose connected source reads projects alone, is its
 organization, asked of the upstream with the token its project turn already holds once
-the org has a central source of its kind. Covering never refreshes a connection. A kind
-whose upstream reports no tenant (Drive, GitHub, recordings) covers nothing and warns of
-nothing.
+the org has a central source of its kind. Covering never refreshes a connection. A
+meeting store's tenant is the account its credential names, read from the credential with
+no request; no connected source reads meetings, so it covers nothing and only warns. A
+kind whose upstream reports no tenant (Drive, GitHub) covers nothing and warns of nothing.
 
 Before a connected page store or tracker turn fetches an item, it asks whether a central
 copy covers it:
@@ -3654,11 +3655,13 @@ the mirror by source id with the stamp of its last complete listing, which an `i
 scope lists from, and the namespace row holds only its request and its walk's progress.
 Each copy is stored at the meeting's address followed by `#<source id>` (`mirror_uri`),
 so two such sources of one namespace keep their own copy of a meeting, and its list names
-the host, the participants with an email and the source's groups, which admit nobody,
-since no group membership is read for the source. A list's emails stay the meeting's
-attendees once read, and its groups are the one part that can go stale: every turn that
-opens the meeting store on the source's credential first brings each stored copy's groups
-to the source's, a batch at a time as the folder turn rewrites a list, then records the
+the host, the participants with an email and the source's groups. The meeting store
+reports no group membership, so a group admits its members only through the org identity
+source, once the source declares `group_evidence: org`, and nobody otherwise. A list's
+emails stay the meeting's attendees once read, and its groups are the one part that can
+go stale: every turn that opens the meeting store on the source's credential first brings
+each stored copy's groups to the source's, a batch at a time as the folder turn rewrites a
+list, then records the
 listing row with its start, a turn cut short after that included. A list left unwritten
 or a publication owed holds the row back, and the note that says why comes ahead of the
 turn's error and its other notes (after the marks and held-back counts a turn with no
@@ -6997,7 +7000,8 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
 - its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
   `-`: a word it holds (`Y`, or `P` in part) is one `source_contract.NATIVE_WORDS`
   declares for it (`PARTIAL_WORDS` for `P`), except for `recording`, for which the source
-  contract declares none, so its words state what its reader does and lift no mode;
+  contract declares only `document_permissions`, the word its participants audience needs,
+  left `-` in its spec, while its other words state what its reader does and lift no mode;
 - how stale its copies may get (`KindLag`): its freshness target
   (`source_contract.FRESHNESS_TARGET_S`, a reporting target, not the content clock's
   bound; none for `recording`), and the deletion and permission bounds it declares

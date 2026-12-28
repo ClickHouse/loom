@@ -1,0 +1,43 @@
+{
+  "kind": "notion",
+  "reason": "permission_path_missing",
+  "status": 422,
+  "code": "VALIDATION_FAILED",
+  "cases": {
+    "observed_offered": {
+      "paths": [
+        {
+          "access": "namespace",
+          "needs_ack": true,
+          "word": ""
+        },
+        {
+          "access": "observed",
+          "needs_ack": false,
+          "word": "person_listing"
+        }
+      ],
+      "message": "A shared notion source needs a permission path: acknowledge collection-wide reading (collection_wide_ack with the dry run's ack_hash) or register it observed (access: observed)."
+    },
+    "observed_waiting": {
+      "paths": [
+        {
+          "access": "namespace",
+          "needs_ack": true,
+          "word": ""
+        }
+      ],
+      "message": "A shared notion source needs a permission path: acknowledge collection-wide reading (collection_wide_ack with the dry run's ack_hash). Observed is offered once this deployment serves per-item paths and every Loom process runs this build."
+    },
+    "observed_unproven": {
+      "paths": [
+        {
+          "access": "namespace",
+          "needs_ack": true,
+          "word": ""
+        }
+      ],
+      "message": "A shared notion source needs a permission path: acknowledge collection-wide reading (collection_wide_ack with the dry run's ack_hash). Observed is not offered: the notion kind has not proved person listing in this release."
+    }
+  }
+}

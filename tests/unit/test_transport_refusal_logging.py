@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 import server.transport.http as http
 import server.transport.mcp_outcome as mcp_outcome
-from server.core import leases, log_every
+from server.core import lease_writes, leases, log_every
 from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
@@ -36,6 +36,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import _common, gates
 from server.transport._common import log_server_refusal
 from server.transport.mcp_refusals import classify_tool_errors
+from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clock_fake import ManualClock
 
 HOLDER = "web-7:42:0a1b2c3d"
@@ -80,13 +81,19 @@ def _http_call() -> http._HttpCall:
 def _http_refusal(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: LoomServerError
 ) -> HTTPException:
-    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
-
     async def _refuse(inp: Any) -> _Out:
         raise error
 
+    return _http_refused(monkeypatch, caplog, _refuse)
+
+
+def _http_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, handler: Any
+) -> HTTPException:
+    """The answer of `test.refuse` over HTTP, whose `handler` refuses."""
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
     with caplog.at_level(logging.INFO), pytest.raises(HTTPException) as exc:
-        asyncio.run(http._run_handler(_op(_refuse), _In(), _http_call()))
+        asyncio.run(http._run_handler(_op(handler), _In(), _http_call()))
     return exc.value
 
 
@@ -308,3 +315,37 @@ def test_a_lease_read_that_named_no_holder_logs_a_dash(caplog: pytest.LogCapture
         log_server_refusal(LOG, "memory.set", "team", "rid-3", _busy("key-write:abc", None), 5)
     [record] = _refusals(caplog)
     assert " lease=key-write:abc holder=-: " in record.getMessage()
+
+
+def test_a_busy_one_key_fence_names_its_lease_in_the_line_and_counts_apart(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    name = "live_sources.writer/acme"  # a single-key fence, as live.source.add takes
+    keeper = FakeLockTable()
+    keeper.seed(name, HOLDER)
+
+    async def _write(inp: Any = None) -> _Out:
+        async with lease_writes.fenced(name, ch=keeper):
+            pytest.fail("a busy key was admitted")
+        return _Out()
+
+    answered = _http_refused(monkeypatch, caplog, _write)
+    # A plain refusal of the same op and code right after is counted apart.
+    _http_refusal(monkeypatch, caplog, BackendUnavailableError("ClickHouse did not answer"))
+
+    assert answered.status_code == 503
+    assert answered.detail["code"] == "BACKEND_UNAVAILABLE"
+    assert HOLDER not in str(answered.detail)
+    busy, plain = (r.getMessage() for r in _refusals(caplog))
+    assert busy.endswith(
+        f" since=1 lease={name} holder={HOLDER}: a previous leased write is still settling"
+    )
+    assert plain.endswith(" since=1: ClickHouse did not answer")
+
+    with pytest.raises(lease_writes.FenceUnavailableError) as refused:
+        asyncio.run(_write())
+    caplog.clear()
+    out = _mcp_refusal(monkeypatch, caplog, refused.value)
+    [record] = _refusals(caplog)
+    assert f" lease={name} holder={HOLDER}: " in record.getMessage()
+    assert HOLDER not in str(out)

@@ -371,6 +371,7 @@ as `audience_not_permitted`, come only in its OAuth error body and name no step.
 | `mailbox_evidence_missing` | 422 | `VALIDATION_FAILED` | no | Map the mailbox's type, or a person admin attests its purpose and owner. | - |
 | `cadence_unmeetable` | 422 | `VALIDATION_FAILED` | no | Set the cadence or bound to at least `smallest_s` seconds. | - |
 | `bound_above_cap` | 422 | `BAD_CONFIG` | no | Send a bound of at most `limit` seconds, or a platform admin raises the setting. | - |
+| `permission_path_missing` | 422 | `VALIDATION_FAILED` | no | Send `collection_wide_ack` with the dry run's `ack_hash`, or another `access` the dry run's `paths` offer. | - |
 | `run_label_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `derivation_pending` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `rate_limiter_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |

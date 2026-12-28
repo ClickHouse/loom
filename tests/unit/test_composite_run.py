@@ -1212,6 +1212,19 @@ def _search_for_audience(*sources: SourceCoverage) -> Callable[[Any], Out]:
     return answer
 
 
+def _search_withheld_for_audience(model: Any) -> Out:
+    """A search that searched every leg and withheld one copy for the audience, so the
+    part reads `partial` with no reason while the audience alone kept it from complete."""
+    legs = [
+        LegCoverage(leg="memory", state="searched"),
+        LegCoverage(leg="knowledge", state="searched"),
+    ]
+    coverage = read_envelope.present_coverage(
+        legs, withheld={"audience": 1}, empty=False, view="summary"
+    )
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
 PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
 
 
@@ -1264,6 +1277,13 @@ PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
         ),
         pytest.param(
             lambda ps: ps,
+            {"search.query": _search_withheld_for_audience},
+            ("partial", "audience"),
+            "",
+            id="search_withheld_for_audience_alone",
+        ),
+        pytest.param(
+            lambda ps: ps,
             {
                 "search.query": _search_for_audience(
                     SourceCoverage(name="wiki", kind="web", state="behind")
@@ -1291,9 +1311,9 @@ async def test_under_an_audience_a_composite_reply_leg_reads_audience_when_the_c
     current, a leg the audience cut ahead of it included), which keeps that failure out
     of the summary; when it does not read `audience` where the cut alone kept the call
     from `ok`, a part that reads from the cut part or a search part the audience alone
-    read partly included; when the cut is not counted under `withheld["audience"]`, so
-    `asker_note` says nothing beside a failed part; or when the summary names the cut or
-    its count."""
+    read partly or withheld a copy from included; when the cut is not counted under
+    `withheld["audience"]`, so `asker_note` says nothing beside a failed part; or when the
+    summary names the cut or its count."""
     decl = composite_decl(live=True)
     decl["parts"][-1]["request"]["op"] = "ops/docs/recent"
     decl["parts"] = parts(decl["parts"])

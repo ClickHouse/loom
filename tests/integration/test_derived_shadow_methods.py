@@ -291,6 +291,19 @@ async def _shadow_copy_rows(s: Served) -> list[tuple[int, int]]:
     return sorted((int(r["set_id"]), int(r["label_set_id"])) for r in rows)
 
 
+async def copy_to_set_0(org: str, shadow: str, uri: str = "") -> None:
+    """A second copy row in set 0 for each chunk of `shadow`, or of its document `uri`, as a
+    build before derived shadows leaves one."""
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
+    await ch.get_client().execute(
+        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND ({uri:String} = '' OR source_uri = {uri:String})",
+        params={"org": org, "ns": shadow, "uri": uri},
+    )
+
+
 async def mark_filled(s: Served) -> None:
     """The target's row of its shadow's copy, `ready` for the serving model, as a fill
     whose walk sent no statement writes it: its walk's start stamped with its mark, since
@@ -385,13 +398,7 @@ async def test_a_shadows_set_0_rows_are_served_before_the_restamp_and_stamped_af
     stamped = await _shadow_copy_rows(s)
     client = ch.get_client()
     scope = {"org": s.org, "ns": s.c + SHADOW}
-    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
-    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
-    await client.execute(
-        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
-        " WHERE org = {org:String} AND namespace = {ns:String}",
-        params=scope,
-    )
+    await copy_to_set_0(s.org, s.c + SHADOW)
     await client.execute(
         "DELETE FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String}"
         " AND set_id != 0",
