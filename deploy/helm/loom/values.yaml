@@ -703,10 +703,10 @@ transcriber:
 # of every Loom pod and org at once and keeps no state; the chart sets its log level below
 # its line a request and turns its spans off, so it logs no request. Only the release's web
 # and workers pods reach it, with secrets.contentEmbedderKey, and they get
-# LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL and _MODEL. Its Service is plain HTTP: content of
-# a restricted namespace reaches it only once model_endpoint_insecure_allowed lists its host,
-# <release>-content-embedder, with a reason. Off by default, so content embeds with the
-# embedding provider's prefix, until gates G-ans (answer quality) and G-embed (cost) pass.
+# LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL and _MODEL. Its Service is plain HTTP: content
+# of a restricted namespace reaches it only once model_endpoint_insecure_allowed lists its
+# host, <release>-content-embedder, with a reason. Off by default, so content embeds with
+# the embedding provider's prefix, until a model answers as well as the provider's for less.
 contentEmbedder:
   enabled: false
   image:
@@ -716,8 +716,8 @@ contentEmbedder:
     digest: sha256:fdce4cf43d04c91722dd59cd71f90ee373e4cffcd5c51a92d3ccb16a16ee1457
     pullPolicy: IfNotPresent
   # The model, required: its id on the model hub, read at start into the pod's cache, or a
-  # directory under /models (models.volume) holding its files. It answers at 1,024 dims;
-  # gate G-ans chooses it. The content model's name is <model>@<revision>, or the directory.
+  # directory under /models (models.volume) holding its files, answering at 1,024 dims. The
+  # content model's name is <model>@<revision>, or the directory.
   model: ""
   # The hub commit its weights are read at, required with a hub id: a new revision is a new
   # embedding space, which content namespaces switch to one at a time.
