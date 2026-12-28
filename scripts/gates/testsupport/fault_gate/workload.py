@@ -19,6 +19,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -617,6 +618,11 @@ class Workload:
                 return True
         return False
 
+    def met(self, e: Erasure) -> int:
+        """The writes in `e`'s scope answered since its request was sent, or still open."""
+        answered = sum(e.holds(w) and w.answered >= e.t_send for w in self.ledger.writes)
+        return answered + sum(e.holds(w) for w in self._in_flight.values())
+
     async def erase(
         self,
         scope_type: str,
@@ -679,7 +685,6 @@ class Workload:
                 e.asked = e.asked or e.t_send
                 a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
                 if 200 <= a.status < 300:
-                    e.accepted = time.time()
                     self._seen(e, a.body)
                     return
                 self.ledger.other.append(
@@ -693,6 +698,7 @@ class Workload:
             await asyncio.sleep(2.0)
             row = await self.listed(e, server)
             if row:
+                self._registered(e, row)
                 return
             if time.monotonic() > end:
                 if row is not None:
@@ -715,10 +721,18 @@ class Workload:
         )
         return {"org": org, **body}
 
+    def _registered(self, e: Erasure, row: Mapping[str, Any]) -> None:
+        """What names `e`'s saga and says when a server registered it: most scopes' requests
+        answer once the saga ended, and a kill cuts that answer."""
+        e.ref = str(row.get("erasure_id") or e.ref)
+        if e.accepted is None and row.get("requested_at"):
+            at = datetime.fromisoformat(str(row["requested_at"]))
+            e.accepted = (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
+
     def _seen(self, e: Erasure, body: Any) -> None:
         if not isinstance(body, dict):
             return
-        e.ref = str(body.get("erasure_id") or e.ref)
+        self._registered(e, body)
         state = str(body.get("status") or e.state)
         if state != "in_progress" and e.t_stop is None:
             e.t_stop = time.time()
@@ -745,7 +759,7 @@ class Workload:
         while e.state == "in_progress" and time.monotonic() < end:
             await asyncio.sleep(2.0)
             if not e.ref:
-                e.ref = str((await self.listed(e, server) or {}).get("erasure_id") or "")
+                self._registered(e, await self.listed(e, server) or {})
                 continue
             a = await self.client.call(
                 self.url(server), "erasure.status", {"erasure_id": e.ref}, org=e.org

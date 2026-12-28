@@ -874,9 +874,7 @@ class HostedRunner(Runner):
         self.fact("cut", self._counts("ch", "cuts", self.eraser) - before)
 
     async def delete_eraser_pod(self) -> None:
-        for e in self.wl.ledger.erasures:
-            if e.contended and e.t_stop is None:
-                e.t_stop = time.time()
+        self.stop_contended()
         await self.blocking(self.d.delete_pod, self.eraser)
         # The sagas' status is read through the Service from now on.
         self.wl.named["eraser"] = self.d.url

@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -148,7 +149,7 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
 
     async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
         asked.append(op)
-        done = {"erasure_id": "e-1", "status": "completed"}
+        done = {"erasure_id": "e-1", "status": "completed", "requested_at": "2026-01-01T00:00:09Z"}
         if op == "erasure.list":
             rows = [{**done, "reference": "fg-1"}] if registered else []
             return Answer(200, {"results": rows})
@@ -163,7 +164,8 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert asked.count("erasure.request") == sends
     assert e.state == "completed" and e.t_done is not None and e.t_send <= e.t_done
     assert [o["answer"] for o in load.ledger.other] == ["503 OVERLOADED"]
-    assert (e.accepted is None) == registered
+    # Registered when the server says so, also when the request's own answer was lost.
+    assert e.accepted == datetime(2026, 1, 1, 0, 0, 9, tzinfo=UTC).timestamp()
 
 
 async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(

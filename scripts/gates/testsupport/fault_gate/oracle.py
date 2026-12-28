@@ -200,8 +200,8 @@ class Erasure:
     # The saga's id once known, and its last census (erasure.status `census`).
     ref: str = ""
     census: dict[str, int] = field(default_factory=dict)
-    # When the request was first sent, and when a server took it. A request no server took
-    # leaves the state `refused`, and what it met in `failure_reason`.
+    # When the request was first sent, and when a server registered its saga. A request
+    # no server took leaves the state `refused`, and what it met in `failure_reason`.
     asked: float | None = None
     accepted: float | None = None
 
