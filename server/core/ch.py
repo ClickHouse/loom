@@ -578,6 +578,10 @@ TOTAL_REPLICAS = (
 )
 
 
+# table -> when its last failed-count warning was logged (`time.monotonic()`).
+_UNCOUNTED_WARNED: dict[str, float] = {}
+
+
 async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
     """The quorum settings of a removal's insert into `table`, by the replicas
     `system.replicas` counts of it: a stopped one included, none for a table that is not
@@ -590,11 +594,14 @@ async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
     try:
         row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
     except Exception as e:  # noqa: BLE001 — a removal must not fail for the count alone
-        log.warning(
-            "%s: replicas not counted, removal sent with an automatic quorum: %s",
-            table,
-            error_summary(e),
-        )
+        now = time.monotonic()
+        if now - _UNCOUNTED_WARNED.get(table, -60.0) >= 60.0:
+            _UNCOUNTED_WARNED[table] = now
+            log.warning(
+                "%s: replicas not counted, removals sent with an automatic quorum: %s",
+                table,
+                error_summary(e),
+            )
         return QUORUM_SETTINGS
     alone = row is not None and row["n"] == 1
     return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
