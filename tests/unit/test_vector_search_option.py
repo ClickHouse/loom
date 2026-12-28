@@ -47,7 +47,7 @@ from server.core.errors import OverloadedError, PreconditionFailedError, Validat
 from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget, methods, warm
+from server.core.vectors.index import budget, ivf, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
@@ -2366,6 +2366,29 @@ async def test_an_ivf_scope_reports_its_generation_and_band(world: World) -> Non
     assert scope.ivf.checked_recall_strict == 0.96 and scope.detail == ""
 
 
+@pytest.mark.parametrize("moving", [False, True])
+async def test_clusters_with_every_index_turned_off_leave_the_scan_serving(
+    world: World, monkeypatch: pytest.MonkeyPatch, moving: bool
+) -> None:
+    """With every index turned off no search reads clusters (`vector_index_read.plan`):
+    a scope set to `ivf`, or moving off `ivf` with a failed check, is served by the
+    class's scan, reason `disabled`, and still reports what its clusters hold."""
+    if moving:
+        failed = {"method": "exact", vi.SERVING: vi.IVF, "reason": vi.RECALL_CHECK_FAILED}
+        world.row.update(method="exact", build=vi.FAILED, build_detail=json.dumps(failed))
+    else:
+        world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    world.generation = [{"slot": "generation", "value": "3:a1", "detail": {"clusters": 220}}]
+    assert _scope(await _status()).serving == vi.IVF
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    scope = _scope(await _status())
+
+    assert (scope.serving, scope.reason) == (methods.class_scan("documents"), "disabled")
+    assert scope.detail.startswith("Graph and cluster indexes are switched off")
+    assert (scope.generation, scope.clusters) == (3, 220)
+
+
 async def test_an_ivf_scope_reports_when_its_upkeep_is_due(world: World) -> None:
     """The upkeep is due with an oversized cluster, or a cluster a delete took rows from
     that is not re-centred yet."""
@@ -2978,6 +3001,33 @@ async def test_a_fallback_alone_answers_while_its_graph_tables_parts_are_unread(
     assert dry.part_budget == settings.vector_index_part_budget
     assert (await _set_fallback("exact")).changed
     assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+
+
+async def test_a_fallback_alone_answers_while_its_copy_tables_parts_are_unread(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a namespace set to `ivf`, a set of the fallback alone answers the dry run of its
+    clusters with the copy table's parts unread: the table holds the clusters' own parts,
+    its part budget is the setting, and the set writes its row."""
+    world.row.update(method=vi.IVF, build=vi.READY, build_detail=json.dumps({"method": vi.IVF}))
+    world.chunks = 5_000_000
+    world.searches = (1_000, 250)
+
+    async def unread(table: str, **_: Any) -> int:
+        raise OverloadedError("busy")
+
+    monkeypatch.setattr(budget, "parts_used", unread)
+    monkeypatch.setattr(budget, "part_budget", unread)
+
+    dry = (await _set_fallback("exact", dry_run=True)).dry_run
+    assert dry.method == vi.IVF and dry.fallback_cost is not None
+    assert dry.table_parts == dry.parts == ivf.BAND_PARTITIONS
+    assert dry.part_budget == settings.vector_index_part_budget
+    assert (await _set_fallback("exact")).changed
+    assert world.wrote() == [(NS, methods.FALLBACK_SLOT, "exact")]
+    # A set of the method still meets the count it cannot read.
+    with pytest.raises(OverloadedError):
+        await _set(vi.IVF, dry_run=True)
 
 
 async def test_the_copy_costs_its_codes_and_through_clusters_only_the_probed_rows(

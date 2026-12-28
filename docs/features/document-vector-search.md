@@ -67,9 +67,10 @@ Organization budget use: memory 42%, parts 18%
 ```
 
 The last line is an admin's alone (`org_budget`): the org's loaded graphs over its share
-of the memory budget (`memory_share`), and once the namespace's index is placed, the
-org's active parts in its index table over its share of the part budget (`parts_share`).
-The index table's own parts are printed to a platform admin alone.
+of the memory budget (`memory_share`), and once the namespace's index is placed, or while
+a move off its graph keeps that graph serving, the org's active parts in that index table
+(`chunk_vectors` for an index with no graph slot row) over its share of the part budget
+(`parts_share`). The index table's own parts are printed to a platform admin alone.
 
 The documents whole-namespace scope answers:
 
@@ -794,7 +795,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS`  | `1024`        | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read. `0` sends nothing, so ClickHouse's default applies.                                                                      |
 | `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                                      |
 
-With the budget at `0`, no server writes an index row or reads an index, a set of
+With the budget at `0`, no server writes an index row or reads an index, a namespace
+set to `ivf` included: the scan serves it, and its status names `disabled`. A set of
 `hnsw` or `ivf` is refused (`budget_exceeded`, the sentence says indexes are switched
 off), and the index builds drop every index's storage about 90 seconds after they
 read the setting. The chosen methods stay: with the budget unset or above `0` again

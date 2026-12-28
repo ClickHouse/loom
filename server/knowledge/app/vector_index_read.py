@@ -83,10 +83,12 @@ Each graph candidate statement has `vector_index_read_timeout_ms`. A read past i
 answered by the scan in the same request, with no second wait, and names its namespaces
 `cold`: a graph that slow is being loaded.
 
-**A namespace is read through its clusters** when `methods.method_from` serves it `ivf`:
-its `method` row says `ivf` and no move to it is still checked, or a move away from
-`ivf` has not passed its check, and the request carries no filter, asks for no brute
-force, hidden chunks or past record time, and needs no more candidates than the ceiling.
+**A namespace is read through its clusters** when `methods.method_from` serves it `ivf`
+(its `method` row says `ivf` and any move to it has passed its check, or a move away from
+`ivf` has not), some index is on for the deployment, and the request carries no filter,
+asks for no brute force, hidden chunks or past record time, and needs no more candidates
+than the ceiling. With every index turned off (`budget.switched_off`) no process loads a
+router (`ivf_routers`): the namespace is ranked as one a scan serves, with no reason.
 One candidate statement per namespace reads the copy, codes first, NAMESPACES_AT_ONCE of
 them at once: the clusters nearest the query, the clusters the build emptied and the
 fresh tier, or the whole copy as one cluster while the namespace has no serving
@@ -611,14 +613,15 @@ async def plan(
                 fallen.add(ns)
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
-        elif state.serving == "ivf":
+        elif state.serving == "ivf" and not off:
             if why := _clusters_reason(q):
                 legs[ns] = LegPlan(ns, scan, why)
             else:
                 clusters.append(ns)
         elif off or "hnsw" not in (state.configured, state.serving):
-            # A deployment that turned its graphs off serves every namespace whose method
-            # is `hnsw` its scan; any scan but `exact` is the class's, named as it reads now.
+            # A deployment that turned its indexes off serves every namespace whose method
+            # is `hnsw` or `ivf` its scan; any scan but `exact` is the class's, named as it
+            # reads now.
             legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
             exact_scan[ns] = full
         elif state.serving != "hnsw":

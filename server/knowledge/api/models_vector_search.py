@@ -125,7 +125,9 @@ class DryRun(BaseModel):
     partitions: int
     parts: int
     # Active parts of the table the scope's index lives in after the build, and the
-    # bound they count toward: that table's part budget.
+    # bound they count toward: that table's part budget. A set of the fallback alone that
+    # cannot read the table's count holds the scope's own parts alone, and one that cannot
+    # read its budget vector_index_part_budget.
     table_parts: int
     part_budget: int
     # Bytes the scope's index takes loaded in ClickHouse memory: the allocator's block
