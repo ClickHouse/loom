@@ -637,9 +637,16 @@ and the sessions forked from it read as flagged. A `claude -p` started from its 
 not read that file, so an automatic answer that served per-item content is also withheld
 from its hook.
 
-A forked session's run begins with the run of the session it was made from as
-`parent_run`, so what that run read counts as this run's. Where the server refuses the link
-(a parent run it does not find, or a chain too long), the begin is sent again without it.
+A forked or resumed session's run continues the run before it, so what that run read counts
+as this run's. A resumed session's begin asks the id its earlier begin asked, and the server
+answers the earlier run again where it can: that id, or its own id for it, which it derives
+from the session and the id asked. Only where neither is the caller's to open does it answer
+a fresh id. So where the earlier begin was answered another id than the one it asked, the
+resumed session's first begin, a resumed fork's included, names that run as `parent_run`: a
+fresh run is linked to it, and where the server answers the earlier run again, the link names
+the run itself and the begin goes again without it. Otherwise a forked session's run begins
+with the run of the session it was made from. Where the server refuses the link (a parent run
+it does not find, the run itself, or a chain too long), the begin is sent again without it.
 
 The server keeps a memory in your own memories alone when it drew on per-item content that
 not every reader of the namespace may see, and names it so on the write's answer
@@ -1951,6 +1958,32 @@ as before, and are labelled from the same run once they read it.
   and the cause: under Claude Code a system message, under Codex a `Tell the user once:`
   line for the agent to pass on, which names Namespace settings → Governance, where a
   namespace admin turns the setting off.
+- **A resumed or forked session.** Its run continues the run before it, so the reads
+  recorded under that run label its writes too while it lasts ([per-item content in
+  automatic reads](#per-item-content-in-automatic-reads)).
+- **A write held for an unreadable record.** A capture, a brief or a memory window the
+  server answers 503 `derivation_pending` or `run_label_unavailable`, and does not mark
+  `retryable: false`, stored nothing: what labels it could not be read. The hook keeps it,
+  as it was last sent (a capture with the headers that named its hook call), in
+  `~/.loom/state/held/`, and the flusher the next compaction, Stop or session end starts
+  sends it again as it was held, to the same server with the same token, 30 seconds later
+  and then at doubling waits up to an hour, never sooner than the answer's `retry_after_s`;
+  it is never rebuilt from the transcript. The resend goes as the first send went: one the
+  server refuses for a cited run it has no record of goes once more without it, one whose
+  `labels: []` the bot rules refuse goes once more without `labels`, and a window sent for
+  capture review that its reads attribute goes once more kept in your own memories. Each of
+  these posts starts only while a request bound is left before the flusher exits; one that
+  would start later is not sent, and the write stays held. A session's held writes of one
+  kind go one at a time, oldest first, each once its own wait is over, and a brief or a
+  window made while an earlier one of the session is held waits behind it, so they land in
+  the order they were made. A resend the server holds again, answers 429 or marks
+  `retryable: true` is kept; one that lands, is refused or may have been stored is dropped,
+  and so is one held for seven days or whose session went off the record or was flagged by
+  the session rule since. At most 100 are held. A window's op is not idempotent, but the
+  server answers these reasons before it stores anything, so a window is held too, and a
+  save whose window is held reports the save failed while its turns go again. A write held
+  for good by reads its run lost is marked `retryable: false` and is not held: a window's
+  turns are sent again from the transcript at the next Stop, as for any refusal.
 - Before every replica runs the release that labels writes, a write whose label names
   another namespace is answered 503 `rollout_incomplete`: the working-memory note is
   written again at the next Stop that changes it, and the brief and conversation flushers
@@ -1961,6 +1994,37 @@ as before, and are labelled from the same run once they read it.
   account's or a bot's token), runs that read another namespace contradict that
   declaration: a server that refuses it, 422 `derivation_required` naming those namespaces
   and no setting, gets the row once more without `labels`, and labels it from those reads.
+
+### Kept memories
+
+A write drawn from items only some readers of its namespace may open can be kept in the
+person's own scope instead, so only they read it ([per-item
+reads](../../architecture/labels.md#per-item-reads-and-attribution)). At session start,
+but not after a compaction, the primer's pack also counts the person's kept memories that
+they still read, whoever wrote them, a bot acting for them included (`kept_count` on
+`context.pack`, answered as `kept`). When there are any, one line follows the other
+notices, with the dashboard's Memories page, in the namespace that holds them when one
+does:
+
+```text
+12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev
+```
+
+The Memories page has no filter for kept rows, so the link narrows it to that namespace
+alone. A count past 10,000 is shown as `10,000+`. A memory whose person deleted it, that
+drew on an item whose access list no longer admits them, or that a [lapsed
+removal](../../architecture/labels.md#lapsed-removals) hides from them, is not counted. A
+count that cannot be read whole prints no line rather than a short one: when a grant, the
+label state or an item's access list it needs could not be read, or the count takes more
+than 1.5 seconds. Nor is a line printed, at any session start, while more than 50,000 of
+the org's label sets hold the person's [kept
+entry](../../architecture/labels.md#kept-versions-and-sharing), more than 1,000 of them
+sit in the derived namespace of one namespace they read, the derived namespaces holding
+those sets have more than 50,000 label sets in all, every person's included, or those in
+the namespaces they read carry more than 20,000 items between them. The line never goes
+into the primer, which Claude Code sends as one cached block: a count that changes would
+rewrite it every session. A server a release behind names `kept_count` in `ignored_args`,
+and no line is printed.
 
 ### Needs attention at session start
 

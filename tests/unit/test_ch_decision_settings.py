@@ -4080,6 +4080,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
     ),
     "publication request by id": lambda c: publication_requests.by_id("acme", "r1"),
+    # The label sets that hold a person's kept entry, which the kept count counts under.
+    "label sets holding a kept entry": lambda c: namespace_labels.kept_sets("acme", "ana"),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     # Whether a disclosure's caller may publish an item: its collection, document and
     # source's option, read again at the preview and the confirm.

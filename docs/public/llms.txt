@@ -15,7 +15,7 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 ## Use cases
 
 - [Memory linked to code](https://loom.clickhouse.com/docs/use-cases/memory-linked-to-code): Detect stale memories after code changes: link states `fresh`, `moved`, `changed`, `unresolved`, `missing`; policies `retire_removed` (default), `flag`, `revise`; `namespace.validate` `code_links_stale` audit.
-- [Code index and call graphs](https://loom.clickhouse.com/docs/use-cases/code-intelligence). [Versus code index and code graph tools](https://loom.clickhouse.com/docs/guides/best-code-index-for-coding-agents).
+- [Code index and call graphs](https://loom.clickhouse.com/docs/use-cases/code-intelligence). [Versus code index and code graph tools](https://loom.clickhouse.com/docs/guides/best-code-index-for-coding-agents). [Self-hosted code graph for coding agents](https://loom.clickhouse.com/docs/guides/best-self-hosted-code-graph-for-ai-coding-agents).
 - [Internal docs search linked to code](https://loom.clickhouse.com/docs/use-cases/document-search): cited passages, including documents beside the repository.
 - [Recording engineering decisions](https://loom.clickhouse.com/docs/use-cases/decisions): what was chosen, why, and whether it worked. The decision operations are experimental.
 - [Shared memory across Claude Code, Codex and Cursor](https://loom.clickhouse.com/docs/guides/shared-memory-claude-code-codex-cursor).

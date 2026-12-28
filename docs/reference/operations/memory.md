@@ -1768,7 +1768,7 @@ Import items another memory system distilled, through every check a write makes.
 | `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
 | `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
 | `labels_applied` | `int` | How many entries sent `labels` and had their label computed from them, on a dry run too; a server that does not take per-entry labels answers none. |
-| `chunked` | `int` | Entries written whose text runs past the excerpt their row is embedded by and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
+| `chunked` | `int` | Entries written whose stored JSON, where a non-ASCII character takes six, runs past their excerpt and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
 | `clipped` | `int` | Of the `chunked` entries, those whose text runs past the chunk cap (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it. |
 
 ## `memory.import_curated`

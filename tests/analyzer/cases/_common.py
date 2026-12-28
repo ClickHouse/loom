@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain.decision_filters import DecisionFilter, filter_of
 from server.memory.domain.decision_people import key_tags
@@ -24,10 +25,15 @@ SMALL_VEC = [0.1] * 8
 # How the request's label scope leaves rows out while a case drives (`cases.labels`): ""
 # leaves none out, the plain namespace filter every other case renders; "unheld" holds a
 # lapsed removal of each target the request does not hold; "unread" is a scope whose
-# removal summary could not be read.
+# removal summary could not be read; "own" reads a shadow set that carries items, of
+# which a read under `own` serves the rows `OWN_ACTOR` wrote.
 NARROWING: ContextVar[str] = ContextVar("analyzer_label_narrowing", default="")
 # The removal entry an "unheld" scope leaves out.
 LAPSED = "r#0:default_label"
+# The writer of an "own" scope's rows, and its shadow's sets: one of entries alone, and one
+# that carries items.
+OWN_ACTOR = "sa:bot"
+OWN_SETS = (11, 12)
 
 
 def label_for(targets: Iterable[str] | None) -> LabelScope:
@@ -38,6 +44,15 @@ def label_for(targets: Iterable[str] | None) -> LabelScope:
         return LabelScope(targets=key, summary_unread=True)
     if form == "unheld":
         return LabelScope(targets=key, unheld={t: (LAPSED,) for t in key or (NS,)})
+    if form == "own":
+        shadows = [shadow_of(t) for t in key or (NS,)]
+        return LabelScope(
+            targets=key,
+            org=ORG,
+            shadows=dict.fromkeys(shadows, OWN_SETS),
+            per_item=dict.fromkeys(shadows, frozenset(OWN_SETS[1:])),
+            own_actor=OWN_ACTOR,
+        )
     return LabelScope(targets=key)
 
 

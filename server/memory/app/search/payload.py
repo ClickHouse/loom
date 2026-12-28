@@ -40,7 +40,7 @@ from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.memory.store import pg_memory
@@ -116,7 +116,7 @@ async def _usage_rows(
 ) -> list[dict[str, Any]]:
     """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
     params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
     return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 
@@ -162,9 +162,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     `greatest(folded, write-time base)` like the leg), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
-    digest / derived hits read 0 / false. Off (the default) this touches nothing, so a client
-    that never asked sees its payload unchanged. Fail-open: a failed read leaves zeros rather
-    than failing the search."""
+    digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
+    in (`hit_row`), a labelled row's shadow, where the hit names its target; the ledger holds
+    such a row's credits under either name, so they are matched by target and row id. Off
+    (the default) this touches nothing, so a client that never asked sees its payload
+    unchanged. Fail-open: a failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
         return 0
     for h in hits:
@@ -179,10 +181,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     ]
     if not facts:
         return 0
-    nss = sorted(
-        {str(getattr(h, "namespace", "") or input.namespace) for h in facts} | set(namespaces or [])
-    )
-    keys = sorted({str(h.memory_key) for h in facts})
+    idents = [(hit_row(h, input.namespace)[0], str(h.memory_key)) for h in facts]
+    nss = sorted({target_of(ns) for ns, _k in idents} | set(namespaces or []))
+    keys = sorted({key for _ns, key in idents})
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
     folded_by_key: dict[tuple[str, str], int] = {}
@@ -204,19 +205,19 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
             ns, key = str(r["namespace"]), str(r["memory_key"])
             rows_by_key[(ns, key)] = r
             for mid in r.get("mids") or []:
-                key_of_mid[(ns, str(mid))] = (ns, key)
+                key_of_mid[(target_of(ns), str(mid))] = (ns, key)
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
                 {
                     "org": input.org,
-                    "nss": nss,
+                    "nss": sorted(set(nss) | {ns for ns, _k in rows_by_key}),
                     "ids": [m for _ns, m in key_of_mid],
                     **usage_window_params(),
                 },
             )
             for c in counts:
-                owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))
+                owner = key_of_mid.get((target_of(str(c["namespace"])), str(c["mid"])))
                 if owner is None:
                     continue
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
@@ -241,8 +242,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         log.warning("memory.search: include_usage read failed: %s", e)
         return 0
     filled = 0
-    for h in facts:
-        ident = (str(getattr(h, "namespace", "") or input.namespace), str(h.memory_key))
+    for h, ident in zip(facts, idents, strict=True):
         row = rows_by_key.get(ident)
         if row is None:
             continue

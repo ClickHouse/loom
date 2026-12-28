@@ -14,7 +14,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                          |
 | Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                         |
 | Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                                  |
-| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                     |
+| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write of a new value.                                      |
 | Keep a note for yourself, not for the team            | `memory.set` with `private`     | In your own namespace: [private notes](../namespaces-and-sharing.md#private-notes). |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                       |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                    |
@@ -826,19 +826,22 @@ for an import.
   stays comparable with the imported one; a key of any other shape keeps its suffix. The
   row is embedded and indexed by the first 1,200 characters of the item's JSON, each
   non-ASCII character counted once.
-- **A long item is also cut into chunks:** an item whose stored JSON runs past that
-  excerpt is also stored as verbatim chunks under its key, as a long `memory.set` value is
-  ([keys and values](#keys-and-values)), so a search finds it by a passage past the
-  excerpt. `chunked` counts the entries whose chunks were stored (on a dry run, those
-  whose chunks would be), so an entry whose chunks failed to embed is written but not
-  counted, and `clipped` those of them whose text runs past the chunk cap
-  (`LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`, 48 chunks of up to 800 characters): no search finds
-  the tail past it, so split such an item into several. A `high` item is never embedded,
-  and an item written as a `duplicate` is found through its canonical, so neither is
-  chunked. A server that does not cut chunks answers no `chunked` or `clipped`, and the
-  items it imports keep none: a re-run answers such an item `skipped` (`unchanged`) and
-  cuts none, so it is found by its excerpt alone. The chunks are embedded before the
-  answer, so a batch of long items takes longer to answer.
+- **A long item is also cut into chunks:** an item whose stored JSON runs past those 1,200
+  characters is also stored as verbatim chunks under its key, as a long `memory.set` value
+  is ([keys and values](#keys-and-values)), so a search finds it by a passage past the
+  excerpt. The stored JSON writes each non-ASCII character as a six-character escape, so a
+  non-ASCII item is chunked from about 200 characters. `chunked` counts the entries whose
+  chunks were stored (on a dry run, those whose chunks would be), so an entry whose chunks
+  failed to embed is written but not counted, and `clipped` those of them whose text runs
+  past the chunk cap (`LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`, 48 chunks of up to 800
+  characters): no search finds the tail past it, so split such an item into several. A
+  `high` item is never embedded, and an item written as a `duplicate` is found through its
+  canonical, so neither is chunked. A server that does not cut chunks answers no `chunked`
+  or `clipped`, and the items it imports keep none: a re-run answers such an item `skipped`
+  (`unchanged`) and cuts none, so it is found by its excerpt alone. The chunks are embedded
+  before the answer, so a call of long items can outlast the SDKs' default per-attempt
+  timeout of 60 seconds: send at most about 240,000 characters of text a call and give it
+  120 seconds (`timeout_s` in Python, `timeoutMs` in TypeScript), as the CLI does.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status
@@ -974,10 +977,12 @@ Before anything is sent, the command checks every line:
 `--dry-run` sends each batch with `dry_run=true` and writes no checkpoint. It prints the
 rows, the duplicates (exact repeats in the file, plus entries answered `held` or `skipped`
 as `unchanged` or `repeated`), the secret holds with their lines, and how many rows would
-be written, left as stored or refused, by reason. When some rows to be written run past
-their excerpt, a last line counts them (`would also chunk`) and those past the chunk cap,
-and `--json` names both counts (`chunked`, `clipped`). It exits 0 once every batch is
-answered, so the lines it lists are what to fix before the import.
+be written, left as stored or refused, by reason. When some rows to be written would also
+be cut into chunks, a last line counts them (`would also chunk`) and those past the chunk
+cap, and `--json` names both counts (`chunked`, `clipped`). It exits 0 once every batch is
+answered, so the lines it lists are what to fix before the import. A real import prints no
+chunk count, since its checkpoint keeps none: a row whose chunks failed to embed counts as
+written, and only `memory.import`'s own `chunked` leaves it out.
 
 The import sends batches in file order, each under an `Idempotency-Key` drawn from a random
 id of the run, the file's SHA-256, the batch's index and the batch's own hash. After each
@@ -1959,9 +1964,11 @@ all pins share. The same report lists the candidates:
   sessions as counts ([the `pin` section](../../architecture/curator.md#pin)). Its
   finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
-  fact and send its `value` and the fields it should keep back with those arguments. The
-  new version records you as its writer. Both `memory.update` and `memory.update_by_id`
-  refuse `pinned` without writing. Use `memory.unpin` to remove a pin as an admin.
+  fact and send its `value` and the fields it should keep back with those arguments. A
+  pin of the unchanged value keeps the fact's source trace, class and resource id
+  without them. The new version records you as its writer. Both `memory.update` and
+  `memory.update_by_id` refuse `pinned` without writing. Use `memory.unpin` to remove a
+  pin as an admin.
 - `unpin` lists the pinned facts with no `used` label in 30 days, and, while the pins
   are over their budget, the least used of the others first. Its finding names
   `memory.unpin` with every argument it needs; the operation needs the admin role. In a

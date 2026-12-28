@@ -390,15 +390,12 @@ class Plan:
             groups.setdefault((leg.count, leg.fallback, leg.table), []).append(leg)
         return [tuple(legs) for legs in groups.values()]
 
-    def routed(self) -> dict[Method, tuple[str, ...]]:
-        """The namespaces read other than by a scan (`search._scan`), by the scan that
-        ranks each when its read gives no page (`_scanned`)."""
-        scan = _scan_method()
-        out: dict[Method, list[str]] = {}
-        for leg in self.legs:
-            if leg.copy or leg.method in ("hnsw", "ivf"):
-                out.setdefault(leg.own_scan or scan, []).append(leg.namespace)
-        return {method: tuple(names) for method, names in out.items()}
+    def indexed(self) -> tuple[str, ...]:
+        """The namespaces read other than by a scan (`search._scan`): through their
+        graph, their clusters or their copy, none of which holds a shadow's rows."""
+        return tuple(
+            leg.namespace for leg in self.legs if leg.copy or leg.method in ("hnsw", "ivf")
+        )
 
     def leg(self, namespace: str) -> LegPlan:
         return next(leg for leg in self.legs if leg.namespace == namespace)

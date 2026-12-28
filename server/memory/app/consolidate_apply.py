@@ -325,6 +325,10 @@ async def _finish(
         return _answer(sent, SKIPPED, CHANGED)
     if not left:
         return _answer(sent, ALREADY_APPLIED, canonical_key=canonical_key)
+    # A different repository can produce the same summary key and text.
+    stored = summary.model_dump(include={"memory_type", "files", "tags"})
+    if not consolidate._compatible_cluster(left, stored=stored):
+        return _answer(sent, SKIPPED, CHANGED)
     if any(cover.covers(str(r["memory_key"])) for r in left):
         return _answer(sent, SKIPPED, CHECKS_REQUIRED)
     left.sort(key=lambda r: r["created_at"])
@@ -422,6 +426,9 @@ async def _apply(
         return _answer(sent, SKIPPED, CHANGED)
     # Oldest first, as the merge read them: the summary takes the newest row's type.
     cluster = sorted(previewed.values(), key=lambda r: r["created_at"])
+    # Files and repository tags can change without changing the previewed text.
+    if not consolidate._compatible_cluster(cluster):
+        return _answer(sent, SKIPPED, CHANGED)
     # A cluster with a key a required regression suite covers is left as it is, as
     # `memory.consolidate` leaves it.
     if any(cover.covers(str(r["memory_key"])) for r in cluster):

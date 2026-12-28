@@ -191,6 +191,11 @@ C++ one on `amd64`; TypeScript dependencies are prepared automatically.
   [Choose a memory setup](https://loom.clickhouse.com/agent-memory-selector) ·
   [Compare memory options](https://loom.clickhouse.com/docs/guides/compare-coding-agent-memory) ·
   [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
+- **Rules in `AGENTS.md` and `CLAUDE.md`.** Rules a person stated in coding sessions
+  become reviewed lines of `AGENTS.md`, `AGENTS.override.md` or `CLAUDE.md`, and each
+  line carries the memory it came from.
+  [Repository instruction files](./docs/features/memory/repo-instructions.md) ·
+  [Trim a rules file](./docs/guides/prune-agents-md-without-losing-rules.md)
 
 ### Also
 

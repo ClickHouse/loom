@@ -185,10 +185,13 @@ def test_the_withheld_scope_reads_the_withheld_sets_alone_under_the_same_removal
     assert "c" not in args and "c~derived" in args
     same_sets = LabelScope(targets=("c",), shadows={"c~derived": (R12,)}, org=ORG)
     assert withheld.cache_key != replace(same_sets, unheld=scope.unheld).cache_key
-    # Nothing withheld: a statement over it reads no row.
+    # Nothing withheld: a statement over it reads no row, an org-wide scope's neither.
     assert label_scope.namespaces_sql(label_scope.withheld_scope(_scope((R1,))), {}) == "(0)"
     empty = label_scope.withheld_scope(_scope((R1,)))
     assert label_scope.pg_namespaces(empty, label_scope.binder([]), row="") == "(FALSE)"
+    org_wide = label_scope.withheld_scope(LabelScope(targets=None, org=ORG))
+    assert label_scope.namespaces_sql(org_wide, {}) == "(0)"
+    assert not label_scope.admits({"namespace": "c"}, org_wide)
 
 
 def test_the_served_shadows_include_the_capped_ones() -> None:
@@ -392,8 +395,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     sets = _Sets(
         {"c~derived": ShadowSets((ShadowSet(R1, ("r1#0",)), ShadowSet(R12, ("r1#0", "r2#0"))))}
     )
-    # `audience_reads`: what a narrowed audience reads, None for none.
-    w = SimpleNamespace(sets=sets, reads={"r1"}, audience_reads=None)
+    # `audience_reads`: what a narrowed audience reads, None for none; `facts_asked`: the
+    # namespaces each read of the label facts asked about.
+    w = SimpleNamespace(sets=sets, reads={"r1"}, audience_reads=None, facts_asked=[])
 
     async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
         # The gate's answer: the caller's own reach, then a narrowed audience's.
@@ -403,6 +407,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         return _OrgState(settings={}, labelled=frozenset())
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        w.facts_asked.append(list(names))
         return {n: NamespaceLabelFacts() for n in names}
 
     monkeypatch.setattr(namespace_labels, "shadow_sets", sets)
@@ -446,7 +451,8 @@ async def test_the_sets_the_caller_reads_and_the_audience_does_not_are_withheld(
     withheld (`withhold`), and a count reads its rows. Fails when such a set is left out,
     when a set the caller cannot read itself is counted (a count would reveal its rows),
     or when the cut alone marks the scope uncounted: only a capped shadow, whose unread
-    sets no count reads, does."""
+    sets no count reads, does. Fails too when the incarnation of a cut namespace takes a
+    read of its own beside that of the held ones."""
 
     async def row_reach(org: str, name: str, role: Any = None) -> bool:
         # The gate notes a namespace the caller reads and the audience does not as cut.
@@ -468,6 +474,7 @@ async def test_the_sets_the_caller_reads_and_the_audience_does_not_are_withheld(
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
         assert scope.shadows == {"c~derived": (R1,)}
         assert scope.withhold == {"c~derived": (R12,)} and not scope.uncounted
+        assert world.facts_asked == [["r1", "r2"]]
         world.sets.held["c~derived"] = ShadowSets(held, capped=True)
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
         assert scope.withhold == {"c~derived": (R12,)} and scope.uncounted
@@ -478,17 +485,17 @@ async def test_the_sets_the_caller_reads_and_the_audience_does_not_are_withheld(
     assert scope.withhold == {} and not scope.uncounted
 
 
-async def test_a_person_entry_the_audience_hides_is_withheld_for_its_person() -> None:
+def test_a_person_entry_the_audience_hides_is_withheld_for_its_person() -> None:
     """A person reading for a group holds their own entry under no audience and not under
     the group's: a set of it is withheld and counted. A person reading for themself holds
     it either way. Fails when the person's own rows go uncounted, or another person's are
     counted."""
     group = AdmitContext(reader="ana", audience="group:g")
-    caller = await namespace_labels._caller_admit(ORG, group, set())
+    caller = namespace_labels._caller_admit(group, frozenset())
     sets = {"c~derived": ShadowSets((ShadowSet(21, ("user:ana",)), ShadowSet(22, ("user:bo",))))}
     assert namespace_labels._audience_withheld(sets, group, caller) == ({"c~derived": (21,)}, False)
     own = AdmitContext(reader="ana", audience="user:ana")
-    assert await namespace_labels._caller_admit(ORG, own, set()) is own
+    assert namespace_labels._caller_admit(own, frozenset()) is own
     assert namespace_labels._audience_withheld(sets, own, own) == ({}, False)
 
 
@@ -538,17 +545,19 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
     monkeypatch.setattr(namespace_labels, "_state", state)
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
-    whole = (_ctx("r1#0", "r2#0"), False)
+    whole = (_ctx("r1#0", "r2#0"), False, frozenset[str]())
     assert await namespace_labels._admission(ORG, {"r1", "r2"}) == whole
     group = reach.Audience("group", name="g", sent="group:g")
     sets = _Sets({"c~derived": ShadowSets((ShadowSet(R1, ("r1#0",)),))})
     monkeypatch.setattr(namespace_labels, "shadow_sets", sets)
     with reach.bound(reach.Reach(org=ORG, audience=group)):
-        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False, frozenset())
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
         assert scope.shadows == {"c~derived": (R1,)} and not scope.uncounted
-        # The audience's cut is a verified answer: the scope stays whole.
-        assert await namespace_labels._admission(ORG, {"r1", "r2"}) == (_ctx("r1#0"), False)
+        # The audience's cut is a verified answer: the scope stays whole, and the cut
+        # namespace's entry, which the caller holds, is read with the held one's.
+        cut = (_ctx("r1#0"), False, frozenset({"r2#0"}))
+        assert await namespace_labels._admission(ORG, {"r1", "r2"}) == cut
         assert reach.audience_cut() and reach.withheld_namespaces() == {"r2"}
         sets.held["c~derived"] = ShadowSets((ShadowSet(R12, ("r1#0", "r2#0")),))
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
@@ -603,7 +612,8 @@ async def test_a_read_of_withheld_sets_reads_uncounted_until_a_count_reads_their
     """Fails when a scope whose sets the audience withheld marks no count, so a leg that
     never counts their rows reads whole, or when the count stays marked once a count read
     their shadow, so a search that counted them still reads partial. A count of the
-    shadow settles no mark of rows no read counts."""
+    shadow settles no mark of rows no read counts, and a note of no shadow marks
+    nothing."""
 
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
@@ -630,6 +640,10 @@ async def test_a_read_of_withheld_sets_reads_uncounted_until_a_count_reads_their
         reach.note_uncounted()
         coverage_tally.labels_counted(["c~derived"])
     assert marked.audience_uncounted
+    # A note of no shadow leaves nothing to settle and marks nothing.
+    with coverage_tally.collect() as none_withheld:
+        reach.note_label_withheld(frozenset())
+    assert not none_withheld.audience_uncounted
 
 
 async def test_admission_keeps_no_handler_check_and_asks_a_bounded_few_at_once(
@@ -656,7 +670,7 @@ async def test_admission_keeps_no_handler_check_and_asks_a_bounded_few_at_once(
     monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
     names = {f"r{i}" for i in range(40)}
     with request_work.bind(request_work.RequestWork()), request_work.handler_checks_noted():
-        admit, _ = await namespace_labels._admission(ORG, names)
+        admit, _, _ = await namespace_labels._admission(ORG, names)
         authz.note_admitted(auth, ORG, "c", authz.Role.VIEWER)  # the handler's own check
         assert request_work.handler_checks() == {(ORG, "c"): ("VIEWER", int(authz.Role.VIEWER))}
     assert admit == _ctx(*(f"{n}#0" for n in names))
@@ -677,8 +691,16 @@ async def test_a_request_asks_the_gate_once_per_label_namespace(
     monkeypatch.setattr(authz, "row_reach", row_reach)
     token = namespace_labels.reach_memo.set(namespace_labels.GateChecks())
     try:
-        assert await namespace_labels._admission(ORG, {"r1", "r2"}) == (_ctx("r1#0"), False)
-        assert await namespace_labels._admission(ORG, {"r1", "r3"}) == (_ctx("r1#0"), False)
+        assert await namespace_labels._admission(ORG, {"r1", "r2"}) == (
+            _ctx("r1#0"),
+            False,
+            frozenset(),
+        )
+        assert await namespace_labels._admission(ORG, {"r1", "r3"}) == (
+            _ctx("r1#0"),
+            False,
+            frozenset(),
+        )
     finally:
         namespace_labels.reach_memo.reset(token)
     assert sorted(asked) == ["r1", "r2", "r3"]
@@ -746,7 +768,7 @@ async def test_a_reach_unverified_earlier_in_the_request_leaves_the_scope_unread
         return None if name == "r2" else name == "r1"
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    assert await namespace_labels._admission(ORG, {"r2"}) == (_ctx(), True)
+    assert await namespace_labels._admission(ORG, {"r2"}) == (_ctx(), True, frozenset())
     scope, heard = await fail_closed.noting_unverified(
         namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
     )
@@ -777,8 +799,8 @@ async def test_scopes_built_at_once_share_the_gate_s_check_of_a_namespace(
             fail_closed.noting_unverified(namespace_labels._admission(ORG, {"r2", "r3"})),
         )
     assert sorted(asked) == ["r1", "r2", "r3"]
-    assert first == ((_ctx("r1#0"), True), True)
-    assert second == ((_ctx(), True), True)
+    assert first == ((_ctx("r1#0"), True, frozenset()), True)
+    assert second == ((_ctx(), True, frozenset()), True)
 
 
 @pytest.mark.usefixtures("gate_checks")
@@ -804,7 +826,7 @@ async def test_a_check_that_raises_fails_each_scope_awaiting_it_and_is_asked_aga
     assert [type(answer) for answer in burst] == [RuntimeError] * 3
     assert asked == ["r1"]
     down = False
-    assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+    assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False, frozenset())
     assert asked == ["r1", "r1"]
 
 
@@ -831,7 +853,7 @@ async def test_a_scope_that_stops_waiting_leaves_the_check_to_the_scope_still_aw
     with pytest.raises(asyncio.CancelledError):
         await cut
     release.set()
-    assert await kept == (_ctx("r1#0"), False)
+    assert await kept == (_ctx("r1#0"), False, frozenset())
     assert asked == ["r1"]
 
 
@@ -864,7 +886,7 @@ async def test_a_check_no_scope_awaits_any_longer_is_cancelled_and_asked_again(
         await cut
     await asyncio.wait_for(cancelled.wait(), 5)
     release.set()
-    assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+    assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False, frozenset())
     assert asked == ["r1", "r1"] and stopped == ["r1"]
 
 
@@ -898,7 +920,7 @@ async def test_a_scope_asking_while_a_check_is_being_cancelled_asks_the_gate_aga
     await asyncio.wait_for(stopping.wait(), 5)
     release.set()
     async with asyncio.timeout(5):
-        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False, frozenset())
     finish.set()
     await asyncio.wait_for(unwound.wait(), 5)
     assert asked == ["r1", "r1"]
@@ -940,7 +962,7 @@ async def test_a_scope_whose_other_check_raises_leaves_its_checks_to_the_scopes_
             await cancelled.wait()
         release.set()
         if other is not None:
-            assert await other == (_ctx("r2#0"), False)
+            assert await other == (_ctx("r2#0"), False, frozenset())
     assert sorted(asked) == ["r1", "r2"]
     assert stopped == ([] if shared else ["r2"])
 
@@ -972,7 +994,10 @@ async def test_a_request_s_scopes_take_turns_on_one_set_of_gate_check_slots(
             )
     finally:
         namespace_labels.reach_memo.reset(token)
-    assert answers == [(_ctx("r1#0", "r2#0"), False), (_ctx("r3#0"), False)]
+    assert answers == [
+        (_ctx("r1#0", "r2#0"), False, frozenset()),
+        (_ctx("r3#0"), False, frozenset()),
+    ]
     assert peak == 2
 
 
@@ -991,7 +1016,7 @@ async def test_a_check_runs_outside_the_asking_scope_s_clickhouse_blocks(
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
     with ch.stops_when_cut():
-        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False, frozenset())
         assert ch.statement_settings("SELECT 1")["readonly"] == 2
     assert ["readonly" in settings for settings in sent] == [False]
 
@@ -1011,13 +1036,13 @@ async def test_scopes_reading_under_two_reaches_at_once_each_ask_the_gate(
         await asyncio.sleep(0)
         return bound.person == "ann"
 
-    async def admitted_as(person: str) -> tuple[AdmitContext, bool]:
+    async def admitted_as(person: str) -> tuple[AdmitContext, bool, frozenset[str]]:
         with reach.rebound(reach.Reach(org=ORG, person=person)):
             return await namespace_labels._admission(ORG, {"r1"})
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
     ann, bob = await asyncio.gather(admitted_as("ann"), admitted_as("bob"))
-    assert ann == (_ctx("r1#0"), False) and bob == (_ctx(), False)
+    assert ann == (_ctx("r1#0"), False, frozenset()) and bob == (_ctx(), False, frozenset())
     assert sorted(asked) == ["ann", "bob"]
 
 

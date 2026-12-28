@@ -277,7 +277,8 @@ def _branch(
             conditions.append(set())
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
-    if method and conditions:
+    predicates = tuple(frozenset(c) for c in conditions)
+    if method and (conditions or identifiers):
         scoped.append(
             file_scoped_pairs.Method(
                 method,
@@ -286,9 +287,10 @@ def _branch(
                 frozenset(identifiers),
                 tuple(splits),
                 tuple(rejections),
+                conditions=predicates,
             )
         )
-    checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
+    checks = tuple(c for c in predicates if len(c) >= 2)
     if not checks or not compounds:
         return None
     identifiers.update(operation)
@@ -316,6 +318,7 @@ class BranchIndex(NamedTuple):
     overloads: frozenset[tuple[str, bytes]] = frozenset()
     filters: frozenset[tuple[str, bytes]] = frozenset()
     scoped: tuple[file_scoped_pairs.Method, ...] = ()
+    direct: tuple[file_scoped_pairs.Method, ...] = ()
 
 
 def branches(
@@ -348,15 +351,21 @@ def branches(
     overloads: set[tuple[str, bytes]] = set()
     filters: set[tuple[str, bytes]] = set()
     eligible = {path for path, *_ in targets}
+    # Only directly owned Python methods can supply evidence without a branch.
+    classes = {
+        d.path
+        for rows in catalog._owners.values()
+        for d in rows
+        if d.kind == "class" and d.path.endswith(".py")
+    }
     for path, text in sources.items():
-        # Every check below requires an if statement.
-        # This filter can only rule out a match. The syntax tree still decides.
-        if path not in eligible or "if" not in text:
+        if path not in eligible or ("if" not in text and path not in classes):
             continue
         # Filter sites in this file share one module scope.
         owners = cache(filter_owners)
         for fn in _methods(parser.parse(text.encode()).root_node):
-            if b"if" not in (fn.text or b""):
+            conditional = b"if" in (fn.text or b"")
+            if not conditional and path not in classes:
                 continue
             name = fn.child_by_field_name("name")
             if not name or not name.text:
@@ -372,6 +381,8 @@ def branches(
                 if path.endswith(".py")
                 else None
             )
+            if not conditional and not method:
+                continue
             if site := _branch(path, fn, label, words, method, scoped):
                 result.append(site)
             if not path.endswith(".ts"):
@@ -394,6 +405,7 @@ def branches(
         frozenset(callbacks),
         frozenset(overloads),
         frozenset(filters),
+        tuple(m for m in scoped if m.conditions),
         tuple(scoped),
     )
 

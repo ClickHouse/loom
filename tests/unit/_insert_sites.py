@@ -24,6 +24,7 @@ from pathlib import Path
 from server.core import label_scope
 from server.core.governance_fields import TABLE_KEYS
 from server.core.vectors.index.classes import CLASS_INDEXES
+from server.knowledge.store.vector_method_watch import STATE_SPECS
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,6 +118,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/core/vectors/index/class_index.py", "write_rows"): (
         frozenset(index.index_table for index in CLASS_INDEXES.values()),
         "a class's index rows, copied from a batch of one of its base tables",
+    ),
+    ("server/core/vectors/index/state.py", "write_report_slots"): (
+        frozenset(spec.state_table for spec in STATE_SPECS),
+        "the threshold watch writes report slots to each vector class's state table",
     ),
     ("server/identity/app/policy_witness.py", "_write"): (
         frozenset({"loom.agent_events", "loom.memory_exposures"}),
@@ -234,6 +239,9 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
         "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
         "its columns"
+    ),
+    ("server/knowledge/store/access_sets.py", "RESTAMP_COPY"): (
+        "carry:a move to a new access set copies the chunk index rows with their label columns"
     ),
     ("server/knowledge/store/chunks.py", "insert_chunks"): (
         "store:the chunks of a document write, each with its document row's label set"

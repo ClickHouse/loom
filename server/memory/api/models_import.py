@@ -28,8 +28,9 @@ from server.operations.base import LEDGER_WITHHELD
 MAX_IMPORT_ENTRIES = 200  # not a setting: a wire bound the request schema publishes
 # The longest item text, in characters, a bound on what one row stores. The row is
 # embedded and indexed by the first 1,200 characters of its JSON, non-ASCII characters as
-# themselves (`excerpt.EXCERPT_LIMIT`); a longer text is also cut into verbatim chunks, as
-# a long memory.set value is, up to `memory_set_chunk_max_chunks` of them.
+# themselves (`excerpt.EXCERPT_LIMIT`); a text whose stored JSON, which writes each
+# non-ASCII character as a six-character escape, runs past that is also cut into verbatim
+# chunks, as a long memory.set value is, up to `memory_set_chunk_max_chunks` of them.
 MAX_IMPORT_VALUE_CHARS = 30_000  # not a setting: a wire bound
 # The most tags one item carries, and the longest tag.
 MAX_IMPORT_TAGS = 64  # not a setting: a wire bound
@@ -171,11 +172,11 @@ class MemoryImportOutput(PerItemApplied):
     # How many entries sent `labels` and had their label computed from them, on a dry run
     # too; a server that does not take per-entry labels answers none.
     labels_applied: int = 0
-    # Entries written whose text runs past the excerpt their row is embedded by and whose
-    # verbatim chunks, which search reads, were stored, as a long memory.set value's are;
-    # on a dry run, those whose chunks would be. A `high` entry, never embedded, and one
-    # written as a `duplicate`, whose canonical answers for it, are not chunked, nor is an
-    # entry whose chunks failed to embed.
+    # Entries written whose stored JSON, where a non-ASCII character takes six, runs past
+    # their excerpt and whose verbatim chunks, which search reads, were stored, as a long
+    # memory.set value's are; on a dry run, those whose chunks would be. A `high` entry,
+    # never embedded, and one written as a `duplicate`, whose canonical answers for it,
+    # are not chunked, nor is an entry whose chunks failed to embed.
     chunked: int = 0
     # Of the `chunked` entries, those whose text runs past the chunk cap
     # (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it.
