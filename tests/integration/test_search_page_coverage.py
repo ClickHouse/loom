@@ -9,7 +9,6 @@ question ends at the first namespace of the token that holds a match.
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -17,8 +16,9 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import test_parked_pages as pages
 from tests.integration._eventually import eventually
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._resources import unique_org
 
 pytestmark = [pytest.mark.asyncio]
 
@@ -33,28 +33,12 @@ _FACTS = (
 )
 
 
-def _compact(body: Any) -> int:
-    return len(json.dumps(body, separators=(",", ":"), ensure_ascii=False))
-
-
-async def _post(http: httpx.AsyncClient, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    response = await past_rate_limit(lambda: http.post(f"/v1/{op}", json=body))
-    assert response.status_code == 200, f"{op}: {response.status_code} {response.text[:300]}"
-    return dict(response.json())
-
-
-def _client(base: str, token: str) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=60
-    )
-
-
-def _scoped_token(org: str, *namespaces: str) -> str:
+def _scoped_token(org: str, *namespaces: str, subject: str = "page-tier-reader") -> str:
     """A scoped token that reads `namespaces` as a viewer: their order is its priority."""
     from server.auth.jwt import mint_token
 
     return mint_token(
-        subject="page-tier-reader",
+        subject=subject,
         org=org,
         namespaces=list(namespaces),
         roles=[],
@@ -73,19 +57,18 @@ def _unread(out: dict[str, Any]) -> tuple[str, str | None, list[str] | None]:
     return leg["state"], leg.get("reason"), leg.get("namespaces")
 
 
-async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_left_unread(
-    control_plane_url: str, mint_test_token: Callable[..., str]
-) -> None:
-    """Fails when a page of a search whose vector search of the question ended before a
-    namespace answers its memory leg `searched`, names another reason or other namespaces
-    than the first answer, or answers `complete`."""
-    org, tag = unique_org("page-tier"), uuid.uuid4().hex[:6]
-    first, later = f"first-{tag}", f"later-{tag}"
+def _keys(out: dict[str, Any]) -> list[str]:
+    return [hit["memory_key"] for hit in out["memory"].get("results") or []]
+
+
+async def _seed(base: str, mint: Callable[..., str], org: str, first: str, later: str) -> None:
+    """Rows on one subject in two namespaces: each of `_FACTS` in `first`, the first of
+    them in `later`."""
     for ns, facts in ((first, _FACTS), (later, _FACTS[:1])):
         # A token per namespace: a write is a read of its namespace, and `labels: []`
         # after a read of another namespace is refused.
-        seeder = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
-        async with _client(control_plane_url, seeder) as http:
+        seeder = mint(org=org, namespaces=[ns], roles=["writer"], subject=f"seed-{ns}")
+        async with pages._client(base, seeder) as http:
             for i, fact in enumerate(facts):
                 body = {
                     "org": org,
@@ -98,11 +81,14 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
                     # its content comes from.
                     "labels": [],
                 }
-                await _post(http, "memory.set", body)
+                await pages._post(http, "memory.set", body)
 
-    # The question is the first row's own text, so that row's match is past the stop.
-    # `explain` serves every hit, the ones a leading answer holds back too.
-    asked = {
+
+def _question(org: str, first: str) -> dict[str, Any]:
+    """The search of every namespace its caller reads, asked from `first` in the words of
+    that namespace's first row, so that row's match is past the stop. `explain` serves
+    every hit, the ones a leading answer holds back too."""
+    return {
         "org": org,
         "namespace": first,
         "query": f"The cache warm-up in {first} {_FACTS[0]}",
@@ -111,50 +97,56 @@ async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_le
         "coverage": "full",
         "explain": True,
     }
-    rows = {f"note-{first}-{i}" for i in range(len(_FACTS))}
-    async with _client(control_plane_url, _scoped_token(org, first, later)) as http:
 
-        async def ended_at_the_first() -> dict[str, Any] | None:
-            out = await _post(http, "search.query", asked)
-            served = {h["memory_key"] for h in out["memory"].get("results") or []}
-            return out if rows <= served and _memory_leg(out)["state"] == "partial" else None
 
-        full = await eventually(ended_at_the_first, max_wait=30, description="the first rows")
+async def _stopped(http: httpx.AsyncClient, asked: dict[str, Any]) -> dict[str, Any]:
+    """The uncut answer to `asked` (`_question`) once it serves every row of its namespace
+    and its memory leg was read partly."""
+    rows = {f"note-{asked['namespace']}-{i}" for i in range(len(_FACTS))}
+
+    async def ended_at_the_first() -> dict[str, Any] | None:
+        out = await pages._post(http, "search.query", asked)
+        return out if rows <= set(_keys(out)) and _memory_leg(out)["state"] == "partial" else None
+
+    return await eventually(ended_at_the_first, max_wait=30, description="the first rows")
+
+
+async def _cut_after_one(
+    http: httpx.AsyncClient, asked: dict[str, Any], full: dict[str, Any]
+) -> dict[str, Any]:
+    """`asked` again under a budget of about `full`, its uncut answer, with one hit: the
+    cut parks the hits it leaves out."""
+    head = {**full, "memory": {**full["memory"], "results": full["memory"]["results"][:1]}}
+    cut = await pages._post(
+        http, "search.query", {**asked, "reply_chars": pages._compact(head) + 600}
+    )
+    assert cut["truncated"] is True and cut["cut"]["reason"] == "reply_budget"
+    return cut
+
+
+async def test_the_pages_of_a_cut_search_name_the_namespaces_its_first_answer_left_unread(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when a page of a search whose vector search of the question ended before a
+    namespace answers its memory leg `searched`, names another reason or other namespaces
+    than the first answer, or answers `complete`."""
+    org, tag = unique_org("page-tier"), uuid.uuid4().hex[:6]
+    first, later = f"first-{tag}", f"later-{tag}"
+    await _seed(control_plane_url, mint_test_token, org, first, later)
+    asked = _question(org, first)
+    async with pages._client(control_plane_url, _scoped_token(org, first, later)) as http:
+        full = await _stopped(http, asked)
         unread = _unread(full)
         assert unread == ("partial", "tier_stop", [later])
         assert "cut" not in full, full["cut"]
-        hits = [h["memory_key"] for h in full["memory"]["results"]]
-
-        # A budget of about the answer with one hit: the cut parks the hits it leaves out.
-        head = {**full, "memory": {**full["memory"], "results": full["memory"]["results"][:1]}}
-        cut = await _post(http, "search.query", {**asked, "reply_chars": _compact(head) + 600})
-        assert cut["truncated"] is True and cut["cut"]["reason"] == "reply_budget"
+        hits = _keys(full)
+        cut = await _cut_after_one(http, asked, full)
         assert _unread(cut) == unread and cut["coverage"]["complete"] is False
-        kept = [h["memory_key"] for h in cut["memory"]["results"]]
-        assert 0 < len(kept) < len(hits)
-
-        async def page_of(arguments: dict[str, Any]) -> dict[str, Any]:
-            """The page `arguments` names, once it is readable: a cut parks its list by an
-            unwaited insert, and a read ahead of its flush finds none."""
-
-            async def served() -> dict[str, Any] | None:
-                out = await _post(http, "search.query", arguments)
-                return None if out.get("abstain_code") == "page_expired" else out
-
-            return await eventually(served, max_wait=30, description=f"page {arguments['page']}")
-
-        pages, body = [], cut
-        while (body.get("cut") or {}).get("next"):
-            call = body["cut"]["next"]
-            assert call["op"] == "search.query" and call["arguments"]["page"].startswith("page/")
-            # The view of a page's coverage is the page request's own.
-            body = await page_of({**call["arguments"], "coverage": "full"})
-            pages.append(body)
-            assert len(pages) < 30, "the pages never end"
-        assert pages
-        for page in pages:
-            assert _unread(page) == unread, page["coverage"]
-            assert page["coverage"]["complete"] is False, page["coverage"]
-        # The pages serve the hits the cut left out, each once and in order.
-        paged = [h["memory_key"] for page in pages for h in page["memory"].get("results") or []]
-        assert kept + paged == hits
+        assert 0 < len(_keys(cut)) < len(hits)
+        served, answers = await pages._pages(http, "search.query", cut, _keys)
+    assert answers
+    for page in answers:
+        assert _unread(page) == unread, page["coverage"]
+        assert page["coverage"]["complete"] is False, page["coverage"]
+    # The cut answer and its pages serve the uncut answer's hits, each once and in order.
+    assert served == hits

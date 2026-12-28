@@ -39,7 +39,7 @@ from server.core.read_envelope import (
 )
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.app import facet_reads, parked_reads
+from server.knowledge.app import facet_reads, parked_reads, readable
 from server.knowledge.app.knowledge_search import SearchRequest
 from server.knowledge.app.repo_docs import RepoSearchRequest
 from server.knowledge.app.search import HybridSearchQuery
@@ -77,6 +77,17 @@ def _caller() -> Any:
     set_current_auth(_auth())
     yield
     set_current_auth(None)
+
+
+@pytest.fixture(autouse=True)
+def _reads_every_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller reads every namespace a parked leg names, in place of the check of
+    each as a read of its own (`readable_subset`)."""
+
+    async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
+        return [namespace, *(ns for ns in names if ns != namespace)]
+
+    monkeypatch.setattr(readable, "readable_subset", subset)
 
 
 @pytest.fixture
@@ -699,9 +710,10 @@ async def test_a_page_that_reads_its_documents_from_refs_alone_restates_their_an
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:
     """A cut of a listing whose knowledge leg left namespaces unread parks the leg beside
-    the cursor. Fails when the list holds no such leg, when a page whose refs fill `top_k`,
-    which runs no search past the cursor, answers the leg searched and itself complete, or
-    when a page that does run that search answers another leg than the run's own."""
+    the cursor. Fails when the list holds no such leg, or when a page of it answers the
+    leg searched and itself complete: one whose refs fill `top_k`, which runs no search
+    past the cursor, or one whose own search past the cursor read its scope whole, which
+    counts that search's hits too."""
     unread = ["ops", "labs"]
     answer = _listing_answer()
     answer.coverage = present_coverage(
@@ -735,10 +747,87 @@ async def test_a_page_that_reads_its_documents_from_refs_alone_restates_their_an
         1,
     )
     assert complete is False
-    # With room past the ref, the page's own search of the scope answers the leg.
-    knowledge, _ = await leg_of(3)
+    # With room past the ref the page searches on, and reads its scope whole: the list
+    # is no more complete for the documents before the cursor.
+    knowledge, complete = await leg_of(3)
     assert listing.searched == 1
-    assert (knowledge.state, knowledge.reason, knowledge.hits) == ("searched", None, 2)
+    assert (knowledge.state, knowledge.reason, knowledge.namespaces, knowledge.hits) == (
+        "partial",
+        "fanout_limit",
+        unread,
+        2,
+    )
+    assert complete is False
+
+
+def test_a_listings_page_keeps_the_state_of_a_leg_its_list_holds() -> None:
+    """A page of a listing searches its documents again past the cursor and expands the
+    links of the ones it lists. Fails when a page whose own search or expansion was whole
+    answers that leg searched where its list holds it not searched whole, or without its
+    own hits; or when a page whose own leg was not whole answers the list's in its place."""
+    held = {
+        "knowledge": fanout_leg("knowledge", ["ops"], hits=7),
+        "links_expand": LegCoverage(leg="links_expand", state="cut_off", reason="deadline"),
+    }
+    answer = parked.PageAnswer("page/k", {"knowledge": [(0, object())]}, 0, unsearched=held)
+
+    def legs(own: LegCoverage, expanded: LegCoverage) -> list[tuple[Any, ...]]:
+        """The legs of the page whose search past the cursor answered `own` and whose
+        expansion answered `expanded`; the page is not complete."""
+        searched = Coverage(complete=True, summary="", legs=[own])
+        cov = parked._listing_coverage(
+            answer, searched, facet_reads.Counted(), expanded, view="full"
+        )
+        assert cov.complete is False
+        return [(leg.leg, leg.state, leg.reason, leg.namespaces, leg.hits) for leg in cov.legs]
+
+    whole = LegCoverage(leg="knowledge", state="searched", hits=2)
+    linked = LegCoverage(leg="links_expand", state="searched", hits=4)
+    assert legs(whole, linked) == [
+        ("knowledge", "partial", "fanout_limit", ["ops"], 3),
+        ("links_expand", "cut_off", "deadline", None, 4),
+    ]
+    stopped = LegCoverage(
+        leg="knowledge", state="partial", reason="tier_stop", namespaces=["labs"], hits=2
+    )
+    down = LegCoverage(leg="links_expand", state="unavailable", reason="BACKEND_UNAVAILABLE")
+    assert legs(stopped, down) == [
+        ("knowledge", "partial", "tier_stop", ["labs"], 3),
+        ("links_expand", "unavailable", "BACKEND_UNAVAILABLE", None, None),
+    ]
+
+
+async def test_a_page_after_one_that_fit_its_budget_restates_the_lists_legs(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """The second page of a cut listing fits its budget, so it names the page of its next
+    documents itself, in a list of its own. Fails when that list holds none of the legs
+    the cut answer did not search whole, or when the third page, which reads it, lists
+    none of them or reads complete."""
+    held = {
+        "conversations": {
+            "state": "partial",
+            "reason": "fanout_limit",
+            "namespaces": ["ops", "labs"],
+        }
+    }
+    _Listing(monkeypatch)
+    cut = {**_blob([_ref("doc://a")]), "legs": held}
+    second = await parked.search_query_recent_page(_call(), ("page/x", 0, cut))
+    assert second is not None and second.coverage is not None
+    assert second.coverage.complete is False
+    [row] = blobs
+    listed = row["blob"]
+    assert (listed["cursor"], listed["refs"], listed.get("legs")) == ("cursor-two", [], held)
+    third = await parked.search_query_recent_page(_call(), ("page/y", 0, listed))
+    assert third is not None and third.coverage is not None
+    assert [
+        (leg.leg, leg.state, leg.reason, leg.namespaces, leg.hits) for leg in third.coverage.legs
+    ] == [
+        ("knowledge", "searched", None, None, 1),
+        ("conversations", "partial", "fanout_limit", ["ops", "labs"], 0),
+    ]
+    assert third.coverage.complete is False
 
 
 async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(

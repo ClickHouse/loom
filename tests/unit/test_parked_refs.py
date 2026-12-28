@@ -38,7 +38,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import knowledge_search
+from server.knowledge.app import knowledge_search, readable
 from server.memory.api.models_loom_search import (
     CatalogSearchHit,
     LiveSearchHit,
@@ -79,6 +79,18 @@ def _caller() -> Any:
     set_current_auth(_auth())
     yield
     set_current_auth(None)
+
+
+@pytest.fixture(autouse=True)
+def _reads_every_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller reads every namespace a parked leg names, in place of the check of
+    each as a read of its own (`readable_subset`). A case of a caller that reads fewer
+    sets its own."""
+
+    async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
+        return [namespace, *(ns for ns in names if ns != namespace)]
+
+    monkeypatch.setattr(readable, "readable_subset", subset)
 
 
 @pytest.fixture
@@ -1440,8 +1452,8 @@ async def test_each_ops_list_holds_the_leg_and_its_page_restates_it(
 async def test_a_page_restates_every_leg_its_first_answer_did_not_search_whole(
     monkeypatch: pytest.MonkeyPatch, parked_blobs: list[dict[str, Any]]
 ) -> None:
-    """A page is no more complete than the answer it continues, whichever hits the cut
-    left out. Fails when a search whose vector search of the question ended at a tier,
+    """A page is no more complete for a leg than the answer it continues, whichever hits
+    the cut left out. Fails when a search whose vector search of the question ended at a tier,
     cut after its memory hits, parks no memory leg; when its page, which reads documents
     alone, lists no memory leg, counts a memory hit or answers complete; when the leg of
     something no page reads, here the profile, is not listed again; or when a leg the
@@ -1537,6 +1549,64 @@ async def test_a_page_reads_of_a_parked_leg_the_fields_it_restates_alone(
         "hits": 1,
         "namespaces": _UNREAD,
     }
+
+
+async def test_a_page_restates_a_leg_of_a_state_it_does_not_know_as_read_partly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list another build parked never fails a page. Fails when a leg whose state this
+    build does not know stops the page, is restated otherwise than `partial` with the
+    reason and the namespaces the list holds, or leaves the page complete."""
+    monkeypatch.setattr(parked, "_serve_section", _serve_items)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    held = {
+        "conversations": {**_parked_leg("fanout_limit"), "state": "read_elsewhere"},
+        "profile": {"state": "queued", "reason": "a_reason_of_another_build"},
+    }
+    blob = _list_of([_turn_ref("a")], legs=held)
+    answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+    assert answer is not None
+    cov = parked.page_coverage(answer, view="full")
+    assert _legs(cov) == [
+        ("conversations", "partial", "fanout_limit", _UNREAD, 1),
+        ("profile", "partial", "a_reason_of_another_build", None, 0),
+    ]
+    assert cov.complete is False
+
+
+async def test_a_page_names_only_the_namespaces_its_caller_reads_when_it_is_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page names only namespaces its caller reads when the page is served. Fails when
+    a leg a list holds names another on a page, in the leg or in the summary; when the
+    names are not checked for the call's org and namespace; when a leg whose names all
+    drop loses its state or its reason; or when such a page reads complete."""
+    monkeypatch.setattr(parked, "_serve_section", _serve_items)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    reads: set[str] = {"ops"}
+    checked: list[tuple[str, str, list[str]]] = []
+
+    async def subset(org: str, namespace: str, names: list[str], **_k: Any) -> list[str]:
+        checked.append((org, namespace, sorted(names)))
+        return [namespace, *(ns for ns in names if ns in reads)]
+
+    monkeypatch.setattr(readable, "readable_subset", subset)
+    blob = _list_of([_turn_ref("a")], legs={"conversations": _parked_leg("fanout_limit")})
+
+    async def served() -> Coverage:
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+        assert answer is not None
+        return parked.page_coverage(answer, view="full")
+
+    cov = await served()
+    assert _legs(cov) == [("conversations", "partial", "fanout_limit", ["ops"], 1)]
+    assert checked == [(ORG, NS, ["labs", "ops"])]
+    assert "labs" not in cov.model_dump_json()
+    reads.clear()
+    cov = await served()
+    assert _legs(cov) == [("conversations", "partial", "fanout_limit", None, 1)]
+    assert cov.complete is False and REASON_WORDS["fanout_limit"] in cov.summary
+    assert "ops" not in cov.model_dump_json() and "labs" not in cov.model_dump_json()
 
 
 async def test_a_knowledge_page_names_what_it_served_otherwise_than_asked(

@@ -1269,6 +1269,39 @@ def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> No
     assert first == "loom_search 'freeze': 1 memory, 0 knowledge hit."
 
 
+def test_a_page_counts_no_zero_for_a_section_read_partly_that_it_serves_no_hit_of() -> None:
+    """A page restates each leg its first answer read partly, with no hit where it reads
+    no ref of that section, and the coverage summary names the leg. Fails when the count
+    line of a page prints a zero for such a section, as for one searched with nothing
+    found; when the first answer, which searched it, prints none; or when a page whose
+    budget cut that section's hits leaves out the count that says how many."""
+    from server.transport.mcp_tools import SearchCut, search_answer
+
+    partly = {"state": "partial", "reason": "fanout_limit", "namespaces": ["ops"], "hits": 0}
+    legs = [
+        {"leg": "memory", "state": "searched", "hits": 1},
+        {"leg": "knowledge", **partly},
+        {"leg": "conversations", **partly},
+    ]
+    payload = {
+        **_reviewed_payload(1),
+        **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
+        "coverage": {"complete": False, "summary": "", "legs": legs},
+    }
+
+    def counts(cut: SearchCut | None = None, **arguments: Any) -> str:
+        out = search_answer(payload, {"query": "freeze", **arguments}, "team", cut=cut)
+        return str(out["content"][0]["text"]).splitlines()[0]
+
+    assert counts() == "loom_search 'freeze': 1 memory, 0 knowledge, 0 conversation hit."
+    assert counts(page="page/p@2") == "loom_search 'freeze': 1 memory hit."
+    rest = {"tool": "loom_search", "arguments": {"page": "page/p@4"}}
+    left_out = SearchCut({"reason": "reply_budget", "dropped": 2, "next": rest}, {"knowledge": 2})
+    assert counts(left_out, page="page/p@2") == (
+        "loom_search 'freeze': 1 memory, 0 knowledge (2 more cut) hit."
+    )
+
+
 @pytest.mark.parametrize("explain", [False, True])
 def test_the_lean_result_keeps_skipped(explain: bool) -> None:
     """Fails when the structured result drops `skipped` from a section with no results:
