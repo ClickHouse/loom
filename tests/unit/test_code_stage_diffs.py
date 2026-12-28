@@ -77,7 +77,9 @@ async def test_write_symbol_diff_keeps_rewrites_and_tombstones() -> None:
     assert stats.symbols_tombstoned_ids == ["id-gone"]
     assert [s["symbol_id"] for s in stats.symbol_summaries] == ["id-kept", "id-moved"]
     # the keys the pack lists a kept file's live symbols with
-    assert {tuple(s) for s in stats.symbol_summaries} == {pass_commit._PACK_SYMBOL_KEYS}
+    assert {frozenset(s) for s in stats.symbol_summaries} == {
+        frozenset(pass_commit._PACK_SYMBOL_KEYS)
+    }
 
     # the same symbols over the rows just written: every key is kept
     settled = _Repo({"code_symbols": [live["id-kept"], rewritten]})
