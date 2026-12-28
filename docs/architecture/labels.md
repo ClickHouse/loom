@@ -405,9 +405,10 @@ opt-out list: a new namespace's dry run hashes the admin grant the call stores, 
 retry reads back. MCP refuses every label field at field level with `OP_NOT_ON_MCP`, a
 dry run's too: the dashboard's Governance tab and `loom namespace set` carry them.
 
-`audit.list`, `erasure.export` and a snapshot's audit tail answer that audit row as the
-settings are read back: each `default_label` list, before and after, holds the namespaces
-the caller reads, in stored order, and `default_label_hidden` beside it counts the others
+`audit.list`, `erasure.export` and a snapshot's audit tail answer the
+`namespace.label_settings` row as the settings are read back: each `default_label` list,
+before and after, holds the namespaces the caller reads, in stored order, and
+`default_label_hidden` beside it counts the others
 (`label_settings_audit.scoped_label_subject`, with one viewer check for each name of a
 read). The preview hash covers every name of the label, so a row that leaves a name out
 carries it as its length alone, `{"chars": 64}`, the form an op's audit row keeps a field
