@@ -24676,7 +24676,7 @@ export interface MemoryUpdateByIdInput {
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
   /** labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. Default auto. */
   per_item_outcome?: "auto" | "labelled";
-  /** Preview the disclosure sent beside it and store nothing; refused without disclosure. Default false. */
+  /** Preview the disclosure, or the share (per_item_outcome labelled), sent beside it and store nothing; refused without either. Default false. */
   dry_run?: boolean;
 }
 
@@ -34872,10 +34872,12 @@ export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
  * whose code is the class's code and whose `reason` is listed raises that class.
  */
 export const REASON_CLASSES: ReadonlyMap<string, string> = new Map([
+  ["audience_person_entry", "LabelRefused"],
   ["delegation_required", "DelegationRequired"],
   ["derivation_required", "LabelRefused"],
   ["derivation_unknown", "LabelRefused"],
   ["derived_from_mirror", "LabelRefused"],
+  ["disclosure_incomplete", "LabelRefused"],
   ["label_too_wide", "LabelRefused"],
   ["per_item_label_over_limit", "LabelRefused"],
 ]);

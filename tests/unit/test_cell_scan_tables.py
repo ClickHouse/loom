@@ -340,6 +340,7 @@ _DATA_TABLES = frozenset(
         "loom.tasks",
         "loom.upstream_budgets_km",
         "loom.user_state",
+        "loom.vector_access_sets",
         "loom.vector_centroids",
         "loom.working_memory",
         # A row is written only for a request admitted for its org that reached its write.

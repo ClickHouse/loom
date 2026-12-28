@@ -762,6 +762,8 @@ export interface InheritedAnswer {
   written: boolean;
   consequence: string;
   folds: string[];
+  /** An org dry run's: where the change would reach. */
+  reach?: Reach | null;
 }
 
 /** POST /v1/namespace.set_inherited_ontology. The term's `sha256` goes as `if_match_sha256`,
@@ -1185,10 +1187,10 @@ export interface OntologyExport {
  *  (`isOpAbsent`). */
 export async function exportOntology(
   id: Scope,
-  { format, withMeta }: { format: OntologyFileFormat; withMeta: boolean },
+  { format, withMeta, signal }: { format: OntologyFileFormat; withMeta: boolean; signal?: AbortSignal },
 ): Promise<OntologyExport> {
   const { path, body } = vocabularyOp(id, "export_ontology");
-  return post(path, { ...body, format, with_meta: withMeta });
+  return post(path, { ...body, format, with_meta: withMeta }, signal);
 }
 
 /** What applying a file does to one term (`namespace.plan_ontology`'s rows). */

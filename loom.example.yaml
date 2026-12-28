@@ -1587,9 +1587,10 @@ settings:
   # names, then counts and dates are left out, and a line says so. [live]
   # assistant_catalog_chars: 12000
 
-  # Characters of the namespace guide in a corpus answer's system block, its heading and
-  # fence included, cut at a line break with a note when longer; 0, or a bound too small
-  # to hold the heading and the fence, leaves the guide out. [live]
+  # Characters of the guides of a corpus answer's namespaces in its system block,
+  # headings and fences included: guides over it share it, each cut at a line break with
+  # a note; 0, or a bound too small to hold the heading and a fence, leaves the guides
+  # out. [live]
   # assistant_guide_chars: 8000
 
   # Share of each hard answer budget (model steps, tool calls, tokens, context, cost,
@@ -4022,9 +4023,11 @@ settings:
   # Of those, builds of one org at once, 1 to 32. [live]
   # vector_index_builds_in_flight_per_org: 1
 
-  # Active parts one vector index or coded copy table may take, 10 to 10,000, and a
-  # managed service's 4 times it; a new documents graph is held while every table is at
-  # it. [live]
+  # Active parts one vector index or coded copy table may take, 10 to 10,000, and at
+  # most half the table's max_parts_in_total: the rest is room for the parts inserts
+  # make before merges, so no insert meets ClickHouse's part limit. A new documents
+  # graph is held while every table is at it; a clustered copy gets partitions of its
+  # own only within it. [live]
   # vector_index_part_budget: 2500
 
   # How many of a vector class's graph tables, 1 to 4, new graph builds are placed in:
@@ -4162,6 +4165,10 @@ settings:
   # clusters once they are verified), or `exact`, a full-precision scan. A namespace's
   # own choice (`knowledge.vector_search_set`) wins. [live]
   # vector_graph_fallback: "copy"
+
+  # Share of an access mirror's coded copy, 0.01 to 1, past which a search reads the
+  # whole mirror instead of the key ranges of the reader's access sets. [live]
+  # vector_access_set_fallback_share: 0.25
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
@@ -4480,9 +4487,8 @@ settings:
   # [live]
   # knowledge_bm25_capped_blocks_max: 10000
 
-  # Postings the lexical leg on a content shard reads of a query term in a namespace:
-  # down to the impact bucket where the namespace's posting counts reach this many, and
-  # in that bucket up to a document-key cut-off
+  # Postings the lexical leg on a content shard reads of a query term in a namespace,
+  # heaviest first: about this many, up to twice as many
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_postings_per_term: 1024
 
@@ -4734,7 +4740,9 @@ settings:
   # knowledge_source_self_service_enabled: true
 
   # Require protected automatic session capture and persist deployment privacy state.
-  # Off does not lift protection while the deployment latch remains set. [restart]
+  # Off does not lift protection while the deployment latch remains set. Mirrored
+  # sources serve while it is on and mirror readiness is green (`loom doctor`).
+  # [restart]
   # knowledge_mirrored_sources_enabled: false
 
   # Let an admin of a restricted namespace add a slack source that reads private

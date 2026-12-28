@@ -980,11 +980,11 @@ serves the decision's `confirmation`
   marks wrong, accepts, declines or withdraws.
 
 **People.** A correction's `fields` take `owner`, `due` and `decision_maker`; `""` clears one, and a field left unset
-stays. Each one sent is stored with the basis `reviewed`. An owner or decision maker sent as an email of someone with a
-Loom account, or as a person's address, is stored with that person's keys, as `decision.record` stores it, and the
-row's people tags follow, so the `owner` and `decision_maker` decision filters and the owner-left count find the new
-person; other text is stored as a name. The statement and its `content_sha256` change only when the outcome, reasoning
-or alternatives do. A correction confirms the decision as written, so a people field it leaves
+stays. Each one sent is stored with the basis `reviewed`. An owner or decision maker sent as an email a Loom account
+holds verified, or as a person address you can read, is stored with that person's keys, as `decision.record` stores
+it, and the row's people tags follow, so the `owner` and `decision_maker` decision filters and the owner-left count
+find the new person; other text is stored as a name. The statement and its `content_sha256` change only when the
+outcome, reasoning or alternatives do. A correction confirms the decision as written, so a people field it leaves
 unchanged whose basis is `field` or `asserted` turns `reviewed` too, and a `stated` or `self` one keeps its basis. A
 confirm names the owner, decision maker or due date whose basis is `field` or `asserted` in its record's `fields`, then
 restamps their bases as `reviewed` over the record version it read; the names, links, tags and `content_sha256` stay.

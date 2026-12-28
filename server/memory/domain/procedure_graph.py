@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 # --- limits (defensive caps; a procedure graph is small by construction) ---
 # not a setting: a stored graph of more nodes is one no read serves and a write refuses
@@ -183,22 +183,59 @@ class LocalContext(BaseModel):
     exits: list[str] = Field(default_factory=list)
 
 
+# The names a refusal's place may hold: the fields of the graph's models. As the models
+# stand, an error's location holds no other name. The filter keeps the place free of the
+# caller's text for a later model that refuses the keys it does not declare, or holds a
+# keyed field, whose errors name a key of the caller's graph.
+_FIELD_NAMES = frozenset(
+    name
+    for model in (ProcedureGraph, GraphNode, GraphEdge, NodeStats)
+    for name in model.model_fields
+)
+
+
+def _modelled(raw: dict[str, object]) -> ProcedureGraph:
+    """A graph of a caller's values read through the graph's model. One the model refuses
+    (a node with no `id`, a `kind` outside the enum, a value its field's type cannot
+    read, a string longer than its field holds) raises GraphValidationError with where
+    its first error stands and the model's message for it: `nodes.3.id: Field required`.
+    The place holds the positions in the model's lists, counted from 0, and the names of
+    its fields (`_FIELD_NAMES`) and no other part of the error's location; a graph
+    refused as a whole is named `graph`. The message is the model's for a field of the
+    types these models hold (strings, numbers, flags, enumerations, lists and nested
+    models, with no validator of their own), which states the constraint and never the
+    value. The model's own error quotes the values it refused, so only its first error's
+    location and message are read, without the input, and its own text is not kept. The
+    refusal is raised after the handler of the model's error ends, so that error is
+    neither the refusal's cause nor its context and a traceback of the refusal prints no
+    part of the graph."""
+    try:
+        return ProcedureGraph.model_validate(raw)
+    except ValidationError as refused:
+        first = refused.errors(include_url=False, include_context=False, include_input=False)[0]
+    place = ".".join(
+        str(part) for part in first["loc"] if isinstance(part, int) or part in _FIELD_NAMES
+    )
+    raise GraphValidationError(f"{place or 'graph'}: {first['msg']}")
+
+
 def normalize_graph(raw: dict[str, object] | ProcedureGraph | None) -> ProcedureGraph:
     """Validate and canonicalise a caller-supplied graph.
 
-    Enforces: node-id uniqueness, every edge endpoint resolves to a node, kind
-    enums, size caps, counts and weights an answer serves (`check_counts`),
+    Enforces: each node's and edge's shape in the graph's model, kind enums
+    included (`_modelled`), node-id uniqueness, every edge endpoint resolves to
+    a node, size caps, counts and weights an answer serves (`check_counts`),
     and that every node has a directed path to a terminal
     node (out-degree 0). Cycles are permitted — a retry/loop edge is a real
     execution structure — as long as the loop has an exit; a cycle no path
     leaves is a procedure that cannot finish and is rejected. Downstream code
     is still cycle-safe (live_steps and dominant_path never loop). Raises
     GraphValidationError on a structural problem so the operation layer can
-    400 rather than persist a corrupt graph.
+    answer 422 rather than persist a corrupt graph.
     """
     if raw is None:
         return ProcedureGraph()
-    graph = raw if isinstance(raw, ProcedureGraph) else ProcedureGraph.model_validate(raw)
+    graph = raw if isinstance(raw, ProcedureGraph) else _modelled(raw)
 
     if len(graph.nodes) > MAX_NODES:
         raise GraphValidationError(f"too many nodes ({len(graph.nodes)} > {MAX_NODES})")
@@ -275,10 +312,12 @@ def _nodes_without_terminal_path(graph: ProcedureGraph) -> set[str]:
 
 def steps_to_graph(steps: list[str]) -> ProcedureGraph:
     """Build a linear graph (n1 -> n2 -> ...) from flat steps. Used to give a
-    flat procedure a graph substrate so evolve/record_run apply uniformly."""
-    nodes = [GraphNode(id=f"n{i + 1}", kind="step", text=str(s)) for i, s in enumerate(steps)]
-    edges = [GraphEdge(src=f"n{i + 1}", dst=f"n{i + 2}", kind="dep") for i in range(len(steps) - 1)]
-    return ProcedureGraph(nodes=nodes, edges=edges)
+    flat procedure a graph substrate so evolve/record_run apply uniformly. A step is
+    its node's text, so steps the graph's model refuses (one longer than a node's text)
+    raise GraphValidationError as a caller's graph does (`_modelled`)."""
+    nodes = [{"id": f"n{i + 1}", "kind": "step", "text": str(s)} for i, s in enumerate(steps)]
+    edges = [{"src": f"n{i + 1}", "dst": f"n{i + 2}", "kind": "dep"} for i in range(len(steps) - 1)]
+    return _modelled({"nodes": nodes, "edges": edges})
 
 
 def _topo_order(graph: ProcedureGraph) -> list[str]:

@@ -553,7 +553,7 @@ def test_calls_switched_off_read_nothing_and_note_why(
 ) -> None:
     """Fails when, under LOOM_LLM_PROVIDER=none or with the org's model calls switched off,
     the check reads a document, notes a read, reads as one to send again, or warns of a
-    state an operator configured."""
+    state an operator or an org admin configured."""
     from server.settings import settings
 
     if off == "deployment":

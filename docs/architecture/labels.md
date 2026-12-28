@@ -3158,6 +3158,13 @@ leaves both live; the same share sent again finds the row shared already (items 
 kept entry), runs the protection check, retires what the other name still holds, and
 writes the row again under its own label.
 
+A share sent with `dry_run: true` runs the same checks, refused as the share would be,
+stores no label set and no row, and answers `updated: false`, `dry_run: true` and the
+count the share would answer: `withheld_from_readers`, or `withheld` when the readers
+cannot be counted. A row the call would answer as missing answers `dry_run: false`. The
+dashboard's Share states that count before its confirm. A build before the share's dry run
+refuses it 422 as a dry run without a disclosure, so nothing is stored there either.
+
 A share replaces no version under another `user_id`. A kept row whose write named `-` is
 filed under its person's `user_id`, so after a share the version under `-` stays as it
 was for that identity's readers. It carries none of the kept row's items, so nothing the
@@ -3458,7 +3465,8 @@ publish.
 `memory.update_by_id` publishes the row as it is: a change to the row sent beside
 `disclosure` is refused 422 (`field` names it), so its preview names the row's own items
 alone; edit the row in its own call, before or after. Its `dry_run` previews a disclosure
-only, and is refused 422 without one, as is `preview_sha256`.
+or a share (`per_item_outcome: labelled`, [kept versions and sharing](#kept-versions-and-sharing)),
+and is refused 422 without either; `preview_sha256` is refused without a disclosure.
 
 The call with `dry_run: true` is the preview, and so is one that sends neither `dry_run`
 nor `preview_sha256`; a build before disclosure stores that second form as a write
@@ -3684,9 +3692,12 @@ row's live head is not the version it names, and close it, as `withdrawn` when t
 another version and `gone` when it has none, once a read with sequential consistency
 confirms it, so its holders stop counting it: one close for every such request of a list,
 a write these read ops make. A request that read finds on its version, which a lagging
-replica showed moved on, is listed with the head it read. The worklist leaves out a declined
-request whose row has no live head in its shadow, which no new request can settle. Under the
-Postgres authority a close updates only a request still open; in ClickHouse it stores a new
+replica showed moved on, is listed with the head it read. When that read fails, the list
+leaves out every request the plain read showed moved on and names it in `degraded`
+(`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
+later list. The worklist leaves out a declined request whose row has no live head in its
+shadow, which no new request can settle. Under the Postgres authority a close updates only a
+request still open; in ClickHouse it stores a new
 version of each request it reads open just before. The person's drawer shows the request's
 state from one dry run of the row's own target, with beside it one naming no target, whose
 request it shows too when that names another target; a row kept in a personal collection,

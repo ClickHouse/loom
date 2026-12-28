@@ -1012,11 +1012,11 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
     spelling the directory ties to a subject (`aliases.spellings`) anywhere but in
     `_tied_spellings` and in the fence other planes ask (`ledger_reads.names_a_person`,
     which refuses a write for a match and selects no row), names `_tied_spellings`
-    anywhere but in `folded_spellings` and `names_the_users`, or reads the emails the
-    directory ties to a subject as verified (`aliases.verified_spellings`) anywhere but in
-    `_verified_person_hashes`, which keys of them only those `folded_spellings` keeps. A
-    new reader that selects a user's rows calls `folded_spellings`: a tied spelling, a
-    verified email too, can name another account."""
+    anywhere but in `folded_spellings`, or reads the emails the directory ties to a subject
+    as verified (`aliases.verified_spellings`) anywhere but in `_verified_person_hashes`,
+    which keys of them only those `folded_spellings` keeps. A new reader that selects a
+    user's rows calls `folded_spellings`: a tied spelling, a verified email too, can name
+    another account."""
     root = Path(__file__).resolve().parents[2] / "server"
     ties: dict[str, set[str]] = {}
     tied: dict[str, set[str]] = {}
@@ -1033,5 +1033,5 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
         "erasure/app/ledger_reads.py": {"names_a_person"},
         "erasure/app/saga_steps.py": {"_tied_spellings"},
     }
-    assert tied == {"erasure/app/saga_steps.py": {"folded_spellings", "names_the_users"}}
+    assert tied == {"erasure/app/saga_steps.py": {"folded_spellings"}}
     assert verified == {"erasure/app/saga_steps.py": {"_verified_person_hashes"}}

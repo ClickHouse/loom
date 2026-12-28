@@ -1620,3 +1620,57 @@ def test_a_quiet_turn_sends_the_stated_number_of_requests(world: _Store) -> None
     quiet = _run()
     assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, written)
     assert len(world.requests) == by_name("notion").requests
+
+
+def test_a_write_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is a wait, never the write's
+    refusal: the turn ends with its sync state as it was, nothing given up, and the next
+    pass writes the page."""
+    from server.knowledge.app import connected_accounts
+
+    real = source_sync_notion.native_write.write_native
+
+    async def _not_serving(*a: Any, **kw: Any) -> bool:
+        raise connected_accounts.NotServing()
+
+    before = json.loads(json.dumps(world.states))
+    monkeypatch.setattr(source_sync_notion.native_write, "write_native", _not_serving)
+    result = _run()
+    assert result.unconverted == 0 and world.states == before and world.docs == {}
+    monkeypatch.setattr(source_sync_notion.native_write, "write_native", real)
+    _run()
+    assert _uri(world, PAGE) in world.docs
+
+
+def test_a_page_read_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected source's checkout reads its standing, and so mirror readiness, before
+    each request (`CheckedAccess.authorization`): readiness that turns not green during a
+    page's read (`connected_accounts.NotServing`, a ValidationError) is a wait, never a read
+    that failed. The turn ends with its sync state as it was and no page waiting, and the
+    next pass with readiness green writes the page."""
+    from server.knowledge.app import connected_accounts, mirror_readiness
+
+    real = notion.page_blocks
+    green = {"now": False}
+
+    async def _checked(*a: Any, **kw: Any) -> Any:
+        if not green["now"]:
+            monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+            await connected_accounts._require_serving()
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(notion, "page_blocks", _checked)
+    before = json.loads(json.dumps(world.states))
+    _run()
+    assert world.states == before and world.docs == {}
+    green["now"] = True
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+    _run()
+    assert _uri(world, PAGE) in world.docs
+    assert not _detail(world).get("file_waits")

@@ -747,6 +747,7 @@
  "usage_meter_flush_interval_s",
  "usage_reconcile_interval_seconds",
  "usage_reconcile_slice_rows",
+ "vector_access_set_fallback_share",
  "vector_codes_first_multiplier_code",
  "vector_codes_first_multiplier_conversations",
  "vector_codes_first_multiplier_documents",

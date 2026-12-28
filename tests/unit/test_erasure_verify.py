@@ -168,7 +168,8 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
     assert {"loom.code_hnsw", "loom.other_hnsw_staging"} <= set(out)
     assert {"loom.decision_mining", "loom.publication_requests"} <= set(out)
-    assert len(out) == 206 and sum(out.values()) == 0
+    assert "loom.vector_access_sets" in out
+    assert len(out) == 207 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -340,6 +341,7 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     # the publication requests that name the user, as their person or as one of the people
     # they ask
     assert "loom.publication_requests" in out
+    assert "loom.vector_access_sets" not in out  # a set row names no one
     assert len(out) == 144
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go

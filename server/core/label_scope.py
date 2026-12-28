@@ -2357,6 +2357,13 @@ _DECISION_SAMPLE = (
     "item only when the reader's label condition admits its document or the reader's "
     "access list admits its copy at its exact address"
 )
+_MINING_STATE = (
+    "a document's mining state: its address, the revision to mine and where its mining "
+    "stands, never its text or its writer; only the mining worker fetches a row, and a "
+    "reply carries counts (a source's by state, a pass's held for a channel's notice), a "
+    "source's last mining time and newest reason code, and the namespace of a namespace's "
+    "uploads its reader's scope admits, never a row or an address"
+)
 _CAPTURE_WAITING = (
     "a capture waiting to land in loom.memory, its row and that row's label columns kept "
     "whole; no search or fetch serves it, only its landing reads it"
@@ -2407,6 +2414,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
             "them and serves none"
+        ),
+        "loom.vector_access_sets": (
+            "each distinct access list among an access mirror's documents, the hashes of "
+            "its access keys and its copy rows: a mirror's read takes set ids from them to "
+            "narrow its key ranges, serves none, and the per-row access check decides every "
+            "row"
         ),
         **dict.fromkeys(
             (
@@ -2658,11 +2671,13 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,
+        "loom.decision_mining": _MINING_STATE,
         **dict.fromkeys(
             (
                 "content.segments",
                 "content.document_blobs",
                 "content.postings",
+                "content.chunk_terms",
                 "content.vectors",
                 "content.vector_codes",
                 "content.access_groups",

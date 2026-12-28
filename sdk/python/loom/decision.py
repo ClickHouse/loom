@@ -248,8 +248,8 @@ class DecisionClient:
         `correct` writes the `outcome`, `reasoning`, `alternatives`, `owner`, `due` or
         `decision_maker` you give as a new version under the same key and confirms it
         ('' clears a person or the due date); the category and scenario stay. An `owner`
-        or `decision_maker` that is an email of someone with a Loom account, or a
-        person's address, links the person; other text is kept as a name. `reject`
+        or `decision_maker` that is an email a Loom account holds verified, or a person
+        address you can read, links the person; other text is kept as a name. `reject`
         marks the decision wrong: it leaves search and is not mined again from its quote;
         `reason` (up to 500 characters) is kept on the record, never on the memory.
         Marking wrong a decision another person confirmed or edited, or a pinned one,

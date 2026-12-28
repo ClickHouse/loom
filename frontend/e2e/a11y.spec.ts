@@ -342,6 +342,124 @@ for (const width of [1400, 375]) {
     expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
+
+  // The drawer's edit of a row whose dry run keeps it in the person's own scope: the notice
+  // before the save, naming the items, with its saves.
+  test(`the memory editor with its kept notice at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.set", (route) => {
+      const sent = route.request().postDataJSON();
+      route.fulfill({
+        json: sent.disclosure
+          ? {
+              dry_run: true,
+              disclosure_preview: {
+                items: ["Q3 plan"],
+                item_count: 1,
+                target_readers: 12,
+                newly_reading: 4,
+                readers_over: null,
+                preview_sha256: "e".repeat(64),
+              },
+            }
+          : {
+              dry_run: true,
+              withheld: {
+                reason: "derived_from_mirror",
+                message: `Some readers of ${NAMESPACE} may not read what this draws on, so it is kept in your own scope.`,
+                kept_in: { namespace: `${NAMESPACE}~derived`, user_id: "user:maya@example.com#kept" },
+                ways_forward: [],
+                items: ["Q3 plan", "Pricing notes"],
+                items_total: 2,
+              },
+            },
+      });
+    });
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: "Edit" }).click();
+    await expect(drawer.getByRole("button", { name: `Publish to ${NAMESPACE}…` })).toBeVisible();
+    await expect(drawer.getByText(/it draws on Q3 plan and Pricing notes/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  // Share with the readers its items admit, on a row kept for its person: the count its dry
+  // run states before the confirm.
+  test(`the Share dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({
+        json: memoryDetail(route.request().postDataJSON().memory_key, {
+          ...route.request().postDataJSON(),
+          memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+          label: { namespaces: [], person_only: true, lapsed: [], can_share: true },
+        }),
+      }),
+    );
+    await page.route("**/v1/memory.update_by_id", (route) =>
+      route.fulfill({ json: { updated: false, dry_run: true, withheld_from_readers: 3 } }),
+    );
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: "Share with readers its items admit" }).click();
+    const dialog = page.getByRole("dialog", { name: "Share with readers its items admit" });
+    await expect(dialog.getByText(`3 readers of ${NAMESPACE} will not see it; the others will.`)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  // Keeps contexts apart in a bot's detail, a platform admin's: the confirm says what the flag
+  // costs and that saving ends the bot's tokens.
+  test(`the bot's Keeps contexts apart confirm at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/admin/bots.list", (route) =>
+      route.fulfill({
+        json: {
+          bots: [
+            {
+              name: "triage-bot",
+              org: "acme",
+              active: true,
+              namespace_roles: [`${NAMESPACE}=writer`],
+              key: false,
+              issuer: "https://ci.example.com",
+              flags: {
+                read_only: false,
+                grants_only: false,
+                grants_only_max_role: "viewer",
+                acting_for: "attribution",
+                require_audience: false,
+                unknown: [],
+                delegation: "",
+              },
+              label: "",
+              audience_groups: [],
+              reads_as: [],
+              reads_as_complete: true,
+              quota: { rate_per_s: null, burst: null, daily_requests: 0, daily_cost_usd: 0, own: false },
+              use: { requests: 0, cost_usd: 0 },
+            },
+          ],
+          bot_flags: "enforced",
+          use_window_s: 86_400,
+          use_unread: false,
+        },
+      }),
+    );
+    await page.goto("/admin/users?tab=bots");
+    await page.getByRole("button", { name: "Details for triage-bot" }).click();
+    await page.getByRole("switch", { name: "Keeps contexts apart" }).click();
+    const dialog = page.getByRole("dialog", { name: "Keep contexts apart for triage-bot?" });
+    await expect(dialog.getByText("Saving ends this bot's current tokens", { exact: false })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
 }
 
 // A pair of duplicate memories with its texts open: the key is the row's disclosure, and the

@@ -375,9 +375,9 @@ class CorrectFields(BaseModel):
     category: str | None = Field(default=None, max_length=120)
     # Must equal the current scenario, as `category` (refused: key_change).
     scenario: str | None = Field(default=None, max_length=2000)
-    # Who carries the decision out, stored as confirmed by you. An email of someone with a
-    # Loom account, or a person's address, links the person; other text is kept as a name
-    # and is not linked. '' clears it, unset keeps it.
+    # Who carries the decision out, stored as confirmed by you. An email a Loom account
+    # holds verified, or a person address you can read, links the person; other text is
+    # kept as a name and is not linked. '' clears it, unset keeps it.
     owner: str | None = Field(default=None, max_length=200)
     # The date the owner committed to, stored as confirmed by you; '' clears it, unset
     # keeps it.

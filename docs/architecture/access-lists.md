@@ -256,6 +256,12 @@ covers the copy's end and the link names the copy by its address or by an alias 
 asserts. The proof an answer retains renews the read check before the answer is sent, not
 this filter.
 
+A mirror's discovery statements keep the candidates whose coarse access keys meet the
+reader's (`ReadPlan.discovery_keys`, the bucket keys included). A semantic leg with no
+filter reads them as key ranges of the mirror's coded copy, one for each access set whose
+keys meet the reader's ([access mirrors](vector-index-methods.md#access-mirrors)). Both
+only prune: the read check of each candidate decides.
+
 A report names the address of the copy it is about. `knowledge.reports.list` and
 `knowledge.reports.get` show that address to a caller whom the copy's list admits now,
 whatever its class: the reporter hands the address to the namespace's administrators, as
@@ -874,6 +880,10 @@ stored as sent: an upload is kept out only where an erasure removed the same doc
 the namespace whole, read from the namespace's entries under the document's namespace
 address, as the exclusion list names it. Removing the source, or erasing the namespace,
 removes its copies.
+
+A mirror's access sets hold each access key as its hash, the set id of that key alone, so
+a set row names no one and a user erasure has nothing to take from it; a namespace
+erasure deletes the mirror's sets (`vector_access_sets.delete`).
 
 ## What a namespace admin is shown
 
