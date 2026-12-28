@@ -46,6 +46,7 @@ def _files(owner: str = _OWNER) -> dict[str, str]:
     ("query", "owner"),
     [
         (_QUERY, _OWNER),
+        (_QUERY.replace("a discount coupon", "discount tags"), _OWNER.replace("coupons", "tags")),
         (_SAVED, _CACHE),
         (_CONTAINER, _CHECK),
         (

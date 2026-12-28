@@ -102,6 +102,11 @@ export interface KnowledgeSourceSync {
   /** With `absent_held` above 0: the documents the source held when that listing was
    *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
+  /** With `absent_held` above 0, for a source whose worker puts its documents in
+   *  partitions: each partition whose documents were held, judged on its own,
+   *  `partition` "" for the pooled documents. Empty otherwise; absent from an older
+   *  server. */
+  held_partitions?: HeldPartition[];
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
@@ -295,6 +300,28 @@ export interface KnowledgeSourceSync {
   /** The name of the container past the source's freshness bound longest (a Linear
    *  project's id); "" when none is, and absent from an older server. */
   lagging_container?: string;
+  /** Where the revalidation of a source whose kind reads its copies again stands; null before
+   *  its first pass and for a mirrored source, absent from an older server. */
+  revalidated?: KnowledgeSourceRevalidation | null;
+}
+
+/** The revalidation pass at the end of each sync turn, which reads again, oldest-checked
+ *  first, the copies a kind's listing cannot vouch for. */
+export interface KnowledgeSourceRevalidation {
+  /** When the walk over every copy in progress started; "" while none is. */
+  rotation_started_at: string;
+  /** When the last walk over every copy ended; "" before the first ends. */
+  previous_rotation_ended_at: string;
+  /** complete · partial · error; "" before the first. A later server may send another. */
+  last_pass: string;
+  /** Copies the upstream answered for in the last pass: read again, missing or moved; never a skipped one. */
+  last_checked: number;
+  /** Copies it retired because the upstream answered them missing. */
+  last_retired: number;
+  /** Moved copies whose old address it retired. */
+  last_moved: number;
+  /** Copies, missing or moved, whose retirement it deferred until the legal holds allow it; they stay live. */
+  last_held: number;
 }
 
 /** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
@@ -872,6 +899,9 @@ export interface KnowledgeSource {
    *  or absent to anyone else. */
   rules?: RuleOut[] | null;
   name: string;
+  /** The source's id, as `source.state_changed` webhook events name it; absent from an
+   *  older server. */
+  source_id?: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
@@ -2196,6 +2226,11 @@ const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
     (noun) =>
       `The source's owner reads it, and each member of this ${noun} who links their own account reads it through that account.`,
   ],
+  [
+    "presenters_listed",
+    (noun) =>
+      `Someone reads a copy only if they can see this ${noun}, presented their own account to the source, and their account's last listing held the item.`,
+  ],
 ]);
 
 // The same rules in a list's few words: who reads the copies.
@@ -2204,6 +2239,7 @@ const POLICY_SHORT = new Map<string, string>([
   ["source_permission_checked", "Per provider permissions"],
   ["owner_only", "Its owner"],
   ["current_team_access", "Its owner and linked members"],
+  ["presenters_listed", "Presenters who can open it"],
   ["unavailable", "Nobody for now"],
 ]);
 
@@ -3260,6 +3296,24 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
+/** A partition of an assigned source whose absent documents were held. */
+export interface HeldPartition {
+  partition: string;
+  absent: number;
+  copies: number;
+}
+
+/** One line for each partition whose documents are held while a retirement is held: its
+ *  name, or the pooled documents, and how many of its documents the listing no longer
+ *  named. None for a source the share was judged on whole, and from an older server. */
+export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held" | "held_partitions">): string[] {
+  if (!((sync.absent_held ?? 0) > 0)) return [];
+  return (sync.held_partitions ?? []).map(
+    (p) =>
+      `Held: ${p.partition ? `partition ${p.partition}` : "documents of small or no partitions"} (${p.absent} of ${p.copies} documents absent)`,
+  );
+}
+
 /** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -3304,6 +3358,32 @@ export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" 
   const ids = c.failing_item_ids.join(", ");
   const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
   return `${fmtInt(c.failing_items)} given up: ${ids}${more}`;
+}
+
+/** What a source's last revalidation pass did, and when its walk over every copy started or
+ *  the last one ended; "" before its first pass. A copy whose retirement waits on the legal
+ *  holds (one covers it, or they could not be read) is still live, so it is counted apart,
+ *  and only when there is one. A pass stopped while it read copies again retires none of
+ *  them, and one stopped while retiring leaves the rest to the next pass, so a partial pass
+ *  that retired and deferred nothing says so. A failed pass names what it retired or
+ *  deferred before the failure. */
+export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefined): string {
+  if (!r?.last_pass) return "";
+  const when = r.rotation_started_at
+    ? ` (rotation started ${relativeTime(r.rotation_started_at)})`
+    : r.previous_rotation_ended_at
+      ? ` (last rotation ended ${relativeTime(r.previous_rotation_ended_at)})`
+      : "";
+  const applied = r.last_retired + r.last_moved + r.last_held > 0;
+  const held = r.last_held ? `, ${fmtInt(r.last_held)} deferred until legal holds allow retirement` : "";
+  const counts = `${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved${held}`;
+  if (r.last_pass === "error") {
+    return `The last recheck failed${applied ? ` after ${counts}` : ""}; the next sync pass tries again${when}`;
+  }
+  const n = r.last_checked;
+  const line = `Rechecked ${fmtInt(n)} ${n === 1 ? "copy" : "copies"}: ${counts}${when}`;
+  if (r.last_pass !== "partial") return line;
+  return `${line}; last pass partial${applied ? "" : ": nothing retired"}`;
 }
 
 /** Under a containers table that lists fewer than the source has; "" when it lists all. */

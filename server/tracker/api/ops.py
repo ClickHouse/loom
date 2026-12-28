@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.core import per_item_scope
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import ReplyShape
 from server.tracker.api.models import (
@@ -157,7 +158,7 @@ tracker_duplicate_check = Operation(
     session_content=True,
     input_model=TrackerDuplicateCheckInput,
     output_model=TrackerDuplicateCheckOutput,
-    handler=handle_tracker_duplicate_check,
+    handler=per_item_scope.counted(handle_tracker_duplicate_check),
     # tracker.similar's legs side by side (600 ms) plus one state read;
     # a `related` verdict (~7% of calls) adds one small-model judge call of
     # ~1.3 s — the budget covers the judged path.

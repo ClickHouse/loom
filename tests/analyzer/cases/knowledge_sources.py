@@ -39,6 +39,7 @@ from server.knowledge.store import (
     group_members,
     item_links,
     mining_spend,
+    presenters,
     slack_removals,
     source_access,
     source_boards,
@@ -307,7 +308,7 @@ async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
     # A source's daily mining budget: the day's spend, the rows a spent budget queues, the
     # rows a changed selection reopens and the counts of the queued ones; and the rows a
     # mining of another link scope asks to compare a decision again.
-    await mining_spend.today(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
+    await mining_spend.for_day(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
     await mining_spend.add(ORG, NS, _SOURCE, _DATED.date(), {mining_spend.MINING: (0.5, 1)}, ch=ch)
     await decision_mining.queue_ripe(ORG, _SOURCE, _DATED, "budget", 1, ch=ch)
     await decision_mining.reopen(ORG, _SOURCE, ["not_selected", "excluded"], 1, ch=ch)
@@ -350,6 +351,32 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
     )
 
 
+async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The titles of a source's copies by item id, which a source's exposure reads."""
+    await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
+
+
+async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A person's present to an observed source: the org's observed sources the list
+    reads, the person's own row, the count against the cap, the row written, and the
+    delete of the source's rows when it is removed."""
+    await sources.active_with_access(ORG, "observed", ch=ch)
+    await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
+    await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    row = presenters.presenter_row(
+        ORG,
+        NS,
+        _SOURCE,
+        "reader@example.com",
+        connection_id="conn-1",
+        consented_at=_DATED,
+        notice_version=1,
+        version=1,
+    )
+    await presenters.write([row], ch=ch)
+    await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
@@ -360,6 +387,13 @@ def cases() -> list[Case]:
             facet_query.__name__,
             _document_count,
             {"filtered": (False, True), "mirrors": (False, True)},
+        ),
+        Case(
+            "observed_presenter_statements",
+            presenters.__name__,
+            _presenters,
+            {"storage_authority": ("clickhouse",)},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
@@ -378,6 +412,7 @@ def cases() -> list[Case]:
             {},
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
+        Case("source_copy_titles", sources.__name__, _copy_titles, {}),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
         Case("field_class_reads", field_classes.__name__, _field_classes, {}),
         Case("source_card_column_reads", catalog.__name__, _card_columns, {}),

@@ -56,7 +56,9 @@ def _no_admin_grant_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(source_ops, "_fill_access_counts", AsyncMock())
-    monkeypatch.setattr(source_ops, "_fill_mailboxes", AsyncMock())
+    # The mail cards' read asks the admin grant for a namespace with an assigned source;
+    # with no card, the mailboxes ask nothing.
+    monkeypatch.setattr(source_ops, "_mail_cards", AsyncMock(return_value={}))
     monkeypatch.setattr(source_unread, "answers", AsyncMock(return_value={}))
 
 

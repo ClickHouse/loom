@@ -138,7 +138,7 @@ _NOT_ON_TODAYS_LIST = {
 
 
 # A label as a read serves it for the namespace `hr`, on a row its reader can neither
-# disclose nor share.
+# disclose nor share, nor ask to have published.
 _HR_LABEL = {
     "namespaces": ["hr"],
     "person_only": False,
@@ -146,6 +146,7 @@ _HR_LABEL = {
     "can_disclose": False,
     "disclosure_target": None,
     "can_share": False,
+    "can_request_publication": False,
 }
 
 
@@ -436,6 +437,7 @@ def test_a_projection_keeps_the_label_of_a_labelled_row(
         "person_only": False,
         "can_disclose": False,
         "can_share": False,
+        "can_request_publication": False,
     }
     assert "label" not in served(None)
 

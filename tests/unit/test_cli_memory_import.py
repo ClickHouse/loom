@@ -408,10 +408,10 @@ def test_a_dry_run_counts_rows_duplicates_and_secret_holds_and_writes_nothing(
 def test_a_dry_run_counts_the_rows_it_would_cut_into_chunks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row whose stored JSON runs past the 1,200 characters of its excerpt is also cut
-    into chunks, and past the chunk cap its tail is found by no search: the dry run counts
-    both. The run names neither, since its checkpoint keeps no such count across a
-    resume."""
+    """A row whose stored JSON runs past 1,200 characters, the most its excerpt holds, is
+    also cut into chunks, and past the chunk cap its tail is found by no search: the dry
+    run counts both. The run names neither, since its checkpoint keeps no such count
+    across a resume."""
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 4)
     _wired(monkeypatch, tmp_path, _Server())
     note = "The export job retries a failed upload, then pages the data team. "

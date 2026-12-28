@@ -653,7 +653,9 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
-turns, its thread rows and turn embeddings, its evidence rows, its queued extraction, the
+turns, its thread rows and turn embeddings, its evidence rows (with those a capture drawn
+from restricted items keeps in the derived namespace and that capture's raw-turn chunks
+there, [extraction](extraction.md#drawn-from-restricted-items)), its queued extraction, the
 user corrections read from it and the link and kind suggestions made from it. The memories
 extracted from the session stay and keep answering; erase them by key, user or namespace. A
 session erasure deletes no `memory.ask` precedent, since an ask that read a raw turn or

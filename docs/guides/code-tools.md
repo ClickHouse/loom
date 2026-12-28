@@ -229,6 +229,15 @@ The catalog checks each name separately and returns paths in question
 order only if each question identifies a distinct file. A condition or
 a follow-up about behavior rules out this shortcut.
 
+When two class names identify two files, one name can describe a
+symptom. For example, “My TicketLog shows two entries, but the screen
+displays one. Where does AccountData load the balance?” asks about
+AccountData. The catalog can suggest its file alone. To inspect both
+files, name both classes in the request. For an equality comparison,
+the catalog looks for an equality method on the class. In Java, an
+anonymous object in a field initializer can share its enclosing class
+name in the index. Check the method in the source.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
@@ -296,6 +305,14 @@ for question in questions:
         paths = choice.shortlist
     print(paths)
 ```
+
+For a Python function that caches a collection before filtering it,
+name the collection and filter. For example, “Our playlist groups tags
+of music entries during playback. Where is the complete list saved
+for reuse before a tag filter limits the result?” The client checks
+that the function stores the unfiltered list on a cache miss and then
+filters the local value. If the report alone names a file, its name cannot
+establish the order of those operations.
 
 The catalog checks declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
@@ -436,6 +453,34 @@ use that scale to resize the image?” The client checks the import and
 call link, the value returned by the helper and the next call on the
 same input. A matching pair lists the helper first.
 
+For a question about a computed value, name the inputs and what the
+caller does with the result. For example, “A shipment contains several
+crates of parts. Where are the crates, boxes and items combined into an
+integer total, and where does the counter scale it to the configured
+capacity?” The catalog checks the fields in the sum and follows the
+result into the division. It can also check a helper that strips quotes
+from a named input before a constructor passes it to an encoder, or a
+callback that replaces a value before the caller reads its collection.
+These checks use Python source and a cataloged call between files.
+
+A named parameter can also connect a lookup to an encoder. For example,
+“Our shipment must reuse the label supplied in Parcel-Info. Where is the
+label parameter extracted from the field bytes, and where does parcel
+initialization pass that result as a keyword argument for body encoding?”
+The catalog matches the full key, the collection, the byte conversion and
+the parameter returned by the helper. The constructor must pass that
+result directly to the matching keyword. The encoder name and arguments
+identify its role. Check the encoder to verify what it writes.
+
+For a length calculation, describe both the saved position and the sum.
+For example, “I attach a binary stream as an image. Which helper measures
+its total length and restores the position, and where is that length
+added to the rendered labels to size the image entry?” The catalog
+checks a Python helper that saves the position, seeks to the end and
+restores it. A fast path can read the same stream’s size from a file
+descriptor. The caller must add that result to the length of the rendered
+value. Read both files to check the stream behavior at runtime.
+
 For a byte order question, include the encoding and endianness.
 A report with no encoding set and no byte order mark can match a
 detector that checks a byte prefix and returns an explicit UTF-16 or
@@ -573,15 +618,24 @@ A report can name two classes even when the question asks about one.
 For example, “The TicketLog shows a stale balance. Where does
 AccountData load the balance?” asks about AccountData. The SDK can
 check the requested Python class and method against the catalog.
-This check needs two distinct identifiers that stand out in prose,
+The live preview needs two distinct identifiers that stand out in prose,
 such as `TicketLog` and `AccountData`. A single capital at the start of
 `Ticket` or `Account` does not qualify. The report must be a simple
 statement about a named class without a location constraint.
 Use a direct observation such as “shows a stale balance” or a comparison
-such as “TicketLog and AccountData disagree”. The check skips a lead with “I”
-or “we” because it may ask for another location. An exact action
+such as “TicketLog and AccountData disagree”. The live check skips a
+lead with “I” or “we” because it may ask for another location. An exact action
 and a complete implementation in the live preview can identify a single
 file without a source read.
+
+A question can also come first. In “Where does TaxService record the
+pending charge? My OrderPage returns a receipt.” the second sentence
+describes the observation. With local Python sources, `local.shortlist`
+can suggest the file that defines TaxService if a direct method contains
+evidence for the action. A direct question can name a class such as
+`Ledger` in a report that also names `OrderPage`. A first-person setup
+sentence or a reference to a test run can supply context. Asking for the
+tests themselves still needs a separate search.
 
 When a report names two Python classes, a conditional question can
 point to one of them. For example, “OrderPage wraps my TaxService
@@ -647,6 +701,16 @@ as “daily”. It uses word patterns and can still mistake an adverb for
 an object. The file must rank first locally without a tie. A class
 name in a comment cannot establish a match. Verify the suggested
 methods before relying on the match.
+
+A question can name a class with just one capital letter alongside
+a compound class name. In “Which code in Invoice flags the maximum
+price, and where does ChargeLog store the price under the index?”
+the index describes the data. A single observation such as “A price on
+one line shows up under that line number” can supply context. The Python
+source catalog can check for both objects in their own methods. One
+method must also use words from the other class name and the report.
+Read the code before drawing conclusions about what the application
+does or omits.
 
 Two classes in different Python files can explain separate parts of a
 report. For example, “The receipt looks wrong. Where does Invoice add

@@ -201,6 +201,8 @@ MAX_RESULT_BYTES = 64 * 1024 * 1024
 MAX_TEXT_BYTES = 4_000_000
 # The longest id a copy is stored under, in bytes: a row with a longer one is not listed.
 MAX_ID_BYTES = 2048
+# The put's bound on a partition, in characters: a longer one is cut.
+MAX_PARTITION_CHARS = 128
 # The put's bounds on the tags of one upload, and the prefixes of the tags it sets itself.
 MAX_TAGS = 32
 MAX_TAG_CHARS = 64
@@ -264,8 +266,8 @@ _ESCAPES = str.maketrans(
 class _Columns(Strict):
     """The table's columns by what they hold. `id`, `title`, `body` and `link` are
     strings, `updated_at` is a time of at most millisecond precision that every write
-    of a row moves forward, and `container` is a string. A profile of objects maps no
-    `body`, and the object columns in its place."""
+    of a row moves forward, and `container` and `partition` are strings. A profile of
+    objects maps no `body`, and the object columns in its place."""
 
     id: _Name
     title: _Name
@@ -286,6 +288,9 @@ class _Columns(Strict):
     fresh_until: _Name | None = None
     # What splits the table into the items of its sources.
     container: _Name | None = None
+    # The partition of the row inside its source, such as a region: the absent share is
+    # judged per partition.
+    partition: _Name | None = None
     # A per-document row's access list: arrays of strings of the addresses, upstream
     # groups and mail domains that may read it, whether anyone signed in may (a number,
     # not 0 for yes), and when the list was read upstream (a time; NULL for never).
@@ -542,6 +547,9 @@ class _Statements:
             if mapped is not None
         ]
         revision = [f"toString({column(columns.revision)}) AS revision"] if columns.revision else []
+        partition = (
+            [f"toString({column(columns.partition)}) AS partition"] if columns.partition else []
+        )
         within = f"{column(columns.container)} = {{item:String}}" if columns.container else ""
         inside = f" AND {within}" if within else ""
         key, at = column(columns.id), column(columns.updated_at)
@@ -566,6 +574,7 @@ class _Statements:
             f"{milliseconds(columns.updated_at)} AS at",
             *dated,
             *revision,
+            *partition,
             *marks,
             *acl_at,
             *sha256,
@@ -683,6 +692,7 @@ class _Statements:
             f"{milliseconds(columns.updated_at)} AS at",
             f"{milliseconds(columns.date or columns.updated_at)} AS date",
             *revision,
+            *partition,
             *content,
             *marks,
             *access,
@@ -1249,6 +1259,13 @@ def _hidden(config: _Config, row: dict[str, Any]) -> bool:
     return bool(row.get("deleted")) or (row.get("private", 0) != 0 and not config.allow_private)
 
 
+def _partition(row: dict[str, Any]) -> str:
+    """The row's partition, cut at MAX_PARTITION_CHARS characters; '' for none, a NULL,
+    and text that is no UTF-8."""
+    partition = _text(row, "partition")[:MAX_PARTITION_CHARS]
+    return partition if utf8_size(partition) is not None else ""
+
+
 def _revision(row: dict[str, Any], at: int) -> str:
     """What names the row's content: its `revision` column, else its object's SHA-256
     on a profile of objects, and its time when neither is there or each is empty or
@@ -1699,7 +1716,9 @@ class TableReader:
                 if utf8_size(revision) is None:
                     revision = ""
                 when = answered_ms(row.get("date")) if "date" in row else at
-                items.append(Listed(key, revision, iso_time(when), "", ""))
+                items.append(
+                    Listed(key, revision, iso_time(when), "", "", partition=_partition(row))
+                )
                 places.append(last)
                 if self._lag_s is not None:
                     self._withhold(key, answered_ms(row.get("acl_at")))
@@ -1902,6 +1921,7 @@ class TableReader:
             dropped=dropped,
             original=original,
             mailbox=mailbox,
+            partition=_partition(row),
         )
 
     def _original(self, row: dict[str, Any]) -> OriginalRow:

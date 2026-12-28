@@ -14,11 +14,10 @@ from server.core import ch, grant_cache
 from server.core.naming import is_mirror_name, target_of
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.knowledge.app import copy_freshness
-from server.knowledge.app.copy_freshness import StampsUnread, Withheld
+from server.knowledge.app.copy_freshness import StampsUnread
 from server.knowledge.app.source_access import Mapped, ReadPlan
 from server.knowledge.domain import access_groups as groups_domain
-from server.knowledge.domain.access_groups import AccessScope, HeadTerms, MirroredCopy, StoredList
-from server.knowledge.domain.assigned_source import is_copy_address
+from server.knowledge.domain.access_groups import AccessScope, MirroredCopy, StoredList
 from server.knowledge.domain.org_identity import ORG_SOURCE_ID
 from server.knowledge.store import access_groups as store
 from server.knowledge.store import group_members
@@ -113,34 +112,6 @@ async def plan_principals(plan: ReadPlan) -> frozenset[bytes]:
     return await reader_principals(plan.org, plan.reader)
 
 
-def head_terms(held: Withheld, namespace: str) -> HeadTerms:
-    """`held`'s withholding in `namespace` as terms on the head's address and tags: the
-    copies of each source past its bound or switched away (their retirement rows' ids,
-    whatever the source's row says now), every copy address where the stamps were not
-    read, each withheld native source's `source:<name>` tag, and any `source:` tag where
-    the withhold cards were not read."""
-    return HeadTerms(
-        copy_sources=frozenset(source for ns, source in held.pairs if ns == namespace),
-        copies=namespace in held.unread,
-        tags=frozenset(tag for ns, tag in held.tagged if ns == namespace),
-        any_source_tag=namespace in held.unread_native,
-    )
-
-
-def refuses(held: Withheld, namespace: str, uris: Sequence[str] | None = None) -> bool:
-    """Whether a strict caller, to whom a missing address means a deleted document, is
-    refused in `namespace` (main's `kept` with `strict`): a copy address where the stamps
-    were not read, any other where the withhold cards or their sources' registrations or
-    clocks rows were not. `uris` are the addresses a fetch names; a statement that has not
-    read its rows yet (None) may meet either. The documents' tags are the heads' own,
-    read by the statement that applies them."""
-    copies = uris is None or any(is_copy_address(u) for u in uris)
-    native = uris is None or any(not is_copy_address(u) for u in uris)
-    return (copies and namespace in held.unread) or (
-        native and (namespace in held.unread_native or namespace in held.unread_clocks)
-    )
-
-
 async def shard_scope(
     org: str,
     namespaces: Mapping[str, int],
@@ -153,17 +124,17 @@ async def shard_scope(
     """The scope of one request over `namespaces` (name to ns_id), less those its
     `audience` cut and their derived shadows, for a caller of `principals`: each
     namespace's head terms, and the ordinary ones, whose namespace-wide groups pass. With
-    `strict`, raises StampsUnread where `refuses`, for the addresses `fetched` names in a
-    namespace or for any."""
+    `strict`, raises StampsUnread where `Withheld.refuses`, for the addresses `fetched`
+    names in a namespace or for any."""
     asked = {ns: ns_id for ns, ns_id in namespaces.items() if target_of(ns) not in audience}
     held = await copy_freshness.withheld(org, sorted(asked))
     if strict:
-        unread = [ns for ns in asked if refuses(held, ns, (fetched or {}).get(ns))]
+        unread = [ns for ns in asked if held.refuses(ns, (fetched or {}).get(ns))]
         if unread:
             raise StampsUnread(f"the withhold state of {sorted(unread)} was not read")
     return AccessScope(
         principals,
-        {ns_id: head_terms(held, ns) for ns, ns_id in asked.items()},
+        {ns_id: held.head_terms(ns) for ns, ns_id in asked.items()},
         frozenset(ns_id for ns, ns_id in asked.items() if not is_mirror_name(ns)),
     )
 
@@ -219,11 +190,9 @@ async def mirror_admitted(
 __all__ = [
     "bot_principals",
     "group_lists",
-    "head_terms",
     "mirror_admitted",
     "plan_principals",
     "reader_principals",
-    "refuses",
     "reset",
     "shard_scope",
     "shown_sources",

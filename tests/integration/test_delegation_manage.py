@@ -128,6 +128,7 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     bot = f"desk{uuid.uuid4().hex[:6]}x"
     key = await _keyed_bot(w, bot)
     await _grant_ada(w, w.ordinary)
+    await _grant_ada(w, w.restricted)
     token, grant = await _tokens(w, bot, key)
     cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
 
@@ -152,7 +153,8 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     # The renewal ends the consent later than the grant was signed for.
     monkeypatch.setattr(settings, "auth_delegation_max_days", 6)
     page = await signed_in(w, _state(link), w.ada)
-    assert f"<b>{bot}</b>" in page.text and w.ordinary in page.text
+    assert f"<b>{bot}</b>" in page.text
+    assert w.ordinary in page.text and w.restricted in page.text
     decided = await w.client.post(
         f"{consent.PAGE_PATH}/decide", data={"ticket": ticket_of(page), "decision": "approve"}
     )

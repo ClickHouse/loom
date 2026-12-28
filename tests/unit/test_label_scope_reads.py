@@ -80,8 +80,8 @@ _KEPT_KEYS = (
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
-    "rewrites or deletes, or of the decisions it judges: it covers every row of its scope, "
-    "whatever a reader may see"
+    "rewrites or deletes, of the turns it deletes beside an erased fact, or of the decisions "
+    "it judges: it covers every row of its scope, whatever a reader may see"
 )
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
@@ -233,7 +233,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_copy:_chunk_vectors_sql",
             "server.knowledge.store.vector_copy:_copy_vectors_sql",
-            "server.knowledge.store.vector_copy:_revision_copy",
+            "server.knowledge.store.vector_copy:_revision_pick",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:_copy_revisions",
             "server.memory.app.edge_links:_restore_kept_links",
@@ -412,6 +412,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.document_parses:_links_of_live",
             "server.knowledge.store.facet_query:compile_facet_plan",
+            "server.knowledge.store.facet_query:document_count",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:nearest",
@@ -433,6 +434,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:rows_at",
             "server.knowledge.store.source_candidates:statement",
             "server.knowledge.store.vector_copy:_run_end_sql",
+            "server.knowledge.store.vector_copy:candidates_sql",
             "server.knowledge.store.vector_copy:ranked",
             "server.knowledge.store.vector_copy:ranked_in_runs",
             "server.knowledge.store.vector_copy:ranked_within",
@@ -575,6 +577,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.retired_purge:delete_chunks",
             "server.knowledge.store.retired_purge:delete_copies",
             "server.knowledge.store.retired_purge:purgeable_documents",
+            "server.knowledge.store.vector_copy:_delete_gone",
             "server.knowledge.store.vector_copy:_means",
             "server.knowledge.store.vector_copy:chunk_rows",
             "server.knowledge.store.vector_copy:cluster_sizes",
@@ -585,10 +588,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:delete_rewritten",
             "server.knowledge.store.vector_copy:erased_namespaces",
             "server.knowledge.store.vector_copy:exact_copy_neighbours",
+            "server.knowledge.store.vector_copy:fill_shadow",
             "server.knowledge.store.vector_copy:held_keys",
             "server.knowledge.store.vector_copy:moved_keys",
             "server.knowledge.store.vector_copy:recall_sample",
             "server.knowledge.store.vector_copy:recall_vectors",
+            "server.knowledge.store.vector_copy:restamp_shadow",
             "server.knowledge.store.vector_copy:rewrite_rows",
             "server.knowledge.store.vector_copy:rewritten_keys",
             "server.knowledge.store.vector_copy:sample_clusters",
@@ -719,17 +724,19 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_governance:stored_items",
             "server.knowledge.store.source_governance:thread_page",
             "server.knowledge.store.sources:_copy_rows",
-            "server.knowledge.store.sources:_count_assigned",
             "server.knowledge.store.sources:_count_by_source",
             "server.knowledge.store.sources:_live_chunk_keys",
             "server.knowledge.store.sources:addresses_in",
             "server.knowledge.store.sources:assigned_copies",
             "server.knowledge.store.sources:assigned_held",
+            "server.knowledge.store.sources:assigned_partitions",
             "server.knowledge.store.sources:assigned_stored",
             "server.knowledge.store.sources:assigned_stored_at",
             "server.knowledge.store.sources:container_counts",
             "server.knowledge.store.sources:copies_at",
             "server.knowledge.store.sources:copies_named",
+            "server.knowledge.store.sources:count_assigned_copies",
+            "server.knowledge.store.sources:count_assigned_documents_by_partition",
             "server.knowledge.store.sources:count_documents",
             "server.knowledge.store.sources:count_items",
             "server.knowledge.store.sources:document_at",
@@ -1165,6 +1172,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:top_labels",
             "server.knowledge.store.speaker_matches:unchecked_counts",
             "server.knowledge.store.speaker_matches:versions_naming",
+            "server.memory.store.apart_turns:linked",
+            "server.memory.store.apart_turns:scrubs",
             "server.memory.store.decision_purge:holding_of",
             "server.memory.store.decision_purge:keys_holding",
             "server.memory.store.decision_purge:people_left",
@@ -1345,6 +1354,19 @@ def test_a_converted_read_keeps_no_namespace_term_of_its_own(server: dict[str, M
     (`namespace = {`, `namespace IN {`, `not_reserved_sql(`): AND-ed with the condition it
     leaves out the rows the condition admits under another name."""
     assert _own_terms(server) == []
+
+
+def test_a_search_s_copy_read_takes_the_label_condition(server: dict[str, Module]) -> None:
+    """Fails when the documents copy read every search sends (`vector_copy.candidates`)
+    no longer counts as a read of the copy through its statement builder, or reads it
+    without the label condition: the census would pass over the hottest read of a
+    dependent table in silence."""
+    (fn,) = (
+        fn
+        for fn in server["server.knowledge.store.vector_copy"].functions
+        if fn.name == "candidates"
+    )
+    assert "chunk_ivf" in fn.tables and fn.guarded
 
 
 def test_every_exempt_entry_names_an_unguarded_read(server: dict[str, Module]) -> None:

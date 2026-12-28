@@ -648,7 +648,9 @@ The transport adds the request's entries to every op's response, over HTTP and M
 leaves the key out when no fallback was noted. A budget or token cut is not a fallback
 and is not listed (below): an answer without `degraded` may still be cut to its budget.
 The HTTP status stays 200. An entry names a Loom error's code and message, or another
-error's kind only; the full text is in the server log.
+error's kind only; the full text is in the server log. The entry of a part left out
+because its [field classes](../architecture/sharing.md#field-classes) could not be read
+names the reason `field_classes_unavailable` alone.
 
 - `degraded` is the one field any op can carry. A fallback the op also reports in its own
   fields (an abstain reason, `skipped`, a `partial_reason`, a `*_failed` count, most of a

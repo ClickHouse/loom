@@ -441,12 +441,14 @@ async def top_labels(
     source_tags: Sequence[str],
     per_source: int,
     ch: _CHClient | None = None,
-) -> set[str]:
-    """S4t: the `per_source` most common `name:` keys of each of `source_tags`."""
+) -> list[tuple[str, str]]:
+    """S4t: (source tag, `name:` key) of the `per_source` most common keys of each of
+    `source_tags`."""
     if not source_tags:
-        return set()
+        return []
     params = {"org": org, "ns": ns, "tags": list(source_tags), "per_source": per_source}
-    return {str(r["label"]) for r in await _client(ch).query_all(TOP_LABELS, params)}
+    rows = await _client(ch).query_all(TOP_LABELS, params)
+    return [(str(r["source_tag"]), str(r["label"])) for r in rows]
 
 
 async def label_counts(

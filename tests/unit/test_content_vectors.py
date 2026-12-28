@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from server.core.errors import ProviderUnavailableError
 from server.core.vectors.prefix import project
 from server.embedding import content as content_embedding
 from server.embedding.fake import FakeNGramEmbedder
@@ -88,7 +89,17 @@ def test_the_sign_code_sets_a_bit_exactly_where_the_int8_value_is_above_zero() -
 def test_a_code_recomputed_from_a_stored_row_equals_the_writers() -> None:
     vector = cv.int8_of(_unit(1)[0])
     row = store.vector_row(
-        7, 11, DOC, 5, 0, "m", vector, b"\0" * 32, hidden=False, hidden_passage=0
+        7,
+        11,
+        DOC,
+        5,
+        0,
+        "m",
+        vector.values.tolist(),
+        vector.scale,
+        b"\0" * 32,
+        hidden=False,
+        hidden_passage=0,
     )
     read_back = np.asarray(row["vector"], dtype=np.int8)
     assert cv.sign_code(read_back) == cv.sign_code(vector.values)
@@ -126,7 +137,19 @@ def test_the_code_score_is_the_levels_dot_the_set_bits_and_ranks_as_q4_dot_sign(
 def test_a_vectors_row_holds_plain_columns_and_its_chunks_hidden_flag_and_passage() -> None:
     vector = cv.int8_of(_unit(1)[0])
     digest = input_digest(_key(), "a window")
-    row = store.vector_row(7, 11, DOC, 5, 3, "m", vector, digest, hidden=True, hidden_passage=99)
+    row = store.vector_row(
+        7,
+        11,
+        DOC,
+        5,
+        3,
+        "m",
+        vector.values.tolist(),
+        vector.scale,
+        digest,
+        hidden=True,
+        hidden_passage=99,
+    )
     assert row == {
         "org_id": 7,
         "ns_id": 11,
@@ -210,7 +233,17 @@ async def test_reuse_keeps_an_unchanged_chunks_vector_with_its_digest_under_the_
     # "new" is another document's input: no row of it is read, so it is embedded.
     assert rows[0] is None
     assert rows[1] == store.vector_row(
-        7, 11, DOC, 9, 1, "m", kept, input_digest(new.key, "kept"), hidden=True, hidden_passage=4
+        7,
+        11,
+        DOC,
+        9,
+        1,
+        "m",
+        kept.values.tolist(),
+        kept.scale,
+        input_digest(new.key, "kept"),
+        hidden=True,
+        hidden_passage=4,
     )
     [(sql, params)] = shard.reads
     assert "WHERE content_version = {content_version:UInt64} AND org_id" in sql
@@ -355,11 +388,15 @@ async def test_a_search_embeds_with_the_namespaces_serving_model_not_the_configu
 
 
 @pytest.mark.parametrize("model", ["prefix:1024:text-embedding-3-large", "prefix:4096:{served}"])
-async def test_a_model_the_served_embedder_cannot_cut_is_refused(
+async def test_a_model_the_served_embedder_cannot_cut_loses_only_the_documents_vector(
     monkeypatch: pytest.MonkeyPatch, model: str
 ) -> None:
+    """A namespace still serving a model this process cannot embed with, until its switch
+    flips: the query keeps its memories vector and has no documents vector."""
     served = _Counting()
     monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
-    with pytest.raises(ValueError):
-        await content_embedding.query_vectors("who", model.format(served=served.model_name))
-    assert served.calls == 0
+    label = model.format(served=served.model_name)
+    with pytest.raises(ProviderUnavailableError, match="cannot embed"):
+        content_embedding.content_embedder(label)
+    memories, documents = await content_embedding.query_vectors("who", label)
+    assert len(memories) == 3072 and documents is None and served.calls == 1

@@ -599,7 +599,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (mining_store, "held_counts", w.table.held_counts),
         (mining_store, "queue_ripe", w.table.queue_ripe),
         (mining_store, "reopen", w.table.reopen),
-        (dm.mining_spend, "today", spend_today),
+        (dm.mining_spend, "for_day", spend_today),
         (dm.mining_spend, "add", spend_add),
         (dm.document_facets, "items_facets", items_facets),
         (dm.item_links, "derivation_records", derivation_records),

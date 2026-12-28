@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from server.erasure.app import saga_steps
-from server.erasure.store import mutations, reclaim
+from server.erasure.store import mutations, reclaim, steps_memory
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.store import provider_index
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
@@ -76,6 +76,11 @@ CHUNK_SAGA = {
 }
 CHUNK_PURGED = {
     ("server/memory/store/redaction.py", "<module>"): redaction.run_scrubs,
+    # A session erasure's chunks of a derived shadow: its saga drops no chunk index.
+    (
+        "server/erasure/store/steps_memory.py",
+        "delete_memory_chunks_by_session",
+    ): steps_memory.delete_memory_chunks_by_session,
 }
 
 
@@ -167,15 +172,16 @@ def test_each_purge_site_requests_the_purge_after_its_delete(table: str) -> None
         # The state module's request, or the decision purge's `request_index_purge`.
         request = re.search(r"request_(index_)?purge(_within)?\(", source)
         assert request is not None
-        # The delete is sent by `execute`, or by `mutate_org` where it mutates an org's rows.
-        delete = re.search(r"\b(execute|mutate_org)\(", source)
+        # The delete is sent by `execute`, by `mutate_org` where it mutates an org's rows, or
+        # by `delete_scoped` where an erasure step deletes its scope's rows.
+        delete = re.search(r"\b(execute|mutate_org|delete_scoped)\(", source)
         assert delete is not None and delete.start() < request.start()
 
 
 def test_a_redaction_purges_the_index_of_the_table_it_deleted() -> None:
     assert redaction._PURGED == {
         redaction._EMBEDDINGS_PURGE: MEMORY_INDEX,
-        redaction._CHUNKS_PURGE: MEMORY_CHUNK_INDEX,
+        redaction.CHUNKS_PURGE: MEMORY_CHUNK_INDEX,
     }
 
 

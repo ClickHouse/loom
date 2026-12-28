@@ -3368,7 +3368,7 @@ def _require_inheritable(cfg: Any, trunk: Any, branch: Any, top: Any) -> tuple[s
         )
     if inheritance.stricter(branch.join_policy, top.join_policy):
         raise ValidationError(
-            f"{quoted_name(cfg.namespace)}'s join policy {branch.join_policy} is stricter "
+            f"the join policy of {quoted_name(cfg.namespace)} ({branch.join_policy}) is stricter "
             f"than its trunk's ({top.join_policy}): change the branch's join policy first",
             reason="inherit_not_allowed",
             why="join_policy",

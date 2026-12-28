@@ -518,6 +518,14 @@
               "minimum": 0,
               "type": "integer"
             },
+            "absent_by_partition": {
+              "additionalProperties": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxProperties": 256,
+              "type": "object"
+            },
             "access_missing": {
               "default": 0,
               "minimum": 0,
@@ -1458,6 +1466,25 @@
             "ends_in_s"
           ],
           "type": "object"
+        },
+        "KnowledgeSourceWorkerHeldPartition": {
+          "properties": {
+            "absent": {
+              "type": "integer"
+            },
+            "copies": {
+              "type": "integer"
+            },
+            "partition": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "partition",
+            "absent",
+            "copies"
+          ],
+          "type": "object"
         }
       },
       "properties": {
@@ -1475,6 +1502,13 @@
             }
           ],
           "default": null
+        },
+        "held_partitions": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeSourceWorkerHeldPartition"
+          },
+          "maxItems": 257,
+          "type": "array"
         },
         "next_due_s": {
           "default": 0,
@@ -1753,6 +1787,12 @@
           },
           "maxItems": 1000,
           "type": "array"
+        },
+        "partition": {
+          "default": "",
+          "maxLength": 128,
+          "pattern": "^[^\\x00-\\x1f\\x7f]*$",
+          "type": "string"
         },
         "payload": {
           "default": "",
@@ -2067,6 +2107,12 @@
             "moved_from": {
               "default": "",
               "maxLength": 2048,
+              "type": "string"
+            },
+            "partition": {
+              "default": "",
+              "maxLength": 128,
+              "pattern": "^[^\\x00-\\x1f\\x7f]*$",
               "type": "string"
             },
             "payload": {
@@ -2733,6 +2779,10 @@
               "type": "string"
             },
             "document_id": {
+              "type": "string"
+            },
+            "partition": {
+              "default": "",
               "type": "string"
             },
             "revision": {

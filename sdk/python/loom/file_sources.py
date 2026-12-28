@@ -18,7 +18,9 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import (
+    file_action_details,
     file_aggregate_errors,
+    file_cached_filters,
     file_field_writes,
     file_java_conditions,
     file_paired_inputs,
@@ -43,6 +45,7 @@ from loom.file_behaviors import (
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
 from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
+from loom.file_class_questions import request as class_question
 from loom.file_construction import (
     Construction,
     can_construct,
@@ -785,6 +788,8 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | Non
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_cached_filters.request(query, _terms):
+        return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
     if (part := string_request(catalog, query)) is not None:
         return bool(part and _locations(query, paths[:1]))
     if response_header(query, catalog):
@@ -854,8 +859,10 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
+                or file_action_details.request(catalog, query, _terms) is not None
                 or file_paired_inputs.request(catalog, query) is not None
                 or reported_owner(catalog, query) is not None
+                or class_question(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -1177,6 +1184,7 @@ def source_catalog(
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
+        _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _hooks=MappingProxyType(hook_sites(catalog, python_files, trees)),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
@@ -1696,6 +1704,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
+    _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
@@ -2109,6 +2118,12 @@ class SourceCatalog:
             or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
         ):
             return pair
+        if (
+            self._branches.direct
+            and (actions := file_action_details.request(self.catalog, query, _terms))
+            and actions.supported(self._branches.direct)
+        ):
+            return actions.paths
         if self._branches.direct and (
             shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
         ):
@@ -2128,6 +2143,8 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if cached := file_cached_filters.request(query, _terms):
+            return _locations(query, cached.paths(self._cached_filters))
         if file_java_conditions.needs_condition(self.catalog, query):
             condition = file_java_conditions.request(query)
             return (
@@ -2137,6 +2154,10 @@ class SourceCatalog:
             )
         if subject := reported_owner(self.catalog, query):
             return (subject.owner.path,) if subject.supports(self._branches.direct, _terms) else ()
+        if question := class_question(self.catalog, query):
+            return (
+                (question.owner.path,) if question.supports(self._branches.direct, _terms) else ()
+            )
         if writer := file_writer_flags.request(self.catalog, query):
             return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:

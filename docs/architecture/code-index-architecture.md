@@ -1928,6 +1928,11 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 | `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
 | `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
 
+A commit's ingest rewrites the risk rows of its changed files and of the files whose caller
+counts or callee lists its edge changes moved (`unit_risk.refresh_for_commit`). Every other
+row is rewritten by the weekly pass within `code_unit_risk_max_age_s`; the unit-risk module
+docstring names what moves a row between those passes.
+
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
 `qa_binding` row of `code_index_state` and are read by `(org, namespace)`: a code namespace

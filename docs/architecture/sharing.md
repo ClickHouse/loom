@@ -327,11 +327,18 @@ Under any other audience a read also leaves out:
 - personal collections, and the rows of any one user: it reads the rows of no user
   (`user_id` `-`), as every reader of the namespace does. A document's end user records
   who wrote it, so a document is read as its namespace is;
+- the turns of a session that only its writers read: a read inside the
+  [session reach](security.md#session-reach) takes turns only from a namespace that
+  records conversations, where every reader of the namespace reads every session, so it
+  takes none of the caller's own sessions elsewhere;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
   live sources' search operations of the namespaces read were searched, and a
   `live.query` call to a source that reads a person's account answers `skipped` with
   reason `audience`;
+- an earlier answer of `memory.ask` (`LOOM_MEMORY_ASK_PRECEDENTS`, or `precedents` in
+  the request): the ask serves no stored answer and stores none, as a stored answer
+  names no audience;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
@@ -571,11 +578,13 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
-- a link's edge, in a graph and on a search hit, by the values of its two ends and of
-  every item that asserts the link, one of which stored its attributes, taken together,
-  each under the namespace that stores it: an attribute under a name hidden in any of them
-  reads `masked`, and its text is masked in one pass, so a value of one item inside a
-  longer value of another is replaced whole. A derived link's edge carries no attribute;
+- a link's edge, in a graph and on a search hit, by the values of its two ends, of every
+  other item the link found at its other end's address, where an answer shows one item,
+  and of every item that asserts the link, one of which stored its attributes, taken
+  together, each under the namespace that stores it: an attribute under a name hidden in
+  any of them reads `masked`, and its text is masked in one pass, so a value of one item
+  inside a longer value of another is replaced whole. A derived link's edge carries no
+  attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -617,6 +626,9 @@ value, and every other aggregate of it null. A facet filter that compares a hidd
 values, a search's `facets` condition or a facets dataset's `where`, is refused 403
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
 refusal names a field and a class the caller sees in the namespace's facet rules. A
+search's `linked_to.attributes` is matched against each link's attributes as an edge
+serves them, masked under the item the links are read from, the link's end and each item
+asserting it, so a hidden value matches only as `masked` and confirms nothing. A
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
@@ -710,7 +722,8 @@ hit, its `links_expand` leg reads `unavailable` and `degraded` names
 `search: links_expand_dropped`; a decision's answers whose documents cannot be masked
 serve no title, topic or turn of them, and `degraded` names the read left out
 (`resting_documents_unread`, `decision_trust: item_facts_unread`,
-`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Off a
+`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Each of
+these notes gives the reason `field_classes_unavailable`, as the 503 does. Off a
 collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
 role by its grants cannot be read, read the classes the grant maps list and never every

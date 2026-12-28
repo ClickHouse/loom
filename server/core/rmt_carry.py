@@ -417,8 +417,9 @@ def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def claim_writes(ends_at: float) -> Iterator[set[str]]:
-    """Track sends without server completion in every enclosing claim."""
+def claim_writes(ends_at: float | Callable[[], float]) -> Iterator[set[str]]:
+    """Track sends without server completion in every enclosing claim; `ends_at` as
+    `under_lease` takes it."""
     pending: set[str] = set()
     token = _claim_writes.set((*_claim_writes.get(), pending))
     try:
@@ -432,6 +433,17 @@ def unanswered_claim_writes() -> bool:
     """Whether an enclosing claim (`claim_writes`) has a send the server has not
     answered: the claim then keeps its key until that send can no longer run."""
     return any(_claim_writes.get())
+
+
+async def unanswered_over(ch: Any, ids: list[str], noticed: float) -> bool:
+    """Whether the sends `ids`, found unanswered at `noticed` (monotonic), can no longer
+    run: past their release time (`send_bound_s` on), or past their start deadline, which
+    their start guard refuses them after, with none of them running on the server. A
+    content writer runs nothing else in their bucket until then."""
+    now = time.monotonic()
+    if now >= noticed + send_bound_s():
+        return True
+    return now >= noticed + _TRANSIT_S and await _still_running(ch, ids) == 0
 
 
 def sent_under_lease() -> bool:

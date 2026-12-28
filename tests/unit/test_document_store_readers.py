@@ -726,6 +726,10 @@ TABLE_MODULES: dict[str, str] = {
     # The statement that counts each namespace's live chunk rows of a model: the copy
     # back-fill's list of namespaces and `loom doctor`'s vector copy line.
     "server/core/vectors/index/domain.py": "count",
+    # The parts of a fill of the coded copy from the chunk rows, which the upgrade's
+    # back-fill and a derived shadow's fill run: the walk's next range and its count, and
+    # the rows a statement copies, a withheld copy's too.
+    "server/core/vectors/index/copy_fill.py": "retirement and sync, count",
     "server/core/vectors/placeholders.py": "text",
     # The label reach step's prose names the table whose rows of a taken version go last;
     # it holds no statement, and reads and deletes documents through `steps_labels` and the

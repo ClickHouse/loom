@@ -39,6 +39,7 @@ from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION, Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_rules import RULE_KINDS_MIGRATION
 from server.knowledge.domain.sources import (
+    MIRROR_ACCESS,
     MIRRORED_ACCESS,
     KnowledgeSource,
     mirror_uri,
@@ -1161,15 +1162,16 @@ def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
 MIRROR = "acl-0123456789abcdef01234567"
 
 
-def _mirrored(w: GovWorld) -> tuple[KnowledgeSource, str]:
-    """A mirrored Drive source and one copy in its namespace's mirror."""
+def _mirrored(w: GovWorld, access: str = MIRRORED_ACCESS) -> tuple[KnowledgeSource, str]:
+    """A Drive source whose copies live in the namespace's mirror (`access`, mirrored by
+    default) and one copy there."""
     src = KnowledgeSource(
         org=ORG,
         namespace="legal",
         name=NAME,
         kind="gdrive",
         source_id=sid(1),
-        access=MIRRORED_ACCESS,
+        access=access,
         mirror=MIRROR,
     )
     w.sources.append(src)
@@ -1217,11 +1219,14 @@ def test_a_document_rule_on_a_mirrored_source_removes_its_copy_in_the_mirror(
     assert w.recorded[-1]["reason"] == "legal"
 
 
-def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(w: GovWorld) -> None:
-    """Fails when the answer lists a mirrored source's rule with its address: the address
-    carries the upstream's id, every admin reads the answer, and a dry run that removes a
-    guessed rule id would read the whole list back."""
-    _src, uri = _mirrored(w)
+@pytest.mark.parametrize("access", sorted(MIRROR_ACCESS))
+def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(
+    w: GovWorld, access: str
+) -> None:
+    """Fails when the answer lists a mirrored or observed source's rule with its address:
+    the address carries the upstream's id, every admin reads the answer, and a dry run
+    that removes a guessed rule id would read the whole list back."""
+    _src, uri = _mirrored(w, access)
     out = _confirm(add=[_document("https://drive/9")])
     (rule,) = out.rules
     assert (rule.kind, rule.value) == ("document", {})
@@ -1230,12 +1235,15 @@ def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(w: GovWor
     assert "drive/9" not in back and uri not in back
 
 
-def test_a_mirrored_copy_s_title_reaches_no_admin_through_its_rule(w: GovWorld) -> None:
-    """Fails when a mirrored source's preview sample names the copy's title, or its rule
-    keeps the note the dashboard fills with that title: every namespace admin reads the
-    rules and previews, and the mirror shows the copy only to the readers its access
-    admits."""
-    _src, uri = _mirrored(w)
+@pytest.mark.parametrize("access", sorted(MIRROR_ACCESS))
+def test_a_mirrored_copy_s_title_reaches_no_admin_through_its_rule(
+    w: GovWorld, access: str
+) -> None:
+    """Fails when a mirrored or observed source's preview sample names the copy's title,
+    or its rule keeps the note the dashboard fills with that title: every namespace admin
+    reads the rules and previews, and the mirror shows the copy only to the readers its
+    access admits."""
+    _src, uri = _mirrored(w, access)
     w.docs[uri].title = "Offer letter"
     doc = _document("https://drive/9", note="Offer letter")
     preview = call(add=[doc], dry_run=True)
@@ -1363,8 +1371,9 @@ def test_a_reason_or_requester_it_cannot_record_is_refused(
     assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == (reason, 0)
 
 
-def test_a_mirrored_source_takes_document_rules_only(w: GovWorld) -> None:
-    _mirrored(w)
+@pytest.mark.parametrize("access", sorted(MIRROR_ACCESS))
+def test_a_mirrored_source_takes_document_rules_only(w: GovWorld, access: str) -> None:
+    _mirrored(w, access)
     with pytest.raises(BadConfigError) as e:
         call(add=[_title("salary")], dry_run=True)
     assert e.value.to_detail()["reason"] == "rule_kind"

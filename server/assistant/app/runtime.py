@@ -541,7 +541,7 @@ async def _afford(org: str, namespace: str) -> None:
         ) from e
     if over:
         raise RateLimitedError(
-            f"the assistant's share of {namespace!r}'s daily model cost cap is spent",
+            f"the assistant's share of the daily model cost cap of {namespace!r} is spent",
             retry_after_s=_CAP_RETRY_S,
             reason="daily_cap",
         )

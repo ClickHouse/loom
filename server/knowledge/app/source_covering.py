@@ -124,8 +124,8 @@ def key_of(kind: str, tenant: str) -> str:
 async def shared_tenant(src: KnowledgeSource, *, deadline: float) -> str:
     """The tenant key of `src`, a source holding its own credential: the one its options
     keep, else its kind's answer for its credential, opened by `deadline` (monotonic); ''
-    for any other source and a kind that reports none. Called inside the draw scope of the
-    caller's turn. An upstream refusal raises."""
+    for any other source and a kind that reports none. Called inside a draw scope the
+    caller opens. An upstream refusal raises."""
     if src.tenant_key or src.kind not in TENANT_KINDS or src.credential_mode != "shared":
         return src.tenant_key
     credential: Credential = ""

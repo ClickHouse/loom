@@ -578,7 +578,7 @@ async def _prepare_locked(
     if not rows.deployment_id:
         raise Refused("this cell's Postgres records no deployment id: start the cell once first")
     if rows.first is not None and rows.first[1] != settings.cell:
-        raise Refused(f"this cell's Postgres is cell {rows.first[1]!r}'s")
+        raise Refused(f"this cell's Postgres belongs to cell {rows.first[1]!r}")
     # Refused before anything is written: a process this cell cannot take on its own.
     beats = await _read_beats(ch, conn)
     every = _beat_fields(beats, rows)

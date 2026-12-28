@@ -123,7 +123,7 @@ async def test_class_copies_of_a_user_leave_with_the_user() -> None:
         for ns in namespaces:
             assert await _class_vectors.graph_rows(cls, org, ns) == [], (cls, ns)
         assert await _class_vectors.graph_rows(cls, org, "other") == kept[cls]
-    left = await census.table_residue(org, "user_id", USER, spellings=[USER])
+    left = await census.table_residue(org, "user_id", USER, contact_keys=[], spellings=[USER])
     assert {table: left[table] for table in _GRAPH_TABLES} == dict.fromkeys(_GRAPH_TABLES, 0)
 
     await _class_vectors.rebuilt("conversations", org, "own")

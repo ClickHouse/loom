@@ -76,7 +76,7 @@ async def views(
     if counts is not None and (on := [s for s, raw in minable if mining.mines(s, raw)]):
         spent, starting = await asyncio.gather(
             _or_empty(
-                mining_spend.today(
+                mining_spend.for_day(
                     org, [(s.namespace, s.source_id) for s in on], utc_day(utc_now())
                 ),
                 {},

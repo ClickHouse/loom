@@ -404,8 +404,8 @@ def _plan_account(o: _Org, name: str, row: Mapping[str, Any]) -> None:
         return
     if email and (other := o.emails.get(email)):
         o.problem(
-            f"account {name!r}: its email is also {other!r}'s, which this bundle brings too, "
-            "and single sign-on refuses an email two accounts hold: drop one",
+            f"account {name!r}: its email is also the email of {other!r}, which this bundle "
+            "brings too, and single sign-on refuses an email two accounts hold: drop one",
             key,
             "subjects",
             "drop",

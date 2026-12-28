@@ -50,6 +50,7 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_presenters import KnowledgeSourcePresentable
 from server.knowledge.api.models_source_progress import (
     LAST_GOOD_DESCRIPTION,
     PROGRESS_DESCRIPTION,
@@ -78,6 +79,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
+from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
@@ -1823,6 +1825,67 @@ class KnowledgeSourceContainer(BaseModel):
     )
 
 
+class KnowledgeSourceHeldPartition(BaseModel):
+    """A partition of a source assigned to a worker subject whose documents the last full
+    listing no longer named, more than its share: they were not retired."""
+
+    partition: str = Field(
+        ...,
+        description="The partition's name, as the worker put its documents; empty for the "
+        "pooled documents: those of no partition, or of one under 20 documents or past the "
+        "256 largest.",
+    )
+    absent: int = Field(..., description="How many of the partition's documents were not retired.")
+    copies: int = Field(
+        ...,
+        description="The documents the partition held when that listing was measured, an "
+        "email thread once whatever its parts.",
+    )
+
+
+class KnowledgeSourceRevalidation(BaseModel):
+    """Where a source's revalidation stands: the pass at the end of each sync turn that
+    reads again, oldest-checked first, the copies its kind's listing cannot vouch for."""
+
+    rotation_started_at: str = Field(
+        default="",
+        description="When the walk over every copy in progress started, ISO UTC; empty "
+        "while none is in progress.",
+    )
+    previous_rotation_ended_at: str = Field(
+        default="",
+        description="When the last walk over every copy ended, ISO UTC; empty before the "
+        "first one ends.",
+    )
+    last_pass: LastPass = Field(
+        default="",
+        description="How the last pass ended: complete, partial (stopped early; a pass "
+        "stopped while reading copies again retires none) or error; empty before the first.",
+    )
+    last_checked: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream answered for in the last pass: read again, "
+        "answered missing or moved. A copy the revalidator skipped is not counted.",
+    )
+    last_retired: int = Field(
+        default=0,
+        ge=0,
+        description="The copies it retired because the upstream answered them missing.",
+    )
+    last_moved: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream moved whose old address it retired.",
+    )
+    last_held: int = Field(
+        default=0,
+        ge=0,
+        description="The copies, missing or moved, whose retirement it deferred until the "
+        "legal holds allow it; they stay live.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1894,7 +1957,8 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="Only for a source assigned to a worker subject: how many documents "
         "its last full listing no longer named and did not retire, because they were more "
-        "than the share one sync pass may retire. They stay searchable until "
+        "than the share one sync pass may retire of the source, or of their partition "
+        "(`held_partitions`). They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
@@ -1902,6 +1966,13 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="With `absent_held` above 0: the documents the source held when that "
         "listing was measured, an email thread once whatever its parts. 0 otherwise.",
+    )
+    held_partitions: list[KnowledgeSourceHeldPartition] = Field(
+        default_factory=list,
+        description="With `absent_held` above 0, for a source whose worker puts its "
+        "documents in partitions: the partitions whose documents were held, by name, each "
+        "judged on its own; the other partitions' were retired. Empty otherwise, and for a "
+        "source whose copies are in a mirror.",
     )
     silent: bool = Field(
         default=False,
@@ -2509,6 +2580,11 @@ class KnowledgeSourceSync(BaseModel):
         description="The channel, project or repository past the source's freshness bound "
         "longest, a Linear project by its id; empty when none is.",
     )
+    revalidated: KnowledgeSourceRevalidation | None = Field(
+        default=None,
+        description="For a source whose kind reads its copies again one at a time: where "
+        "that stands. Null until its first revalidation pass, and for a mirrored source.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_unfurl(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2525,7 +2601,10 @@ class KnowledgeSourceAccessRule(BaseModel):
     # the place whom the provider's permissions, as the last complete listing read them,
     # admit, while that listing is current; `owner_only`: at most the source's owner;
     # `current_team_access`: a source worker's live source, read by its owner and by each
-    # member who links their own account, through that account; `unavailable`: nobody,
+    # member who links their own account, through that account; `presenters_listed`: an
+    # observed source, at most a reader of the place who presents their own connected
+    # account to it and whose own complete listing, within the bound, held the copy;
+    # `unavailable`: nobody,
     # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
     # client reads a code it does not know as `not_stated`.
     reader_policy: str
@@ -2570,8 +2649,9 @@ class KnowledgeSourceWorker(BaseModel):
     """A source worker's registration: how it reads, and for its operators what it runs on.
 
     Its owner with the writer role and a namespace administrator see the worker and
-    profile; that owner alone sees the account, the registration's id and its team
-    access."""
+    profile; that owner alone sees the account and its team access, and the
+    registration's id here as a replacement's input (the entry's `source_id` shows the id
+    to every reader)."""
 
     # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
     # interval.
@@ -2606,9 +2686,10 @@ class KnowledgeSourceWorker(BaseModel):
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None
-    # The registration's id, which a replacement of its selection sends as `replaces`,
-    # and whether other members read it through their own accounts; None unless the
-    # caller is its owner with the writer role.
+    # The registration's id, filled here as the `replaces` a replacement of its selection
+    # sends (the entry's `source_id` shows the id to every reader), and whether other
+    # members read it through their own accounts; None unless the caller is its owner
+    # with the writer role.
     source_id: UUID | None = None
     team_access: bool | None = None
 
@@ -3136,6 +3217,9 @@ class KnowledgeSourceMiningView(BaseModel):
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
+    # The source's id, as source.state_changed webhook events name it; "" from a build
+    # that does not answer it.
+    source_id: str = ""
     # The source's kind (`gdrive`: a shared folder of docs, slides, spreadsheets, PDFs,
     # .pptx decks, .docx documents, .xlsx workbooks and Markdown, text, CSV and HTML
     # files; `linear`: a project tracker's project documents; `notion`: a
@@ -3384,6 +3468,13 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
         "unresolvable counted apart. Namespace admins only; for other callers no entry "
         "carries it and `applied` names the field.",
     )
+    presentable: bool = Field(
+        default=False,
+        description="Answer `presentable` instead of `sources`: the observed sources on "
+        "every collection you read, each with your presenter state, which you may present "
+        "your own connected account to (knowledge.source.presenter_set); `namespace` need "
+        "only be one you read. Default false.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -3406,8 +3497,18 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
 
 class KnowledgeSourceListOutput(AudienceEcho):
-    # The namespace's active sources, by name.
+    # The namespace's active sources, by name; none with `presentable`.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    presentable: list[KnowledgeSourcePresentable] | None = Field(
+        default=None,
+        description="With `presentable`: the observed sources on the collections you read, "
+        "by namespace and name, each with your presenter state; null otherwise.",
+    )
+    presenter_notice: str | None = Field(
+        default=None,
+        description="With `presentable`: the notice a person reads before presenting, whose "
+        "version each entry's `notice_version` names; null otherwise.",
+    )
     # Request fields this answer did not apply, each with why.
     applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
@@ -3475,7 +3576,8 @@ _ITEMS_DESCRIPTION = (
     f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
     f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
-    f"without case, and pulls (default false: true also writes its pull requests, which "
+    f"without case, a bot's login with or without its [bot] suffix, and pulls (default "
+    f"false: true also writes its pull requests, which "
     f"the installation's pull_requests read permission must cover)}}: an issue with an "
     f"ignored label or author is not written, and an ignored commenter's comments are "
     f"left out; an added item replaces the held item of its repository, so send the whole "
@@ -3742,14 +3844,16 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
-    access: Literal["namespace", "mirrored"] | None = Field(
+    access: Literal["namespace", "mirrored", "observed"] | None = Field(
         None,
         description="Who reads the copies, fixed at add: `namespace`, every reader of the "
-        "namespace, or `mirrored`, each copy only the readers its upstream permission list "
-        "admits (with a shared credential, gdrive only). Left out: `namespace`, but "
-        "`mirrored` for a connected or crawl source or one whose kind options keep copies "
-        "for members (private channels or teams with member access, a participants "
-        "audience), which refuse `namespace`.",
+        "namespace; `mirrored`, each copy only the readers its upstream permission list "
+        "admits (with a shared credential, gdrive only); or `observed`, each copy only the "
+        "presenters whose own connected account's complete listing held it (with a shared "
+        "credential, on a kind whose conformance run proves person_listing). Left out: "
+        "`namespace`, but `mirrored` for a connected or crawl source or one whose kind "
+        "options keep copies for members (private channels or teams with member access, a "
+        "participants audience), which refuse `namespace`.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export

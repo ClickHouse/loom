@@ -48,6 +48,7 @@ async def _no_primer(
     schema_profile: str | None = None,
     client_name: str | None = None,
     code_line: str = "",
+    connection: str = "",
 ) -> str:
     return ""
 
@@ -66,6 +67,7 @@ def _client(monkeypatch: pytest.MonkeyPatch):
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -258,6 +260,7 @@ def test_discover_lists_served_versions_capabilities_identity_and_instructions(
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "SESSION-START-PRIMER"
 
@@ -287,6 +290,7 @@ def test_discover_is_answered_whatever_version_the_probe_names(
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         raise RuntimeError("CH down")
 
