@@ -512,6 +512,16 @@ from a named input before a constructor passes it to an encoder, or a
 callback that replaces a value before the caller reads its collection.
 These checks use Python source and a cataloged call between files.
 
+For an encoder with several optional inputs, report both inputs and the
+result. For example, “Our message arrived as XML even though we supplied
+both JSON and XML. Which branch chooses the body to encode?” This check
+requires a Python-only catalog and top-level functions named
+`encode_<subject>` and `encode_<format>` in the same file. In a simple
+`if`/`elif` chain, each branch must pass the parameter it tests for
+`None` to the corresponding encoder. The reported format must be tested
+first among the supplied inputs. The check does not verify the encoded
+bytes.
+
 A named parameter can also connect a lookup to an encoder. For example,
 “Our shipment must reuse the label supplied in Parcel-Info. Where is the
 label parameter extracted from the field bytes, and where does parcel

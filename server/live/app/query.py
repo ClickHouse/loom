@@ -66,6 +66,7 @@ from server.core.read_envelope import (
     Cut,
     CutReason,
     LegCoverage,
+    LegState,
     NextCall,
     ReplyBudget,
 )
@@ -1704,19 +1705,21 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
     A leg's hits are its call's rows, or the items a composite call's parts answered
-    (`_hits`). Under an audience that narrows the read, a call skipped for it keeps its
-    leg, which keeps the answer incomplete, and the summary names no such leg."""
+    (`_hits`). Under an audience that narrows the read, a call skipped for it, or a
+    composite call with a part skipped for it (`_leg_state`), keeps its leg, which keeps the
+    answer incomplete, and the summary names no such leg."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
         base = f"live:{c.source.namespace}/{c.source.name}" if c.source else f"live:{c.op}"
         n = seen[base] = seen.get(base, 0) + 1
         tag = f"#{n}" if n > 1 else ""
+        state, reason = _leg_state(c)
         legs.append(
             LegCoverage(
                 leg=base[: LEG_CHARS - len(tag)] + tag,
-                state="searched" if c.status == "ok" else c.status,
-                reason=c.reason,
+                state=state,
+                reason=reason,
                 hits=_hits(c),
                 ms=c.stats.elapsed_ms if c.stats is not None else None,
                 retry_after_s=c.retry_after_s,
@@ -1728,6 +1731,17 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
         view="summary",
         narrowed=auth_reach.narrowed(),
     )
+
+
+def _leg_state(c: LiveCallResult) -> tuple[LegState, str | None]:
+    """The state and reason of call `c`'s leg: its own, but a composite call with a part
+    the request's audience cut reads `partial: audience` when another part answered, else
+    `skipped: audience`, as that part's call sent alone does, so the reply's coverage tells
+    the asker. The call keeps its own status and reason."""
+    cut = any(p.status == "skipped" and p.reason == "audience" for p in c.parts or ())
+    if cut and c.reason is None:
+        return ("partial" if c.status == "partial" else "skipped"), "audience"
+    return ("searched" if c.status == "ok" else c.status), c.reason
 
 
 def _hits(c: LiveCallResult) -> int | None:

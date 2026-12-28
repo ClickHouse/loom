@@ -25792,15 +25792,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's `live.query` answers such a call `skipped` with reason `audience`, naming no
       source and reading no registration; an ad hoc call keeps its `generated` and
       `statement_digest`, and a composite's live part there is skipped as well. Its
-      coverage leg is `skipped` with `audience`, which the SDK's `asker_note` reads as live
-      evidence the audience withheld; the broker's classify step reads a leg there the
-      same way. N-1 answers the same call or part `not_found`, a call with its close
-      matches, as for an operation that does not exist. While both builds serve, the same
-      request reads either way by the replica that answers; neither runs the call or
-      serves a row of a namespace the audience does not read, and both answer a namespace
-      the caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
-      `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
-      `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
+      coverage leg is `skipped` with `audience`, and the reply's leg of a composite call
+      with such a part reads `partial`, or `skipped` when no part answered, with
+      `audience`; the SDK's `asker_note` reads either as live evidence the audience
+      withheld, and the broker's classify step reads a leg there the same way. An N-1
+      build that skips no such call answers the same call or part `not_found`, a call with
+      its close matches, as for an operation that does not exist. An N-1 build that
+      already skips a call sent alone answers an ad hoc call's skip without `generated`
+      and `statement_digest`, and a composite's live part `not_found`, so the composite
+      call's leg reads `partial` or `unavailable` with no reason. While both builds serve,
+      the same request reads either way by the replica that answers; neither runs the call
+      or serves a row of a namespace the audience does not read, and both answer a
+      namespace the caller cannot read `not_found`. Nothing is stored, so a rollback needs
+      no step. `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py`
+      and `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
 
 1037. **A bot's own read for an audience reads its working namespace through its label**
