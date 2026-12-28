@@ -49,7 +49,7 @@ TIMEOUT_S = 60.0
 RESEND_S = 120.0
 # How long an erasure request is sent again. A server under the Postgres authority runs its
 # sagas one at a time (LOOM_PG_DEDICATED_LONG_MAX_SESSIONS) and refuses the others, and F4
-# sends one server seven; F4's wait is longer.
+# sends one server six; F4's wait is longer.
 TAKEN_S = 1800.0
 # How long after its answer was lost an erasure request may still get its row: a server that
 # is alive waits LOOM_PG_ACQUIRE_WAIT_MS, 5 s, for the session of a saga, then writes it.

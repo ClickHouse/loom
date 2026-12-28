@@ -630,22 +630,20 @@ class Runner:
         second = holder
         if isinstance(self.d, PostgresDeployment):
             second = next(name for name in self.wl.urls if name != holder)
-        for scope_type, org, value, contended in schedule.F4_SCOPES:
-            if contended:
-                contend = self._contend(scope_type, org, value)
-                self.background.append(asyncio.create_task(contend))
         await self._send_f4(holder, second)
         self.killed_target = holder
 
     async def _send_f4(self, first: str, second: str) -> None:
-        """The contended erasures, one to each server, then the quiet ones to `first` once
-        both contended sagas are registered: the kill stops those scopes' writers, so a saga
-        that starts after it would run on a quiet scope."""
+        """The contended erasures, one to each server and each beside writes of its own, then
+        the quiet ones to `first` once both contended sagas are registered: the kill stops
+        those scopes' writers, so a saga that starts after it would run on a quiet scope."""
         servers = itertools.cycle((first, second))
         for scope_type, org, value, contended in schedule.F4_SCOPES:
             if contended:
-                server = next(servers)
-                self._erase(scope_type, self.wl.org(org), value, contended=True, server=server)
+                here = self.wl.org(org)
+                self._erase(scope_type, here, value, contended=True, server=next(servers))
+                contend = self._contend(scope_type, here, value)
+                self.background.append(asyncio.create_task(contend))
         await self._registered_sagas()
         for scope_type, org, value, contended in schedule.F4_SCOPES:
             if not contended:

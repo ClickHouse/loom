@@ -399,7 +399,13 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
         return {}
 
     monkeypatch.setattr(runner, "_erase", erase)
+    contended: list[tuple[str, str]] = []
+
+    async def contend(scope_type: str, org: str, _value: str) -> None:
+        contended.append((scope_type, org))
+
     monkeypatch.setattr(runner, "_registered_sagas", registered)
+    monkeypatch.setattr(runner, "_contend", contend)
     try:
         await runner.erase_f4()
         assert runner.eraser == "loom-web-a"
@@ -411,6 +417,9 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
         orgs = {runner.wl.org(org) for _, org, _, _ in schedule.F4_SCOPES}
         assert sent and {org for _, org, _ in sent} == orgs <= set(runner.wl.orgs)
         assert [server for _, _, server in sent] == ["eraser", "eraser 2", *["eraser"] * 5]
+        await asyncio.gather(*runner.background)
+        org = runner.wl.org("fg-a")
+        assert contended == [("user_id", org), ("namespace", org)]
         await runner.delete_eraser_pod()
         assert ("DELETE", "/api/v1/namespaces/cell/pods/loom-web-a", None) in kube.calls
         assert runner.wl.url("eraser") == runner.wl.url("eraser 2") == cell.url

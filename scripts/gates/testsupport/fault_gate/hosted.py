@@ -853,12 +853,11 @@ class HostedRunner(Runner):
     async def erase_f4(self) -> None:
         """F4's erasures, sent to one web pod by its address, so one deletion ends their
         sagas; the workers' erasure recovery resumes them. A pod runs its sagas one at a
-        time, so the second contended erasure goes to another pod, when there is one. Only
-        the erasures and their follow-up reads go to a named pod: the workload keeps the
-        Service."""
+        time, so the second contended erasure goes to another pod. Only the erasures and
+        their follow-up reads go to a named pod: the workload keeps the Service."""
         pods = await self.blocking(self.d.pod_names, "web")
-        if not pods:
-            raise GateError("F4: the cell runs no web pod")
+        if len(pods) < 2:
+            raise GateError(f"F4: the cell runs {len(pods)} web pods, and the step needs two")
         self.eraser = pods[0]
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
         self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, pods[-1])

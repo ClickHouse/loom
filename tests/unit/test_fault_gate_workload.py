@@ -349,8 +349,9 @@ async def test_a_burst_is_spread_up_to_the_kill(
 async def test_f4_sends_the_quiet_erasures_once_both_contended_sagas_are_registered(
     deployment: type, second: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The kill follows the quiet ones and stops the contended scopes' writers. Under the
-    Postgres authority a server runs its sagas one at a time, so the second goes to another."""
+    """The kill stops the contended scopes' writers, so a contended saga registered after it
+    would run on a quiet scope. Under the Postgres authority a server runs its sagas one at a
+    time, so the second goes to another."""
     load = Workload(7, {"A": "http://a", "B": "http://b"}, tmp_path)
     d = object.__new__(deployment)
     monkeypatch.setattr(d, "holder", lambda: "B", raising=False)
