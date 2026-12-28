@@ -2357,6 +2357,12 @@ _DECISION_SAMPLE = (
     "item only when the reader's label condition admits its document or the reader's "
     "access list admits its copy at its exact address"
 )
+_MINING_STATE = (
+    "a document's mining state: its address, the revision to mine and where its mining "
+    "stands, never its text or its writer; only the mining worker reads a row, and a reply "
+    "carries a source's totals (its counts by state, last mining time and newest reason "
+    "code), never a row or an address"
+)
 _CAPTURE_WAITING = (
     "a capture waiting to land in loom.memory, its row and that row's label columns kept "
     "whole; no search or fetch serves it, only its landing reads it"
@@ -2658,6 +2664,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,
+        "loom.decision_mining": _MINING_STATE,
         **dict.fromkeys(
             (
                 "content.segments",
