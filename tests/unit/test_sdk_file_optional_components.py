@@ -709,3 +709,20 @@ def test_a_default_key_check_can_reject_the_component_before_return(guard: str, 
 def test_a_bare_local_annotation_can_hide_the_named_tuple() -> None:
     read = _VALUES.replace("return Fields", "Fields: type\n    return Fields")
     _check({**_FILES, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("name", ["str", "isinstance"])
+def test_an_annotation_can_shadow_a_builtin_in_the_string_check(name: str) -> None:
+    writer = _FORWARD.replace(
+        "self.parts =",
+        f"{name}: object\n        if isinstance(name, str):\n            self.parts =",
+    )
+    _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("binding", ["dict: object", "dict = build"])
+def test_a_shadowed_dict_call_cannot_confirm_a_default(binding: str) -> None:
+    read = _FROM_OPTIONS.replace(
+        "defaults = {'fragment': None}", f"{binding}\n    defaults = dict(fragment=None)"
+    )
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)

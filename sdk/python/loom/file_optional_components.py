@@ -139,7 +139,7 @@ def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
         or any(
             isinstance(node, ast.Return)
             or isinstance(node, ast.AnnAssign)
-            and _name(node.target) == parser.name
+            and _name(node.target) in {parser.name, "str", "isinstance", "bytes"}
             for node in ast.walk(fn)
         )
     ):
@@ -638,7 +638,7 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
         or any(
             isinstance(n, (ast.Yield, ast.YieldFrom))
             or isinstance(n, ast.AnnAssign)
-            and _name(n.target) == constructor
+            and _name(n.target) in {constructor, "dict"}
             or isinstance(n, ast.Return)
             and n is not body[-1]
             for n in ast.walk(fn)
@@ -647,7 +647,13 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
     ):
         return False
     names = _bindings(fn, namespace_only=True)
-    if names[field] != 1 or names[constructor]:
+    if (
+        names[field] != 1
+        or names[constructor]
+        or names["dict"]
+        or module.names["dict"]
+        or "dict" in module.redirected
+    ):
         return False
     slot = _slot(module, constructor, result, field)
     if not slot or names[slot] != 1 or _rejects(body[:-1], field, slot):
