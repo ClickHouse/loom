@@ -805,7 +805,11 @@ describe("a GitHub source's edit", () => {
     await review();
     await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
     const checks = await screen.findByRole("list", { name: "Checks" });
-    expect(within(checks).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+    expect(
+      within(checks)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
       "Credential: Passed. The installation reads acme.",
       "Private repositories: Refused. acme/secret is private.",
     ]);

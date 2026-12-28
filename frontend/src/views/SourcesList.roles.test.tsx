@@ -41,7 +41,14 @@ const SYNC = {
   skipped: 0,
   error: "",
 };
-const ROW = { credential_mode: "shared", access: "namespace", config: {}, created_by: "ada", created_at: "", sync: SYNC };
+const ROW = {
+  credential_mode: "shared",
+  access: "namespace",
+  config: {},
+  created_by: "ada",
+  created_at: "",
+  sync: SYNC,
+};
 /** One shared source of each native kind, as the list answers it. */
 const ROWS = [
   {
@@ -101,55 +108,47 @@ afterEach(() => {
 describe("Library → Sources by role", () => {
   // Fails when a role is not shown a row's name, kind or state, or reads a credential.
   it("shows every role each source's name, kind and state, and no credential", async () => {
-    await renderAsRoles(
-      library,
-      ["viewer", "writer", "admin", "org_admin", "platform_admin"],
-      async (role) => {
-        await listed();
-        const list = screen.getByRole("list", { name: /sources/i });
-        for (const [i, row] of ROWS.entries()) {
-          const item = within(list).getByRole("button", { name: row.name }).closest("li")!;
-          expect(item, `${role} ${row.name}`).toHaveTextContent(KINDS[i]!);
-          expect(item, `${role} ${row.name}`).toHaveTextContent("Synced");
-        }
-        expect(list.textContent, role).not.toMatch(CREDENTIAL_TEXT);
-      },
-    );
+    await renderAsRoles(library, ["viewer", "writer", "admin", "org_admin", "platform_admin"], async (role) => {
+      await listed();
+      const list = screen.getByRole("list", { name: /sources/i });
+      for (const [i, row] of ROWS.entries()) {
+        const item = within(list).getByRole("button", { name: row.name }).closest("li")!;
+        expect(item, `${role} ${row.name}`).toHaveTextContent(KINDS[i]!);
+        expect(item, `${role} ${row.name}`).toHaveTextContent("Synced");
+      }
+      expect(list.textContent, role).not.toMatch(CREDENTIAL_TEXT);
+    });
   });
 
   // Fails when a caller who does not administer the namespace is offered Add a source,
   // Edit items or Sync now on a shared source, or its administrator is not.
   it("offers Add a source, Edit items and Sync now to the namespace's administrator alone", async () => {
-    await renderAsRoles(
-      library,
-      ["viewer", "writer", "admin", "org_admin", "platform_admin"],
-      async (role) => {
-        const admin = ADMINS.includes(role);
-        await listed();
-        const user = userEvent.setup();
-        // Whether another role adds a source with their own account follows their token's
-        // claims, which this matrix does not set.
-        const add = !!screen.queryByRole("button", { name: "Add a source" });
-        if (role === "viewer" || admin) expect(add, role).toBe(admin);
-        for (const row of ROWS) {
-          const actions = screen.queryByRole("button", { name: `Actions for ${row.name}` });
-          if (!admin) {
-            expect(actions, `${role} ${row.name}`).toBeNull();
-            continue;
-          }
-          await user.click(actions!);
-          const menu = await screen.findByRole("menu");
-          expect(within(menu).getByRole("menuitem", { name: "Edit items" }), row.name).toBeInTheDocument();
-          expect(within(menu).getByRole("menuitem", { name: "Sync now" }), row.name).toBeInTheDocument();
-          await user.keyboard("{Escape}");
-          await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await renderAsRoles(library, ["viewer", "writer", "admin", "org_admin", "platform_admin"], async (role) => {
+      const admin = ADMINS.includes(role);
+      await listed();
+      const user = userEvent.setup();
+      // Whether another role adds a source with their own account follows their token's
+      // claims, which this matrix does not set.
+      const add = !!screen.queryByRole("button", { name: "Add a source" });
+      if (role === "viewer" || admin) expect(add, role).toBe(admin);
+      for (const row of ROWS) {
+        const actions = screen.queryByRole("button", { name: `Actions for ${row.name}` });
+        if (!admin) {
+          expect(actions, `${role} ${row.name}`).toBeNull();
+          continue;
         }
-        await user.click(screen.getByRole("button", { name: "acme-tracker" }));
-        const dialog = await screen.findByRole("dialog", { name: "acme-tracker" });
-        await within(dialog).findByText("Last sync");
-        expect(!!within(dialog).queryByRole("button", { name: "Edit items and options" }), role).toBe(admin);
-        expect(!!within(dialog).queryByRole("button", { name: "Sync now" }), role).toBe(admin);
-      },
-    );
+        await user.click(actions!);
+        const menu = await screen.findByRole("menu");
+        expect(within(menu).getByRole("menuitem", { name: "Edit items" }), row.name).toBeInTheDocument();
+        expect(within(menu).getByRole("menuitem", { name: "Sync now" }), row.name).toBeInTheDocument();
+        await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      }
+      await user.click(screen.getByRole("button", { name: "acme-tracker" }));
+      const dialog = await screen.findByRole("dialog", { name: "acme-tracker" });
+      await within(dialog).findByText("Last sync");
+      expect(!!within(dialog).queryByRole("button", { name: "Edit items and options" }), role).toBe(admin);
+      expect(!!within(dialog).queryByRole("button", { name: "Sync now" }), role).toBe(admin);
+    });
   });
 });

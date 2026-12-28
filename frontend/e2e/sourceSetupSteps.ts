@@ -426,8 +426,12 @@ export async function addTrackerRoutingRequests(page: Page, setup: SourceSetup):
   await expect(sets.getByRole("checkbox", { name: "Customer requests" })).toHaveCount(0);
 
   await sets.getByRole("button", { name: "Route customer requests to another source…" }).click();
-  // The first dialog is hidden under the second while it is open.
-  const routed = page.getByRole("dialog", { name: "Add a document source", exact: true });
+  // The first dialog is hidden under the second while it is open, all but its checklist's
+  // live region, which keeps the dialog itself exposed: the second is the one whose Close
+  // button can be reached.
+  const routed = page
+    .getByRole("dialog", { name: "Add a document source", exact: true })
+    .filter({ has: page.getByRole("button", { name: "Close", exact: true }) });
   await expect(routed.getByLabel(/^Name /)).toHaveValue("acme-tracker-requests");
   await pickOption(routed, "Destination", RESTRICTED.namespace);
   const routedSets = routed.getByRole("group", { name: "Data sets to read" });
