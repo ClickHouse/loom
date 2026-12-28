@@ -15237,6 +15237,12 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories, each with its own health, failing and behind first, at most 50; none fo */
+  containers?: KnowledgeSourceContainer[];
+  /** How many containers the source has, those not listed included. */
+  containers_total?: number;
+  /** The channel, project or repository past the source's freshness bound longest, a Linear project by its id; empty when none is. */
+  lagging_container?: string;
 }
 
 export interface KnowledgeSourceApiVersionHeld {
@@ -15388,6 +15394,29 @@ export interface KnowledgeSourceIdentities {
   depth_cut?: number | null;
   /** The org's identity source only: edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null for any othe */
   cycle_cut?: number | null;
+}
+
+export interface KnowledgeSourceContainer {
+  /** The channel's or project's id; a repository's owner/name. */
+  id: string;
+  /** The channel's name or the repository's owner/name; a Linear project's id, since its turn reads no name. */
+  name?: string;
+  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted, left or withdrawn from the installation), which */
+  health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";
+  /** A fixed code of why it is not ok, never the upstream's text; empty when ok. */
+  error?: string;
+  /** Every change in it before this time is in Loom, ISO UTC; empty before its first complete read. */
+  synced_through?: string;
+  /** Since when it has its health, ISO UTC; when first seen otherwise. */
+  health_since?: string;
+  /** When Loom first recorded it, ISO UTC; one never read whole is behind from this time. */
+  first_seen?: string;
+  /** Sync turns in a row it failed; 0 when ok. */
+  failures?: number;
+  /** Its documents given up on, after three failed passes or at once when refused or too large, which hold it back no more. */
+  failing_items?: number;
+  /** The ids of the first 5 of those documents, in order. */
+  failing_item_ids?: string[];
 }
 
 export interface KnowledgeSourceDocument {
@@ -16225,6 +16254,8 @@ export interface OrgSourceRow {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
   last_good_pass?: KnowledgeSourcePass[];
+  /** The channel, project or repository past the row's bound longest, as knowledge.source.list's `sync.lagging_container` names it, a Linear project by its id; empty */
+  lagging_container?: string;
 }
 
 export interface OrgLiveRow {

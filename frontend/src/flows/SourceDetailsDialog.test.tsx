@@ -7,6 +7,7 @@ import {
   STUCK_HINT,
   type AccessRule,
   type HeldDocument,
+  type KnowledgeSourceContainer,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
   type KnowledgeSourceSyncNowResult,
@@ -2780,5 +2781,87 @@ describe("the row's Edit items and Sync now in the details", () => {
     await userEvent.click(edit);
     expect(screen.queryByRole("dialog", { name: "Edit items · design-docs" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
+  });
+});
+
+describe("a source's containers", () => {
+  const entry = (i: number): KnowledgeSourceContainer => ({
+    id: `p${i}`,
+    name: `p${i}`,
+    health: "ok",
+    error: "",
+    synced_through: "2026-03-01T12:00:00+00:00",
+    health_since: "2026-03-01T11:00:00+00:00",
+    first_seen: "2026-03-01T10:00:00+00:00",
+    failures: 0,
+    failing_items: 0,
+    failing_item_ids: [],
+  });
+  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "tracker",
+      kind,
+      config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
+      sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+    });
+    return render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="tracker"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+  };
+
+  // Fails when a failing project shows no health, code or given-up documents, when the
+  // table hides that the server left containers out, or when it names a Linear project by
+  // a bare id.
+  it("lists each project's health and says how many the server left out", async () => {
+    const failing = {
+      ...entry(0),
+      health: "failing",
+      error: "not_found",
+      synced_through: "",
+      failures: 3,
+      failing_items: 1,
+      failing_item_ids: ["doc-1"],
+    };
+    const { baseElement } = open([failing, ...Array.from({ length: 49 }, (_, i) => entry(i + 1))], 73);
+    const table = await screen.findByRole("table", { name: "Projects of tracker" });
+    expect(within(table).getAllByRole("row")).toHaveLength(51);
+    const row = within(table).getByText("project p0").closest("tr")!;
+    expect(row).toHaveTextContent("Failing");
+    expect(row).toHaveTextContent("not_found");
+    expect(row).toHaveTextContent("Not yet");
+    expect(row).toHaveTextContent("1 given up: doc-1");
+    expect(screen.getByText("Showing 50 of 73 containers; failing and behind first")).toBeInTheDocument();
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a GitHub source's repositories are headed and captioned as channels, or
+  // when a repository's owner/name gains a prefix.
+  it("heads a GitHub source's table as its repositories", async () => {
+    open([{ ...entry(0), id: "acme/api", name: "acme/api" }], 1, "github");
+    const table = await screen.findByRole("table", { name: "Repositories of tracker" });
+    expect(within(table).getByText("acme/api")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository health" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
+  });
+
+  // Fails when a table that lists every container still says some are left out, or when
+  // a source without containers shows an empty table.
+  it("says nothing of the rest when it lists them all, and nothing without containers", async () => {
+    open([entry(0), entry(1)], 2);
+    await screen.findByRole("table", { name: "Projects of tracker" });
+    expect(screen.queryByText(/^Showing /)).toBeNull();
+    cleanup();
+    open([], 0);
+    await screen.findByText("Last sync");
+    expect(screen.queryByRole("table", { name: /of tracker/ })).toBeNull();
   });
 });

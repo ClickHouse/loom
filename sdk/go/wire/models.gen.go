@@ -14710,6 +14710,20 @@ type KnowledgeSourceCheckOutput struct {
 	TranscriptionUnread *bool                                  `json:"transcription_unread,omitempty"`
 }
 
+// KnowledgeSourceContainer is a model used by Loom operations.
+type KnowledgeSourceContainer struct {
+	ID             string    `json:"id"`
+	Name           *string   `json:"name,omitempty"`
+	Health         string    `json:"health"`
+	Error          *string   `json:"error,omitempty"`
+	SyncedThrough  *string   `json:"synced_through,omitempty"`
+	HealthSince    *string   `json:"health_since,omitempty"`
+	FirstSeen      *string   `json:"first_seen,omitempty"`
+	Failures       *int64    `json:"failures,omitempty"`
+	FailingItems   *int64    `json:"failing_items,omitempty"`
+	FailingItemIds *[]string `json:"failing_item_ids,omitempty"`
+}
+
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
 type KnowledgeSourceCopyCounts struct {
 	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
@@ -15782,6 +15796,9 @@ type KnowledgeSourceSync struct {
 	Unextracted                   *int64                                  `json:"unextracted,omitempty"`
 	ExtractError                  *string                                 `json:"extract_error,omitempty"`
 	Identities                    Optional[KnowledgeSourceIdentities]     `json:"identities,omitempty"`
+	Containers                    *[]KnowledgeSourceContainer             `json:"containers,omitempty"`
+	ContainersTotal               *int64                                  `json:"containers_total,omitempty"`
+	LaggingContainer              *string                                 `json:"lagging_container,omitempty"`
 }
 
 // KnowledgeSourceSyncFields is a model used by Loom operations.
@@ -25465,25 +25482,26 @@ type OrgSetRetentionOutput = OrgRetentionOutput
 
 // OrgSourceRow is a model used by Loom operations.
 type OrgSourceRow struct {
-	Namespace       string                            `json:"namespace"`
-	Name            string                            `json:"name"`
-	Kind            string                            `json:"kind"`
-	State           *string                           `json:"state,omitempty"`
-	LastSyncedAt    Optional[string]                  `json:"last_synced_at,omitempty"`
-	LagBoundS       Optional[int64]                   `json:"lag_bound_s,omitempty"`
-	Detail          *string                           `json:"detail,omitempty"`
-	Rate            Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
-	CanRetry        *bool                             `json:"can_retry,omitempty"`
-	FailedCounts    Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
-	Status          *string                           `json:"status,omitempty"`
-	Disabled        Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
-	DependencyHold  Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
-	Probe           Optional[ProbeOut]                `json:"probe,omitempty"`
-	LastSuccessAgeS Optional[int64]                   `json:"last_success_age_s,omitempty"`
-	FirstFullAt     *string                           `json:"first_full_at,omitempty"`
-	LastFullAt      *string                           `json:"last_full_at,omitempty"`
-	Progress        Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
-	LastGoodPass    *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
+	Namespace        string                            `json:"namespace"`
+	Name             string                            `json:"name"`
+	Kind             string                            `json:"kind"`
+	State            *string                           `json:"state,omitempty"`
+	LastSyncedAt     Optional[string]                  `json:"last_synced_at,omitempty"`
+	LagBoundS        Optional[int64]                   `json:"lag_bound_s,omitempty"`
+	Detail           *string                           `json:"detail,omitempty"`
+	Rate             Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
+	CanRetry         *bool                             `json:"can_retry,omitempty"`
+	FailedCounts     Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
+	Status           *string                           `json:"status,omitempty"`
+	Disabled         Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
+	DependencyHold   Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
+	Probe            Optional[ProbeOut]                `json:"probe,omitempty"`
+	LastSuccessAgeS  Optional[int64]                   `json:"last_success_age_s,omitempty"`
+	FirstFullAt      *string                           `json:"first_full_at,omitempty"`
+	LastFullAt       *string                           `json:"last_full_at,omitempty"`
+	Progress         Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
+	LastGoodPass     *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
+	LaggingContainer *string                           `json:"lagging_container,omitempty"`
 }
 
 // OrgSourceTotals is a model used by Loom operations.

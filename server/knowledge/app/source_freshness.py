@@ -3,14 +3,17 @@
 
 The sync pass publishes it from the sync states it already read and decoded: each active
 source's last successful turn (`sync_health.last_success`) and its freshness bound, the
-one bound coverage and the catalogue card read (`sync_health.health_rows`). A source that
-never succeeded counts from its registration. A source its admin paused, one held for its
-environment tier (`source_tiers.held`, which `loom.knowledge.source.tier_held` counts),
-and one with no bound (a status this build does not know), are left out of the gauges. A
-paused source's deletion clock still runs, so a namespace source whose last complete
-listing grows too old still raises the `deletion_lag` contract incident
-(`catalog.contract_incidents`). No budget pause is read: a source a budget pause keeps
-past its bound is behind.
+one bound coverage and the catalogue card read (`sync_health.health_rows`). For a source
+whose turns record containers (channels, projects, repositories) that time is no later than
+its earliest live container's (`source_containers.source_synced_through`), so a source whose
+turns end ok while one container lags counts behind once that container passes the bound,
+under its kind alone. A source that never succeeded counts from its registration. A source
+its admin paused, one held for its environment tier (`source_tiers.held`, which
+`loom.knowledge.source.tier_held` counts), and one with no bound (a status this build does
+not know), are left out of the gauges. A paused source's deletion clock still runs, so a
+namespace source whose last complete listing grows too old still raises the `deletion_lag`
+contract incident (`catalog.contract_incidents`). No budget pause is read: a source a
+budget pause keeps past its bound is behind.
 The gauges compute ages at scrape, so a pass that stops publishing still lets them grow.
 """
 

@@ -84,6 +84,14 @@ from server.knowledge.domain.slack import (
     EXCLUDE_AUTHOR_RE,
     EXCLUDE_AUTHORS_MAX,
 )
+from server.knowledge.domain.source_containers import (
+    CONTAINER_ID_MAX,
+    CONTAINER_NAME_MAX,
+    CONTAINERS_SHOWN_MAX,
+    ERROR_MAX,
+    FAILING_IDS_SHOWN,
+    ContainerHealth,
+)
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -1761,6 +1769,60 @@ class KnowledgeSourceApiVersionHeld(BaseModel):
     at: str = Field(default="", description="When the sync pass that saw it ended, ISO UTC.")
 
 
+class KnowledgeSourceContainer(BaseModel):
+    """One container of a source: a Slack channel, a Linear project or a GitHub repository.
+
+    It keeps its own health and synced-through time, so its failure holds it alone."""
+
+    id: str = Field(
+        ...,
+        max_length=CONTAINER_ID_MAX,
+        description="The channel's or project's id; a repository's owner/name.",
+    )
+    name: str = Field(
+        default="",
+        max_length=CONTAINER_NAME_MAX,
+        description="The channel's name or the repository's owner/name; a Linear project's "
+        "id, since its turn reads no name.",
+    )
+    health: ContainerHealth = Field(
+        ...,
+        description="ok, failing, rate_limited, no_access, or stopped: no longer read (private, "
+        "shared externally, archived, deleted, left or withdrawn from the installation), "
+        "which never holds the source behind.",
+    )
+    error: str = Field(
+        default="",
+        max_length=ERROR_MAX,
+        description="A fixed code of why it is not ok, never the upstream's text; empty when ok.",
+    )
+    synced_through: str = Field(
+        default="",
+        description="Every change in it before this time is in Loom, ISO UTC; empty before "
+        "its first complete read.",
+    )
+    health_since: str = Field(
+        default="", description="Since when it has its health, ISO UTC; when first seen otherwise."
+    )
+    first_seen: str = Field(
+        default="",
+        description="When Loom first recorded it, ISO UTC; one never read whole is behind from "
+        "this time.",
+    )
+    failures: int = Field(default=0, ge=0, description="Sync turns in a row it failed; 0 when ok.")
+    failing_items: int = Field(
+        default=0,
+        ge=0,
+        description="Its documents given up on, after three failed passes or at once when "
+        "refused or too large, which hold it back no more.",
+    )
+    failing_item_ids: list[str] = Field(
+        default_factory=list,
+        max_length=FAILING_IDS_SHOWN,
+        description="The ids of the first 5 of those documents, in order.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -2428,6 +2490,24 @@ class KnowledgeSourceSync(BaseModel):
         default=None,
         description="Only for a source assigned to a worker subject with identity_stream on: "
         "its identity turns, which read its users and groups; null for every other source.",
+    )
+    containers: list[KnowledgeSourceContainer] = Field(
+        default_factory=list,
+        max_length=CONTAINERS_SHOWN_MAX,
+        description="Slack, Linear projects and GitHub only: the source's channels, projects "
+        "or repositories, each with its own health, failing and behind first, at most 50; "
+        "none for a mirrored source or a Linear source of team or workspace items.",
+    )
+    containers_total: int = Field(
+        default=0,
+        ge=0,
+        description="How many containers the source has, those not listed included.",
+    )
+    lagging_container: str = Field(
+        default="",
+        max_length=CONTAINER_NAME_MAX,
+        description="The channel, project or repository past the source's freshness bound "
+        "longest, a Linear project by its id; empty when none is.",
     )
 
     @model_serializer(mode="wrap")

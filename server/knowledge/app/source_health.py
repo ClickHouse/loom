@@ -4,11 +4,12 @@ mirror and a restricted namespace the caller holds no grant on are on no page.
 
 A synced page reads the registry, then the page's sync states, the budgets of its sources
 and its admin checks at once; its states, last syncs and bounds are
-`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by. A
-row of a namespace the caller administers also shows its upstream budget, as its rate
-(`sync_health.rate_view`) and as a `paused` state while the budget's pause runs, which
-coverage and the card do not read; a connected source's budget, its owner's account
-connection's, shows on no row. A live page is the org's `broker.leg_states`, the
+`sync_health.health_rows`', the rule a read's coverage and the catalogue card judge by,
+and a row names the container past that bound longest as the namespace's list names it
+(`sources.lagging_container`). A row of a namespace the caller administers also shows its
+upstream budget, as its rate (`sync_health.rate_view`) and as a `paused` state while the
+budget's pause runs, which coverage and the card do not read; a connected source's budget,
+its owner's account connection's, shows on no row. A live page is the org's `broker.leg_states`, the
 registrations with a leg in the last day or a breaker change in the last week, kept to the
 registrations that stand (`registrations.rows`), the scope and the active namespaces, and
 paged in memory: live registrations are bounded per org. A budget read that fails reads
@@ -260,6 +261,9 @@ async def _judged(
             # As `sync_of` reads it: none for a record this build cannot read.
             probe=sync.get("probe"),
             last_success_age_s=success_age_s(s, details[s.source_id], h, now),
+            lagging_container=sources.lagging_container(
+                sync.get("containers_total", 0), details[s.source_id], h.lag_bound_s, now
+            ),
         )
         kept.append(_Kept(s, details[s.source_id], sync, row))
     return kept
