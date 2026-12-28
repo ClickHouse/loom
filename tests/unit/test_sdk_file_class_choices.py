@@ -63,6 +63,10 @@ _LIMIT = (
     ],
 )
 def test_a_guarded_return_selects_the_direct_owner(query: str, source: str) -> None:
+    _assert_owner(query, source)
+
+
+def _assert_owner(query: str, source: str) -> None:
     files = {_PAIR[0]: _PAGE, _PAIR[1]: source}
     catalog = _catalog(_listing(files))
     read = Mock(return_value=files)
@@ -149,3 +153,81 @@ def test_a_second_request_or_scope_keeps_its_own_class(query: str) -> None:
     files = {_PAIR[0]: _PAGE, _PAIR[1]: _ROUTER}
     local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
     assert local and local.shortlist(query, expected_commit=_COMMIT) != (_PAIR[1],)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What tells JobRouter whether it needs to await the value the callback returns?",
+        "Which condition tells JobRouter whether to await the callback's result?",
+        "How does JobRouter determine whether to await the value returned by its callback?",
+    ],
+)
+@pytest.mark.parametrize(
+    "context",
+    ["", _SETUP, "After moving our test to OrderPage, we can still use the current callback. "],
+)
+def test_a_decision_can_name_the_object_that_makes_it(question: str, context: str) -> None:
+    _assert_owner(context + question, _ROUTER)
+
+
+@pytest.mark.parametrize(
+    "context",
+    ["", "Setting the upload size limit to None didn't prevent a 422 in our OrderPage test. "],
+)
+@pytest.mark.parametrize("effect", ["takes precedence", "applies"])
+def test_the_alternatives_name_the_scope_and_configured_operand(context: str, effect: str) -> None:
+    question = f"How does Upload decide whether the individual upload limit or the app's body size limit {effect}?"
+    _assert_owner(context + question, _UPLOAD)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("the callback returns", "the reader returns"),
+        ("needs to", "needs to never"),
+        ("the value", "the second value"),
+        ("to await", "to store"),
+        ("returns?", "returns under legacy?"),
+        ("returns?", "returns and where is that called?"),
+        ("JobRouter", "its caller"),
+        ("we can still use the current callback", "we can still use the current reader"),
+        ("we can still use the current callback", "show its callers"),
+    ],
+)
+def test_only_the_whole_decision_can_narrow_the_requested_files(change: tuple[str, str]) -> None:
+    question = (
+        "After moving our test to OrderPage, we can still use the current callback. "
+        "What tells JobRouter whether it needs to await the value the callback returns?"
+    )
+    files = {_PAIR[0]: _PAGE, _PAIR[1]: _ROUTER}
+    local = _catalog(_listing(files)).with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(question.replace(*change), expected_commit=_COMMIT) != (
+        _PAIR[1],
+    )
+
+
+@pytest.mark.parametrize(
+    "context", ["", "After switching my test to Page, I can use my callback. "]
+)
+@pytest.mark.parametrize(
+    "owner,path", [("JobRouter", "shop/job_router.py"), ("Router", "shop/router.py")]
+)
+def test_a_named_class_alone_cannot_replace_the_tested_result(
+    context: str, owner: str, path: str
+) -> None:
+    query = (
+        context + f"What tells {owner} whether it needs to await the value the callback returns?"
+    )
+    src = _ROUTER.replace("JobRouter", owner).replace("reply = await reply", "reply = await job")
+    files = {_PAIR[0]: _PAGE.replace("OrderPage", "Page"), path: src}
+    catalog = _catalog(_listing(files))
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
+    assert eager and deferred
+    for mode in catalog, eager, deferred:
+        assert not mode.shortlist(query, expected_commit=_COMMIT)
+
+    positive = {**files, path: _ROUTER.replace("JobRouter", owner)}
+    local = _catalog(_listing(positive)).with_sources(positive, expected_commit=_COMMIT)
+    assert local and local.shortlist(query, expected_commit=_COMMIT) == (path,)

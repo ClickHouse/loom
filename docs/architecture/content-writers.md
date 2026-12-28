@@ -80,8 +80,8 @@ past.
   successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`), and the
   operation needs no wait. A holder that does not answer within the TTL, or whose stop
   fails and answers an error, is waited out, and the operation takes the lease with the
-  full wait. While an operation holds the
-  lease, a write forwarded to it answers `writer_starting`. Its hand-back releases the row.
+  full wait. While an operation holds the lease, a write forwarded to it answers
+  `writer_starting`. Its hand-back releases the row.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.
@@ -202,8 +202,8 @@ fences every other write.
 are stopped:
 
 1. It takes every writer lease of the namespace at once, each by a [handover](#leases) on
-   request, or after the full wait from a holder that does not answer, so the namespace
-   waits for its slowest take alone.
+   request, or after the full wait from a holder that does not answer or whose stop fails,
+   so the namespace waits for its slowest take alone.
 2. It starts an epoch in each old bucket, which closes that bucket's last epoch as a take
    does, so a batch that did not land gets its `withdrawn` heads even when the bucket is
    gone after the change.

@@ -537,7 +537,8 @@ async def _set_pin(
     # The op refuses a trace the server stamps on its own writes: the pin leaves it out.
     if fields.get("source_trace", "").startswith(RESERVED_TRACES):
         del fields["source_trace"]
-    # A body that names no class stores the row as the caller's own statement.
+    # A server that decides a pin's class from its body stamps asserted on a body that
+    # names no class and whose trace implies none.
     if head.get("source_class") in DECLARED_SOURCE_CLASSES:
         fields["source_class"] = head["source_class"]
     # An omitted list lets paths in the text replace explicit file bindings.

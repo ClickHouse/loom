@@ -276,3 +276,62 @@ def test_a_dotted_version_field_has_a_named_root(arguments: str, matches: bool) 
     _check(
         {**_FILES, _DESKTOP: source}, _QUERY, (_DESKTOP, _INDEX) if matches else (), links=_LINKS
     )
+
+
+_ACTIVE = "Where does the generator emit the old alias"
+_OUTPUT = "Where do the resulting names get added to the list of local bundles"
+_OBSERVED = "For one variant our listing shows both blue9 and blue_4_7. "
+_ACTIVE_QUERY = _OBSERVED + _ACTIVE + ", and " + _OUTPUT.lower() + "?"
+
+
+@pytest.mark.parametrize(
+    "alias,collection,report",
+    [
+        (_ACTIVE, _OUTPUT, _OBSERVED),
+        (_ACTIVE.replace("the generator emit", "the code generate"), _COLLECT, _REPORT),
+        (_ALIAS, _OUTPUT.replace("list", "stream"), "For each target, " + _REPORT),
+        (
+            _ACTIVE.replace("generator emit", "helper yield"),
+            _OUTPUT.replace("get added to", "get included in"),
+            _REPORT,
+        ),
+    ],
+)
+@pytest.mark.parametrize("reverse", [True, False])
+def test_collection_can_be_named_before_its_items(
+    alias: str, collection: str, report: str, reverse: bool
+) -> None:
+    first, second = (collection, alias) if reverse else (alias, collection)
+    query = report + first + " and " + second.lower() + "?"
+    paths = (_DESKTOP, _INDEX)
+    _check(_FILES, query, paths[::-1] if reverse else paths, links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        ("one variant", "one module"),
+        ("shows both", "lacks both"),
+        ("blue9", "blue5"),
+        ("old alias", "alias and its mapping"),
+        ("emit", "drop"),
+        ("names", "items"),
+        ("get added to", "get removed from"),
+        ("local bundles", "local objects"),
+        ("local bundles", "remote bundles"),
+        ("local bundles", "local bundle"),
+        ("list of", "filter for"),
+    ],
+)
+def test_another_request_or_collection_is_not_a_version_handoff(wrong: tuple[str, str]) -> None:
+    _check(_FILES, _ACTIVE_QUERY.replace(*wrong), (), links=_LINKS)
+
+
+def test_active_question_needs_the_same_source_proof() -> None:
+    _check(_FILES, _ACTIVE_QUERY, (), links=_LINKS[1:])
+    _check(
+        {**_FILES, _INDEX: _FILES[_INDEX].replace("yield from", "yield")},
+        _ACTIVE_QUERY,
+        (),
+        links=_LINKS,
+    )

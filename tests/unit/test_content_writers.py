@@ -1203,9 +1203,13 @@ async def test_a_writer_starts_only_on_a_log_that_outlives_a_server(
 
 
 def _through(
-    monkeypatch: pytest.MonkeyPatch, app: Any = None, *, handler: Callable[..., Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    app: Any = None,
+    *,
+    handler: Callable[..., Any] | None = None,
 ) -> None:
-    """The writer client's requests sent to `app` in process, or answered by `handler`."""
+    """The writer client's requests sent to `app` in process, or answered by `handler`. An
+    error `app` raises reaches the client."""
     transport = httpx.ASGITransport(app=app) if handler is None else httpx.MockTransport(handler)
     monkeypatch.setattr(
         writer_client.httpx,
@@ -1362,7 +1366,7 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
 
 
 async def test_a_handover_whose_release_fails_answers_500_and_the_holder_lets_the_row_expire(
-    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
     monkeypatch.setattr(cw, "_shard", _unreadable)
@@ -1378,17 +1382,50 @@ async def test_a_handover_whose_release_fails_answers_500_and_the_holder_lets_th
         "nonce": str(uuid.uuid4()),
         "pod_address": operation.pod_address,
     }
-    transport = httpx.ASGITransport(app=_as_holder(holder), raise_app_exceptions=False)
+    # The listener answers the failure itself: an error that escaped it would raise here.
+    transport = httpx.ASGITransport(app=_as_holder(holder))
     async with httpx.AsyncClient(transport=transport, base_url="http://writer") as client:
         answer = await client.post(
             writer_client.HAND_OVER_PATH, json=body, headers={"authorization": "Bearer s3cret"}
         )
     assert answer.status_code == 500
     assert holder.buckets == {} and b.stopping
+    assert "could not hand a lease over: BackendUnavailableError" in caplog.text
     # The operation reads that answer as no token and waits the row out (`take_for_operation`).
-    _through(monkeypatch, handler=lambda _r: httpx.Response(500, text="Internal Server Error"))
+    _through(monkeypatch, handler=lambda _r: httpx.Response(500, content=answer.content))
     lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)
     assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, operation.pod_address) is None
+
+
+async def test_a_write_whose_bucket_was_handed_over_before_it_took_the_lock_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    real_take = cw.take
+    handed: list[str] = []
+    started: list[str] = []
+
+    async def hand_over_row(lease: leases.RowLease, *_a: Any) -> int:
+        handed.append(lease.name)
+        return 41
+
+    async def start(b: cw.Bucket) -> None:
+        started.append(b.name)
+
+    async def taken_then_handed_over(org: str, namespace: str, bucket: int) -> cw.Bucket:
+        b = await real_take(org, namespace, bucket)
+        # A handover asked for once the take landed runs before the write that waited for
+        # the take takes the bucket's lock.
+        assert await cw.hand_over(b.name, "operation", uuid.uuid4(), HOLDER_ADDRESS) == 41
+        return b
+
+    monkeypatch.setattr(leases, "hand_over_writer_row", hand_over_row)
+    monkeypatch.setattr(cw, "_start", start)
+    monkeypatch.setattr(cw, "take", taken_then_handed_over)
+    with pytest.raises(cw.WriterStarting):
+        await cw.write("acme", "team", 0, [_write()])
+    # The row went to a holder that waits for nothing: no epoch of this bucket may follow.
+    assert handed == [cw.lease_name(7, NS_ID, 0)] and started == []
 
 
 async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(

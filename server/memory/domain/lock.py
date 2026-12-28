@@ -70,9 +70,9 @@ def refuses_retirement(row: Any) -> bool:
 
 def refuses_cross_key_retirement(row: Any) -> bool:
     """A row a retirement judged against another key may not take: one
-    `refuses_retirement` refuses, or any row judged alone (a definition, requirement,
-    hypothesis or experiment), whose key is its identity. The retiring path reads it again,
-    so a row retyped as one since its peer read is left too."""
+    `refuses_retirement` refuses, or any row judged alone (`JUDGED_ALONE_TYPES`), whose
+    key is its identity. The retiring path reads it again, so a row retyped as one since
+    its peer read is left too."""
     return refuses_retirement(row) or judged_alone(row)
 
 
