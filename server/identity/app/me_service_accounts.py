@@ -132,14 +132,12 @@ def _invalid(message: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": "VALIDATION_FAILED", "message": message})
 
 
-def _asked_live_accounts(raw: object) -> bool:
-    """The personal mint's `live_accounts`: true when the body leaves it out or sends
-    null, else the Boolean sent; 422 for any other value, so a string `"false"` never
-    reads as true."""
+def _default_on(field: str, raw: object) -> bool:
+    """An omitted or null switch defaults on. Never read the string 'false' as true."""
     if raw is None:
         return True
     if not isinstance(raw, bool):
-        raise _invalid("live_accounts must be true or false")
+        raise _invalid(f"{field} must be true or false")
     return raw
 
 
@@ -475,6 +473,7 @@ async def _create_token(
       toolset?: str       # the MCP listing the answer's setups mount (`context`,
                           #   `coding+context`, ...); echoed as named by the listing,
                           #   null when none is asked. Never stored, never a grant.
+      include_bound_trackers?: bool  # include restricted tracker grants by default
       live_accounts?: bool
                           # personal route only (the general one ignores it): the
                           #   token runs live legs of the creator's connected accounts
@@ -489,7 +488,7 @@ async def _create_token(
     role); a `*` token one role, rechecked against the caller's live grant on
     every call. A restricted namespace it names gets a direct grant of the
     token's own, capped at the caller's own grant there and revoked with it;
-    a restricted repository brings its bound restricted tracker record.
+    a restricted repository brings its bound restricted tracker record by default.
     Returns the JWT exactly once, with where calls that name no namespace
     save (`caller_home.default_namespace`).
     """
@@ -510,17 +509,18 @@ async def _create_token(
     ttl_seconds = parse_ttl_days(payload.get("ttl_days"))
     toolset = _asked_toolset(payload.get("toolset"))
     # Signed only into a personal token; the general route ignores the field.
-    live_accounts = personal and _asked_live_accounts(payload.get("live_accounts"))
+    live_accounts = personal and _default_on("live_accounts", payload.get("live_accounts"))
     everything = "*" in requested_role
     asked = asked_saves_to(payload.get("saves_to"), everything=everything)
-    # A restricted repository's bound tracker record is named beside it, read-only.
-    named = [
-        ns
-        for ns in requested_role
-        if ns != "*" and await namespace_classification.is_restricted(org, ns)
-    ]
-    for tracker in await _bound_trackers(org, subject, parent, named):
-        requested_role.setdefault(tracker, None if everything else "viewer")
+    if _default_on("include_bound_trackers", payload.get("include_bound_trackers")):
+        # A restricted repository's bound tracker record is named beside it, read-only.
+        named = [
+            ns
+            for ns in requested_role
+            if ns != "*" and await namespace_classification.is_restricted(org, ns)
+        ]
+        for tracker in await _bound_trackers(org, subject, parent, named):
+            requested_role.setdefault(tracker, None if everything else "viewer")
 
     from server.auth.grant_claims import service_account_change
 

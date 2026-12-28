@@ -230,15 +230,19 @@ CENSUS: Final[Mapping[str, CensusClass]] = {
 
 # The ops whose answer carries the `include_per_item` entry in its `applied`
 # (`per_item_scope.applied_entry`): those whose reads count what the request's scope
-# leaves out (`per_item_scope.counting`, `counting_rows`, `note_left_out`). Only for these
-# does a label scope check items just to count them (`per_item_scope.answers_entry`), and
-# an MCP reply measured as sent adds the entry (`mcp_outcome.reply_adds`). An op with an
-# `applied` and no such read (`knowledge.get`) answers no entry.
+# leaves out (`per_item_scope.counting`, `counting_rows`, `counted`, `note_left_out`). Only
+# for these does a label scope check items just to count them
+# (`per_item_scope.answers_entry`), and an MCP reply measured as sent adds the entry
+# (`mcp_outcome.reply_adds`). An op with an `applied` and no such read (`knowledge.get`)
+# answers no entry.
 # `tests/unit/test_census_classes.py` checks that each answers it and that no other op does.
 PER_ITEM_ENTRY: Final = frozenset({
-    "context.pack", "knowledge.search", "memory.bulk_get", "memory.export_evidence",
-    "memory.get", "memory.keys", "memory.list", "memory.search", "namespace.snapshot",
-    "profile.render", "search.query",
+    "code.bisect_candidates", "code.callees", "code.callers", "code.edit_context",
+    "code.enclosing", "code.grep", "code.impact", "code.outline", "code.read", "code.search",
+    "code.symbol", "context.pack", "knowledge.search", "memory.bulk_get",
+    "memory.export_evidence", "memory.get", "memory.keys", "memory.list", "memory.search",
+    "namespace.snapshot", "namespace.validate", "profile.render", "search.query",
+    "tracker.duplicate_check",
 })  # fmt: skip
 
 # The reasons a census entry may give, besides "not_content:<why>" in plain words.

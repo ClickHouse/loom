@@ -3987,7 +3987,10 @@ holds a requested row. The triple is bound as `Array(Tuple(UUID, UInt64,
 FixedString(64)))` in ClickHouse and as `unnest(uuid[], bigint[], text[])` in Postgres. No
 other version of the row, no older version a rollback brings back under the same label set
 with other content, no other row of its label set, no history read, no search and no read
-that leaves per-item rows out serves it. The triples are read once per request
+that leaves per-item rows out serves it. A read that reports on a namespace's rows or reads
+beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
+lessons) reads no requested version either (`label_scope.without_requested`). The triples
+are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before it admits anyone (`publish_requests.
 still_holds`), so a holder who loses one of them stops reading the row while the request

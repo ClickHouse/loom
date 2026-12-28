@@ -12237,6 +12237,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
 
 
 class CodeBisectCandidatesOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     candidates_from: NotRequired[str]
@@ -12551,6 +12552,7 @@ class CodeCallersBody(TypedDict, total=False):
 
 
 class CodeCallersOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13800,6 +13802,7 @@ class CodeEditContextBody(TypedDict, total=False):
 
 
 class CodeSymbolOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13954,6 +13957,7 @@ class CodeEnclosingBody(TypedDict, total=False):
 
 
 class CodeEnclosingOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14219,6 +14223,7 @@ class CodeGrepBody(TypedDict, total=False):
 
 
 class CodeGrepOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14439,6 +14444,7 @@ class CodeImpactBody(TypedDict, total=False):
 
 
 class CodeImpactOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -14835,6 +14841,7 @@ class CodeOutlineBody(TypedDict, total=False):
 
 
 class CodeOutlineOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -15120,6 +15127,7 @@ class CodeReadBody(TypedDict, total=False):
 
 
 class CodeReadOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -16502,6 +16510,7 @@ class CodeSearchBody(TypedDict, total=False):
 
 
 class CodeSearchOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -46191,6 +46200,7 @@ class NamespaceValidateBody(TypedDict, total=False):
 
 
 class NamespaceValidateOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -52644,6 +52654,7 @@ class TrackerDuplicateCheckBody(TypedDict, total=False):
 
 
 class TrackerDuplicateCheckOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]

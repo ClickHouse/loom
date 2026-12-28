@@ -6795,13 +6795,19 @@ class ModelSettings(BaseModel):
     # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
     # Content namespaces' embedding model under the Postgres authority
-    # (docs/architecture/content-shards.md#vectors-of-record): "" is `prefix:1024:<served>`,
-    # the served embedder's vectors cut to 1,024 dims and renormalised, or its own width
-    # when narrower, where `<served>` is the label it stores vectors under
-    # (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another
-    # width, at most the model's. A change switches each content namespace to it from the
+    # (docs/architecture/content-shards.md#vectors-of-record). With content_embedding_provider
+    # "": "" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and
+    # renormalised, or its own width when narrower, where `<served>` is the label it stores
+    # vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names
+    # another width, at most the model's. With it "compatible": the model the endpoint
+    # serves, never a prefix label. A change switches each content namespace to it from the
     # next boot.
     content_embedding_model: str = ""
+    # An endpoint model content namespaces may still serve after a change of content model:
+    # their queries, and only theirs, embed with it at content_embedding_previous_base_url
+    # until each has switched (docs/architecture/content-shards.md#a-change-of-model). "":
+    # none, and such a namespace searches without its vector leg until then.
+    content_embedding_previous_model: str = ""
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
     # (relative: under the working directory), one directory per alias and revision; a
     # missing file is fetched there. The image sets it by env.
@@ -7421,6 +7427,27 @@ def is_http_url(url: str) -> bool:
         return False
 
 
+def is_api_root(url: str) -> bool:
+    """Whether `url` is an operator's model API root a client can append a path to: http(s)
+    with a host and a valid port, and no credentials, query or fragment. It is not
+    `is_http_url` because it is `endpoint_url`'s rule, which the embedding provider's root
+    is held to as well: it reads the stripped URL with urlsplit, as `endpoint_url` rebuilds
+    it, so a bare `?` or `#`, which the rebuilt URL drops, passes."""
+    try:
+        parts = urlsplit(url.strip())
+        parts.port  # noqa: B018 — a port that is no number, or over 65535, raises
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and parts.username is None
+        and parts.password is None
+        and not parts.query
+        and not parts.fragment
+    )
+
+
 # A DNS name LOOM_INFERENCE_GATEWAY_HOSTS may name: no scheme, port, path or wildcard.
 # `_` too: a Compose service name has one, and httpx and urlsplit read it alike.
 _GATEWAY_HOST_RE = re.compile(r"[a-z0-9_][a-z0-9_.-]*")
@@ -7558,6 +7585,10 @@ _GATEWAY_CHECKED = (
     "anthropic_base_url",
     "local_llm_base_url",
     "embedding_base_url",
+    "content_embedding_base_url",
+    "content_embedding_previous_base_url",
+    "content_embedding_provider",
+    "storage_authority",
     "inference_token_url",
     "embedding_provider",
     "embedding_model",
@@ -7568,8 +7599,14 @@ def _model_roots(v: Mapping[str, Any], *, local: bool) -> list[tuple[str, str]]:
     """(setting, URL) of each model API root `v` sets. Both hosted roots count, a provider
     unused included: a model named per request may be either provider's. The local root
     counts only with `local`, where a provider sends to it, since no model name reaches it
-    otherwise."""
+    otherwise. The content roots count only where content embeds there, under the Postgres
+    authority: the content endpoint's with `content_embedding_provider` compatible, the
+    previous model's whenever it is set."""
     fields = ["openai_base_url", "anthropic_base_url", "embedding_base_url"]
+    if v["storage_authority"] == "postgres":
+        if v["content_embedding_provider"] == "compatible":
+            fields.append("content_embedding_base_url")
+        fields.append("content_embedding_previous_base_url")
     if local:
         fields.append("local_llm_base_url")
     return [(f, v[f]) for f in fields if v[f]]
@@ -7943,8 +7980,8 @@ _EMBEDDING_INPUT_LIMIT_MIN = 64  # not a setting: below it a query's head would 
 def _embedding_input_limit(tokens: int) -> int:
     if 0 < tokens < _EMBEDDING_INPUT_LIMIT_MIN:
         raise ValueError(
-            f"embedding_max_input_tokens must be 0 (unknown) or at least "
-            f"{_EMBEDDING_INPUT_LIMIT_MIN}"
+            f"an embedding input limit must be 0 (unknown) or at least "
+            f"{_EMBEDDING_INPUT_LIMIT_MIN} tokens"
         )
     return tokens
 
@@ -7980,6 +8017,23 @@ class ProviderSettings(ModelSettings):
     # 0 = unknown, and no input is checked or cut; otherwise at least 64.
     embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
         default=0, ge=0
+    )
+    # Content namespaces' embedding provider under the Postgres authority
+    # (docs/architecture/content-shards.md#the-content-embedder): "" is the embedding
+    # provider, cut to content_embedding_model's prefix; "compatible" is the
+    # OpenAI-compatible endpoint at content_embedding_base_url serving that model.
+    content_embedding_provider: Annotated[Literal["", "compatible"], CaseFolded] = ""
+    # API root of the content embedding endpoint, e.g. http://loom-content-embedder:8080/v1,
+    # with the key LOOM_CONTENT_EMBEDDING_API_KEY: needed by provider compatible, refused by "".
+    content_embedding_base_url: str = ""
+    # API root of the endpoint serving content_embedding_previous_model, needed with it: it
+    # takes queries alone, with LOOM_CONTENT_EMBEDDING_API_KEY, and cuts a long one itself.
+    content_embedding_previous_base_url: str = ""
+    # Tokens one input to the content embedding endpoint may hold, as its model states its
+    # context; content windows and queries are fitted within 80% of it by Loom's cl100k
+    # count. 0 = unknown, and no input is checked or cut; otherwise at least 64.
+    content_embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = (
+        Field(default=0, ge=0)
     )
     # Seconds an embedding call and its retries may take before it fails
     # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
@@ -8182,26 +8236,84 @@ class ProviderSettings(ModelSettings):
 
     def content_model(self) -> str:
         """`content_embedding_model` as content namespaces embed with it, read only under
-        the Postgres authority: "" is `prefix:<dims>:<served label>` at 1,024 dims, or at
-        `embedding_dim` when that is narrower. ValueError for a label
-        `content_model_refusal` refuses."""
+        the Postgres authority. With `content_embedding_provider` empty, "" is
+        `prefix:<dims>:<served label>` at 1,024 dims, or at `embedding_dim` when that is
+        narrower, and ValueError refuses a label `content_model_refusal` refuses and a
+        `content_embedding_base_url` nothing would send to. With it `compatible`, the label
+        is the endpoint's model, which answers at its native 1,024 dims; ValueError refuses
+        an empty one, a prefix label and a base URL `is_api_root` refuses."""
         label = self.content_embedding_model.strip()
+        if self.content_embedding_provider == "compatible":
+            if not label or parse_prefix_label(label) is not None:
+                raise ValueError(
+                    f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: with "
+                    "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible it names the model the "
+                    "endpoint serves"
+                )
+            if not is_api_root(self.content_embedding_base_url):
+                raise ValueError(
+                    "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible needs "
+                    "LOOM_CONTENT_EMBEDDING_BASE_URL, the endpoint's HTTP(S) API root without "
+                    "credentials, query or fragment"
+                )
+            return label
+        if self.content_embedding_base_url.strip():
+            raise ValueError(
+                "LOOM_CONTENT_EMBEDDING_BASE_URL is set but LOOM_CONTENT_EMBEDDING_PROVIDER "
+                "is empty, so content would embed with the embedding provider: set it to "
+                "compatible, or clear the URL"
+            )
         if not label:
             return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
         if why := self.content_model_refusal(label):
             raise ValueError(f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: {why}")
         return label
 
+    def content_previous_model(self) -> str:
+        """`content_embedding_previous_model`, the endpoint model that only the queries of
+        namespaces still serving it embed with, at `content_embedding_previous_base_url`;
+        "" for none. Read only under the Postgres authority. ValueError refuses either
+        setting without the other, a base URL `is_api_root` refuses, a prefix label and
+        `content_embedding_model` itself."""
+        label = self.content_embedding_previous_model.strip()
+        url = self.content_embedding_previous_base_url
+        if bool(label) != bool(url.strip()):
+            raise ValueError(
+                "LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL and "
+                "LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL are set together: the model and "
+                "the API root of the endpoint that serves it"
+            )
+        if label and not is_api_root(url):
+            raise ValueError(
+                "LOOM_CONTENT_EMBEDDING_PREVIOUS_BASE_URL must be an HTTP(S) API root without "
+                "credentials, query or fragment"
+            )
+        if label and (
+            parse_prefix_label(label) is not None or label == self.content_embedding_model.strip()
+        ):
+            raise ValueError(
+                f"LOOM_CONTENT_EMBEDDING_PREVIOUS_MODEL={label!r}: it names an endpoint model "
+                "other than the content model"
+            )
+        return label
+
     def content_model_refusal(self, label: str) -> str | None:
         """Why this process cannot embed content with `label`, or None when it can: as the
         prefix embedder checks, the label must cut the label the served embedder stores
-        (`embedding_space.served_label`) to at most `embedding_dim` dims."""
+        (`embedding_space.served_label`) to at most `embedding_dim` dims, or be the
+        endpoint's model under `content_embedding_provider` compatible."""
+        if (
+            self.content_embedding_provider == "compatible"
+            and label == self.content_embedding_model.strip()
+        ):
+            return None
         served = self._served_label()
         parsed = parse_prefix_label(label)
         if parsed is None or parsed[1] != served:
             return (
                 f"content namespaces embed with prefix:<dims>:{served}, the served model's "
-                "vectors cut"
+                "vectors cut, or with the endpoint's model under "
+                "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible"
             )
         if parsed[0] > self.embedding_dim:
             return (

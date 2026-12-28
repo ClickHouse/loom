@@ -58,17 +58,26 @@ async def start_at_boot() -> list[Entry]:
     """Under the Postgres authority, in a cell with content namespaces: point every
     switching namespace at the configured content model, and start the switch of the
     active ones that serve another, while at most `content_model_switches` switch. A
-    content model the settings refuse, or a namespace serving a model this process cannot
-    embed with, stops the boot. The rows written."""
-    if not pg.enabled() or not await content_directory.any_placed():
+    previous model the settings refuse stops every Postgres boot; a content model they
+    refuse stops a boot whose cell has content namespaces. A namespace serving a model this
+    process cannot embed with, other than the previous model, is logged and switches like
+    any other: until its switch flips, its searches have no vector leg
+    (`embedding.content.query_vectors`). The rows written."""
+    if not pg.enabled():
+        return []
+    # Before any_placed(): every content query reads it.
+    previous = settings.content_previous_model()
+    if not await content_directory.any_placed():
         return []
     model = settings.content_model()
     for served in await content_directory.serving_models():
-        if why := settings.content_model_refusal(served):
-            raise ValueError(
-                f"content namespaces serve {served!r}, which this process cannot embed "
-                f"with: {why}. A change of content model keeps embedding_model and names "
-                "another width of it"
+        if served != previous and (why := settings.content_model_refusal(served)):
+            log.warning(
+                "content model switch: namespaces serve %r, which this process cannot embed "
+                "with (%s): their searches have no vector leg until each switches to %r",
+                served,
+                why,
+                model,
             )
     async with content_directory.writing() as w:
         written = await content_directory.redirect_switches(w, model)

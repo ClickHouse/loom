@@ -10,6 +10,12 @@ call unlisted operations by name through `loom_op`.
 
 ## Hand off a support case
 
+For a team, choose [Connect an agent](../features/integrations/mcp-clients.md#connect-an-agent)
+in Settings. Give the person who confirms resolutions **Read and save** and
+the investigator **Read only**. Share the case key and the writer's agent name.
+Use the generated setup on its own. The manual options below cover a case
+launcher that already has the key and needs automatic recall.
+
 No code index is required. Connect the writer and reader to the same server
 and team namespace. Give each its own token. The [client setup table](../features/integrations/mcp-clients.md#which-settings-do-i-need)
 shows what to set for each client.

@@ -150,6 +150,7 @@ Does this draft already exist?
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | duplicate_of \| related \| none — `none` carries no items (file it) |
 | `items` | `list[dict[str, Any]]` | [{kind, number, repo, url, title, state, state_reason, component, created_at, score, confidence (null when uncalibrated), relation: duplicate \| related, relation_recorded: duplicate_of \| references \| fixed_by \| none (the QA graph's edge to… |

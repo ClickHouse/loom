@@ -1232,10 +1232,10 @@ values of `search_top_k_max`, `knowledge_fetch_max_items`,
 `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
 numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
-`loom_op` routes [document counts](../features/knowledge.md#document-counts) by
-text and counts by facet value to `knowledge.query`. Both work with SQL analysis
-off. MCP omits `insights.query` from listings, help and routing unless a full
-server has `LOOM_CH_ANALYSIS_ENABLED=true`. The description also says issues and
+With `LOOM_CH_ANALYSIS_ENABLED=true` on a full server, `loom_op` also routes a count
+of documents matching text to `insights.query` with `doc_sets`. By default MCP omits
+that operation from listings, help and routing. In either case, `loom_op` routes
+a count of items by facet value to `knowledge.query`, says issues and
 releases are read with `loom_search` and `loom_fetch`, names the help call and gives a
 `knowledge.catalog` call as its example, all within the 280 characters the `compact` and
 `plugin` profiles keep, then the empty-result sentence. It names no write op.
@@ -1353,7 +1353,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,942 | 10.9 | 2,735 |
 | `core+context`, `compact` | 11 | 22,032 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,543 | 39.5 | 9,885 |
-| `all`, `full` | 89 | 733,591 | 733.6 | 183,397 |
+| `all`, `full` | 89 | 734,034 | 734.0 | 183,508 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,019 | 173.0 | 43,254 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,861 | 96.9 | 24,215 |
@@ -1606,8 +1606,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   `memory.ask` reads across agents and `mentor.brief` briefs the namespace's top writer,
   as `memory.search`, `memory.list` and `memory.history` already read across agents.
   On a full server with `LOOM_CH_ANALYSIS_ENABLED=true`,
-  `insights.query` accepts reports over the tables
-  `insights.catalog` lists. Loom scopes each report to the token's org and namespace
+  `insights.query` answers analytical questions in SQL over the tables
+  `insights.catalog` lists, held to the token's org and namespace by ClickHouse
   ([assistant design](../architecture/assistant.md#the-analysis-op)). A
   read of one writer's rows, `memory.aggregate` or `memory.provenance`, is refused for a
   missing `agent` until the call names the writer, a search hit's `agent`. The listing

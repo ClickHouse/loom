@@ -69,6 +69,7 @@ import { ListToolbar } from "../components/ui/ListToolbar";
 import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
+import { ConnectAgentButton } from "../components/ConnectAgentButton";
 import { CopyButton } from "../components/CopyButton";
 import {
   codeRepos,
@@ -2317,9 +2318,12 @@ function RepoDetail({
         <PageHeader
           title={repo.repo}
           actions={
-            <Button type="secondary" htmlType="button" iconLeft="git-merge" onClick={() => setGoToPr(true)}>
-              Go to PR
-            </Button>
+            <>
+              <ConnectAgentButton repository={repo.namespace} />
+              <Button type="secondary" htmlType="button" iconLeft="git-merge" onClick={() => setGoToPr(true)}>
+                Go to PR
+              </Button>
+            </>
           }
         >
           <Mono className="text-sm px-2 py-0.5 rounded bg-surface-2 text-text-muted">{repo.branch}</Mono>
