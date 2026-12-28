@@ -2031,21 +2031,30 @@ async def tombstone_embedding_if_message_gone(
         )
 
 
-# Rows written by build N-1 and by earlier builds hold the first 240 characters of the
-# turn, and a re-embed keeps that excerpt. A row's excerpt is compared whole against a
-# peer's content cut at this length and at EMBEDDED_EXCERPT_CHARS. It is not
+# A row holds the first EMBEDDED_EXCERPT_CHARS of its turn, or its first 240 characters
+# (earlier builds), and a re-embed keeps that excerpt. The next build embeds a longer turn
+# from its start and its end (`_HEAD_TAIL_SQL`), so this one already knows such a row: the
+# two serve side by side in that upgrade, and this one alone after its rollback. A row's
+# excerpt is compared whole against a peer's content in each of the three cuts. It is not
 # conversation_search_excerpt_chars, the cut a search hit shows.
 _SHORT_EXCERPT_CHARS = 240  # not a setting: stored rows are matched at this length
+# The whole of `content` up to EMBEDDED_EXCERPT_CHARS, else its first 1,024 characters, a
+# line holding an ellipsis and its last 1,021: 2,048 in all. No build writes it yet.
+_HEAD_TAIL_SQL = (
+    "if(lengthUTF8(content) <= {embedded:UInt32}, content,"
+    r" concat(substringUTF8(content, 1, 1024), '\n…\n',"
+    " substringUTF8(content, lengthUTF8(content) - 1020)))"
+)
 
 
 def _peer_turns(copies: bool) -> str:
     """Live copies of the thread's turns that search indexes (user and assistant turns,
-    and compaction summaries); `full` is the text append embeds. Under the Postgres
-    authority a copy's saved state and user are its key's latest version, in a derived
-    shadow only on a copy that version's saver owns (`turn_saves`), which a hand-off writes
-    onto the embedding. With `copies`, only the copies of the label sets `_COPIES` binds: in
-    a derived shadow another reader's copy neither holds nor takes a row that keeps its own
-    label set."""
+    and compaction summaries); `lead` is the text append embeds and `ends` the one the next
+    build embeds. Under the Postgres authority a copy's saved state and user are its key's
+    latest version, in a derived shadow only on a copy that version's saver owns
+    (`turn_saves`), which a hand-off writes onto the embedding. With `copies`, only the
+    copies of the label sets `_COPIES` binds: in a derived shadow another reader's copy
+    neither holds nor takes a row that keeps its own label set."""
     state, saved, joined = "user_id, is_saved, saved_at", "is_saved", ""
     if pg.enabled():
         saved = turn_saves.saved_column()
@@ -2056,7 +2065,7 @@ def _peer_turns(copies: bool) -> str:
         joined = turn_saves.state_join(_THREAD_BOUND)
     return f"""
     SELECT msg_id, agent, role, run_id, {state}, writer, ts,
-      substringUTF8(content, 1, {{embedded:UInt32}}) AS full
+      substringUTF8(content, 1, {{embedded:UInt32}}) AS lead, {_HEAD_TAIL_SQL} AS ends
     FROM loom.conversations{joined}
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND thread_id = {{tid:String}}
@@ -2068,10 +2077,9 @@ def _peer_turns(copies: bool) -> str:
 
 
 def _peer_copies(copies: bool) -> str:
-    """Each peer copy (`_peer_turns`) with the text a row would hold for it at either
-    excerpt length."""
+    """Each peer copy (`_peer_turns`) with each text a row may hold for it."""
     return (
-        "SELECT msg_id, agent, arrayJoin([full, substringUTF8(full, 1, {short:UInt32})])"
+        "SELECT msg_id, agent, arrayJoin([lead, ends, substringUTF8(lead, 1, {short:UInt32})])"
         " AS excerpt FROM (" + _peer_turns(copies) + ")"
     )
 
@@ -2128,10 +2136,12 @@ def _reconcile_sql(turns: str, copies: bool) -> str:
         " WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}"
         + (f" AND {_COPIES}" if copies else "")
         + " GROUP BY agent, msg_id) AS s ON u.agent = s.agent AND u.msg_id = s.msg_id) AS e"
-        " LEFT JOIN (SELECT msg_id, full, 1 AS matched,"
+        " LEFT JOIN (SELECT msg_id, text, 1 AS matched,"
         " argMax((agent, role, run_id, user_id, is_saved, saved_at, writer), ts) AS holder"
-        " FROM (" + _peer_turns(copies) + ") GROUP BY msg_id, full) AS p"
-        " ON e.msg_id = p.msg_id AND e.embedded = p.full"
+        " FROM (SELECT *, arrayJoin(arrayDistinct([lead, ends])) AS text FROM ("
+        + _peer_turns(copies)
+        + ")) GROUP BY msg_id, text) AS p"
+        " ON e.msg_id = p.msg_id AND e.embedded = p.text"
     )
 
 
