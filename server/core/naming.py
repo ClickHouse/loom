@@ -179,11 +179,28 @@ def shadow_name_sql(column: str = "namespace") -> str:
     return f"match({column}, '^{_SHADOW_FORM}$')"
 
 
+def target_sql(column: str = "namespace") -> str:
+    """`target_of` over `column`, as a ClickHouse expression."""
+    return f"replaceRegexpOne({column}, '{SHADOW_SUFFIX}$', '')"
+
+
 def key_names(namespace: str) -> list[str]:
     """The names one key, record key, memory id or document address is held under:
     `namespace`'s target, then the target's derived shadow."""
     target = target_of(namespace)
     return [target, shadow_of(target)]
+
+
+def every_key_name(namespaces: Iterable[str]) -> list[str]:
+    """The `key_names` of each of `namespaces`, each once and sorted: the names a read of
+    those namespaces' keys binds."""
+    return sorted({name for ns in namespaces for name in key_names(ns)})
+
+
+def under_every_key_name(keys: Iterable[tuple[str, ...]]) -> list[tuple[str, ...]]:
+    """Each of `keys`, a namespace then the rest of a key, under each of that namespace's
+    `key_names`, each once and sorted."""
+    return sorted({(name, *rest) for ns, *rest in keys for name in key_names(ns)})
 
 
 def shadow_targets(names: Iterable[str]) -> dict[str, str]:

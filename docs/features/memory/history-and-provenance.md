@@ -1341,6 +1341,15 @@ fresh namespace (the caller, or a delegated token's creator, becomes admin; refu
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 
+A restore is audited under its target by two `namespace.restore` rows. The op's own row
+keeps the snapshot's id and counts and names no namespace but the target. The row the
+restore writes for what it stored names where the snapshot was taken, in `source_org` and
+`source_namespace`, as the payload says it: `audit.list`, `erasure.export` and a snapshot's
+audit tail answer `source_namespace` only to a caller who reads that namespace, and a
+snapshot of another org blank, with `source_org`, to every caller ([reading the
+trail](../observability/audit.md#reading-the-trail)). A namespace the restore creates is
+described as `Restored from a snapshot`.
+
 Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
 memory hashes as the text it serves. The restore keeps the hash and the attestation stored
 with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse
@@ -1762,6 +1771,13 @@ operation.
   ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
   dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
   served over MCP: the titles it lists go to a person.
+- `memory.delete_unreadable`
+  ([reference](../../reference/operations/memory.md#memorydelete_unreadable)): the
+  `settle:` command `loom worklist --kind label_item_gone` prints under each memory that
+  reads for nobody, as an item of its label left Loom, and `--kind kept_person_inactive`
+  under each memory kept for a person who left; `loom call memory.delete_unreadable`. Not
+  in the dashboard, which cannot open such a memory, and not served over MCP: deleting it
+  is a person's decision ([labels](../../architecture/labels.md#when-items-leave)).
 - `memory.publish_decline`
   ([reference](../../reference/operations/memory.md#memorypublish_decline)): in the
   dashboard, Review queue → Labelled outputs → Requests, Decline;

@@ -684,6 +684,12 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         content_sha256="x",
         ch=ch,
     )
+    # A turn just appended to a derived shadow: whether another copy holds its key's vector.
+    await R.vector_held(
+        ORG, f"{NS}~derived", "t1", "m1", embedding_model="m", label_sets=(21,), ch=ch
+    )
+    # A turn addressed under either name, a shadow copy of the request's own first.
+    await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
         ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
@@ -704,6 +710,8 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
             table, ORG, NS, AGENT, "t1", "m1", user_id="u1", remove=f, when=_DT, ch=ch
         )
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
+    # conversation.compact: every live turn, with whether a summary may take it.
+    await R.live_messages(ORG, NS, AGENT, "t1", ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
     # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
@@ -713,7 +721,13 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     writers = ["human:a@x.io", "process:tok"]
     await B.batch_size(ORG, NS, writers, "imp_0123456789abcdef", ch=ch)
     await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
-    page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
+    # A thread under both names: in the derived shadow its embeddings keep to the caller's
+    # copies' label set.
+    page = {
+        (NS, AGENT, "t1", 0): ["m1", "m2"],
+        (f"{NS}~derived", AGENT, "t1", 21): ["m2"],
+        (NS, AGENT, "t2", 0): ["m3"],
+    }
     await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
     await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 

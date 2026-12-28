@@ -154,6 +154,7 @@ _issue_events_folded: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
 _decision_lineage: Any = None
+_decision_rederive: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
 _person_address: Any = None
@@ -181,6 +182,7 @@ _write_label_declared_empty: Any = None
 _labels_derivation_skipped: Any = None
 _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
+_labels_items_gone: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _write_derived_from_mirror: Any = None
@@ -1149,8 +1151,9 @@ def _init_ontology_write_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instruments of the decision cascade and of a mined decision's placement."""
-    global _decision_cascade, _decision_lineage
+    """The instruments of the decision cascade, of a mined decision's placement and of a
+    stripped version's re-derivation."""
+    global _decision_cascade, _decision_lineage, _decision_rederive
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
@@ -1165,6 +1168,13 @@ def _init_lineage_instruments(meter: Any) -> None:
         "by outcome: restated (a lineage edge), version, history, proposal, new (written "
         "under its own key) or deferred (left for the next mining); linked counts a link "
         "to a decision of another link scope, once in the set sent",
+        unit="1",
+    )
+    _decision_rederive = meter.create_counter(
+        name="loom.decision.rederive",
+        description="Decision versions a privacy removal stripped while another source "
+        "still supports them that ended, by outcome: done (stated again from the remaining "
+        "sources) or purged (in the removal's pass, past the deadline or gone meanwhile)",
         unit="1",
     )
 
@@ -1326,7 +1336,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
-    global _write_derived_from_mirror
+    global _write_derived_from_mirror, _labels_items_gone
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1462,6 +1472,13 @@ def _init_run_instruments(meter: Any) -> None:
     _labels_per_item_check_capped = meter.create_counter(
         name="loom.labels.per_item_check_capped",
         description="Per-item label sets a read condition refused past its item or set bound",
+        unit="1",
+    )
+    # Per-item label sets the label item upkeep found an item of gone from Loom (`gone`),
+    # and sets it had found so whose items each have a list again (`back`), by `change`.
+    _labels_items_gone = meter.create_counter(
+        name="loom.labels.items_gone",
+        description="Per-item label sets found carrying an item that left Loom, or back again",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -2899,8 +2916,8 @@ def record_search_quality(
             "hyde": _flag("hyde_initial_used", "llm_hyde_calls"),
             "rerank": _flag("inline_rerank_used", "external_rerank_used"),
             "iterative_judge": _flag("llm_iterative_judge_calls"),
-            # code.ask / code.search expand=true: LLM identifier proposal
-            "query_expand": _flag("llm_query_expand_calls"),
+            # Replays keep the stored counters. Only this request can add a stage, even at 0 ms.
+            "query_expand": op_name == "code.search" and "stage_ms_query_expand" in work,
         }
         used = [kind for kind, on in assists.items() if on]
 
@@ -4358,6 +4375,16 @@ def record_decision_lineage(outcome: str) -> None:
         pass
 
 
+def record_decision_rederive(outcome: str) -> None:
+    """Count one stripped decision version that ended with `outcome`. Never raises."""
+    if _decision_rederive is None:
+        return
+    try:
+        _decision_rederive.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_read(*, op: str, stale: bool) -> None:
     """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
     stored spans did not verify."""
@@ -4707,6 +4734,17 @@ def count_label_per_item_check_capped(n: int) -> None:
         return
     try:
         _labels_per_item_check_capped.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_items_gone(change: str, n: int) -> None:
+    """Count `n` per-item label sets the label item upkeep found gone or back, by `change`."""
+    if _labels_items_gone is None or n <= 0:
+        return
+    try:
+        _labels_items_gone.add(n, attributes={"change": change})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

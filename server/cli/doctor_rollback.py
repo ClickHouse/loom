@@ -46,12 +46,16 @@ check row carries a removal; a rollback to a build without the table truncates i
 instead. Below the release that reads a source's disclosure option
 (`source_controls.DISCLOSURE_MIGRATION`) a build rewrites a source's controls without it,
 which reads back as the default once the deployment rolls forward, so the check refuses
-while a registered source turned disclosure off. Every line reads with the deployment's
-credentials: ClickHouse, and the registered bots, the memory and document rows not yet
-delivered to ClickHouse, the working-memory blocks, the thread heads, the label sets, the
-item reads, the tasks, the unsent task events and the source registry from Postgres under
-the Postgres authority, which holds them there. It needs no running server
-(docs/operations/upgrades.md).
+while a registered source turned disclosure off. Below the release that holds a
+conversation turn drawn from per-item reads in its thread's derived shadow
+(`label_scope.TURN_PER_ITEM_MIGRATION`) a build would fold such a turn into a compaction
+summary every reader of the thread reads, and leave it behind when its session is
+deleted, so the check refuses while a turn carries a label set. Every line reads with the
+deployment's credentials: ClickHouse, and the registered bots, the memory and document
+rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
+label sets, the item reads, the tasks, the unsent task events and the source registry
+from Postgres under the Postgres authority, which holds them there. It needs no running
+server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -87,6 +91,7 @@ from server.core.label_scope import (
     PER_ITEM_WRITE_MIGRATION,
     PERSON_ENTRY_PREFIX,
     QUESTION_READERS_MIGRATION,
+    TURN_PER_ITEM_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
@@ -118,6 +123,7 @@ RELEASES: tuple[tuple[int, str], ...] = (
     (LINK_CHECK_LABELS_MIGRATION, "link target checks carry removals"),
     (KEPT_SIDES_MIGRATION, "a person's kept version stays beside its key's shared version"),
     (DISCLOSURE_MIGRATION, "a source's disclosure option is read"),
+    (TURN_PER_ITEM_MIGRATION, "conversation turns carry items"),
 )
 # The flags' help and the upgrade guide state these defaults.
 QUIET_S = 600  # not a setting: `--quiet-s` sets each run's value
@@ -317,6 +323,8 @@ _PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
 # an older build would serve the text of each.
 _LINE_TABLES = tuple(sorted(LINE_TABLES))
 _TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
+# A conversation turn stored with a label set: only one drawn from per-item reads is.
+_LABELLED_TURN = "SELECT 1 FROM loom.conversations WHERE label_set_id != 0 LIMIT 1"
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
 # it reaches loom.task_events. The text is matched, not cast to jsonb, which refuses the
@@ -837,6 +845,26 @@ def _question_lines_line(query: Query, pg_query: Query | None) -> Line:
     )
 
 
+def _turns_line(query: Query) -> Line:
+    """FAIL while a conversation turn carries a label set: a build below
+    `TURN_PER_ITEM_MIGRATION` folds a kept or labelled turn into a compaction summary that
+    every reader of its thread reads, and leaves it behind when its session is deleted."""
+    try:
+        held = bool(query(_LABELLED_TURN, {}))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_conversation_turns", FAIL, f"could not read the turns: {e}")
+    if not held:
+        return ("rollback_conversation_turns", PASS, "no conversation turn carries items")
+    return (
+        "rollback_conversation_turns",
+        FAIL,
+        "conversation turns carry per-item entries, and a build below migration "
+        f"{TURN_PER_ITEM_MIGRATION} folds them into summaries every reader of their thread "
+        "reads and leaves them behind when their session is deleted. Delete those sessions "
+        "first, or roll forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -957,14 +985,14 @@ def rollback_checks(
     writers', the labelled state's (in Postgres too), the derived rows' and the link target
     checks' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
     working-memory blocks' read on ClickHouse, the per-item rows', the kept versions' and
-    the per-item reads', the task lines' and the question lines'; the registry's reads and
-    the source disclosure options' wait 10 seconds. `query`, `bots`, `pg_heads` (the
-    Postgres thread heads that carry removals) and `pg_query` (the rows not yet delivered,
-    the label sets, the item reads, the bots that keep contexts apart, the tasks, the
-    unsent task events and the source registry under the Postgres authority) stand in for
-    ClickHouse, the bot registry and Postgres in tests."""
+    the per-item reads', the task lines', the question lines' and the turns'; the
+    registry's reads and the source disclosure options' wait 10 seconds. `query`, `bots`,
+    `pg_heads` (the Postgres thread heads that carry removals) and `pg_query` (the rows not
+    yet delivered, the label sets, the item reads, the bots that keep contexts apart, the
+    tasks, the unsent task events and the source registry under the Postgres authority)
+    stand in for ClickHouse, the bot registry and Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= DISCLOSURE_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= TURN_PER_ITEM_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
@@ -1005,5 +1033,7 @@ def rollback_checks(
         # to it truncates the table (docs/operations/upgrades.md).
         if LINK_CHECKS_MIGRATION <= target_schema < LINK_CHECK_LABELS_MIGRATION:
             lines.append(_check_removals_line(scan))
-        lines.append(_disclosure_line(registry, pg_read))
+        if target_schema < DISCLOSURE_MIGRATION:
+            lines.append(_disclosure_line(registry, pg_read))
+        lines.append(_turns_line(scan))
     return lines

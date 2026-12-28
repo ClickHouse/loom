@@ -770,6 +770,9 @@ export const DOCS_TEXT = {
   "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
   "ui.structure.relation_drop_copy_body":
     "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
+  // The org scope's, read above the reach of the follow that drops the org's copy.
+  "ui.structure.relation_drop_copy_body_org":
+    "Links already ignore it. The copy's description and memory-facts use stay in org {org}.",
   "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
@@ -976,6 +979,8 @@ export const DOCS_TEXT = {
     "Only terms the earlier version held are retired; a term added in Loom since stays.",
   "ui.structure.review.prune_no_base":
     "With no earlier version to compare with, every term not in the file is retired, terms added in Loom included.",
+  "ui.structure.review.prune_names": "Retires {names}.",
+  "ui.structure.review.prune_names_more": "Retires {names} and {n} more.",
   "ui.structure.review.prune_confirm": "Retire them",
   "ui.structure.review.retarget": "Apply to {namespace} anyway",
   "ui.structure.review.reading": "Reading the file…",
@@ -988,6 +993,9 @@ export const DOCS_TEXT = {
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",
+  // After a re-plan that failed, following the sentence of the plan still shown: the controls
+  // show that plan's options again.
+  "ui.structure.review.plan_kept": "The options are back to those of this preview.",
   "ui.structure.review.apply_failed": "Could not apply the file.",
   "ui.structure.review.retry": "Retry",
   "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview",

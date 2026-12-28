@@ -318,6 +318,7 @@ CREATE TABLE discussion_turns
     `version` UInt64,
     `person_keys` Array(String) DEFAULT [],
     `ins_time` DateTime64(3) DEFAULT now64(3),
+    `turn_kind` Array(LowCardinality(String)) DEFAULT [],
     INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -1137,7 +1138,10 @@ CREATE TABLE segments
     `hidden` UInt8 DEFAULT 0,
     `hidden_passage` UInt64 DEFAULT 0,
     `hidden_reason` LowCardinality(String) DEFAULT '',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `window_start` UInt32,
+    `window_end` UInt32,
+    `chunk_count` UInt32
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64

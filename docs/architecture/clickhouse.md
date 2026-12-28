@@ -1695,10 +1695,13 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. That write, as the one that turns
-the index off for the deployment below, reads the `build` row again first and leaves a
+read the method as `hnsw` may still read the index. That write, and the one that turns
+the index off for the deployment (below), read the `build` row again first and leave a
 row a set or another process wrote since the pass read it (`domain.same_row`): a move a
-set queued meanwhile stands, and is checked in a later pass. A move of a document
+set queued meanwhile stands, and is checked in a later pass. The read comes just before
+the write, which leaves a set only that one round trip to land in and be written over,
+as at the end of a move (`build.end_move`): the write is an unconditional insert, and
+`build.lost_move` does not queue a move again from an `off` row. A move of a document
 namespace to a scan or to clusters keeps the graph serving until its recall check
 passes, and its partitions are dropped only from that `ready` row
 ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
@@ -4356,8 +4359,10 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 - **An import's undo** (`conversation.undo_import`,
   `server/knowledge/store/conversation_batches.py`) tombstones one page of an import
   batch per call with one `ALTER TABLE loom.conversations UPDATE tombstoned_at` and waits
-  for it on every replica (`mutations_sync = 2`). A page is at most 10 threads and the turn
-  keys one 64 KiB bound parameter carries (about 700), sent as one
+  for it on every replica (`mutations_sync = 2`). A page is whole turns of at most 10
+  threads, 20 page keys (a thread under each name that holds its turns, by the label set
+  of the caller's copies, each reconciling its embeddings apart) and the turn keys one
+  64 KiB bound parameter carries (about 700), sent as one
   `Array(Tuple(String, String, String))` parameter. `thread_id IN` the page's threads lets
   the primary key `(org, namespace, thread_id)` make each part's check cheap, and a part
   with no matching row is not rewritten. The predicate repeats the read's writer, batch,

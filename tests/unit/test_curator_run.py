@@ -256,6 +256,31 @@ async def test_distinct_session_and_monthly_run_windows() -> None:
     assert await review._usage(agent, "key", NOW) is None
 
 
+# Fails when a pin sends back a trace the op refuses from a caller (422), or drops the
+# class and resource of text that is not the caller's own, which the op then stores as
+# asserted.
+@pytest.mark.parametrize(
+    ("trace", "sent"),
+    [("copy_rule:r1", None), ("correction:c1", None), ("notes/a.md", "notes/a.md")],
+)
+async def test_a_pin_leaves_out_a_reserved_trace_and_keeps_the_row_s_source(
+    trace: str, sent: str | None
+) -> None:
+    item = {"agent": "a", "memory_key": "k", "memory_id": "m", "content_sha256": "h"}
+    head = {"value": "v", "memory_type": "semantic", "source_trace": trace}
+    source = {"source_class": "imported", "source_resource_id": "res-1"}
+    agent = SimpleNamespace(call=AsyncMock(return_value={"memory_id": "m", "pinned": True}))
+    await review._set_pin(agent, item, {**head, **source}, preview=False)
+    op, body = agent.call.await_args.args
+    assert op == "memory.pin" and body.get("source_trace") == sent
+    assert body["value"] == "v" and body["if_match_sha256"] == "h"
+    assert {k: body[k] for k in source} == source
+    # The server stamps every class a caller may not declare.
+    for stamped in ("asserted", "extracted", "observed"):
+        await review._set_pin(agent, item, {**head, "source_class": stamped}, preview=False)
+        assert "source_class" not in agent.call.await_args.args[1]
+
+
 def test_rotation_stops_if_a_pin_cannot_be_accounted_for() -> None:
     rows = [{"action": "keep", "memory_id": str(i), "runs": 10 - i} for i in range(5)]
     candidate = {"action": "pin", "sessions": 4, "runs": 8, "memory_id": "new"}

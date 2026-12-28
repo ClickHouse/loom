@@ -965,6 +965,11 @@ export interface DecisionTrustFields extends DecisionPeople {
   /** The document the decision was mined from was removed while a person kept the
    *  decision. */
   source_gone?: boolean;
+  /** One of its versions is being stated again from its remaining sources after a privacy
+   *  removal took the document its words came from: every review action is refused
+   *  (`rederiving`), and when that version is the current one it holds no text and its
+   *  quote is a remaining source's. */
+  rederiving?: boolean;
   /** On a read of one decision: the review actions (decision.review) the caller may take,
    *  absent from a server a release behind. */
   review_actions?: string[];

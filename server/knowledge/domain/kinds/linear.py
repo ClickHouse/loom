@@ -145,6 +145,12 @@ def address(organization: str, kind: AddressKind, node_id: str) -> str:
     return f"{ADDRESS_PREFIX}{organization}/{kind}/{node_id}"
 
 
+def team_origin(organization: str, team_id: str) -> str:
+    """`linear://<organization>/team/<id>`: the origin of the list a team's issue copies
+    carry (`AccessList.origin`). No copy is stored there."""
+    return f"{ADDRESS_PREFIX}{organization}/team/{team_id}"
+
+
 def parse_address(uri: str) -> LinearAddress | None:
     """The parts of a `linear://` address; None for any other."""
     found = _ADDRESS_RE.fullmatch(uri)

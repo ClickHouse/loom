@@ -19,7 +19,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -55,6 +55,7 @@ from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -667,6 +668,10 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # Not on the wire: the entry's row states its facts (`bulk_set._mark_stated_facts`);
     # its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: what the chunk step did, or on a dry run would do, with the value
+    # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
+    # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 # The verdicts of an entry refused for its label (version 0): the reason a write of it
@@ -808,6 +813,11 @@ class MemoryBulkGetOutput(AudienceEcho):
     missing: list[str] = Field(default_factory=list)
     # What the answers for another time cover; only with a time field.
     coverage: Coverage | None = None
+    # The `include_per_item` entry of a read whose label scopes left out rows carrying
+    # per-item entries: a key whose row they left out is in `missing`, and `left_out`
+    # counts the documents of those rows the caller's per-item check admits. Left out when
+    # the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 # memory.import_curated — turn a curated doc (e.g. AGENTS.md / CLAUDE.md) into

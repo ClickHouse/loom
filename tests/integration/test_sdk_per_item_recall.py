@@ -3,7 +3,9 @@
 mark: at `"own"`, the default, and at `False` a knowledge search serves no mirrored copy
 and counts the one the reader's list admits, which a knowledge reader warns of once; at
 `True` it serves the copy to that reader alone. A previous release's SDK, which sends
-neither, is still served the copy. LangChain's knowledge retriever, which needs the
+neither, is still served the copy, and a search hit's `next` it replays as given, as an
+MCP client replays one, reads the copy whole; the reader the copy's list leaves out is
+answered as for a missing document. LangChain's knowledge retriever, which needs the
 `langchain` extra, reads the same way when an application or a model's tool calls it.
 
 A search that served the copy is a read of it: the reader's personal agent token then
@@ -368,6 +370,70 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
 
         docs, said = await retrieved(automatic_per_item=True)
         assert copy.secret in docs and copy.secret in said
+
+
+async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
+    """Fails when the previous release's SDK over HTTP, or an MCP client, replaying a
+    search hit's `next` as given, which names no `include_per_item`, does not read the copy
+    whole, or when the reader the copy's list leaves out is answered otherwise than for a
+    missing document."""
+    sent = {"X-Loom-SDK": previous_build("loom-py")}
+    async with _mirrored_copy("sdk-per-item-next") as copy:
+        async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
+
+            async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+                headers = {"Authorization": f"Bearer {token}", **sent}
+                r = await client.post(f"/v1/{op}", json={"org": copy.org, **body}, headers=headers)
+                assert r.status_code == 200, r.text[:400]
+                return dict(r.json())
+
+            async def tool(token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+                """A context tool's structured answer, as an MCP client of any release
+                sends the call."""
+                rpc = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                }
+                headers = {
+                    "Authorization": f"Bearer {token}",
+                    "Mcp-Session-Id": uuid4().hex,
+                    "Accept": "application/json, text/event-stream",
+                }
+                r = await client.post("/mcp?toolset=context", json=rpc, headers=headers)
+                assert r.status_code == 200, r.text[:400]
+                result = r.json()["result"]
+                assert result.get("isError") is not True, result
+                return dict(result["structuredContent"])
+
+            search = {"namespace": copy.namespace, "query": copy.secret, "namespace_scope": "this"}
+            found = await call(copy.owner, "knowledge.search", search)
+            (hit,) = [h for h in found["results"] if copy.secret in h["content"]]
+            replay = hit["next"]
+            assert replay["op"] == "knowledge.get", replay
+            assert "include_per_item" not in replay["arguments"]
+            whole = await call(copy.owner, replay["op"], replay["arguments"])
+            assert whole["found"] and whole["complete"] is True, whole
+            assert copy.secret in whole["content"]
+
+            refused = await call(copy.outsider, replay["op"], replay["arguments"])
+            missing = {**replay["arguments"], "source_uri": f"{hit['source_uri']}-gone"}
+            absent = await call(copy.outsider, replay["op"], missing)
+            assert not refused["found"] and not absent["found"]
+            assert set(refused) == set(absent)
+            assert per_item_entry(refused) == per_item_entry(absent)
+
+            asked = {"namespace": copy.namespace, "query": copy.secret, "sections": ["knowledge"]}
+            searched = await tool(copy.owner, "loom_search", asked)
+            hits = searched["knowledge"]["results"]
+            (hit,) = [h for h in hits if copy.secret in h.get("content", "")]
+            replay = hit["next"]
+            assert replay["tool"] == "loom_fetch", replay
+            assert "include_per_item" not in replay["arguments"]
+            whole = await tool(copy.owner, replay["tool"], replay["arguments"])
+            assert whole["found"] and whole["complete"] is True, whole
+            assert copy.secret in whole["content"]
 
 
 # --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`).

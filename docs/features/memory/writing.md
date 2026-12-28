@@ -823,9 +823,22 @@ for an import.
   embedded and lexically indexed by, and builds no key-axis vector, so an imported fact
   relates to other memories through its text, as a hand-written one does. A later
   `memory.set` or `memory.bulk_set` of the same key follows the same rule, so its vector
-  stays comparable with the imported one; a key of any other shape keeps its suffix. Only
-  the first 1,200 characters of an item's JSON are embedded and indexed, each non-ASCII
-  character counted once, so split a longer item into several.
+  stays comparable with the imported one; a key of any other shape keeps its suffix. The
+  row is embedded and indexed by the first 1,200 characters of the item's JSON, each
+  non-ASCII character counted once.
+- **A long item is also cut into chunks:** an item whose stored JSON runs past that
+  excerpt is also stored as verbatim chunks under its key, as a long `memory.set` value is
+  ([keys and values](#keys-and-values)), so a search finds it by a passage past the
+  excerpt. `chunked` counts the entries whose chunks were stored (on a dry run, those
+  whose chunks would be), so an entry whose chunks failed to embed is written but not
+  counted, and `clipped` those of them whose text runs past the chunk cap
+  (`LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`, 48 chunks of up to 800 characters): no search finds
+  the tail past it, so split such an item into several. A `high` item is never embedded,
+  and an item written as a `duplicate` is found through its canonical, so neither is
+  chunked. A server that does not cut chunks answers no `chunked` or `clipped`, and the
+  items it imports keep none: a re-run answers such an item `skipped` (`unchanged`) and
+  cuts none, so it is found by its excerpt alone. The chunks are embedded before the
+  answer, so a batch of long items takes longer to answer.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status
@@ -872,14 +885,14 @@ for an import.
   each text), on a dry run too. A server that does not read the entries' label fields
   answers no `labels_applied`, and the SDKs then raise `NotAppliedError` for an entry
   that sent any of them.
-- **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
-  audit row or usage event. It still pays for the embedding of each entry it sends to the
-  bulk write, since the conflict check reads the vectors (and those vectors land in the
-  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. An entry
-  whose text an earlier deletion refuses answers the whole call 422 with
-  `reason: "forgotten"`, as the import answers it. A
-  `conflicted` or `refines` entry is previewed before a real write settles its peers, so it
-  may land without the flag or the retirement if its peers change first.
+- **`dry_run=true`** makes every check and writes no memory row, embedding, chunk,
+  category link, audit row or usage event. It still pays for the embedding of each entry
+  it sends to the bulk write, since the conflict check reads the vectors (and those
+  vectors land in the embedding cache, `loom.embedding_cache`), and counts a blacklist
+  pattern's hit. An entry whose text an earlier deletion refuses answers the whole call
+  422 with `reason: "forgotten"`, as the import answers it. A `conflicted` or `refines`
+  entry is previewed before a real write settles its peers, so it may land without the
+  flag or the retirement if its peers change first.
 
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
 not plainly written, a `reason`. A `refused` result also carries `message`, why the write
@@ -923,8 +936,9 @@ vector of its text, and vector search reads only the configured model's
 
 ### Importing a file with the CLI
 
-`loom memory import` sends a whole export to `memory.import`, 200 rows at a time, and
-picks up where it stopped when a run is killed or refused:
+`loom memory import` sends a whole export to `memory.import` in batches of at most 200 rows
+and 240,000 characters of text, which bounds the chunks the server embeds before it answers
+a batch, and picks up where it stopped when a run is killed or refused:
 
 ```bash
 loom memory import --namespace team --agent bot --file notes.jsonl --dry-run
@@ -960,8 +974,10 @@ Before anything is sent, the command checks every line:
 `--dry-run` sends each batch with `dry_run=true` and writes no checkpoint. It prints the
 rows, the duplicates (exact repeats in the file, plus entries answered `held` or `skipped`
 as `unchanged` or `repeated`), the secret holds with their lines, and how many rows would
-be written, left as stored or refused, by reason. It exits 0 once every batch is answered,
-so the lines it lists are what to fix before the import.
+be written, left as stored or refused, by reason. When some rows to be written run past
+their excerpt, a last line counts them (`would also chunk`) and those past the chunk cap,
+and `--json` names both counts (`chunked`, `clipped`). It exits 0 once every batch is
+answered, so the lines it lists are what to fix before the import.
 
 The import sends batches in file order, each under an `Idempotency-Key` drawn from a random
 id of the run, the file's SHA-256, the batch's index and the batch's own hash. After each
