@@ -592,9 +592,8 @@ def test_the_runs_orgs_wait_out_a_busy_router_and_cell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The router's 503 (its placement rate) and the cell's 429 (its request limits) are
-    asked again; any other refusal of the admin
-    org stops the run, with what it said. The admin org's first request is not a platform
-    admin's, which would place nothing."""
+    asked again; any other refusal of the admin org stops the run, with what it said. The
+    admin org's first request is not a platform admin's, which would place nothing."""
     wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"))
     sent: list[tuple[str, str]] = []
     as_admin: set[tuple[str, bool]] = set()
