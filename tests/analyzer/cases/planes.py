@@ -1649,7 +1649,9 @@ async def _memory_chunk_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None
 _BUDGET_ROWS = rows_by_substring(
     {
         "SELECT rows FROM system.parts": [{"rows": 1}],
-        "max_parts_in_total": [{"own": "", "server": 100_000}],
+        "max_parts_in_total": [
+            {"engine": "MergeTree", "own": "", "plain": 100_000, "replicated": 100_000}
+        ],
     }
 )
 
@@ -1658,7 +1660,8 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the vector index memory budget: the cache's size, its bytes on the
     replica or on every replica, a part's rows and its table's declared index, the
     active parts of one table and its part limit, and those of a graph table and of an
-    org's partitions in it."""
+    org's partitions in it; and the part limits of several tables, as the parts gauge
+    reads them."""
     from server.core.vectors.index import budget
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
 
@@ -1669,6 +1672,8 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     await budget.part_room("chunk_vectors", 1, ch=ch)
     await budget.table_parts(DOCS, "loom.chunk_vectors_2", ch=ch)
     await budget.org_parts(DOCS, "loom.chunk_vectors_2", ORG, ch=ch)
+    tables = ["chunk_vectors", "memory_vectors"]
+    await ch.query_all(budget.MAX_PARTS_OF, params={"loom_db": "loom", "tables": tables})
 
 
 async def _ledger_engine(ch: RecordingCH, c: dict[str, Any]) -> None:

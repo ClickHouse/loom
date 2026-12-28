@@ -2172,6 +2172,7 @@ async def handle_knowledge_source_list(
     await _fill_mailboxes(found, entries, states, viewer, mail)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
+    await _fill_disclosure(input.org, input.namespace, found, entries)
     await _fill_tiers(found, entries, viewer)
     await _fill_cascades(input.org, input.namespace, found, entries)
     await _fill_coverage(
@@ -2559,6 +2560,20 @@ def _fill_governance(
             entry.sync.reason = controls_domain.RULES_UNREADABLE
 
 
+async def _fill_disclosure(
+    org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
+) -> None:
+    """The `disclosure` option of each mirrored source, from its stored controls
+    (`source_controls.disclosures`): a mirrored source has no governance view to fill the
+    field from, and it is the one access that stores the option."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    options = await source_controls.disclosures(org, namespace, found)
+    for src, entry in zip(found, entries, strict=True):
+        if src.name in options:
+            entry.disclosure = options[src.name]
+
+
 async def _fill_controls(
     src: KnowledgeSource,
     output: KnowledgeSourceInspectOutput,
@@ -2566,9 +2581,11 @@ async def _fill_controls(
     viewer: _WorkerViewer,
 ) -> None:
     """The inspect fields of the source's controls: its governance fields
-    (`_fill_governance`), then its `unfurl` option (`source_unfurl.view`, from the
+    (`_fill_governance`), its stored `disclosure` option when it is mirrored
+    (`_fill_disclosure`), then its `unfurl` option (`source_unfurl.view`, from the
     controls its governance view read, when it has one)."""
     _fill_governance([src], [output], views)
+    await _fill_disclosure(src.org, src.namespace, [src], [output])
     output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
 
 

@@ -613,8 +613,9 @@ class LabelTooWideError(ValidationError):
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
     label is computed from; `persons`, the label names more than one person, from the
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
-    worker's copy, which is stored in its namespace, names one (`limit` 0). Not
-    retryable."""
+    worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
+    typed record, which is stored in its namespace too, names a namespace or a person, or
+    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(

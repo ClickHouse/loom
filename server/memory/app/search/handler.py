@@ -571,10 +571,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             ctx, run, final_hits, evidence_support_count
         )
 
-        # Auto-touch: recall-usage events, if this reader is credited, for the rows the verdict
-        # step serves, once (a pass merged into its parent leaves it to the parent).
-        if not getattr(input, "_merged_into_parent", False):
-            await _schedule_auto_touch(ctx)
+        # Recall credit for the rows the verdict step serves; a pass merged into its parent
+        # started no recall-credit decision, so its parent credits them.
+        await _schedule_auto_touch(ctx, run.recall_decision_task)
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(

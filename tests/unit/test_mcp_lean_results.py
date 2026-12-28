@@ -823,25 +823,27 @@ def test_what_an_mcp_reply_adds_from_the_request_is_measured_beside_the_answer(
     """`mcp_outcome.reply_adds`, which a handler that fits its own answer measures beside it
     (`ReplyBudget.sent_adds`), adds what `gates.handled` and `_success_response` add from
     the request: the `include_per_item` entry of a read the request counted, for an op
-    whose answer carries it (`content.PER_ITEM_ENTRY`), the audience echoed and the keys
-    the op does not read."""
+    whose answer carries it (`content.PER_ITEM_ENTRY`), as the gate bound the call, the
+    audience echoed and the keys the op does not read."""
     from types import SimpleNamespace
 
     from server.auth import reach
     from server.core import per_item_scope
     from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
 
     op = OPERATIONS_BY_NAME[name]
     arguments = {"query": "q", "not_an_argument": 1}
     call = SimpleNamespace(op=op, arguments=arguments, listing=lambda: None, source=None)
-    scope = per_item_scope.PerItemScope(
-        per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True, requested=False
-    )
     audience = reach.Reach(org="acme", audience=reach.parse_audience("group:g"))
-    with per_item_scope.bound(scope), reach.bound(audience):
-        per_item_scope.note_left_out(["copy-1"])
-        entry = per_item_scope.applied_entry()
-        added = mcp_outcome.reply_adds(call)({"found": True})
+    gates.per_item(op, None, SimpleNamespace(include_per_item=False), transport="mcp")
+    try:
+        with reach.bound(audience):
+            per_item_scope.note_left_out(["copy-1"])
+            entry = per_item_scope.applied_entry()
+            added = mcp_outcome.reply_adds(call)({"found": True})
+    finally:
+        per_item_scope.clear()
     assert entry is not None
     assert added.get("applied") == ([entry.model_dump(mode="json")] if answers else None)
     assert added["audience"] == "group:g"

@@ -4,7 +4,7 @@ needs fails. `whoami.publication_requests`: the open publication requests naming
 counted from the org's map of them, which is read once until a request opens or its kind's
 watermark moves, never counted into `declassifies`, and never read past a count of 0 when a
 read asks which rows the requests let in; the requests naming the caller are checked side by
-side."""
+side, and a read of them that fails admits none and marks the reply the server's."""
 
 from __future__ import annotations
 
@@ -15,11 +15,11 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, sharing
+from server.auth import authz, fail_closed, namespace_labels, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, OpenRequest, ReviewNames
-from server.core import ch, grant_cache
+from server.core import ch, grant_cache, request_work
 from server.operations.base import Role
 
 
@@ -249,3 +249,35 @@ async def test_the_requests_naming_the_caller_are_checked_side_by_side(
         set_current_auth(None)
     assert [r.request_id for r in got.requests] == ["q0", "q2"]
     assert set(got.rows) == {"t~derived"} and len(got.rows["t~derived"]) == 2
+
+
+async def test_requests_that_cannot_be_read_admit_none_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the requests naming the caller is not marked: a row the
+    caller reads only through one then answers as missing, counted as the caller's miss."""
+
+    async def unread(org: str, subject: str) -> list[OpenRequest]:
+        raise RuntimeError("the store cannot be read")
+
+    async def check(org: str, request: OpenRequest) -> bool:
+        return True
+
+    monkeypatch.setattr(namespace_labels, "open_requests_for", unread)
+    monkeypatch.setattr(namespace_labels, "_request_check", check)
+    set_current_auth(
+        AuthInfo(
+            subject="ana",
+            org="acme",
+            namespaces=("t",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    request_work.begin()
+    try:
+        got = await namespace_labels.requested("acme")
+    finally:
+        set_current_auth(None)
+    assert got.requests == () and got.rows == {}
+    assert fail_closed.answered_unverified()

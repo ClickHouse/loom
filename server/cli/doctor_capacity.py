@@ -14,8 +14,10 @@ from server.cli._ch import connect_declared, disconnect, reads
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import cell, pg, pg_profile
 from server.core.cell_identity import is_cell_name
-from server.core.ch import get_client
+from server.core.ch import CHClient, get_client
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+from server.knowledge.domain.vector_search_option import percent
 from server.memory.app import capacity
 from server.settings import settings
 
@@ -59,28 +61,35 @@ def _placement() -> tuple[str, str, str]:
     )
 
 
+async def _open_verified(ch: CHClient, why: str) -> bool:
+    """Connect `ch` to the declared stores for the read `why` names, refusing another
+    deployment's, then compare them with the deployment before Postgres is read: doctor's
+    authoritative deployment check, and on a cell its own row. False before the
+    deployment's first boot, which recorded nothing to read; raises on stores of another
+    deployment or cell."""
+    await asyncio.wait_for(
+        connect_declared(ch, org_free=reads(why), check_authority=True), timeout=10
+    )
+    if pg.enabled():
+        before = await asyncio.wait_for(doctor_cell._deployment_check(ch), timeout=10)
+        if before:  # before the first boot
+            return False
+    if settings.cell:
+        async with asyncio.timeout(10):
+            cell.set_deployment_id(await pg_profile.deployment_id())
+            await cell.refresh()
+        if cell.cli_gate_reason():
+            raise ValueError("configured stores do not match the cell")
+    return True
+
+
 async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
     from server.auth import tenancy
 
     ch = get_client()
     try:
-        await asyncio.wait_for(
-            connect_declared(
-                ch, org_free=reads("loom doctor reads capacity"), check_authority=True
-            ),
-            timeout=10,
-        )
-        # Reuse doctor's authoritative deployment comparison before PG or scope reads.
-        if pg.enabled():
-            before = await asyncio.wait_for(doctor_cell._deployment_check(ch), timeout=10)
-            if before:
-                return {"deployment": {"status": "unknown", "reason": "deployment has not booted"}}
-        if settings.cell:
-            async with asyncio.timeout(10):
-                cell.set_deployment_id(await pg_profile.deployment_id())
-                await cell.refresh()
-            if cell.cli_gate_reason():
-                raise ValueError("configured stores do not match the cell")
+        if not await _open_verified(ch, "loom doctor reads capacity"):
+            return {"deployment": {"status": "unknown", "reason": "deployment has not booted"}}
 
         async def authorized_scope() -> ReadFilters:
             assert org is not None  # observe calls this only with both names
@@ -98,10 +107,78 @@ async def _observe(org: str | None, namespace: str | None) -> dict[str, object]:
                 raise
 
 
-def capacity_checks(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
-    """One requested scope at most; failure is reported without raw database errors."""
+def capacity_checks(
+    org: str | None, namespace: str | None, *, check: bool = False
+) -> list[tuple[str, str, str]]:
+    """One requested scope at most; failure is reported without raw database errors.
+    With `check`, the vector method thresholds of `org` (every org's with None) too: an
+    org named without a namespace selects only those, beside the deployment's capacity."""
+    if check and org is not None and namespace is None:
+        if not capacity.org_valid(org):
+            return [("capacity_scope", FAIL, "select one named org")]
+        return _capacity(None, None) + vector_method_checks(org)
     if not capacity.selection_valid(org, namespace):
         return [("capacity_scope", FAIL, "select exactly one named org and namespace")]
+    out = _capacity(org, namespace)
+    return out + vector_method_checks(org) if check else out
+
+
+async def _vector_report(
+    org: str | None,
+) -> tuple[list[VectorSearchReportEntry], datetime | None, bool]:
+    """The scopes the threshold watch lists, from the declared stores once they are the
+    deployment's (`_open_verified`), and when it last completed a pass, with whether that
+    could be read. Raises before the deployment's first boot: the check fails closed."""
+    from server.knowledge.app import vector_search_report
+
+    ch = get_client()
+    try:
+        if not await _open_verified(ch, "loom doctor reads vector method thresholds"):
+            raise ValueError("deployment has not booted")
+        entries = await vector_search_report.rows(org, None, ch=ch)
+        at, read = await vector_search_report.last_pass()
+        return entries, at, read
+    finally:
+        await disconnect(ch)
+
+
+def _scopes(entries: list[VectorSearchReportEntry]) -> str:
+    """Up to five scopes as `namespace/class/scope share`."""
+    named = [f"{e.namespace}/{e.vector_class}/{e.scope} {percent(e.share)}%" for e in entries]
+    more = f" and {len(named) - 5} more" if len(named) > 5 else ""
+    return ", ".join(named[:5]) + more
+
+
+def vector_method_checks(org: str | None) -> list[tuple[str, str, str]]:
+    """FAIL when a vector scope is past its method's threshold, when the stores or the
+    watch's passes cannot be read, or when the watch has not completed a pass lately; WARN
+    when one is past its report share."""
+    from server.knowledge.app.vector_search_report import STALE_AFTER, rank_key, stale
+
+    name = "vector_method_thresholds"
+    try:
+        entries, at, read = asyncio.run(_vector_report(org))
+    except Exception:  # noqa: BLE001 — unread or mismatched stores fail the check, never pass it
+        return [(name, FAIL, "the stores or deployment could not be verified")]
+    if not read:
+        return [(name, FAIL, "the vector method watch could not be read")]
+    if stale(at):
+        minutes = int(STALE_AFTER.total_seconds() // 60)
+        return [
+            (name, FAIL, f"the vector method watch has not completed a pass in {minutes} minutes")
+        ]
+    entries.sort(key=rank_key)
+    over = [e for e in entries if e.threshold_state == "over"]
+    if over:
+        return [(name, FAIL, f"past the method threshold: {_scopes(over)}")]
+    near = [e for e in entries if e.threshold_state == "report"]
+    if near:
+        return [(name, WARN, f"past the report share: {_scopes(near)}")]
+    return [(name, PASS, "no vector scope is past its report share")]
+
+
+def _capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
+    """The capacity observations of the deployment, and of the one scope selected."""
     try:
         answer = asyncio.run(_observe(org, namespace))
     except Exception:  # noqa: BLE001 — unread or mismatched stores are not capacity evidence
