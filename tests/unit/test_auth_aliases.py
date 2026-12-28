@@ -145,6 +145,26 @@ async def test_a_tie_read_after_the_block_answers_at_its_bound() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_cached_tie_answers_inside_the_block_from_its_one_read() -> None:
+    """`whole_ties` checks the reads its block sends to the store, and a tie the cache
+    holds (`aliases_of`, `subject_aliases`) sends none. Fails when a cached answer at
+    the bound raises `TieCut` inside the block, or when the block reads the store again
+    for the tie, once for each read of it. A fresh read of the same tie in the same
+    block is sent and raises."""
+    address = "avery@example.com"
+    cut = _ch(_accounts_at(address, al.TIE_ROWS))
+    cached = await al.aliases_of("acme", address, ch=cut)
+    assert cached == [address, *(f"handle-{i}" for i in range(al.TIE_ROWS))]
+    with al.whole_ties():
+        for read in (al.aliases_of, al.subject_aliases, al.aliases_of):
+            assert await read("acme", address, ch=cut) == cached
+        cut.query_all.assert_awaited_once()
+        with pytest.raises(al.TieCut):
+            await al.account_spellings("acme", address, fresh=True, ch=cut)
+    assert cut.query_all.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_aliases_of_raises_on_a_failed_read_and_caches_a_good_one() -> None:
     """A caller that matches a person by their verified emails is told the read failed,
     never handed the subject alone as if nothing were tied to it."""
