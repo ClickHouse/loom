@@ -938,7 +938,7 @@ kept while its links are not yet readable, right after its write, and when they 
 turn, as when its request's turns were not stored or the chunk was imported. A link names
 its chunk by session and index, and each request numbers its chunks from 0, so an
 `external` turn also holds the chunks with no live row that the session's other requests
-wrote at the same index, whoever wrote them; that only adds holds. An answer as
+wrote at the same index, whichever writer wrote them; that only adds holds. An answer as
 of a past time holds out of synthesis an `external` hit whose version no attestation of
 that version covers; a shared copy at another time names `imported`, so it is never held
 there. The rows the legs add by identifier, complete by facet or key prefix and follow by

@@ -1273,7 +1273,8 @@ def _memory_hits(c: dict[str, Any]) -> list[SimpleNamespace]:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The two reads behind the memories the hits name."""
+    """The two reads behind the memories the hits name, with and without the read of
+    whether the ask's probation holds a link's memory."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
@@ -1283,7 +1284,7 @@ async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         hits=_memory_hits(c),
         max_chars_per_memory=800,
         max_chars_total=4000,
-        held_out=True,
+        held_out=c["held"],
         ch=ch,
     )
 
@@ -1980,7 +1981,7 @@ def cases() -> list[Case]:
             "deep_evidence",
             DE,
             _deep_evidence,
-            {"hits": ("named", "record", "both"), "asked": (False, True)},
+            {"hits": ("named", "record", "both"), "asked": (False, True), "held": (False, True)},
             rows=_LINK_ROWS,
         ),
         Case(

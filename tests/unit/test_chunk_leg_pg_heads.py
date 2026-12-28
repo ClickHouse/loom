@@ -722,9 +722,9 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     assert heads.reads[1] == [("bot", "u", "s1", "gone1")]
 
 
-def _copied_turn(session: str, index: int, turn: int, stored: str) -> list[str]:
+def _copied_turn(session: str, index: int, turn: int, stored: str, *, sha: str = "a") -> list[str]:
     """Evidence turn `turn`, stored under the class `stored`, and the link that says the
-    chunk `chunk:<session>:<index>` copies it."""
+    chunk `chunk:<session>:<index>`, whose text hashes to `sha` repeated, copies it."""
     evidence_id = f"00000000-0000-0000-0000-{turn:012x}"
     return [
         "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id, "
@@ -733,7 +733,7 @@ def _copied_turn(session: str, index: int, turn: int, stored: str) -> list[str]:
         f"'{stored}')",
         "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index, "
         "content_sha256, memory_key, evidence_id) VALUES "
-        f"('{_ORG}', '{_NS}', '{session}', {index}, repeat('a', 64), '', '{evidence_id}')",
+        f"('{_ORG}', '{_NS}', '{session}', {index}, repeat('{sha}', 64), '', '{evidence_id}')",
     ]
 
 
@@ -806,7 +806,7 @@ async def test_an_external_turn_holds_each_parentless_chunk_of_its_session_and_i
         ddl("memory_chunk_sources"),
         ddl("memory_evidence"),
         *_copied_turn("s9", 0, 1, "extracted"),
-        *_copied_turn("s9", 0, 2, "external"),
+        *_copied_turn("s9", 0, 2, "external", sha="b"),
         *_copied_turn("s9", 1, 3, "extracted"),
     )
     rows: list[dict[str, Any]] = [
