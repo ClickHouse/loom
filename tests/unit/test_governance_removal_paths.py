@@ -149,6 +149,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.pg_threads:expire": "pg.retention_sweep",
     "server.knowledge.store.pg_uploads:expire": "pg.retention_sweep",
     "server.knowledge.store.presenters:delete_of_source": "knowledge.source.remove",
+    "server.knowledge.store.presenters:delete_superseded": "knowledge.observed_listing",
     "server.knowledge.store.restore:delete_row": "knowledge.restore_undo",
     "server.knowledge.store.retired_purge:delete_chunks": "knowledge.retired_purge",
     "server.knowledge.store.retired_purge:delete_copies": "knowledge.retired_purge",

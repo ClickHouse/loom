@@ -1,22 +1,26 @@
-"""Match a constructor and a separate choice on two explicitly named Python classes."""
+"""Check constructor inputs, paired fields and selection rules on named Python classes."""
 
 from __future__ import annotations
 
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_paired_columns
 from loom.file_hooks import _dataclasses
 from loom.file_intent import paired_locations
+from loom.file_keyed_records import private_member, replacements
 from loom.file_lookups import _body
 from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
     indexed_method,
+    supports_class_operands,
 )
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_subjects import _scope
 from loom.file_validators import _attr, _bindings, _digest, _name
 
 if TYPE_CHECKING:
@@ -150,14 +154,6 @@ def _observation(report: str, init: _Action, selection: _Action) -> bool:
     return False
 
 
-def _eligible(catalog: FileCatalog) -> bool:
-    return (
-        len(catalog._modules) >= 2
-        and all(m.path.endswith(".py") for m in catalog._modules)
-        and sum(m.size_bytes or 0 for m in catalog._modules) <= 1024 * 1024
-    )
-
-
 def _questions(query: str) -> _Questions | None:
     """Recognize the two operations even if the report contradicts one of them."""
     pair = paired_locations(query)
@@ -171,7 +167,9 @@ def _questions(query: str) -> _Questions | None:
 
 def needs_verification(catalog: FileCatalog, query: str) -> bool:
     """Defer a name match only where the source checker can run."""
-    return _questions(query) is not None and _eligible(catalog)
+    return (
+        _questions(query) is not None or file_paired_columns.paths(catalog, query) is not None
+    ) and supports_class_operands(catalog)
 
 
 def request(catalog: FileCatalog, query: str) -> Request | None:
@@ -181,7 +179,7 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     if (
         init.owner == selection.owner
         or not _observation(report, init, selection)
-        or not _eligible(catalog)
+        or not supports_class_operands(catalog)
     ):
         return None
     a, b = indexed_class(catalog, init.owner), indexed_class(catalog, selection.owner)
@@ -234,14 +232,18 @@ def _constant_guard(step: ast.If) -> bool:
     return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _barriers(body: list[ast.stmt]) -> set[ast.stmt]:
+def _barriers(
+    body: list[ast.stmt], *, stop: Callable[[ast.stmt], bool] | None = None
+) -> set[ast.stmt]:
     """Stop at a literal guard or an exit on every arm, including nested elif."""
     exits: set[ast.stmt] = set()
     branches = []
     pending = body.copy()
     while pending:
         step = pending.pop()
-        if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+        if stop is not None and stop(step):
+            exits.add(step)
+        elif isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             exits.add(step)
         elif isinstance(step, (ast.If, ast.For)):
             if isinstance(step, ast.If):
@@ -461,12 +463,12 @@ def sites(
     hooks: Mapping[str, tuple[str, str]],
 ) -> frozenset[tuple[str, bytes]]:
     """Keep only indexed class names and digests of the operations checked in their bodies."""
-    if not sources or not _eligible(catalog):
+    if not sources or not supports_class_operands(catalog):
         return frozenset()
     found: set[tuple[str, bytes]] = set()
     for path, text in sources.items():
         if "class " not in text or not re.search(
-            r"\b(?:startswith|lower|upper|strip|casefold|next|items)\s*\(", text
+            r"\b(?:startswith|lower|upper|strip|casefold|next|items|zip)\s*\(", text
         ):
             continue
         try:
@@ -476,6 +478,13 @@ def sites(
             continue
         tree = trees[path]
         names = _bindings(tree, namespace_only=True)
+        redirected = _scope(tree).redirected if "zip" in text else frozenset()
+        paired = (
+            "zip" in text
+            and file_paired_columns.BUILTINS.isdisjoint(names)
+            and file_paired_columns.BUILTINS.isdisjoint(redirected)
+        )
+        changed = replacements(tree) if paired else set()
         for cls in tree.body:
             if (
                 not isinstance(cls, ast.ClassDef)
@@ -511,4 +520,15 @@ def sites(
                     else _selections(fn, builtin_next="next" in text and not names["next"])
                 )
                 found.update((owner.qualified, key) for key in keys)
+                if (
+                    paired
+                    and cls.name not in redirected
+                    and fn.name not in redirected
+                    and not private_member(cls.name, fn.name)
+                    and (cls.name, fn.name) not in changed
+                    and not getattr(cls, "type_params", ())
+                    and not getattr(fn, "type_params", ())
+                    and (padding := file_paired_columns.padding(fn))
+                ):
+                    found.add((owner.qualified, padding))
     return frozenset(found)

@@ -847,6 +847,15 @@ PRESENTER_PERSON = (
     "(has({spellings:Array(String)}, lowerUTF8(person))"
     " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
+# A listing row of the user (`loom.knowledge_presenter_listing`): an item their own
+# account listed, under their login handle, which `user_id` repeats.
+LISTING_PRESENTER = (
+    "(has({spellings:Array(String)}, lowerUTF8(presenter))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
+# A presenter set that names the user (`loom.knowledge_presenter_sets`): one of its
+# members, the sorted person subjects whose listing held an item.
+PRESENTER_SET_MEMBER = "hasAny(arrayMap(p -> lowerUTF8(p), presenters), {spellings:Array(String)})"
 # What a census counts of them: the rows stamped up to the second the erasure was recorded
 # in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.
 STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"

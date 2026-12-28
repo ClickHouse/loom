@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import math
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,13 +19,14 @@ from server.code.app import ingest as handler_mod
 from server.code.app.index.ingest_pass import selected_repos
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.app.ingest import handle_code_refresh
+from server.core import leases
 from server.core.errors import NotFoundError
 from server.core.leases import LeaseBusy
 from server.memory.app import code_link_recheck
 from server.settings import settings
 from tests.unit.claims_fake import FakeLockTable, HeldLease
 
-real_take_lease = handler_mod._take_lease
+real_take = leases.take
 
 
 @pytest.fixture(autouse=True)
@@ -45,12 +45,16 @@ def _scalars(monkeypatch: pytest.MonkeyPatch):
         '[{"namespace": "code-clickhouse"},'
         ' {"namespace": "code-clickhouse-25-8", "git_branch": "25.8"}]',
     )
-    monkeypatch.setattr(handler_mod, "_take_lease", _no_lease)
+    monkeypatch.setattr(leases, "take", _free)
     # no ClickHouse here: no memory links to the repository, unless a test says so
-    monkeypatch.setattr(code_link_recheck, "recheck_repository", _no_lease)
+    monkeypatch.setattr(code_link_recheck, "recheck_repository", _no_links)
 
 
-async def _no_lease(org: str, ns: str) -> None:
+async def _free(name: str, **_: Any) -> HeldLease:
+    return HeldLease(name)
+
+
+async def _no_links(org: str, ns: str) -> None:
     return None
 
 
@@ -165,37 +169,19 @@ async def test_refresh_breadcrumb_leaves_out_fields_the_caller_left_empty(
     assert details == ["agent=ci"]
 
 
-async def test_a_refresh_another_replica_runs_is_already_running(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The namespace's lease is held elsewhere: this replica runs no pass of its own."""
-    monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
-    held_elsewhere = FakeLockTable()
-    held_elsewhere.seed("code_refresh:clickhouse/code-clickhouse", "other-replica")
-    monkeypatch.setattr("server.core.ch.get_client", lambda: held_elsewhere)
-    monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
-    calls: list[str] = []
-
-    async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
-        calls.append(namespace)
-        return CodeIngestResult()
-
-    import server.code.app.index.ingest_pass as worker_mod
-
-    monkeypatch.setattr(worker_mod, "run_pass", _fake_run_pass)
-    out = await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
-    assert out.already_running is True and out.triggered is False and calls == []
-
-
 class _PollerHolds:
     """`leases.take` while the poller's pass holds the refresh lease, until `done`."""
 
     def __init__(self) -> None:
         self.done = asyncio.Event()
         self.waits: list[float] = []
+        self.holders: list[str] = []
 
-    async def take(self, name: str, *, wait_s: float = 0.0, **_: Any) -> HeldLease | None:
+    async def take(
+        self, name: str, *, wait_s: float = 0.0, holder: str = "", **_: Any
+    ) -> HeldLease | None:
         self.waits.append(wait_s)
+        self.holders.append(holder)
         if not self.done.is_set():
             try:
                 async with asyncio.timeout(None if math.isinf(wait_s) else wait_s):
@@ -205,22 +191,19 @@ class _PollerHolds:
         return HeldLease(name)
 
 
-def _postgres_mode(monkeypatch: pytest.MonkeyPatch) -> _PollerHolds:
-    from server.core import leases
-
+def _poller_holds(monkeypatch: pytest.MonkeyPatch) -> _PollerHolds:
     poller = _PollerHolds()
-    monkeypatch.setattr(handler_mod, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
     monkeypatch.setattr(leases, "take", poller.take)
     return poller
 
 
-async def test_in_postgres_mode_a_waiting_refresh_runs_its_pass_after_the_pollers(
+async def test_a_waiting_refresh_runs_its_pass_after_the_pollers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The poller's pass holds the lease and may have fetched before the push: the call
-    waits for it, then indexes the push in a pass of its own."""
-    poller = _postgres_mode(monkeypatch)
+    waits for it, then indexes the push in a pass of its own, holding the lease as a
+    refresh."""
+    poller = _poller_holds(monkeypatch)
     ran: list[str] = []
     _passes(monkeypatch, ran)
     call = asyncio.create_task(
@@ -232,14 +215,16 @@ async def test_in_postgres_mode_a_waiting_refresh_runs_its_pass_after_the_poller
     out = await call
     assert (out.triggered, out.already_running, ran) == (True, False, ["pass"])
     assert out.head_after == "head-code-clickhouse" and poller.waits == [math.inf]
+    (holder,) = poller.holders
+    assert holder.startswith("a refresh on ")
 
 
-async def test_in_postgres_mode_triggers_meanwhile_join_the_waiting_refresh(
+async def test_triggers_meanwhile_join_the_waiting_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A trigger that finds a refresh here waiting for the lease answers `already_running`:
     the waiting pass fetches after its push."""
-    poller = _postgres_mode(monkeypatch)
+    poller = _poller_holds(monkeypatch)
     ran: list[str] = []
     _passes(monkeypatch, ran)
     first = await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse"))
@@ -251,10 +236,10 @@ async def test_in_postgres_mode_triggers_meanwhile_join_the_waiting_refresh(
     assert ran == ["pass"]
 
 
-async def test_in_postgres_mode_a_background_refresh_waits_at_most_a_pollers_pass(
+async def test_a_background_refresh_waits_at_most_a_pollers_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    poller = _postgres_mode(monkeypatch)
+    poller = _poller_holds(monkeypatch)
     monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda name: 0.05)
     ran: list[str] = []
     _passes(monkeypatch, ran)
@@ -264,11 +249,7 @@ async def test_in_postgres_mode_a_background_refresh_waits_at_most_a_pollers_pas
 
 
 def _store_unanswered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Postgres mode with a lease store that does not answer; returns the list a pass
-    that runs appends to."""
-    from server.core import leases
-
-    _postgres_mode(monkeypatch)
+    """A lease store that does not answer; returns the list a pass that runs appends to."""
 
     async def unanswered(name: str, **_: Any) -> None:
         raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
@@ -279,14 +260,12 @@ def _store_unanswered(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return ran
 
 
-async def test_in_postgres_mode_a_waiting_refresh_the_lease_store_fails_answers_503(
+async def test_a_waiting_refresh_the_lease_store_fails_answers_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The store fails to answer while the poller's pass may still hold the lease: the
     refresh runs no pass beside it, as the poller runs no entry without its lease, and a
     waiting caller hears so and can send it again."""
-    from server.core import leases
-
     ran = _store_unanswered(monkeypatch)
     with pytest.raises(leases.LeaseUnavailable) as raised:
         await handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
@@ -295,7 +274,7 @@ async def test_in_postgres_mode_a_waiting_refresh_the_lease_store_fails_answers_
     assert not handler_mod._REFRESH_LOCKS.get(("clickhouse", "code-clickhouse")).locked()
 
 
-async def test_in_postgres_mode_a_background_refresh_the_lease_store_fails_runs_no_pass(
+async def test_a_background_refresh_the_lease_store_fails_runs_no_pass(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     ran = _store_unanswered(monkeypatch)
@@ -310,7 +289,7 @@ async def test_the_refresh_lease_is_released_after_the_pass(
 ) -> None:
     ch = FakeLockTable()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
+    monkeypatch.setattr(leases, "take", real_take)
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
 
     async def _fake_run_pass(org: str = "", namespace: str = "") -> CodeIngestResult:
@@ -329,7 +308,7 @@ async def test_a_refresh_whose_lease_is_lost_stops_its_pass(
 ) -> None:
     ch = FakeLockTable()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
+    monkeypatch.setattr(leases, "take", real_take)
     monkeypatch.setattr(handler_mod, "entry_lease_ttl_s", lambda: 0.6)
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
     finished: list[str] = []
@@ -349,11 +328,9 @@ async def test_a_refresh_whose_lease_is_lost_stops_its_pass(
 
 
 async def test_a_refresh_releases_its_lease_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import leases
-
     ch = FakeLockTable()
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(handler_mod, "_take_lease", real_take_lease)
+    monkeypatch.setattr(leases, "take", real_take)
     monkeypatch.setattr(handler_mod, "CodeRepo", _FakeCodeRepo)
     releases: list[str] = []
     release = leases.Lease.release

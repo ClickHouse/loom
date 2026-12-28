@@ -747,7 +747,7 @@ CREATE TABLE heads
     `doc_key` FixedString(16),
     `content_version` UInt64,
     `head_version` UInt64,
-    `state` Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5),
+    `state` Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5, 'taken_back' = 6),
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
     `agent` LowCardinality(String) DEFAULT '-',

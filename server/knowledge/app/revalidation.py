@@ -200,7 +200,7 @@ async def run_phase(
         # A scope of its own on the turn's budget: a store outage it meets sticks to this
         # scope, so it ends the pass and never the turn (`source_sync._budget_ending`).
         with (
-            source_draw.sync_scope(src, deadline=source_sync._pass_end(run)),
+            source_draw.sync_scope(src, deadline=source_sync.pass_end(run)),
             query_step_tag(QUERY_TAG),
         ):
             scan = await _pick(src, rv, r, run, now=now, age=age, limit=take)
