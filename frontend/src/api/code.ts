@@ -575,6 +575,20 @@ export interface CodeCompilerTier {
   note: string;
 }
 
+export type CodeRepoChange =
+  | { access_token: string }
+  | { depends_on: string[] }
+  | { forge: "" | "git" | "forgejo" }
+  | { org_readable: boolean };
+
+export function updateCodeRepo({ org, namespace }: CodeId, change: CodeRepoChange) {
+  return post<{ refresh_pending: boolean; effective_within_s: number }>("/v1/code.repo.update", {
+    org,
+    namespace,
+    ...change,
+  });
+}
+
 export type CodeSettingApplies = "at_once" | "next_pass" | "remove_add" | "configuration" | "never";
 
 /** What a repository entry says about itself, as `code.index_status` answers it. */
@@ -612,8 +626,8 @@ export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   compiler_tiers: CodeCompilerTier[];
   pr_cursor: string;
   last_refresh_detail: string;
-  /** Deployment-level read rule (LOOM_CODE_ORG_READABLE): when true, every
-   *  org principal reads this entry regardless of namespace visibility. */
+  /** The entry's org-wide read rule as of the cached status. The settings
+   *  on a full answer hold the value as of this request. */
   org_readable?: boolean;
   path_prefixes: string[];
   state: Record<string, { value: string; detail: string; updated_at: string }>;

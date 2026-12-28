@@ -200,6 +200,12 @@ class Result(NamedTuple):
     operation: str = ""
 
 
+class MappingKey(NamedTuple):
+    field: bytes
+    terms: _Words
+    spellings: _Words
+
+
 class Method(NamedTuple):
     declaration: _Declaration
     operation: _Words
@@ -210,6 +216,11 @@ class Method(NamedTuple):
     conditions: tuple[_Words, ...]
     inputs: frozenset[bytes] = frozenset()
     returned: Result = Result()
+    choices: tuple[tuple[_Words, _Words, tuple[_Words, ...]], ...] = ()
+    invocations: tuple[tuple[_Words, tuple[_Words, ...]], ...] = ()
+    reinserted_keys: tuple[MappingKey, ...] = ()
+    key_domains: tuple[tuple[bytes, _Words, bytes], ...] = ()
+    condition_operands: tuple[_Words, ...] = ()
 
     @property
     def identifiers(self) -> _Words:

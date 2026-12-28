@@ -46,7 +46,7 @@ it("requests mirror freshness in the projected repository list", async () => {
   await listCodeRepos("acme");
   const [url, init] = fetchMock.mock.calls[0];
   expect(url).toBe("/v1/code.repos");
-  expect(JSON.parse(String(init?.body)).fields).toContain("fetch_overdue");
+  expect(JSON.parse(String(init?.body)).fields).toEqual(expect.arrayContaining(["fetch_overdue", "repo_key"]));
 });
 
 describe("getMySharingSummary", () => {

@@ -120,10 +120,15 @@ while a source's back-fill settles (reason `backfill_pending`) or while its grap
 pass the memory budget (reason `over_budget`), with no build time, verification or
 recall. A graph that waits for its copy's clusters (`methods.clustered_enough`, reason
 `copy_not_clustered`) reports the phase, progress, recall and budget limit of their
-build, from its `clusters` row. A whole-namespace scope the upgrade kept on its scan
+build, from its `clusters` row. A memory scope whose `ivf` serves or clusters reports
+the clusters and progress of its namespace's one copy build, from that build's
+`generation` and `build` rows. A whole-namespace scope the upgrade kept on its scan
 (source `upgrade`, `vector_index_upgrade`) that holds the graph minimum's chunks warns
-`kept_by_upgrade` while its class default is a graph or clusters. The class also carries
-its coded copy (`vector_copy`).
+`kept_by_upgrade` while its class default is a graph or clusters. With every index
+switched off (budget 0), a scope of any class whose method, or the method it serves, is a
+graph or clusters is served by its scan, reason `disabled`, in the phase its rows hold:
+no search reads them and no build moves them on. The class also carries its coded copy
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget and, once the
 namespace's index is placed or while a move off its graph keeps it serving, of its part
@@ -726,9 +731,12 @@ def _probed(served: Mapping[str, Any], counted: Mapping[str, Any]) -> tuple[int,
 async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any]:
     """The fields of the documents whole-namespace scope configured or serving `ivf`:
     its serving generation, as its `generation` row records it, its build's reason (why
-    the copy is read as one cluster, why the build failed or what it waits for) and
-    recall, its upkeep, as its `maintenance` and `recentre` rows record it, and its band
-    of the coded copy. A build row of another method's build is no state of it."""
+    the copy is read as one cluster, why the build failed or what it waits for), progress
+    and recall, its upkeep, as its `maintenance` and `recentre` rows record it, and its
+    band of the coded copy. A build row of another method's build is no state of it. A
+    build that clusters reports the share of the copy's rows its rewrite moved into their
+    clusters, as a graph's wait for its copy's clusters reports theirs
+    (`_clusters_build`)."""
     rows = {
         str(r["slot"]): r
         for r in await index_state.read_slots(
@@ -763,6 +771,9 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     checked = served or (built if build != vi.READY else {})
     clusters = int(served["clusters"]) if served.get("clusters") else None
     band = (rows.get(methods.TABLE_SLOT) or {}).get("detail") or {}
+    progress = None
+    if build == vi.CLUSTERING:
+        progress = rules.progress(int(built.get("rewritten") or 0), int(built.get("rows") or 0))
     out: dict[str, Any] = {
         "detail_facts": {
             "recall": built.get("recall"),
@@ -770,6 +781,7 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
             "read": rules.ivf_read(generation) if build == vi.FAILED else "",
             "deletes": f"{waiting:,}",
         },
+        "progress": progress,
         "recall": _recall(checked.get("recall")),
         "clusters": clusters,
         "generation": generation,
@@ -794,6 +806,39 @@ async def _clusters(org: str, namespace: str, docs: _Documents) -> dict[str, Any
     if reason in _IVF_REASONS:
         out["reason"] = reason
     return out
+
+
+# The `build` and `generation` rows' details of each memory copy build a class's status
+# read, by its build scope (`methods.build_scope`), then by slot.
+_CopyBuilds = dict[str, dict[str, dict[str, Any]]]
+
+
+async def _memory_clusters(
+    org: str, namespace: str, scope: str, state: methods.MethodState, builds: _CopyBuilds
+) -> dict[str, Any]:
+    """The clusters a memory scope's `ivf` serves and its build's progress while it
+    clusters, from the rows of the copy build that fills the scope's copy
+    (`methods.build_scope`), as the documents scope reports them (`_clusters`): the
+    clusters its `generation` row records of the serving generation, none for a copy read
+    as one cluster, and the share of the copy's rows its rewrite moved into their
+    clusters, from the `rewritten` and `rows` its `build` row records. `private` and
+    `shared` read the namespace's one build, which fills both scopes' copy, and `chunks`
+    the chunk copy's own (`build/memory/chunks`), whose rows record the same fields. Each
+    build's rows are read once into `builds`."""
+    unit = methods.build_scope("memory", scope, vi.IVF)
+    build = methods.slot("build", "memory", unit)
+    generation = methods.slot("generation", "memory", unit)
+    if (rows := builds.get(unit)) is None:
+        read = await index_state.read_slots(
+            scope_spec("memory", scope), [build, generation], org=org, namespace=namespace
+        )
+        rows = builds[unit] = {str(r["slot"]): r["detail"] for r in read}
+    built = rows.get(build) or {}
+    progress = None
+    if state.phase == "clustering" and built.get("method") == vi.IVF:
+        progress = rules.progress(int(built.get("rewritten") or 0), int(built.get("rows") or 0))
+    clusters = int((rows.get(generation) or {}).get("clusters") or 0) if state.generation else 0
+    return {"progress": progress, "clusters": clusters or None}
 
 
 async def _copy(org: str, namespace: str, *, model: str, rows: int) -> VectorCopyStatus | None:
@@ -827,10 +872,15 @@ async def _scope(
     refused: dict[str, str],
     reads: _AdminReads | None,
     threshold: ScopeThreshold | None,
+    builds: _CopyBuilds,
 ) -> ScopeStatus:
     """One scope's status, with what the threshold watch found of it (`threshold`). The
     documents whole-namespace scope (`docs` given) also reads what its index holds, and
-    for an admin (`reads`) the part figures."""
+    for an admin (`reads`) the part figures; a memory scope whose `ivf` serves or
+    clusters, its copy build's clusters and progress, from that build's rows `builds`
+    holds once a scope of the class read them (`_memory_clusters`). With every index
+    switched off, any scope on a graph or clusters is served by its scan
+    (`methods.served_scan`), reason `disabled`, in the phase its rows hold."""
     state = await methods.method_for(org, namespace, cls, scope, spec=scope_spec(cls, scope))
     read_only = rules.READ_ONLY.get((cls, scope))
     # A read-only scope names why it follows others, unless what it serves has a reason
@@ -868,11 +918,15 @@ async def _scope(
                 fields["table"] = table.removeprefix("loom.")
                 if reads is not None and _platform():
                     fields["part_budget"] = await _part_budget(reads, table, None)
-        if clustered and budget.switched_off():
-            # With every index turned off no search reads clusters and no build begins
-            # them (`vector_index_read.plan`): the class's scan serves.
-            fields.update(serving=methods.class_scan("documents"), reason=rules.REASON_DISABLED)
         facts = fields.pop("detail_facts", {})
+    if cls == "memory" and (state.serving == vi.IVF or state.phase == "clustering"):
+        fields.update(await _memory_clusters(org, namespace, scope, state, builds))
+    if budget.switched_off() and (state.configured in _INDEXED or state.serving in _INDEXED):
+        # With every index turned off no search reads a graph or clusters, and no build
+        # begins, moves or clusters one (`build.disable`, `vector_index_read.plan`,
+        # `memory_vector_leg`): the scope's scan serves, whatever its rows say, in the
+        # phase they hold.
+        fields.update(serving=methods.served_scan(cls, scope), reason=rules.REASON_DISABLED)
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]
@@ -970,9 +1024,9 @@ async def _class(
     first, then the held scopes in order. The documents class of a namespace with a live
     access mirror lists its scope `mirror` last, alone when the namespace holds neither
     (its mirrored sources' documents live in the mirror). `docs` is the documents class's
-    reads, which `_status` made, and None for any other class; with it, an admin's
-    (`reads`) holds each method's refusal. An admin's scopes also carry what the
-    threshold watch found of them (`watched`, by scope)."""
+    reads, which `_status` made, and None for any other class. An admin's scopes
+    (`reads`) also carry each method's refusal and what the threshold watch found of them
+    (`watched`, by scope)."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     out = ClassStatus(
@@ -992,11 +1046,10 @@ async def _class(
         )
         out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
     if listed or held:
-        refused: dict[str, str] = {}
-        if reads is not None and docs is not None:
-            facts = await reads.facts(docs)
-            refused = {m: text for m in _INDEXED if (text := rules.refusal(facts, m))}
-        for scope in rules.listed_scopes(cls, held):
+        scopes = rules.listed_scopes(cls, held)
+        refused = await _refused(cls, scopes, reads, docs) if reads is not None else {}
+        builds: _CopyBuilds = {}
+        for scope in scopes:
             if scope == DERIVED_SCOPE:
                 threshold = watched.get(scope)
                 out.scopes.append(
@@ -1011,9 +1064,10 @@ async def _class(
                     cls,
                     scope,
                     docs=whole,
-                    refused=refused if not scope else {},
+                    refused=refused.get(scope, {}),
                     reads=reads,
                     threshold=watched.get(scope),
+                    builds=builds,
                 )
             )
     if cls == "documents" and (mirrored := await _mirror_scope(org, namespace, admin=admin)):
@@ -1069,6 +1123,7 @@ async def _derived_scope(
         refused=refused,
         reads=None,
         threshold=threshold,
+        builds={},  # a derived shadow has no copy
     )
     if admin:
         status.rows = await _read("derived shadow rows", _shadow_rows(org, namespace, cls))
@@ -1096,6 +1151,45 @@ async def _shadow_rows(org: str, namespace: str, cls: VectorClass) -> int:
         )
         return sum(counts)
     return await class_index_build.graph_rows(cls, org, shadow)
+
+
+async def _refused(
+    cls: VectorClass, scopes: Sequence[str], reads: _AdminReads, docs: _Documents | None
+) -> dict[str, dict[str, str]]:
+    """Each settable scope's refusals, by method, as the set answers them: a method this
+    release does not serve for the class (`methods.SERVED`), a graph of an agent's scope
+    (`rules.agent_graph`), and a graph or clusters the deployment refuses now
+    (`rules.refusal`), the documents graph also for the part budget of the table its
+    reads `docs` place it in, then at budget 0 any graph or clusters a set queues
+    (`_budget_refusal`): a set of `ivf` on a scope whose namespace's one `ivf` build
+    another scope asks for queues none (`methods.Switch.namespace_copy`). A scope no set
+    writes (`rules.READ_ONLY`) holds none: the set refuses it whatever the method. Nor
+    does the derived shadow, whose refusals are `_derived_scope`'s
+    (`rules.DERIVED_REFUSALS`)."""
+    settable = [s for s in scopes if s != DERIVED_SCOPE and (cls, s) not in rules.READ_ONLY]
+    served = methods.SERVED[cls]
+    unserved: dict[str, str] = {
+        m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
+    }
+    indexed = [m for m in _INDEXED if m in served]
+    facts = await reads.facts(docs)
+    # Budget 0 refuses every graph and router a set queues, of any size.
+    off = rules.SWITCHED_OFF if reads.weight is not None and reads.weight.limit == 0 else ""
+    filled = (
+        await methods.copy_filled_scopes(reads.org, reads.namespace, cls, spec=state_spec(cls))
+        if off and vi.IVF in indexed
+        else frozenset()
+    )
+
+    def of(scope: str) -> dict[str, str]:
+        out = dict(unserved)
+        for m in indexed:
+            switched_off = "" if m == vi.IVF and scope in filled else off
+            if text := rules.agent_graph(scope, m) or rules.refusal(facts, m) or switched_off:
+                out[m] = text
+        return out
+
+    return {scope: of(scope) for scope in settable}
 
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
@@ -1143,7 +1237,7 @@ class _AdminReads:
     """What an admin's status reads beyond a viewer's: the memory budget, None when
     unread, and the deployment states that refuse a method and the org's parts and the
     part budget of a graph table, each read once when first asked for: an answer with no
-    documents scope and a change that asks for no graph or clusters read none."""
+    scope, and a change that asks for no graph or clusters, read none."""
 
     org: str
     namespace: str
@@ -1437,7 +1531,7 @@ def _budget_refusal(
         limit,
         switched_off=weight.limit == 0,
         need=dry.memory_bytes,
-        percent=100 * (dry.org_share or 0.0),
+        used=dry.org_share or 0.0,
         share=settings.vector_index_memory_org_share_max,
     )
     return ValidationError(text, reason=reason)

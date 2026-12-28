@@ -57,10 +57,7 @@ def test_tasks_listing_is_the_roster_plus_the_synthetic_tools() -> None:
         "loom_activate",
         "loom_op",
     }
-    # 16 tools, 4,787 tokens (chars/4) measured, plus 300 of headroom, the 9 of the clause
-    # that ends `loom_search`'s `contains` description, the 28 of its sentence on reading
-    # a document hit without `next` whole, and the 6 of `knowledge.cut.next` in its paging
-    # rule
+    # 16 tools, 5,029 tokens (chars/4) measured, so 101 of headroom
     assert len(json.dumps({"tools": tools})) // 4 <= 5_130
     by = {t["name"]: t for t in tools}
     for name in ("loom_task_pull", "loom_task_create", "loom_task_complete", "loom_task_updates"):
@@ -73,6 +70,14 @@ def test_tasks_listing_is_the_roster_plus_the_synthetic_tools() -> None:
     unlisted = {"sections", "coverage", "live_deadline_ms", "tags_every", "exclude_tags"}
     unlisted |= {"snippet_chars", "fields", "format", "expand"}
     assert not unlisted & by["loom_search"]["inputSchema"]["properties"].keys()
+
+
+def test_task_guidance_routes_notes_separately_from_lease_renewal() -> None:
+    tools = {t["name"]: t for t in _listing("tasks")}
+    heartbeat = tools["loom_task_heartbeat"]
+    assert "note" not in heartbeat["inputSchema"]["properties"]
+    assert "task.progress (via loom_op)" in heartbeat["description"]
+    assert "task.progress (via loom_op)" in tools["loom_task_complete"]["description"]
 
 
 def test_catalogue_facet_names_the_toolset_and_readonly_is_unchanged() -> None:

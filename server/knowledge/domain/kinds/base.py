@@ -1,16 +1,18 @@
 """The shapes a native source kind declares: its spec (`KindSpec`), its options
-(`OptionSpec`), how stale its copies may get (`KindLag`) and the document a kind's reader
-composes (`NativeDocument`). Pure: no I/O. Each kind module builds its `SPEC` from these,
+(`OptionSpec`), how stale its copies may get (`KindLag`), the document a kind's reader
+composes (`NativeDocument`), the permission paths it offers a source (`PathOffer`), what a
+source exposes to its collection (`Exposure`) and an item one person's own account lists
+(`ListedItem`). Pure: no I/O. Each kind module builds its `SPEC` from these,
 and `server.knowledge.domain.kinds` gathers them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Final, Literal, Protocol
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.hashing import sha256_text
@@ -19,6 +21,7 @@ from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.item_links import Contribution, DeriveInput
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
 from server.knowledge.domain.source_profile import SourceProfile
+from server.knowledge.domain.sources import KnowledgeSource
 
 AuthorKind = Literal["person", "bot", "agent"]
 Status = Literal["current", "archived"]
@@ -88,6 +91,111 @@ class NumberedItems:
 
     root: str
     lower_cased: bool = False
+
+
+# Who reads a source's copies (`KnowledgeSource.access`): every reader of the collection,
+# a reader the upstream lists on the item, or a person whose own account lists it.
+PathName = Literal["namespace", "mirrored", "observed"]
+
+
+@dataclass(frozen=True, slots=True)
+class PathOffer:
+    """A permission path a kind offers a source: its `access`, whether a person must first
+    acknowledge what the source exposes (collection-wide reading of content the upstream
+    could restrict per item), and the capability word the kind must have proven for it,
+    '' for none."""
+
+    access: PathName
+    needs_ack: bool
+    word: str = ""
+
+
+class PermissionPaths(Protocol):
+    """A kind's permission paths for one source, given whether per-item paths are on."""
+
+    def __call__(self, src: KnowledgeSource, /, *, mirrors_on: bool) -> tuple[PathOffer, ...]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureRoot:
+    """An object at the top of what a source exposes, and the pages under it."""
+
+    id: str
+    title: str  # '' when no read gave it
+    kind: Literal["page", "database", "data_source"]
+    items: int | None  # None when not counted
+
+
+# The roots one exposure names, the largest first; the rest are counted.
+EXPOSURE_ROOTS_MAX: Final = 200  # not a setting: a wire bound of the acknowledgement panel
+
+
+@dataclass(frozen=True, slots=True)
+class Exposure:
+    """What a source exposes to the readers of its collection: its roots with the pages
+    under each, and the pages counted under none, whose parents were not read."""
+
+    roots: tuple[ExposureRoot, ...]
+    more_roots: int  # roots past EXPOSURE_ROOTS_MAX
+    other: int  # pages under no root
+    counted: int  # every page counted, roots included
+    complete: bool  # False when the reading stopped short of everything
+    # Of every root's id, named or past the cap; '' when the reading stopped short of some
+    # roots, so the ones it reached follow the order it read in, not what is exposed.
+    roots_digest: str
+    # Whether the upstream reports which roots fewer people can open than the source's
+    # credential: `not_reported` when it cannot tell.
+    narrower: Literal["not_reported", "flagged"] = "not_reported"
+    flagged: tuple[str, ...] = ()  # the roots it reports narrower, by id
+
+    def hash_parts(self) -> tuple[str, ...]:
+        """What an acknowledgement's confirmation must match: every root's id, named or
+        past the cap (`roots_digest`), else that the roots are known in part, and the
+        narrower flags. The page counts are shown, not hashed, and neither is which roots
+        they name nor which roots a reading that stopped short reached, so a page added
+        or edited between a dry run and its confirmation does not refuse it."""
+        return (
+            f"roots:{self.roots_digest or 'partial'}",
+            f"narrower:{self.narrower}",
+            *sorted(f"flagged:{i}" for i in self.flagged),
+        )
+
+    def titled(self, titles: Mapping[str, str]) -> Exposure:
+        """This exposure with each root `titles` names titled so."""
+        roots = tuple(replace(r, title=titles.get(r.id, r.title)) for r in self.roots)
+        return replace(self, roots=roots)
+
+
+def exposure_of(
+    roots: Iterable[ExposureRoot],
+    *,
+    other: int,
+    counted: int,
+    complete: bool,
+    every_root: bool,
+) -> Exposure:
+    """An exposure of `roots`, the largest first (ties by id), at most EXPOSURE_ROOTS_MAX
+    of them, with no narrower root reported, and a digest of every root's id when
+    `every_root` says the roots are all known."""
+    ranked = sorted(roots, key=lambda r: (-(r.items or 0), r.id))
+    digest = sha256_text("\n".join(sorted(r.id for r in ranked))) if every_root else ""
+    return Exposure(
+        roots=tuple(ranked[:EXPOSURE_ROOTS_MAX]),
+        more_roots=max(0, len(ranked) - EXPOSURE_ROOTS_MAX),
+        other=other,
+        counted=counted,
+        complete=complete,
+        roots_digest=digest,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ListedItem:
+    """One item a person's own account lists, as a kind's listing yields it: its address,
+    as the kind's sync writes it, and its last edit, None when the upstream gives none."""
+
+    address: str
+    edited_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +271,8 @@ class KindSpec:
     # How its addresses name numbered items, which a tracker binding on Loom's store reads
     # as its items; None for a kind whose item addresses carry no number.
     numbered: NumberedItems | None = None
+    # The permission paths it offers a source; None for a kind that states none.
+    permission_paths: PermissionPaths | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,15 +373,22 @@ AUTHOR_TAGS = OptionSpec(key="author_tags", default=None, parse=parse_bool, expe
 __all__ = [
     "AUTHOR_TAGS",
     "CAPABILITY_WORDS",
+    "EXPOSURE_ROOTS_MAX",
     "FACET_PREFIXES",
     "AuthorKind",
+    "Exposure",
+    "ExposureRoot",
     "Keyed",
     "KindLag",
     "KindSpec",
+    "ListedItem",
     "NativeDocument",
     "NumberedItems",
     "OptionSpec",
     "PRIVATE_ACCESS",
+    "PathName",
+    "PathOffer",
+    "PermissionPaths",
     "Stage",
     "Status",
     "Support",
@@ -279,6 +396,7 @@ __all__ = [
     "attestation_parser",
     "by_item_id",
     "capabilities",
+    "exposure_of",
     "last_complete",
     "parse_bool",
     "parse_private_access",

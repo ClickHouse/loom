@@ -171,12 +171,13 @@ async def scope_decided(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The decided decision rows of the trunk `_in_scope` reads for a draft's scope
-    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
+    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`, each
+    with the class it stores, which its decision is read by."""
     rows, params = await _in_scope(org, trunk, path, exact, prefix)
     sql = f"""
 SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
        content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
-       sensitivity, files
+       sensitivity, files, source_class
 {rows}
   AND NOT {UNDECIDED_SQL}
 ORDER BY updated_at DESC

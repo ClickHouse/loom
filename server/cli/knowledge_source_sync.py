@@ -15,6 +15,7 @@ of the wait."""
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
@@ -195,7 +196,8 @@ def qualify(args: argparse.Namespace) -> int:
         print(requested, file=sys.stderr if args.json else sys.stdout)
         return 0
     if revision:
-        return _wait(args, asked, first, _report_of(digest), _revision_lines)
+        lines_of = functools.partial(_revision_lines, args)
+        return _wait(args, asked, first, _report_of(digest), lines_of)
     return _wait(args, asked, first, _ran_at, _report_lines)
 
 
@@ -318,7 +320,7 @@ def _report_lines(contract: Mapping[str, Any]) -> list[str]:
     return lines + _word_lines(_words(contract)) + _link_pattern_lines(contract)
 
 
-def _revision_lines(contract: Mapping[str, Any]) -> list[str]:
+def _revision_lines(args: argparse.Namespace, contract: Mapping[str, Any]) -> list[str]:
     """The contract's pending revision: its digest and request, its report, word lines
     and link pattern check, then whether `knowledge.source.worker_assign` would approve
     it now."""
@@ -331,10 +333,13 @@ def _revision_lines(contract: Mapping[str, Any]) -> list[str]:
     )
     lines += _word_lines(_words(revision)) + _link_pattern_lines(revision)
     if revision.get("approvable") is True:
+        words = ["loom", "knowledge", "source", "assign"]
+        words += [*option("--namespace", args.namespace), *option("--name", args.name)]
+        words += option("--profile-digest", args.profile_digest)
         lines.append(
-            "approvable: yes; approve it with loom knowledge source assign, the source's "
-            f"assignment and --profile-digest {digest}, sent by the account that assigned "
-            "the source (--dry-run previews it)"
+            f"approvable: yes; approve it with `{printed_command(words, session_words(args))}` and "
+            "the rest of the source's assignment, sent by the account that assigned the source "
+            "(--dry-run previews it)"
         )
     else:
         lines.append(f"approvable: no ({_shown(revision.get('refusal') or 'no report yet')})")

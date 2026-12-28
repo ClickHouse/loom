@@ -651,7 +651,12 @@ async def _batch_pairs(
         _batch_row("old", "The capital of Soviet Union is Moscow.", older),
         _batch_row("new", "The capital of Soviet Union is Russellville.", newer),
     ]
-    pairs = await bulk_set._bulk_intra_batch_pairs(None, _Input(), state)
+    from contextlib import AsyncExitStack
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(bulk_set.conflicts_store, "allowlist_pairs", AsyncMock(return_value={}))
+    async with AsyncExitStack() as locks:
+        pairs = await bulk_set._bulk_intra_batch_pairs(None, _Input(), state, locks)
     await bulk_set._refuse_intra_batch_outranked(_Input(), state)
     return state, pairs
 
