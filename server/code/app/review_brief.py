@@ -434,7 +434,7 @@ async def _payload_for(
             if (is_open and not (pr_number and head_sha)) or history_at_merge:
                 row = None
             elif await tracker_on_loom_store(org, ns):
-                row = None  # its sections answer each caller from its own reach
+                row = None  # its tracker, history and blame sections follow each caller's reach
             else:
                 row = await repo.review_brief(
                     org, ns, pr_number=pr_number, merge_sha=head_sha if is_open else merge_sha
