@@ -1022,12 +1022,11 @@ async def sweep(
     namespace's band as `read_bands` read it) whose copy no longer reads `ivf` (for
     `loom.memory_ivf` none of its memory scopes reads `ivf`, for `loom.memory_chunk_ivf`
     a scope reads `hnsw` or none reads `ivf`), once every write and every read that took
-    the row it replaced has ended, until
-    `deadline` (`time.monotonic()`), the pass's budget. A namespace cleared leaves
-    `bands`. The namespaces cleared (`swept`) and those whose delete failed (`errors`),
-    each left for the next sweep, and where a sweep the deadline cut goes on from: the
-    last namespace it went past, None once it went through every one. Past the deadline
-    already it reads nothing."""
+    the row it replaced has ended, until `deadline` (`time.monotonic()`), the pass's
+    budget. A namespace cleared leaves `bands`. The namespaces cleared (`swept`) and those
+    whose delete failed (`errors`), each left for the next sweep, and where a sweep the
+    deadline cut goes on from: the last namespace it went past, None once it went through
+    every one. Past the deadline already it reads nothing."""
     outcome: Counter[str] = Counter()
     if time.monotonic() > deadline:
         return outcome, after
@@ -1069,20 +1068,21 @@ async def _clear(kind: Kind, org: str, namespace: str, *, stated: bool) -> None:
     (`copy_repo.namespaces`, `read_bands`): a step that fails leaves them, and the next
     sweep clears the namespace again. The band is free once its partitions hold no
     active part."""
+
+    async def empty(slot: str) -> None:
+        if stated:
+            await index_state.write_slot(
+                kind.spec, org, namespace, slot, "", detail="{}", actor=kind.spec.actor
+            )
+
     with governance_journal.not_journalled("vector_index.ivf_build"):
         await vector_centroids.delete_other_generations(
             org, namespace, _CLASS, kind.scope, generation=0
         )
-    if stated:
-        await index_state.write_slot(
-            kind.spec, org, namespace, kind.generation_slot, "", detail="{}", actor=kind.spec.actor
-        )
+    await empty(kind.generation_slot)
     with governance_journal.not_journalled("vector_index.ivf_build"):
         await copy_repo.delete_namespace(kind.copy, org, namespace)
-    if stated:
-        await index_state.write_slot(
-            kind.spec, org, namespace, kind.band_slot, "", detail="{}", actor=kind.spec.actor
-        )
+    await empty(kind.band_slot)
 
 
 async def read_bands(kind: Kind) -> dict[tuple[str, str], int]:

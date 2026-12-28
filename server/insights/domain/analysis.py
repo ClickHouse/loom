@@ -37,7 +37,7 @@ from server.core.sql_literal import sql_string
 # entities only when its version is at least the stored one, so during a rolling
 # upgrade build N-1 never puts back its narrower grants or its event views over
 # N's (`needs_rewrite`).
-ENTITY_VERSION = 13
+ENTITY_VERSION = 14
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36

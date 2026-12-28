@@ -29,6 +29,7 @@ from server.cli._client import (
     agent_mode,
     connect,
     given_token_org,
+    json_headers,
     jwt_claims,
     loom_config,
     option,
@@ -686,7 +687,7 @@ def _off_reason(
     """The run's off check, with the ledger of the target namespace and of the one the
     plugin records to, read once per origin session."""
     home = _home()
-    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {t.token}"}
+    headers = json_headers(t.token, may_declare=False)
     scope = ledger_scope(t.namespace, home=home, env=os.environ, claims=jwt_claims(t.token))
     ledger = ledger_reader(
         t.base, t.org, scope.namespaces(str(project)), headers, on_wait=status.show_now

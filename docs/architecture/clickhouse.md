@@ -1287,7 +1287,9 @@ The state then sits in one store and the partitions it describes in the other, a
 rewinds only one of them. So after a restore of either store, once the erasures ran again,
 `loom reconcile` resets every document index, `hnsw` and `ivf`, in one statement, with the
 reason `restore`: no restored `ready` row vouches for partitions, or a generation of
-centroids, that changed after the point, and searches scan until each index is built again.
+centroids, that changed after the point. Until each index is built again, a namespace whose
+graph is asked for reads its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)).
 The reset is written over an erasure's `drop: pending` reset too, which a Postgres restore
 between a user erasure's two resets brings back while ClickHouse records the step as done.
 Every server and worker is stopped. An `hnsw` build drops every partition of the namespace
@@ -1452,7 +1454,8 @@ at info when the row first names it:
    row keeps its graph's figures and its stamp, and each pass vouches for it as for a
    ready index, reading its parts into those figures, which writers' parts move on,
    until the build reaches its swap or is an audit period old, whichever comes first.
-   Every other build serves the scan.
+   During every other build the namespace's searches read its fallback
+   ([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)).
 2. Once 35.25 s have passed since that write and 120 s since the last fill start the
    row holds, drop the namespace's partitions of the staging table and of every graph
    table, or, while a graph keeps serving, of its own graph table all but that graph's.
@@ -1513,7 +1516,7 @@ at info when the row first names it:
    `recall_check_failed` and the value, the audit log records
    `vector_index.build_failed`, and its staging rows are dropped. A rebuild of a worn
    index whose stamp was fresh keeps that index's graph serving for an audit period from
-   the build's start; after any other failed build the namespace's searches scan. The
+   the build's start; after any other failed build the namespace reads its fallback. The
    check reads what a search reads: of each vector's 160 candidates it keeps the 20
    nearest keys that are not retired. Chunks at one distance from the vector, as the
    copies of one text under many addresses are, order by key in the candidates and in
@@ -1653,7 +1656,7 @@ pass's budget is spent the read is not sent, since it waits for the slowest repl
 the indexes after it still need their stamps: the row keeps its entries, with the cache
 misses marked. A read that fails on the index itself, not at its time limit or on a
 ClickHouse that is busy or not reached (`ch_errors.retry_may_pass`), marks every
-replica's entry cold, so searches take the scan rather than a graph read that fails, and
+replica's entry cold, so searches read the fallback rather than a graph read that fails, and
 the index keeps its stamp. A search reads the graph only while every replica has such an
 entry newer than its own start (`replicas`, from each replica's uptime, read again every
 5 s behind the list a process holds, which serves until the new one lands, 7 s from its

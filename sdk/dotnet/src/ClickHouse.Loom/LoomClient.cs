@@ -430,6 +430,9 @@ public sealed class LoomClient : IDisposable
         };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.UserAgent.ParseAdd(UserAgent);
+        // Names this build, so the server serves the per-item defaults of the release it
+        // was built for.
+        request.Headers.Add("X-Loom-SDK", UserAgent);
         request.Headers.Add("X-Request-Id", requestId);
         if (_token is not null)
         {

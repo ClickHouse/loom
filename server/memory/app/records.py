@@ -1528,8 +1528,8 @@ async def _records_by_ids(
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
-    # No version of a record whose writer's row the request may not read.
-    hidden = await record_query.hidden_records(org, namespace, record_ids)
+    # No version of the key's active record whose writer's row the request may not read.
+    hidden = await record_query.hidden_records(org, namespace, record_ids, schema_name=schema_name)
     record_ids = [r for r in record_ids if r not in hidden]
     if not record_ids:
         return []

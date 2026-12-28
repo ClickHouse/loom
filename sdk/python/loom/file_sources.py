@@ -17,7 +17,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_subjects
+from loom import file_subjects, file_writer_flags
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
@@ -789,6 +789,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if writer := file_writer_flags.request(catalog, query):
+        return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
         return True
     return (
@@ -1128,6 +1130,7 @@ def source_catalog(
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
+        _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _operations=operation_sites(catalog, go, _terms),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
@@ -1427,6 +1430,7 @@ class SourceCatalog:
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _constructions: Mapping[bytes, Construction | None] = field(repr=False)
+    _writer_flags: Mapping[bytes, tuple[str, ...]] = field(repr=False)
     _intervals: Mapping[bytes, str] = field(repr=False)
     _strings: Mapping[bytes, str] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
@@ -1731,6 +1735,8 @@ class SourceCatalog:
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)
+        if writer := file_writer_flags.request(self.catalog, query):
+            return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
             return _locations(query, (chosen,)) if chosen else ()

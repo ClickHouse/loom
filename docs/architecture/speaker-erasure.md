@@ -1236,9 +1236,9 @@ carries its `derived` figure, and a mirror the request did not name whose line c
 row is answered as a `leave` line; `erasure.list` answers a platform admin the lines that
 count a row, each with the request's choice and `derived`.
 
-The person export serves a derived row, a decision or an added row only as a read serves
-it to the requester: never a row stored in a mirror, a shadow row only under a label the
-requester reads (with a caller, one the label scope admits, items included; with no
+The person export serves a derived row, a decision or an added row only as the preview
+lists it to the requester: never a row stored in a mirror, a shadow row only under a label
+the requester reads (with a caller, one the label scope admits, items included; with no
 caller, one that carries no items, since the per-item check admits no item to such a
 request), named by its target, and a row recorded with one of the person's copies behind
 a mirror line among its sources only when the request's per-item check admits every such

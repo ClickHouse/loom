@@ -239,8 +239,13 @@ class LabelView(BaseModel):
     can_share: bool = Field(
         default=False,
         description="This row is kept for you and you may share it with the readers of its "
-        "target whom its items' lists admit (`memory.update_by_id` with `per_item_outcome: "
-        "labelled`).",
+        "target whom its items' lists admit: `memory.update_by_id` with "
+        "`per_item_outcome: labelled` shares it.",
+    )
+    can_request_publication: bool = Field(
+        default=False,
+        description="This row is kept for you and you cannot publish it yourself: you may ask "
+        "the people who could to publish it to a target (`memory.publish_request`).",
     )
 
 
@@ -252,6 +257,7 @@ LabelledView = Literal[
     "declared_complete",
     "external_content",
     "disclosures",
+    "requests",
 ]
 
 
@@ -261,14 +267,16 @@ class GovernanceLabelledListInput(ReplyResume, PerItemInput, AudienceInput):
     (`rows`) and rows whose removal lapsed (`removal_lapsed`), and of one target the counts
     of rows the caller does not read (`target_counts`), its Declared complete writes
     (`declared_complete`), its writes of external content (`external_content`) and the
-    disclosures published to it (`disclosures`). A person's review, not served on MCP."""
+    disclosures published to it (`disclosures`); and, in every namespace, the open
+    publication requests naming the caller (`requests`). A person's review, not served on
+    MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: NamespaceName = Field(
         ...,
         description=(
-            "rows, removal_lapsed: the label namespace; namespaces: the page's namespace; "
-            "the others: the target."
+            "rows, removal_lapsed: the label namespace; namespaces, requests: the page's "
+            "namespace; the others: the target."
         ),
     )
     view: LabelledView = Field(..., description="What to list.")
@@ -400,6 +408,23 @@ class DisclosureRow(BaseModel):
     )
 
 
+class PublicationRequestRow(BaseModel):
+    request_id: str = Field(..., description="The request, as memory.publish_decline takes it.")
+    memory_id: str = Field(..., description="The kept row asked to be published.")
+    title: Annotated[str, CONTENT] = Field(..., description="The row's key.")
+    target: str = Field(..., description="Where its person asks it to be published.")
+    requester: str = Field(..., description="The row's person, who asked.")
+    opened_at: datetime = Field(..., description="When.")
+    items: list[str] = Field(
+        default_factory=list,
+        description="The restricted items it draws on, as derived_from names them.",
+    )
+    keeps: list[str] = Field(
+        default_factory=list,
+        description="The namespaces its label also names, which publishing keeps.",
+    )
+
+
 class ExternalCount(BaseModel):
     writer: str = Field(..., description="The writer.")
     day: date = Field(..., description="The day (UTC).")
@@ -434,6 +459,11 @@ class GovernanceLabelledListOutput(AudienceEcho):
     )
     external: list[ExternalCount] = Field(default_factory=list, description="external_content.")
     disclosures: list[DisclosureRow] = Field(default_factory=list, description="disclosures.")
+    requests: list[PublicationRequestRow] = Field(
+        default_factory=list,
+        description="requests: the open requests naming you, newest first, each one you can "
+        "still publish.",
+    )
     next_cursor: str | None = Field(default=None, description="Send as cursor for the next page.")
 
 
@@ -457,5 +487,6 @@ __all__ = [
     "LabelledRow",
     "LabelledView",
     "LapsedEntry",
+    "PublicationRequestRow",
     "UnreadableGroup",
 ]

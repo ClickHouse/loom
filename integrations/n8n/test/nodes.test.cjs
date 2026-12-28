@@ -37,7 +37,8 @@ function harness({ unserved = 0, cap = 500, kept, keptFor, refusal = null, mirro
   const fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     const op = String(url).split("/v1/")[1];
-    calls.push({ op, body, read: new Headers(options.headers).get("X-Loom-Read") });
+    const headers = new Headers(options.headers);
+    calls.push({ op, body, read: headers.get("X-Loom-Read"), build: headers.get("X-Loom-SDK") });
     let output = {};
     if (op === "memory.set") {
       if (refusal && !("labels" in body)) return new Response(JSON.stringify({ detail: refusal }), { status: 422 });
@@ -401,6 +402,17 @@ test("the action node returns Loom search results and binds writes to the user",
     assert.equal(call.body.user_id, "alice");
   }
   assert.equal(node.description.usableAsTool, true);
+});
+
+test("every request names the nodes' build, the action's and the history's alike", async () => {
+  const { version } = require("../package.json");
+  const { context, calls } = harness();
+  await new Loom().execute.call(context({ operation: "recall", query: "seat", limit: 5 }));
+  const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
+  await memory.saveContext({ input: "where to sit" }, { output: "aisle" });
+  await memory.loadMemoryVariables({});
+  assert.ok(calls.some((c) => c.read === "automatic"));
+  assert.deepEqual([...new Set(calls.map((c) => c.build))], [`loom-n8n/${version}`]);
 });
 
 test("the remember action declares the workflow's text once its token is refused for reading nothing", async () => {

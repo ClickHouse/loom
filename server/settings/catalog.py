@@ -10975,6 +10975,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.proposal_decide": 800,
     "memory.proposals": 400,
     "memory.provenance": 100,
+    # The caller's open requests, each holder checked again, then one state row.
+    "memory.publish_decline": 300,
+    # The row's read, its requests, then the holders: each item's collection and its role's
+    # holders, their grants on the target and the label's namespaces, and every item's list.
+    "memory.publish_request": 1000,
     "memory.recall": 400,
     "memory.record.conflicts": 150,
     "memory.record.history": 150,

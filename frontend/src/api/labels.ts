@@ -28,6 +28,9 @@ export interface LabelView {
   disclosure_target?: string | null;
   /** The row is kept for the caller, who may share it with the readers its items admit. */
   can_share?: boolean;
+  /** The row is kept for the caller, who cannot publish it: the caller may ask the people
+   *  who could (`memory.publish_request`). */
+  can_request_publication?: boolean;
 }
 
 /** Where a kept or withheld write is stored (`KeptIn`). */
@@ -100,7 +103,8 @@ export type LabelledView =
   | "target_counts"
   | "declared_complete"
   | "external_content"
-  | "disclosures";
+  | "disclosures"
+  | "requests";
 
 export interface LabelledNamespace {
   namespace: string;
@@ -178,6 +182,21 @@ export interface DisclosureRow {
   sources: { source: string; count: number }[];
 }
 
+/** An open publication request naming the caller, which the caller can still publish. */
+export interface PublicationRequestRow {
+  request_id: string;
+  memory_id: string;
+  /** The row's key. */
+  title: string;
+  target: string;
+  /** The row's person, who asked. */
+  requester: string;
+  opened_at: string;
+  items: string[];
+  /** The namespaces its label also names, which publishing keeps. */
+  keeps: string[];
+}
+
 export interface LabelledListAnswer {
   view: LabelledView;
   namespaces: LabelledNamespace[];
@@ -186,6 +205,7 @@ export interface LabelledListAnswer {
   declared: DeclaredRow[];
   external: ExternalCount[];
   disclosures: DisclosureRow[];
+  requests: PublicationRequestRow[];
   next_cursor: string | null;
   /** What the page left out, in the server's own notes. */
   degraded: string[];
@@ -230,6 +250,7 @@ export async function labelledList(
     declared: r.declared ?? [],
     external: r.external ?? [],
     disclosures: r.disclosures ?? [],
+    requests: r.requests ?? [],
     next_cursor: r.next_cursor ?? null,
     degraded: r.degraded ?? [],
   };

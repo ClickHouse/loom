@@ -186,6 +186,7 @@ _SKIP_HANDLERS = {
     "handle_conversation_append",
     "handle_conversation_compact",
     "handle_decision_record",
+    "handle_decision_record_op",
     "handle_decision_precedents",
     "handle_observe_record",
     "handle_observe_crystallize",

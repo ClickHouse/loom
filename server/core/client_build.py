@@ -7,13 +7,17 @@ in the map at or above that client's entry (`at_least`); an absent header, one t
 does not parse, and a client the map does not name are no build.
 
 An entry is the next minor above the highest version any release tag gives its client,
-so neither a released build nor a later patch of an earlier release line reaches it.
+so neither a released build nor a later patch of an earlier release line reaches it. A
+client whose released builds sent no header (the coding-agent plugins and their hook
+package, the Java and .NET SDKs, the Hermes provider, the n8n nodes) takes the version
+at which it first sent one, since no build before it names itself at all.
 The entries are fixed: a later server keeps them, so a client of this release keeps the
 defaults it was built for. `tests/unit/test_client_build.py` recomputes them from
 `tests/fixtures/previous_release.json` and checks that this tree's version of each
-client reaches its entry; `loom-py` and `loom-ts` carry the server's version, which only
-the release pull request sets, so `scripts/release/prepare.py check` refuses a release
-below their entries instead.
+client reaches its entry; `loom-py`, `loom-ts`, `loom-dashboard` and `loom-cli` (the
+server package's `loom` command) carry the server's version, which only the release pull
+request sets, so `scripts/release/prepare.py check` refuses a release below their entries
+instead.
 
 Pure: no I/O.
 """
@@ -35,24 +39,40 @@ _HEADER: Final = re.compile(
 )
 
 # The first version of each first-party client that serves the per-item read defaults,
-# one `"<client>": "<version>",` line each: the release check reads the `loom-py` and
-# `loom-ts` lines by pattern.
+# one `"<client>": "<version>",` line each: the release check reads the lines of the
+# clients that carry the server's version by pattern (`prepare.entry_pin`).
 PER_ITEM_RELEASE: Final[Mapping[str, str]] = {
+    "loom-claude-code-plugin": "1.2.800",
+    "loom-cli": "1.5.0",
+    "loom-code-hook": "1.2.800",
+    "loom-codex-plugin": "1.2.800",
+    "loom-dashboard": "1.5.0",
+    "loom-dotnet": "0.1.0",
     "loom-go": "0.2.0",
+    "loom-hermes": "0.1.0",
+    "loom-java": "0.1.0",
+    "loom-n8n": "0.1.0",
     "loom-py": "1.5.0",
     "loom-ruby": "0.2.0",
     "loom-rust": "0.2.0",
     "loom-ts": "1.5.0",
 }
 
-# The question and keyed reads that an earlier release's stores, sessions, recall
-# callbacks and plugin hooks make on their own. Over HTTP, from no build at or above its
-# client's entry and with no `include_per_item`, they serve the caller's own per-item rows
-# alone and count what they left out.
+# The reads that an earlier release's stores, sessions, recall callbacks and plugin hooks
+# make on their own and that can serve a row a label or a kept entry carries: a question,
+# a keyed read, a code answer's lessons, a namespace check's samples, a tracker record or
+# match. Over HTTP, from no build at or above its client's entry and with no
+# `include_per_item`, they serve the caller's own per-item rows alone and count what they
+# left out. The code reads, `namespace.validate` and `tracker.duplicate_check` read those
+# rows on no table that names its writer and count nothing, so they serve none of them,
+# the caller's own included, and no count.
 EARLIER_AUTOMATIC_READS: Final = frozenset({
-    "conversation.get", "conversation.threads", "knowledge.get", "knowledge.list",
-    "knowledge.search", "memory.get", "memory.proposals", "memory.search",
-    "memory.user_corrections.list", "session.brief_list",
+    "code.bisect_candidates", "code.callees", "code.callers", "code.edit_context",
+    "code.enclosing", "code.grep", "code.impact", "code.outline", "code.read", "code.search",
+    "code.symbol", "conversation.get", "conversation.threads", "knowledge.get",
+    "knowledge.list", "knowledge.search", "memory.get", "memory.proposals", "memory.search",
+    "memory.user_corrections.list", "namespace.validate", "session.brief_list",
+    "tracker.duplicate_check",
 })  # fmt: skip
 
 # The reads an earlier release's framework stores make of their own rows. Over HTTP, from

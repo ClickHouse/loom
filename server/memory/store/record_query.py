@@ -19,6 +19,7 @@ from server.memory.domain import decision_schema
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
+from server.memory.store.rows import identity_key
 
 
 def _live_record(alias: str = "") -> str:
@@ -405,16 +406,24 @@ async def record_heads(
 
 # The writer and key of each of some records the request reads that is its key's active
 # record, which `hidden_records` judges by its writer's memory row there. `/*label*/` is
-# the request's label condition (`label_scope.fill`), taken after FINAL.
+# the request's label condition (`label_scope.fill`), taken after FINAL; `/*records*/`
+# names the records by as much of the sort key as the caller knows.
 _ACTIVE_WRITERS = f"""
-SELECT toString(record_id) AS rid, namespace, identity_agent, user_id, session_id, memory_key
+SELECT toString(record_id) AS rid, org, namespace, identity_agent AS agent, user_id,
+       session_id, memory_key
 FROM loom.memory_records FINAL
-WHERE org = {{org:String}} AND /*label*/ AND record_id IN {{ids:Array(UUID)}}
+WHERE org = {{org:String}} AND /*label*/ AND /*records*/
   AND memory_key != '' AND {_live_record()}"""
 
 
 async def hidden_records(
-    org: str, namespace: str, record_ids: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    record_ids: Sequence[str],
+    *,
+    schema_name: str = "",
+    memory_keys: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> set[str]:
     """The ids of `record_ids`, as the caller spelled them, of the records the request
     may not read by their writer's memory row at the key, which memory.record.query and
@@ -424,8 +433,9 @@ async def hidden_records(
     an active record the request reads is judged (`label_scope.admits`) by that row's
     newest version, deleted or not, which a record write reads its removals from
     (`label_heads_by_identity_keys`); a record with no key, or whose writer has no row
-    there, by its own label alone. Nothing is read when the scope leaves out no row of
-    the namespace."""
+    there, by its own label alone. A caller that knows the records' schema, and their
+    keys, passes them so the read is a keyed one. Nothing is read when the scope leaves
+    out no row of the namespace."""
     if pg.enabled():
         return await pg_records.hidden_heads(org, namespace, record_ids)
     if not record_ids:
@@ -435,19 +445,18 @@ async def hidden_records(
         return set()
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": list(record_ids)}
+    records: list[str] = []
+    if schema_name:
+        params["schema"] = schema_name
+        records.append("schema_name = {schema:String}")
+    if memory_keys:
+        params["memory_keys"] = list(memory_keys)
+        records.append("memory_key IN {memory_keys:Array(String)}")
+    records.append("record_id IN {ids:Array(UUID)}")
+    sql = _ACTIVE_WRITERS.replace("/*records*/", " AND ".join(records))
     with decision_reads():
-        rows = await ch.query_all(label_scope.fill(_ACTIVE_WRITERS, label, params), params)
-    writers = {
-        UUID(str(r["rid"])): (
-            org,
-            str(r["namespace"]),
-            str(r["identity_agent"]),
-            str(r["user_id"]),
-            str(r["session_id"]),
-            str(r["memory_key"]),
-        )
-        for r in rows
-    }
+        rows = await ch.query_all(label_scope.fill(sql, label, params), params)
+    writers = {UUID(str(r["rid"])): identity_key(r) for r in rows}
     heads = await label_heads_by_identity_keys(
         sorted(set(writers.values())), include_tombstoned=True, ch=ch
     )
@@ -456,15 +465,7 @@ async def hidden_records(
         for rid, writer in writers.items()
         if writer in heads and not label_scope.admits(heads[writer], label)
     }
-    return {v for v in record_ids if _as_uuid(v) in hidden}
-
-
-def _as_uuid(value: str) -> UUID | None:
-    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
-    try:
-        return UUID(value)
-    except ValueError:
-        return None
+    return {v for v in record_ids if pg_records.as_uuid(v) in hidden}
 
 
 async def active_record_tally(

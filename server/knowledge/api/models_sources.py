@@ -2984,6 +2984,20 @@ class KnowledgeSourceMiningExcluded(BaseModel):
     values: list[str]
 
 
+class KnowledgeSourceMiningNotice(BaseModel):
+    """A chat source's read channels whose members were not told that a language model
+    reads them: each is read, and none of its documents is mined, until a namespace admin
+    confirms that the source's notice, which says so, was posted in it (`confirm_channels`)."""
+
+    # How many channels wait.
+    count: int = 0
+    # Their ids, each in the source's `channels` with status mining_pending_notice.
+    channels: list[str] = Field(default_factory=list)
+    # The SHA-256 hex of the source's `notice`, the one to post, which a confirmation sends
+    # as expected_notice_sha256; '' when the answer holds no notice.
+    notice_sha256: str = ""
+
+
 class KnowledgeSourceMiningView(BaseModel):
     """A source's decision mining: its switch and why it holds, what it mines, its budget
     and how far its documents are; the one view the source card and `loom knowledge source
@@ -3016,6 +3030,12 @@ class KnowledgeSourceMiningView(BaseModel):
     quiet_period_s: int = 0
     # Whether the quiet period is the deployment's (knowledge_mining_quiet_period_seconds).
     quiet_period_default: bool = True
+    pending_notice: KnowledgeSourceMiningNotice | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="The read channels waiting for a notice that says a language model reads "
+        "them, none of whose documents is mined until it is confirmed; left out when none waits.",
+    )
     not_mined: str = Field(
         default="",
         exclude_if=lambda value: not value,

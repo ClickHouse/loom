@@ -23239,10 +23239,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
      place (`mode_views`). N-1's variant is the same text, since both build the filter from
      `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
-     ledger leaves the view as N made it. A rollback keeps N's views.
+     ledger leaves the view as N made it. A rollback keeps N's views. N's analyst event
+     views carry the same term (`analysis.event_views_sql`): their text changes, so the
+     analyst entity version is 14, and N-1, at version 13, never puts its own views back
+     over N's (rule 108); after a rollback the entities stay at version 14.
      `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
-     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
-     not show; the mixed-version gate does not check this rule.
+     term, `tests/unit/test_analysis_boundary.py` pins the entity version to the digest of
+     the event views, and `tests/integration/test_sql_surface_live_ch.py` checks that a run
+     under `_org` does not show; the mixed-version gate checks the entities' version, as
+     rule 108 says, and nothing else of this rule.
 
 948. **Link target checks carry removals** (`475_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
@@ -23829,19 +23834,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      such build either: N-1 reads a `held` row as a build that holds partitions, and with
      no model in it would begin it at once as stale, past `vector_index_builds_in_flight`.
      N names `table` and `part_budget` in the vector search status, which N-1 does not
-     answer.
-     Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
-     `brute_force` every namespace whose status names another table than
-     `chunk_vectors`, which a move off a graph names while that graph serves, and every
-     namespace whose build is held for the part budget (its `build` row `held` with the
-     reason `vector_index_parts`), wait until each state reads `off`, which drops a
-     placed index's partitions in every graph table, before any N-1 process starts, and
-     keep each on `brute_force` until every process runs N again. N-1 would search a
-     placed namespace's index in `loom.chunk_vectors`, and N, after it, in the table its
-     slot names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and
-     N-1 would begin every held build at once, on tables already at the part budget.
-     `vector_index_tables_per_class` at `1` releases no held build: the build still
-     counts the parts of the one table offered, which held it already
+     answer. Before a rollback, set `vector_index_tables_per_class` to `1`, then set to
+     `brute_force` every namespace whose status names a table other than `chunk_vectors`,
+     which a move off a graph names while that graph serves, and every namespace whose
+     build is held for the part budget (its `build` row `held` with the reason
+     `vector_index_parts`), wait until each state reads `off`, which drops a placed
+     index's partitions in every graph table, before any N-1 process starts, and keep each
+     on `brute_force` until every process runs N again. N-1 would search a placed
+     namespace's index in `loom.chunk_vectors`, and N, after it, in the table its slot
+     names; N-1 erases a namespace's partitions in `loom.chunk_vectors` alone; and N-1
+     would begin every held build at once, on tables already at the part budget.
+     `vector_index_tables_per_class` at `1` releases no held build: the build still counts
+     the parts of the one table offered, which held it already
      ([rollback](../operations/upgrades.md#rollback)).
      `tests/unit/test_vector_index_placement.py` checks the gate, that below it no build
      is held and no slot is written, and that `IndexSpec.tables_migration` names the
@@ -24330,9 +24334,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      version with the label the head stores, and with its writer's memory row's, as rule
      952 says, where the column is NULL. N-1 names its columns in every statement on the
      table, so it never reads the column, and every head it inserts (a write, a restamp,
-     its first boot's copy) leaves it NULL: N closes such a head as N-1 does. N-1 closes a
-     head N wrote with its writer's row's label, so while N-1 serves, a close it publishes
-     after that row lost a removal reaches the readers the removal left out, as before N.
+     its first boot's copy) leaves it NULL: N closes such a head as N-1 does until N's
+     record relabel (rule 984) reads it. The relabel gives a NULL head the label the
+     projection's active row of its version carries when that is its writer's row's, the
+     one the version was published with, and sends nothing; one the projection holds at
+     another version, as while its job is pending, stays NULL. The walk reads each head
+     once, so a head N-1 inserts behind its cursor or after it passed stays NULL until N
+     writes its key again. An N-1 that walks the heads may read a NULL head and not send
+     it; N's walk, which keeps a row of its own, reads that head again (rule 984). N-1
+     closes a head N wrote with its writer's row's label, so while N-1 serves, a close it
+     publishes after that row lost a removal reaches the readers the removal left out, as
+     before N.
      N-1's `loom reconcile` sends a head again without storing the label it sends, which
      leaves the head's label apart from the projection's version, as nothing else N-1
      does; N's `loom reconcile` sends such a head again at its version and stores the
@@ -24340,38 +24352,48 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      it again from N with the same `--point` once no N-1 process serves; no other rollout
      needs a step. **Rollback**: the column and its values stay, and N-1 ignores them; the
      heads N-1 writes leave it NULL, which N reads as before the column once rolled
-     forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
-     N's side; the mixed-version gate does not check this rule.
+     forward. `tests/unit/test_pg_records.py`, `tests/unit/test_records_boot.py` and
+     `tests/unit/test_record_relabel.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 984. **Under the Postgres authority each record head whose projection shows its version
      with other label columns than its writer's row or than the label the head stores is
      sent again once, after no process below migration 477 can still publish** (no
-     migration; a `loom.mode_step_passes` row, `records_relabelled`;
+     migration; a `loom.mode_step_passes` row, `record_heads_labelled`;
      [labels](labels.md#every-rewrite-carries-them)). N's `record_relabel` worker starts
      the walk once the newest beat of a process below migration 477
-     (`records_boot.RECORD_LABELS_MIGRATION`), stopped ones included, is older than a
-     live window and the shutdown drain (`instances.read_below`): every build at or above
-     it sends a record's label beside its rows (rule 952), and a publisher below it
-     decodes a relabel job without the label and inserts the row again with the defaults
-     at the same version, which `FINAL` keeps as the last insert. The walk records the
-     time it started, and skips the heads of an org that holds a `record.publish` job
-     enqueued before then, which a build below 477 may have enqueued and which carries no
-     label, until that job is gone; such a job holds back its own org alone. An N-1 at or
-     above 477 serving beside N does not hold the walk back, since its publish loop sends
-     N's relabel jobs with their label as N's does. N-1 runs no walk and reads no row of
-     `loom.mode_step_passes` but those of the steps it names, so the walk's row is
-     nothing to it. **Rollback**: the versions N sent keep their label columns, which N-1
-     reads, and the walk's row stays as it stands, so N goes on from its cursor once it
-     serves again. A build below migration 477 publishes its own writes with the
+     (`records_boot.RECORD_LABELS_MIGRATION`), stopped ones included, is older than a live
+     window and the shutdown drain (`instances.read_below`): every build at or above it
+     sends a record's label beside its rows (rule 952), and a publisher below it decodes a
+     relabel job without the label and inserts the row again with the defaults at the same
+     version, which `FINAL` keeps as the last insert. A head the walk reads that stores no
+     published label (rule 983), whose version the projection holds with its writer's row's
+     label, takes that label as the one its version was published with, under its key's
+     record lock while it is still that version and stores none, and is not sent. The walk
+     records the time it started, and skips the heads of an org that holds a
+     `record.publish` job enqueued before then, which a build below 477 may have enqueued
+     and which carries no label, until that job is gone; such a job holds back its own org
+     alone. An N-1 at or above 477 serving beside N does not hold the walk back, since its
+     publish loop sends N's relabel jobs with their label as N's does. N-1 reads no row of
+     `loom.mode_step_passes` but those of the steps it names, so N's row is nothing to it.
+     An N-1 that walks the heads stores a published label only on a head it sends, and
+     keeps its walk's row as `records_relabelled`, which N never reads: N's walk reads
+     every head, those N-1's walk read or passed included, while N-1's may run beside it
+     and send a head again as N does. So a deployment whose `records_relabelled` walk
+     passed walks every head once more, and that row stays as it stands. **Rollback**: the
+     versions N sent keep their label columns, which N-1 reads, the labels N stored on
+     heads stay, as rule 983 says of the column's values, and N's row stays as it stands,
+     so N goes on from its cursor once it serves again; an N-1 that walks the heads goes on
+     from its own row. A build below migration 477 publishes its own writes with the
      defaults, behind the walk's cursor too, a relabel job it claims lands with the
      defaults, as rule 952 says of its jobs, and the jobs it enqueues postdate the walk's
-     start. So a pass of N that finds a beat of a process below 477 after the walk's
-     start, during the rollback or once N serves again, deletes the walk's row unless it
-     is marked passed, and the walk starts again from the first head at a new start once
-     no such process can still publish; the pass that would mark it passed checks once
-     more. After a walk that passed, the versions such a build published keep the
-     defaults until their record is written again. `tests/unit/test_record_relabel.py`
-     checks N's side; the mixed-version gate does not check this rule.
+     start. So a pass of N that finds a beat of a process below 477 after the walk's start,
+     during the rollback or once N serves again, deletes the walk's row unless it is marked
+     passed, and the walk starts again from the first head at a new start once no such
+     process can still publish; the pass that would mark it passed checks once more. After
+     a walk that passed, the versions such a build published keep the defaults until their
+     record is written again. `tests/unit/test_record_relabel.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 985. **A namespace's upload mining is turned on only once every live build keeps the
      switch** (`491_namespace_mine_uploads.sql`, `189_namespace_mine_uploads.sql`;
@@ -24574,7 +24596,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
      does not check this rule.
 
-990. **`memory.ask` holds out a parentless chunk that copies an `external` turn and an
+990. **Decision and review text drawn from per-item reads is refused, and capture review
+     reads the caller's own kept captures** (no migration; nothing stored). N refuses
+     `decision.record`, `decision.outcome` and a `decision.review` correction, note or
+     reject reason 422 `derived_from_mirror` when the item entries of the writer's run, or
+     of its writer identity's reads within `labels_token_run_window_s`, attribute the
+     text, holds them 503 `derivation_pending` while those reads are not all recorded, and
+     writes nothing ([decisions and user
+     corrections](labels.md#decisions-and-user-corrections)). N-1 stores the same text as
+     an ordinary decision, outcome or review record. So while both serve, such a call, or
+     its retry, that reaches an N-1 replica is stored, and the decision, its outcome or its
+     corrected fields are served to every reader of the namespace, and a note or reason to
+     its writers. That text carries no item, so nothing tells it apart once every replica
+     runs N: its writer revises or deletes it as any other. N's `memory.proposals` counts,
+     lists and previews the caller's own kept captures at `include_per_item: "own"`, and
+     at `true` those of a set a collection limit clamps, and its Postgres barrier waits for
+     their shadow; N-1 reads none of them, so the same listing counts them on an N replica
+     and leaves them out on an N-1 one. N stores nothing N-1 does not, so a rollback needs
+     no step, and N-1 then stores such text again. `tests/unit/test_per_item_write.py`,
+     `tests/unit/test_decision_ops.py`, `tests/unit/test_decision_review_marks.py`,
+     `tests/unit/test_decision_review_revisions.py` and
+     `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+991. **`loom.citation_credits` refuses every reserved name**
+     (`494_citation_credits_reserved_names.sql`): N replaces the CHECK constraint
+     `ordinary_namespaces_only` on `loom.citation_credits` with one that refuses every
+     reserved name of `naming.not_reserved_sql`, a derived shadow's and the org layer's
+     `_org` as well as a mirror's and a code store's, so an insert that carries one is
+     refused (code 469) with every row it holds. The table's one writer
+     (`citation_credits.record`) drops an item under any reserved name before it queues
+     the credit, on N and on N-1 alike, so no insert of either build meets the check, and
+     no gate holds the rollout. ClickHouse checks a constraint on an insert only, so the
+     rows already stored, merges, and the erasure and retention deletes of both builds run
+     as before. A rollback keeps the constraint. `tests/unit/test_citation_credits.py`
+     checks the writer and `tests/unit/test_mirror_names_refused.py` the constraint; the
+     mixed-version gate does not check this rule.
+
+992. **`memory.ask` holds out a parentless chunk that copies an `external` turn and an
      unclassed turn of an unattested `external` memory, and leaves held turns out of its
      waiting and dated turn reads before they are limited** (no migration; no stored
      shape changes; no wire field added or removed). While

@@ -13,10 +13,10 @@ the read started, is found by the erasure fence, read after the content statemen
 failed read of the ledger fails the request. The head check then reads the current row
 of each record of the page: a record with no current row, or with one tombstoned where
 the history's newest row is not (an erasure stamped it in place), is dropped and counted
-nowhere. So is a record the request may not read by its writer's memory row
-(`record_query.hidden_records`): a version written before that row took a removal lacks
-it. A redaction of a decision deletes its record and that record's history, so nothing of
-it is read and no other record stands in.
+nowhere. So is the key's active record when the request may not read its writer's
+memory row (`record_query.hidden_records`): a version written before that row took a
+removal lacks it. A redaction of a decision deletes its record and that record's history,
+so nothing of it is read and no other record stands in.
 
 The read writes nothing.
 """
@@ -166,7 +166,13 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}
-        hidden = await hidden_records(org, namespace, [rid for _, rid in pairs])
+        hidden = await hidden_records(
+            org,
+            namespace,
+            [rid for _, rid in pairs],
+            schema_name=schema,
+            memory_keys=[key for key, _ in pairs],
+        )
         served = [r for r in page if not _withheld(r, fence, heads) and str(r["rid"]) not in hidden]
         kept = [str(r["rid"]) for r in served]
         states = await record_field_states(org, namespace, schema, kept) if kept else {}

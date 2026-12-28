@@ -316,7 +316,8 @@ class ScopeStatus(BaseModel):
     table: str | None = None
     # The part figures of that table, or for a namespace not placed yet of the table it
     # would take, or of the one with the most room while its build is held; null for
-    # anyone but a platform admin, for a scope not configured hnsw, and when unread.
+    # anyone but a platform admin, for a scope not configured hnsw unless a move off it
+    # keeps its graph serving, and when unread.
     part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
@@ -353,7 +354,8 @@ class OrgBudget(BaseModel):
     memory_share: float | None = None
     # The org's active parts in the index table the namespace's document index is in,
     # over its allowance there (vector_index_parts_per_org_max times
-    # vector_index_part_budget); null before the index is placed, and when unread.
+    # vector_index_part_budget), or the one the graph a move off it keeps serving is in;
+    # null before the index is placed, and when unread.
     parts_share: float | None = None
 
 

@@ -1055,10 +1055,7 @@ SHADOW_COPY = ("sales~derived", "bot", "-", "-", "from-copy")  # an admitted lab
 SHADOW_PER_ITEM = ("sales~derived", "bot", "-", "-", "items-admitted")  # items it admits
 MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
 DECISION_OPEN = ("sales", "loom-decisions", "-", "-", "decision-open")
-# a decision whose label carries items every list admits
-DECISION_PER_ITEM = ("sales~derived", "loom-decisions", "-", "-", "decision-items")
-# a decision and a document in the shadow under a label that carries no items
-DECISION_SHADOW_OPEN = ("sales~derived", "loom-decisions", "-", "-", "decision-shadow")
+# a document in the shadow under a label that carries no items
 SHADOW_DOC_OPEN = ("sales~derived", "wiki://acme/summary")
 PLATFORM_ADMIN = _auth(Role.PLATFORM_ADMIN)
 
@@ -1101,8 +1098,6 @@ async def _export_rows(
         SHADOW_ITEMS: 9,
         SHADOW_COPY: 3,
         SHADOW_PER_ITEM: 7,
-        DECISION_PER_ITEM: 7,
-        DECISION_SHADOW_OPEN: 3,
     }
 
     async def heads_at(org, keys, **_k):
@@ -1190,32 +1185,31 @@ async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
 async def test_with_no_caller_a_shadow_row_is_exported_only_under_a_label_that_carries_no_items(
     record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
 ) -> None:
-    """With no caller (auth off) the per-item check admits no item, so a shadow row or
-    decision whose label carries items is absent whatever the request sends as
-    `include_per_item`, and a shadow row, document or decision under a label that carries
-    none is served, named by its target as a read with a caller names it. A row stored in
-    a mirror stays out."""
-    for decision in (DECISION_OPEN, DECISION_PER_ITEM, DECISION_SHADOW_OPEN):
-        value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
-        record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(decision), value)
+    """With no caller (auth off) the per-item check admits no item, so a shadow row whose
+    label carries items, those every list admits too, is absent whatever the request sends
+    as `include_per_item`, and a shadow row or document under a label that carries none is
+    served whole, named by its target as a read with a caller names it. A row stored in a
+    mirror stays out, and a decision in its own namespace is served."""
+    value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(DECISION_OPEN), value)
     shadow, uri = SHADOW_DOC_OPEN
-    value = {"kind": "document", "basis": "quotes", "namespace": shadow, "path": "p"}
-    record.put(
-        speaker_items.PREVIEW_DERIVED, "sales", derived_rows.document_key(shadow, uri), value
-    )
+    for key, kind in (
+        (derived_rows.document_key(shadow, uri), "document"),
+        (derived_rows.memory_key_text("shadow", SHADOW_PER_ITEM), "shadow"),
+    ):
+        value = {"kind": kind, "basis": "quotes", "namespace": shadow, "path": "p"}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
     with _asked(sent):
         (rows, after), (decisions, then) = await _export_rows(
             record, monkeypatch, hidden=True, limit=10, caller=None
         )
-    assert [(r["namespace"], r["key"]) for r in rows] == [
-        ("sales", "wiki://acme/summary"),
-        ("sales", "plain"),
-        ("sales", "open"),
+    common = {"basis": "quotes", "path": "p", "namespace": "sales"}
+    assert rows == [
+        {**common, "kind": "document", "key": uri, "title": "t", "text": "c"},
+        {**common, "kind": "memory", "key": "plain", "memory_id": "id-plain", "text": '"plain"'},
+        {**common, "kind": "shadow", "key": "open", "memory_id": "id-open", "text": '"open"'},
     ]
-    assert [(r["namespace"], r["key"]) for r in decisions] == [
-        ("sales", "decision-open"),
-        ("sales", "decision-shadow"),
-    ]
+    assert [(r["namespace"], r["key"]) for r in decisions] == [("sales", "decision-open")]
     assert after is None and then is None
 
 
@@ -1269,11 +1263,11 @@ def _asked(sent: bool | str) -> Any:
 async def test_an_export_that_asks_for_no_per_item_row_serves_none(
     record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool | str
 ) -> None:
-    """A row built from one of the person's copies, a shadow row and a decision whose
-    label carries items, each admitted by every list: served when the request sends
-    `include_per_item` true, and absent, with no check run, when it sends false or "own"
-    (the export reads no row's writer, so the requester's own writes go too): the
-    sections read as for a person with no per-item row."""
+    """A row built from one of the person's copies and a shadow row whose label carries
+    items, each admitted by every list: served when the request sends `include_per_item`
+    true, and absent, with no check run, when it sends false or "own" (the export reads no
+    row's writer, so the requester's own writes go too): the sections read as for a person
+    with no per-item row."""
     from server.auth import namespace_labels
 
     checked: list[Any] = []
@@ -1290,18 +1284,15 @@ async def test_an_export_that_asks_for_no_per_item_row_serves_none(
     ):
         value = {"kind": kind, "basis": "quotes", "namespace": stored, "sources": of}
         record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
-    for decision in (DECISION_OPEN, DECISION_PER_ITEM):
-        value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
-        record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(decision), value)
+    value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(DECISION_OPEN), value)
     with _asked(sent):
         (rows, after), (decisions, then) = await _export_rows(
             record, monkeypatch, hidden=False, limit=10
         )
     per_item = {"wiki://acme/notes", "items-admitted"} if sent is True else set()
     assert {r["key"] for r in rows} == {"plain", "open"} | per_item and after is None
-    per_item_decision = {("sales", "decision-items")} if sent is True else set()
-    served = {(r["namespace"], r["key"]) for r in decisions}
-    assert served == {("sales", "decision-open")} | per_item_decision
+    assert [(r["namespace"], r["key"]) for r in decisions] == [("sales", "decision-open")]
     assert then is None
     assert bool(checked) is (sent is True)
 
