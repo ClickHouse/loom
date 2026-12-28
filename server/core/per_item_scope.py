@@ -547,7 +547,7 @@ def counted[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitab
     labelled row. For an op that reads labelled rows beside its own answer (a code read's
     lessons, a check's samples, a tracker's records) and keeps no count of its own."""
 
-    # `handler`'s name and doc, and no copy of its attributes, which a callable object keeps.
+    # Name and doc only: a `WithLessons` handler's __dict__ (handler, paths_of) is not copied.
     @functools.wraps(handler, updated=())
     async def handle(input: I) -> O:
         with counting():

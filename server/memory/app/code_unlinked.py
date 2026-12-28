@@ -184,7 +184,9 @@ async def unlinked(
                 revisions[name] = await _Revisions.read(org, name, of_name[name])
             read = revisions[name]
         else:
-            read = passed = passed or await _Pass.read()
+            if passed is None:
+                passed = await _Pass.read()
+            read = passed
         if not read.has_read(org, h):
             out[PENDING].append(row | {"waits_for": "link_pass"})
         else:

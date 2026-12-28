@@ -531,7 +531,7 @@ def _filled(sql: str, label: label_scope.LabelScope, params: dict[str, Any]) -> 
             label, params, prefix="le", table="loom.memory_embeddings"
         )
         sql = sql.replace("/*embedded_label*/", embedded)
-    writer = f", {label_scope.newest_writer()}" if label.reads_labels else ""
+    writer = f", {label_scope.NEWEST_WRITER}" if label.reads_labels else ""
     return label_scope.fill(
         sql.replace("/*newest_writer*/", writer), label, params, table="loom.memory"
     )

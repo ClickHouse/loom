@@ -646,7 +646,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
         entries = "argMax(input_namespaces, version) AS input_namespaces"
         columns = f", {label_scope.newest_label()}, {entries}"
     if own_actor or label.own_only:
-        columns += f", {label_scope.newest_writer()}"
+        columns += f", {label_scope.NEWEST_WRITER}"
     if label.requested:
         columns += ", argMax(content_sha256, version) AS content_sha256"
     return f"""

@@ -396,13 +396,13 @@ def newest_label(order: str = "version") -> str:
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
 
 
-def newest_writer() -> str:
-    """The writer of a group's newest version of `loom.memory`, the one table that names it
-    (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
-    condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
-    term tests it."""
-    column = OWN_ACTOR_COLUMNS["loom.memory"]
-    return f"argMax({column}, version) AS {column}"
+# The writer of a group's newest version of `loom.memory`, the one table that names it
+# (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
+# condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
+# term tests it.
+NEWEST_WRITER: Final = (
+    f"argMax({OWN_ACTOR_COLUMNS['loom.memory']}, version) AS {OWN_ACTOR_COLUMNS['loom.memory']}"
+)
 
 
 def head_defaults() -> dict[str, Any]:
