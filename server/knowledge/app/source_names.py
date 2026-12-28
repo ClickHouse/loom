@@ -1,4 +1,5 @@
-"""The names `cost.summary` shows beside its source rows."""
+"""Sources by name: the active source a document's `source_name` names, and the names
+`cost.summary` shows beside its source rows."""
 
 from __future__ import annotations
 
@@ -6,8 +7,15 @@ from collections.abc import Sequence
 
 from server.auth.context import OrgScopeFilter, admitted
 from server.knowledge.domain import mining
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import sources as store
+
+
+async def source_named(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+    """The active source registered as `name` in `namespace`; None for an empty name or
+    a name no active source holds. A failed read raises."""
+    return await store.get_source(org, namespace, name) if name else None
 
 
 async def names_of(

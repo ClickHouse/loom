@@ -1176,6 +1176,7 @@
  "memory_decision_extract_window_chars": 24000,
  "memory_decision_lineage_max_sources": 50,
  "memory_decision_owner_inactive_alert_days": 14,
+ "memory_decision_rederive_max_per_removal": 1000,
  "memory_digest_listing_max_pages": 256,
  "memory_digest_listing_page_size": 256,
  "memory_durability_verifier_max_facts_per_call": 60,

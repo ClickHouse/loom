@@ -24772,6 +24772,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_pending_evidence.py` and `tests/unit/test_extraction_jobs.py`
      check N's side; the mixed-version gate does not check this rule.
 
+997. **A removal states a decision version again from its remaining sources only once every
+     live build reads the rows that wait for it** (`496_decision_rederivations.sql`,
+     additive: the table `decision_rederivations`). N's cascade strips a version whose
+     author a privacy removal took while another told source still supports it, queues it,
+     and its `decision_rederive` worker states it again or purges it at its deadline. N-1
+     reads no such row: it would serve the stripped version as a decision with no text and
+     its review actions open, place a candidate onto it, and never purge it. So N queues no
+     version until every live process runs migration 496 (`decision_gates.rederive_ready`,
+     `instances.fleet_at_cached`) and purges such a version in the removal's pass, as N-1
+     does. A row shows that a pass past the gate wrote it, so a replay of the removal's
+     pass keeps the removal's rows, and N's reads read the table, whatever the fleet read
+     answers; both find it empty before then. N's `cost.summary` takes the `removal` group
+     and N-1 refuses it with 422; N serves `rederiving` on decision reads and N-1 does not.
+     **Rollback**: N-1 neither runs the worker nor reads the rows, so a version pending at
+     the rollback stays stripped, served with no text and open to review, until N is back;
+     N's first pass then purges each pending row past its deadline before any other try,
+     and its cascade judges the decision's other versions as before.
+     `tests/unit/test_decision_rederive.py` and `tests/unit/test_decision_removal.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

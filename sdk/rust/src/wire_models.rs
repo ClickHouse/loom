@@ -12868,6 +12868,12 @@ pub struct MemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rederiving: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub reviews: Option<Option<Vec<ReviewEntry>>>,
@@ -23094,6 +23100,8 @@ pub struct DecisionRow {
     pub record_id: String,
     #[serde(default = "default_decision_row_lineage_folded")]
     pub lineage_folded: Integer,
+    #[serde(default = "default_decision_row_rederiving")]
+    pub rederiving: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47311,6 +47319,8 @@ pub struct CostSummaryRow {
     pub source_name: Option<String>,
     #[serde(default = "default_cost_summary_row_idp_group")]
     pub idp_group: Option<String>,
+    #[serde(default = "default_cost_summary_row_removal")]
+    pub removal: Option<String>,
     pub ops: Integer,
     pub errors: Integer,
     pub tokens: Integer,
@@ -47427,6 +47437,8 @@ pub enum CostSummaryInputGroupByItem {
     Source,
     #[serde(rename = "idp_group")]
     IdpGroup,
+    #[serde(rename = "removal")]
+    Removal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104349,6 +104361,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rederiving: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub reviews: Option<Option<Vec<ReviewEntry>>>,
@@ -111414,6 +111432,8 @@ pub struct MemoryGetByIdOutput {
     pub quote: Option<QuoteOut>,
     #[serde(default = "default_memory_get_by_id_output_source_gone")]
     pub source_gone: bool,
+    #[serde(default = "default_memory_get_by_id_output_rederiving")]
+    pub rederiving: bool,
     #[serde(default = "default_memory_get_by_id_output_reviews")]
     pub reviews: Option<Vec<ReviewEntry>>,
     #[serde(default = "default_memory_get_by_id_output_review_actions")]
@@ -112173,6 +112193,8 @@ pub struct DecisionVersionOut {
     pub memory_versions: Vec<String>,
     #[serde(default = "default_decision_version_out_source_gone")]
     pub source_gone: bool,
+    #[serde(default = "default_decision_version_out_rederiving")]
+    pub rederiving: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174727,6 +174749,9 @@ fn default_decision_row_record_id() -> String {
 fn default_decision_row_lineage_folded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_decision_row_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -178106,6 +178131,9 @@ fn default_cost_summary_row_source_name() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_cost_summary_row_idp_group() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cost_summary_row_removal() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_cost_summary_row_cache_hits() -> Integer {
@@ -189345,6 +189373,9 @@ fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {
 fn default_memory_get_by_id_output_source_gone() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_get_by_id_output_rederiving() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_get_by_id_output_reviews() -> Option<Vec<ReviewEntry>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -189662,6 +189693,9 @@ fn default_decision_version_out_memory_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_version_out_source_gone() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_version_out_rederiving() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_history_output_decision_versions() -> Vec<DecisionVersionOut> {

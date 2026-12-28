@@ -106,6 +106,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "source",
         # The registered source a request proved or a sync turn ran for: an id.
         "source_id",
+        # The privacy removal a worker's call answers (a decision's re-derivation): an id.
+        "removal_id",
         "subject",
         "entity",
         "category",

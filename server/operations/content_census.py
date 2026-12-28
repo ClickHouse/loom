@@ -760,6 +760,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.insights.api.models_cost:CostSummaryRow.idp_group": "id",
     "server.insights.api.models_cost:CostSummaryRow.instance_label": "config",
     "server.insights.api.models_cost:CostSummaryRow.operation": "enum",
+    "server.insights.api.models_cost:CostSummaryRow.removal": "id",
     "server.insights.api.models_cost:CostSummaryRow.source": "id",
     "server.insights.api.models_cost:CostSummaryRow.traffic_class": "enum",
     "server.insights.api.models_cost:OpCount.op": "enum",

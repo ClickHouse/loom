@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 365 tables + 8 views + 29 materialized views.
+-- Counts: 366 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (365)
+-- Tables (366)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2715,6 +2715,36 @@ CREATE TABLE IF NOT EXISTS loom.decision_proposals
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, proposal_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.decision_rederivations
+CREATE TABLE IF NOT EXISTS loom.decision_rederivations
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `record_id` String,
+    `removal_id` String,
+    `cause` LowCardinality(String),
+    `due_at` DateTime64(3, 'UTC'),
+    `sources` Array(String),
+    `scrub` Array(UInt64),
+    `state` LowCardinality(String),
+    `on_fail` LowCardinality(String) DEFAULT 'purge',
+    `reason` LowCardinality(String) DEFAULT '',
+    `spent_usd` Float64 DEFAULT 0,
+    `tries` UInt16 DEFAULT 0,
+    `released` Bool DEFAULT false,
+    `next_at` DateTime64(3, 'UTC'),
+    `version` UInt64,
+    INDEX removal_idx removal_id TYPE bloom_filter GRANULARITY 1,
+    INDEX state_set state TYPE set(8) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, agent, user_id, session_id, memory_key, record_id)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.decision_reviews
 CREATE TABLE IF NOT EXISTS loom.decision_reviews
