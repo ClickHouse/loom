@@ -361,15 +361,20 @@ must contain a condition, a matching operation and identifiers from its
 part of the question. A pair of file suggestions does not establish a
 call or verify an example input.
 
-A constructor can also answer one part of a pair. For example, “Which
-fields does Label uppercase during initialization, and where does Resolver
-fall back to the local copy when no mirror matches?” The SDK checks that
-the constructor stores multiple converted arguments and that the second
-class returns or yields the fallback after a failed search. For a prefix
-and a routing question, it checks the characters removed from the input
-and the value returned for a matching key. These two constructor checks
-require the two classes in separate files and a Python-only catalog
-with at most 1 MiB of source in total.
+A constructor can answer either part of a pair. For example, “Which
+fields of a Label are converted to uppercase when it’s created, and
+where does Resolver switch to the local copy when no mirror matches?”
+The SDK checks that the constructor stores multiple converted arguments
+and that the other class returns or yields the fallback after a failed
+search. A report before the question can describe the available mirrors
+and the selected copy. Both details must agree with the question.
+
+For a prefix and a routing question, the SDK checks the characters
+removed from the input and the value returned for a matching key.
+A report of a wildcard mapped to `None` must agree with the prefix
+and the mapping named in the question. Both constructor checks require
+two classes in separate files and a Python-only catalog with at most
+1 MiB of source in total.
 
 A question can also name the class that creates an object and ask
 about the resulting class. For example, “Where does Shipment create
