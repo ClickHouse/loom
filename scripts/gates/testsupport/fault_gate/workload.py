@@ -674,6 +674,7 @@ class Workload:
             "requester": REQUESTER,
             "reference": f"fg-{e.id}",
         }
+        e.asked = time.time()
         try:
             if scope_type == "speaker":
                 body = await self._speaker_body(org, e)
@@ -697,7 +698,6 @@ class Workload:
         while True:
             if send:
                 e.t_send = time.time()
-                e.asked = e.asked or e.t_send
                 a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
                 if 200 <= a.status < 300:
                     self._seen(e, a.body)
@@ -707,6 +707,8 @@ class Workload:
                 )
                 if 400 <= a.status < 500 and a.status != 429:
                     break
+                if a.unknown:  # a server may be at it from now on, whatever the list said
+                    missing = None
             # A row the refused request still wrote is there by the time it is sent again.
             await asyncio.sleep(2.0)
             row = await self.listed(e, server)
@@ -782,9 +784,11 @@ class Workload:
 
     def start(self) -> None:
         self.running = True
-        for org in self.orgs:
-            self._tasks.append(asyncio.create_task(self._loop(org, "write", self.write)))
-            self._tasks.append(asyncio.create_task(self._loop(org, "read", self.read)))
+        # Each org's requests fall between the other orgs', and its reads between its writes.
+        for n, org in enumerate(self.orgs):
+            for kind, send, at in (("write", self.write, n), ("read", self.read, n + 0.5)):
+                first = at / self.rate(kind)
+                self._tasks.append(asyncio.create_task(self._loop(org, kind, send, first)))
         self._tasks.append(asyncio.create_task(self._probe()))
         self._tasks.append(asyncio.create_task(self._churn()))
 
@@ -806,14 +810,20 @@ class Workload:
         return sum(self.rates[kind].values())
 
     async def _loop(
-        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[object]]
+        self,
+        org: str,
+        kind: str,
+        send: Callable[[schedule.Op], Awaitable[object]],
+        first: float,
     ) -> None:
+        """`org`'s requests of `kind`, the first after `first` seconds."""
         period = len(self.orgs) / self.rate(kind)
         rates = self.rates[kind] if self.rates is not None else None
         gate = asyncio.Semaphore(IN_FLIGHT)
         pending: set[asyncio.Task[None]] = set()
         # Each op is due a period after the last was due, so time spent sending does not
         # lower the rate; a loop more than a period late starts again from now.
+        await asyncio.sleep(first)
         due = time.monotonic()
 
         async def one(op: schedule.Op) -> None:

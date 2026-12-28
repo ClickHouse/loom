@@ -217,7 +217,7 @@ async def test_an_erasure_no_server_took_ends_refused(
     speaker = load.ledger.erasures[-1]
     assert (e.state, speaker.state) == ("refused", "refused")
     assert e.accepted is None and answer.code in e.failure_reason
-    assert answer.code in speaker.failure_reason
+    assert answer.code in speaker.failure_reason and speaker.asked
 
 
 @pytest.mark.parametrize(
@@ -254,6 +254,60 @@ async def test_an_erasure_request_with_no_answer(
     await load.client.close()
     assert (asked.count("erasure.request"), e.state) == (sends, state)
     assert ("gone" in e.failure_reason) == (state == "refused")
+
+
+async def test_an_answer_lost_after_refusals_waits_its_own_time_for_the_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The list missed the row while the server refused the request, which says nothing of
+    the send that may have reached it."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    lost_at = 0.0
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        nonlocal lost_at
+        done = {"erasure_id": "e-1", "status": "completed"}
+        if op == "erasure.list":
+            late = lost_at and clock.monotonic() > lost_at + workload.RESEND_S / 2
+            return Answer(200, {"results": [{**done, "reference": "fg-1"}] if late else []})
+        if op == "erasure.request":
+            if clock.monotonic() < started + workload.RESEND_S - 3:
+                return Answer(503, None, "OVERLOADED")
+            lost_at = clock.monotonic()
+            return Answer(0, None, "CONNECTION", unknown=True)
+        return Answer(200, done)
+
+    monkeypatch.setattr(load.client, "call", call)
+    started = clock.monotonic()
+    with idle_time(asyncio.get_running_loop(), clock):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert lost_at and e.state == "completed"
+
+
+async def test_the_orgs_send_their_requests_in_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Sent together, a period's requests ask for more than the CPUs have, then for nothing."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    sent: list[float] = []
+
+    async def send(op: Op) -> None:
+        sent.append(round(clock.monotonic() - started, 3))
+
+    monkeypatch.setattr(load, "write", send)
+    monkeypatch.setattr(load, "read", send)
+    started = clock.monotonic()
+    with idle_time(asyncio.get_running_loop(), clock):
+        load.start()
+        await asyncio.sleep(7.9)
+        await load.stop()
+    await load.client.close()
+    assert sent == [n / 2 for n in range(16)]
 
 
 def test_a_refused_erasure_covers_nothing() -> None:
