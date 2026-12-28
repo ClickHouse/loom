@@ -202,11 +202,19 @@ def test_a_text_that_holds_a_value_longer_than_the_scan_bound_reads_masked_whole
     customer = frozenset({"customer_id"})
     terms = Terms.of([("customer_id", long)])
     assert terms.mask(f"about {long} now") == MaskedText(MASKED, ((0, 1038),), customer)
+    assert terms.mask(f"about {long} now", cut=Cut.BOTH) == MaskedText(
+        MASKED, ((0, 1038),), customer
+    )
     assert Terms.of([("customer_id", value)]).mask(f"about {value} now") == MaskedText(
         f"about {MASKED} now", ((6, 1030),), customer
     )
-    # The longest spelling the text holds gives the class.
-    beside = Terms.of([("customer_id", long), ("contact", "North")])
+    # One character over the bound reads whole.
+    over = "ACME-7 " * 146 + "ABC"
+    assert Terms.of([("customer_id", over)]).mask(f"about {over} now") == MaskedText(
+        MASKED, ((0, 1035),), customer
+    )
+    # The longest spelling the text holds gives the class, wherever it is listed.
+    beside = Terms.of([("contact", "North"), ("customer_id", long)])
     assert beside.mask(f"North of {long}") == MaskedText(MASKED, ((0, 1037),), customer)
     # The bound reads what the text holds, before any word edge.
     assert terms.mask(f"x{long}") == MaskedText(MASKED, ((0, 1029),), customer)
