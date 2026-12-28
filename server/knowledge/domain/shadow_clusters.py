@@ -72,6 +72,17 @@ def plan(
     return runs
 
 
+def probes_cut(sizes: Mapping[int, int], probes: int, scan_rows: int) -> bool:
+    """Whether a clustered set's fresh tier costs a read probes: routed to the set's
+    largest clusters (`sizes`, rows by cluster id, its fresh tier at 0), the clamp keeps
+    fewer of `probes` beside the fresh tier than with none, as the build leaves the set
+    (`ivf.clamp`), so the read drops probes the recall check's read kept."""
+    largest = sorted((c for c in sizes if c), key=lambda c: -sizes[c])[:probes]
+    kept, _ = ivf.clamp(largest, sizes, scan_rows)
+    built, _ = ivf.clamp(largest, {**sizes, 0: 0}, scan_rows)
+    return len(kept) < len(built)
+
+
 def runs_of(held: object) -> list[SetRun]:
     """The runs a row's detail holds under `SETS`; none for a detail that holds none, or
     holds what is not one."""

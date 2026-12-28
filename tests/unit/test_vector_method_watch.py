@@ -31,6 +31,7 @@ from server.core.vectors.index.domain import (
 from server.core.vectors.index.state import SlotValues, SlotVectors
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
+from server.knowledge.domain.vector_copy import SHADOW_CLUSTERS_MIGRATION
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.domain.vector_method_report import EXPIRED_S, REWRITE_S
 from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, no_recommendation
@@ -95,6 +96,9 @@ class World:
         # one with room; None when the part counts cannot be read), and the orgs placed.
         self.part_limit: str | None = ""
         self.placed: list[str] = []
+        # Each (org, shadow)'s documents copy rows by label set, and the shadows read.
+        self.set_rows: dict[tuple[str, str], dict[int, int]] = {}
+        self.set_rows_read: list[tuple[str, str]] = []
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -198,6 +202,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             raise ConnectionError("parts unreadable")
         return placement.Placement(None if w.part_limit else spec.index_table, w.part_limit)
 
+    async def set_rows(org: str, shadow: str, *, model: str, **_: Any) -> dict[int, int]:
+        w.set_rows_read.append((org, shadow))
+        return w.set_rows.get((org, shadow), {})
+
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
             w.budget_read.append((org, namespace))
@@ -226,6 +234,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.chunk_index, "live_chunks", live_chunks)
     monkeypatch.setattr(watch.memory_vector_index_build, "graph_rows", memory_graph_rows)
     monkeypatch.setattr(watch.class_index_build, "graph_rows", class_graph_rows)
+    monkeypatch.setattr(watch.copy_repo, "set_rows", set_rows)
     monkeypatch.setattr(index_state, "graph_bytes_held", graph_bytes_held)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 64 * 1024**3)
     thresholds.record_levels(None)
@@ -1394,6 +1403,111 @@ def test_a_documents_shadow_is_judged_on_the_scan_of_its_copy_and_told_no_method
     assert row.detail["recommended"] == []
     (entry,) = _report(world, org="acme").entries
     assert (entry.scope, entry.serving, entry.recommended) == ("derived", "codes_first", [])
+
+
+SHADOW = ("acme", "support~derived")
+
+
+def _shadow(world: World, sets: dict[int, int]) -> None:
+    """A documents shadow of `support` whose copy holds `sets` (rows by label set)."""
+    codes_state.set_coded({"loom.chunk_ivf.embedding"})
+    world.set_rows = {SHADOW: sets}
+    world.sizes = [store.Sized("documents", *SHADOW, "", sum(sets.values()), graphed=False)]
+
+
+@pytest.mark.parametrize(
+    ("whole", "state", "share"),
+    [(200_000, None, None), (2_000_000, "over", 1.2727)],
+)
+def test_a_clustered_shadow_is_judged_by_its_targets_generation_row(
+    world: World, whole: int, state: str | None, share: float | None
+) -> None:
+    """A documents shadow serving `ivf` is judged by the clusters and probes its target's
+    `generation/documents/derived` row records, each set no cluster takes read whole
+    beside them: a set of 3,000,000 rows in 300 clusters read at 80 probes takes 800,000
+    rows, under the report share beside 200,000 rows of set 0 and over the threshold
+    beside 2,000,000."""
+    gen = methods.generation_value(3, "a1b2c3d4")
+    world.values[False] = SlotValues(
+        {
+            ("support", methods.SHADOW_METHOD_SLOT): "ivf",
+            ("support", methods.SHADOW_BUILD_SLOT): "ready",
+            ("support", methods.SHADOW_GENERATION_SLOT): gen,
+        }
+    )
+    world.generations = [
+        {
+            "org": "acme",
+            "namespace": "support",
+            "slot": methods.SHADOW_GENERATION_SLOT,
+            "value": gen,
+            "detail": {"clusters": 300, "probes": 80},
+        }
+    ]
+    _shadow(world, {0: whole, 1: 3_000_000})
+
+    run(world)
+
+    assert world.generations_read == [[methods.SHADOW_GENERATION_SLOT]]
+    assert world.set_rows_read == [SHADOW]
+    row = written(world).get(("support", "threshold/documents/derived"))
+    if state is None:
+        assert row is None
+        return
+    assert row is not None and row.detail["serving"] == "ivf"
+    assert (row.value, row.detail["binding"], row.detail["share"]) == (state, "vector_rows", share)
+    assert row.detail["recommended"] == []
+
+
+@pytest.mark.parametrize(
+    ("sets", "told"),
+    [
+        ({0: 200_000, 1: 3_000_000}, True),
+        # No label set holds the 2,200,000-row threshold: no set takes clusters.
+        ({0: 200_000, 1: 1_500_000, 2: 1_500_000}, False),
+        # Set 0, which every read takes whole, holds more than the threshold.
+        ({0: 2_500_000, 1: 3_000_000}, False),
+    ],
+)
+def test_a_documents_shadow_past_its_scan_threshold_is_told_ivf_by_its_label_sets(
+    world: World, sets: dict[int, int], told: bool
+) -> None:
+    """A documents shadow past its scan threshold is told `ivf` where a build of its label
+    sets brings a read under the report share, priced on the clusters of each set that
+    holds the threshold; not where none does, nor where its set 0 alone passes it."""
+    _shadow(world, sets)
+
+    run(world)
+
+    row = written(world)["support", "threshold/documents/derived"]
+    assert (row.value, row.detail["serving"]) == ("over", "codes_first")
+    assert row.detail["recommended"] == (["ivf"] if told else [])
+    if told:
+        # 300 clusters of set 1's 3,000,000 rows, of 1,024 float32 dimensions.
+        assert row.detail["cost"]["memory_bytes"] == 300 * 1024 * 4
+    assert world.generations_read == [] and world.set_rows_read == [SHADOW]
+
+
+def test_a_documents_shadow_is_not_told_ivf_while_a_process_drops_no_clusters(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of a shadow's `ivf` waits for every process to run the migration from which
+    an erasure drops its clusters: until then the shadow is told nothing and names
+    `fleet_upgrading`, while the class's own migrations are run."""
+    asked: list[int] = []
+
+    async def fleet(ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration != SHADOW_CLUSTERS_MIGRATION
+
+    monkeypatch.setattr(watch, "fleet_at", fleet)
+    _shadow(world, {0: 200_000, 1: 3_000_000})
+
+    run(world)
+
+    row = written(world)["support", "threshold/documents/derived"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "fleet_upgrading")
+    assert SHADOW_CLUSTERS_MIGRATION in asked
 
 
 def test_memorys_derived_scope_is_told_no_method(

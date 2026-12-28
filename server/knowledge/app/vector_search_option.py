@@ -1279,8 +1279,7 @@ async def _shadow_set_rows(org: str, namespace: str) -> dict[int, int]:
     """The rows of each label set of the namespace's derived shadow's documents copy
     at the serving model, set 0 among them: a set clusters on its own rows alone
     (`shadow_clusters`)."""
-    sizes = await copy_repo.set_sizes(org, shadow_of(namespace), model=get_embedder().model_name)
-    return {set_id: sum(by.values()) for set_id, by in sizes.items()}
+    return await copy_repo.set_rows(org, shadow_of(namespace), model=get_embedder().model_name)
 
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:

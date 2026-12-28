@@ -47,9 +47,11 @@ clustered copies (`vector_index_build._after_pass`):
   generation the store lost, begins again; one whose `recentre` row records clusters a
   delete outside the lease took rows from has every centroid moved to the mean of its
   rows left (`_recentre`); an hourly look begins it again once a set not clustered
-  reaches the threshold or a clustered set's fresh tier outgrows its clusters, and
-  else counts each set's fresh tier again into the build row (`fresh_rows`). The
-  generations below the serving one are deleted once no read can route by them.
+  reaches the threshold or a clustered set's fresh tier outgrows its clusters or costs
+  a read probes the clamp kept for the set as built (no assignment drains a shadow's
+  fresh tier), and else counts each set's fresh tier again into the build row
+  (`fresh_rows`). The generations below the serving one are deleted once no read can
+  route by them.
 - A target whose method is not `ivf` any more has its shadow's generation named in no
   row, then, once no read routes by it, every row of the shadow a cluster id holds moved
   back into the fresh tier, and once those deletes are applied every centroid of the
@@ -91,6 +93,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import governance_journal, instances, naming, org_registry
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -246,12 +249,6 @@ class _Turn:
         sizes = await copy_repo.set_sizes(self.org, self.shadow, model=self.env.model)
         return sizes, {s: sum(by.values()) for s, by in sizes.items()}
 
-    def numbered(self) -> dict[str, int]:
-        """The highest generation number the shadow's builds used, as a build row carries
-        it to the next build (`NUMBERED`); none before the first."""
-        numbered = max(int(self.detail.get(k) or 0) for k in ("generation", NUMBERED))
-        return {NUMBERED: numbered} if numbered else {}
-
     def reset_detail(self) -> dict[str, Any]:
         """The detail of a build that begins: numbered above every generation the
         shadow's builds used, so it trains on a new sample."""
@@ -259,7 +256,7 @@ class _Turn:
             "method": vi.IVF,
             "model": self.env.model,
             "phase": vi.PHASE_TRAIN,
-            **self.numbered(),
+            **vector_ivf_build.numbered(self.detail),
         }
 
     async def next_generation(self) -> int:
@@ -442,7 +439,7 @@ async def _queue(t: _Turn, wait: str) -> str:
     if t.build == vi.QUEUED and t.detail.get(vi.LIMIT) == wait:
         return vi.QUEUED
     stamp = () if t.build == vi.QUEUED else (vi.QUEUED_AT,)
-    t.detail = {"method": vi.IVF, vi.LIMIT: wait, **t.numbered()}
+    t.detail = {"method": vi.IVF, vi.LIMIT: wait, **vector_ivf_build.numbered(t.detail)}
     return await t.write(vi.QUEUED, *stamp)
 
 
@@ -1050,19 +1047,28 @@ async def _settled(t: _Turn) -> str:
 async def _audit(t: _Turn) -> str:
     """The hourly look at a ready shadow: it begins again once a set no cluster takes
     reaches the threshold, a clustered set's fresh tier holds more rows than its
-    clusters, or the store lost its serving generation; else the row is written again
-    with each clustered set's fresh tier counted now, so the next look is an hour on."""
+    clusters or costs a read probes the clamp kept for the set as built
+    (`domain.probes_cut`: no assignment drains a shadow's fresh tier), or the store lost
+    its serving generation; else the row is written again with each clustered set's fresh tier
+    counted now, so the next look is an hour on."""
     sizes, rows = await t.set_sizes()
     clustered = {r.set_id for r in t.runs}
+    scan_rows = thresholds.scan_rows(_CLASS)
     planned = domain.plan(
         rows,
-        min_rows=thresholds.scan_rows(_CLASS),
+        min_rows=scan_rows,
         target_rows=settings.vector_ivf_target_cluster_rows,
         dim=t.env.dim,
         first=1,
     )
     grown = {r.set_id for r in planned} - clustered
-    outgrown = [s for s in clustered if 2 * (sizes.get(s) or {}).get(0, 0) > rows.get(s, 0)]
+    probes = max(settings.vector_ivf_probes, int(t.detail.get("probes") or 0))
+    outgrown = [
+        s
+        for s in clustered
+        if 2 * (sizes.get(s) or {}).get(0, 0) > rows.get(s, 0)
+        or domain.probes_cut(sizes.get(s) or {}, probes, scan_rows)
+    ]
     lost = bool(t.serving) and not await vector_centroids.has_generation(
         t.org, t.target, _CLASS, DERIVED_SCOPE, t.serving
     )
@@ -1196,7 +1202,8 @@ _routers: RouterCache[Key, domain.ShadowClusters] = RouterCache(
         maxsize=1024,
         weigh=lambda c: 0 if c is None else sum(int(x.matrix.nbytes) for x in c.by_set.values()),
         maxweight=ROUTER_CACHE_BYTES,
-    )
+    ),
+    unread=lambda key: f"shadow clusters of {log_value(key[1])} unread; its sets are read whole",
 )
 
 
@@ -1210,28 +1217,29 @@ async def serving(
 ) -> dict[str, domain.ShadowClusters]:
     """The clusters each of `shadows` serves for `model` while its method is `ivf`, by
     the generation its target's `generation` row names in the org's cached state, loaded
-    into the process's cache (`router_cache`); none for a shadow read whole, with every
-    index turned off, or when the state or the centroids cannot be read."""
+    into the process's cache (`router_cache`), the shadows' loads at once; none for a
+    shadow read whole, with every index turned off, or when the state or the centroids
+    cannot be read."""
     if budget.switched_off() or not shadows:
         return {}
     values = await index_state.slot_values(DOCUMENT_INDEX, org)
     if values is None:
         return {}
-    out: dict[str, domain.ShadowClusters] = {}
+    keys: dict[str, Key] = {}
     for shadow in shadows:
         held = methods.method_from(values, shadow, _CLASS)
-        if held.serving != vi.IVF or not held.generation:
-            continue
-        target = naming.target_of(shadow)
-        value = values.get((target, methods.SHADOW_GENERATION_SLOT), "")
-        found = await _routers.get(
-            (org, target, model, value),
-            functools.partial(load_generation, org, target, model, value),
-            unread=f"shadow clusters of {log_value(target)} unread; its sets are read whole",
-        )
-        if found is not None:
-            out[shadow] = found
-    return out
+        if held.serving == vi.IVF and held.generation:
+            target = naming.target_of(shadow)
+            keys[shadow] = (
+                org,
+                target,
+                model,
+                values.get((target, methods.SHADOW_GENERATION_SLOT), ""),
+            )
+    found = await gather_or_cancel(
+        *(_routers.get(key, functools.partial(load_generation, *key)) for key in keys.values())
+    )
+    return {shadow: f for shadow, f in zip(keys, found, strict=True) if f is not None}
 
 
 async def load_generation(

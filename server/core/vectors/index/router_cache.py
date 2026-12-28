@@ -34,32 +34,32 @@ UNREAD_SECONDS: Final = 5.0
 class RouterCache[K: Hashable, V]:
     """The routers of one kind of read, by key, kept in `held`: a cache of
     ROUTER_CACHE_SECONDS that weighs a none as 0, built at module level under its own
-    name, as every process cache is (`ttl_cache.CACHE_NAMES`)."""
+    name, as every process cache is (`ttl_cache.CACHE_NAMES`). `unread` words a failed
+    load of a key, and what a read takes then, for the log alone."""
 
-    def __init__(self, held: TtlCache[K, V | None]):
+    def __init__(self, held: TtlCache[K, V | None], *, unread: Callable[[K], str]):
         self._held = held
+        self._unread = unread
         self._loads: SingleFlight[K, V | None] = SingleFlight()
 
     def clear(self) -> None:
         """Tests only."""
         self._held.clear()
 
-    async def get(
-        self, key: K, load: Callable[[], Awaitable[V | None]], *, unread: str
-    ) -> V | None:
+    async def get(self, key: K, load: Callable[[], Awaitable[V | None]]) -> V | None:
         """The routers of `key`, from the cache, else from `load`, kept; none when `load`
-        fails, logged with `unread`, what a read takes then."""
+        fails, which is logged."""
         held = self._held.get(key, MISS)
         if held is not MISS:
             return held
-        return await self._loads.run(key, lambda: self._load(key, load, unread))
+        return await self._loads.run(key, lambda: self._load(key, load))
 
-    async def _load(self, key: K, load: Callable[[], Awaitable[V | None]], unread: str) -> V | None:
+    async def _load(self, key: K, load: Callable[[], Awaitable[V | None]]) -> V | None:
         started_at = self._held.generation
         try:
             found = await load()
         except Exception as e:  # noqa: BLE001 — unread centroids route no read: it reads its rows unrouted
-            log.warning("%s: %s", unread, error_summary(e))
+            log.warning("%s: %s", self._unread(key), error_summary(e))
             self._held.put(key, None, ttl_s=UNREAD_SECONDS, generation=started_at)
             return None
         self._held.put(key, found, generation=started_at)

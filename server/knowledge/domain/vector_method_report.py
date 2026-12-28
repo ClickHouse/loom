@@ -10,7 +10,8 @@ through a graph. Its share is that of the method it serves now, whose rows
 - `codes_first`: rows over the scan threshold;
 - `ivf`: the rows of the clusters a read probes over the scan threshold, or its
   clusters over the router's 32,768-cluster cap, the larger; a copy not yet clustered
-  reads whole, as one cluster;
+  reads whole, as one cluster, and a derived shadow's label sets that no cluster takes
+  are read whole beside the clusters probed in the others;
 - `hnsw`: the largest of the graph's loaded bytes over the org's share of the index
   memory budget, its parts over the part budget, and its rebuild time over 22 hours.
 
@@ -42,12 +43,14 @@ weighs its own modelled bytes against the org's share of the memory budget; the 
 refusal of a graph or of an `ivf` router, which also counts the graphs already held, is
 the watch's to name. Whether `ivf` would help weighs the clusters a build of the scope's
 copy trains, read at the settings' probes; below the scan threshold a build trains none,
-so `ivf` is not named there. A graph in place does not hold `ivf` back: a move to it
-keeps the graph serving until its recall check passes. A scope whose configured method
-is still to serve and that a set of it would queue no build for (`PendingBuild`) is
-recommended nothing: a set of it changes nothing, and a set of anything else would replace
-the build under way. Nor is a scope no set writes: a mirror, whose method is
-fixed, and the scopes `READ_ONLY` lists, memory's `chunks` among them.
+so `ivf` is not named there. A derived shadow's label sets cluster apart: a set below the
+threshold, set 0 among them, trains none and is read whole beside the clusters. A graph
+in place does not hold `ivf` back: a move to it keeps the graph serving until its recall
+check passes. A scope whose configured method is still to serve and that a set of it
+would queue no build for (`PendingBuild`) is recommended nothing: a set of it changes
+nothing, and a set of anything else would replace the build under way. Nor is a scope no
+set writes: a mirror, whose method is fixed, and the scopes `READ_ONLY` lists, memory's
+`chunks` among them.
 
 A scope whose searches are mostly filtered, key-range or version-resolved and that no
 graph serves is `rarely_served`: a graph would serve few of its searches, which a dry
@@ -165,8 +168,9 @@ class ScopeFacts:
     # it would queue no build; None otherwise, as on a failed build or move, which a set
     # starts again.
     pending_build: PendingBuild | None = None
-    # A set of `ivf` would serve the scope: its class serves `ivf`, and the scope is a
-    # namespace's whole one or a memory scope a set writes.
+    # A set of `ivf` would serve the scope: its class serves `ivf`, and a set writes the
+    # scope (not `READ_ONLY`): a namespace's whole one, a memory scope or the documents
+    # scope `derived`.
     ivf_settable: bool = False
     # Why a set of `ivf` is refused for the scope now; None when it is not.
     ivf_refused: GraphRefusal | None = None
@@ -188,8 +192,12 @@ class ScopeFacts:
     # The clusters an `ivf` build of the scope's copy trains (`ivf.clusters_for`): of a
     # memory scope's, both memory scopes' rows, which one build of the namespace clusters
     # together (`methods.build_scope`); 0 below the scan threshold, where the copy reads
-    # as one cluster. A read probes the scope's own rows of those clusters.
+    # as one cluster. A read probes the scope's own rows of those clusters. A derived
+    # shadow's, of each label set that holds the scan threshold (`shadow_clusters.plan`).
     ivf_build_clusters: int = 0
+    # The rows every `ivf` read of a derived shadow takes whole: set 0 and each label set
+    # below the scan threshold, which train no clusters; 0 for every other scope.
+    whole_rows: int = 0
     rate_source: RateSource = "default"
 
 
@@ -283,12 +291,16 @@ def rows_share(cls: VectorClass, method: Method, rows: int, t: Thresholds) -> fl
     return rows / bound
 
 
-def ivf_share(rows: int, clusters: int, probes: int, scan_rows: int) -> tuple[float, Binding]:
-    """An `ivf` read's share, with the term that binds it: the rows of the `probes`
-    clusters it reads, of `rows` spread over `clusters`, over the scan threshold, or its
-    clusters over the router's cap, the larger. With no more clusters than probes, or none
-    yet, the read covers the whole copy."""
-    probed = rows * probes / clusters if clusters > probes else rows
+def ivf_share(
+    rows: int, clusters: int, probes: int, scan_rows: int, whole: int = 0
+) -> tuple[float, Binding]:
+    """An `ivf` read's share, with the term that binds it: the rows it reads, those of
+    the `probes` clusters of the clustered rows spread over `clusters` and the `whole`
+    rows of `rows` no cluster takes, over the scan threshold, or its clusters over the
+    router's cap, the larger. With no more clusters than probes, or none yet, the read
+    covers the whole copy."""
+    whole = min(whole, rows)
+    probed = whole + (rows - whole) * probes / clusters if clusters > probes else rows
     terms: list[tuple[float, Binding]] = [
         (probed / scan_rows, "vector_rows"),
         (clusters / ivf.MAX_CLUSTERS, "ivf_clusters"),
@@ -301,7 +313,7 @@ def method_share(f: ScopeFacts, t: Thresholds) -> tuple[float, Binding]:
     if f.serving == "hnsw":
         return _graph_share(f, t)
     if f.serving == "ivf":
-        return ivf_share(f.rows, f.clusters, f.probes, t.scan_rows[f.cls])
+        return ivf_share(f.rows, f.clusters, f.probes, t.scan_rows[f.cls], f.whole_rows)
     return rows_share(f.cls, f.serving, f.rows, t), "vector_rows"
 
 
@@ -423,11 +435,13 @@ def _ivf_helps(f: ScopeFacts, t: Thresholds) -> bool:
     """Whether clustering the scope's copy would change the scope and help it: a set of
     `ivf` would serve it (`ScopeFacts.ivf_settable`), it serves another method, a build of
     its copy trains clusters (the copy is past the scan threshold), and a read of the
-    scope's rows of them at the settings' probes is below the report share, refused or
-    not: `judge` withholds a refused one. A configured `ivf` that serves the scan by the
-    class default stays a candidate while no build of it is asked for, which a set of
-    `ivf` asks for."""
-    share, _ = ivf_share(f.rows, f.ivf_build_clusters, t.ivf_probes, t.scan_rows[f.cls])
+    scope's rows of them at the settings' probes, beside a derived shadow's rows read
+    whole, is below the report share, refused or not: `judge` withholds a refused one. A
+    configured `ivf` that serves the scan by the class default stays a candidate while
+    no build of it is asked for, which a set of `ivf` asks for."""
+    share, _ = ivf_share(
+        f.rows, f.ivf_build_clusters, t.ivf_probes, t.scan_rows[f.cls], f.whole_rows
+    )
     return f.ivf_settable and f.ivf_build_clusters > 0 and f.serving != "ivf" and share < t.report
 
 

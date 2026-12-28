@@ -487,11 +487,13 @@ async def test_a_recall_check_the_budget_cut_goes_on_from_its_kept_reference(
 
 
 class _State:
-    """The state rows `read_slots` answers and `write_slot` records."""
+    """The state rows `read_slots` answers and `write_slot` records, and whether each
+    read was sequentially consistent."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
         self.read: list[tuple[list[str], str | None]] = []
+        self.sequential: list[bool] = []
         self.written: list[tuple[str, str, str, str]] = []
 
     async def read_slots(
@@ -504,6 +506,7 @@ class _State:
         **_: Any,
     ) -> list[dict[str, Any]]:
         self.read.append((list(slots), namespace))
+        self.sequential.append(sequential_reads_active())
         return [r for r in self.rows if r["slot"] in slots and namespace in (None, r["namespace"])]
 
     async def write_slot(
@@ -553,8 +556,9 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
     """Under the lease, the erasure first waits out the fill limit since the newest start
     the build stamped on its target's build row, so a batch or centroid write a stopped
     pass left in flight has ended before anything is dropped; then the target's
-    `generation/documents/derived` row names none and every centroid of the scope goes,
-    of any generation; nothing is written under the shadow's name."""
+    `generation/documents/derived` row, read with sequential consistency, names none and
+    every centroid of the scope goes, of any generation; nothing is written under the
+    shadow's name."""
     state = _State(
         [
             {
@@ -596,6 +600,7 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
     slept = [("slept", wait_s, 0, 0)] if wait_s else []
     assert order == [("stamps", TARGET, methods.SHADOW_BUILD_SLOT), *slept]
     assert state.written == [(TARGET, methods.SHADOW_GENERATION_SLOT, "", "{}")]
+    assert state.sequential == [True]
     assert deleted == [(TARGET, "documents", DERIVED_SCOPE, 0)]
 
 
@@ -1439,14 +1444,19 @@ async def test_a_recorded_delete_recentres_the_serving_clusters_under_the_same_i
         ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 40}}, False),
         ({1: {10: 60, 11: 60, 0: 10}, 2: {0: 150}}, True),
         ({1: {10: 60, 11: 60, 0: 200}}, True),
+        ({1: {10: 40, 11: 40, 0: 20}}, False),
+        ({1: {10: 40, 11: 40, 0: 30}}, True),
     ],
 )
 async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
     monkeypatch: pytest.MonkeyPatch, sizes: dict[int, dict[int, int]], begins: bool
 ) -> None:
     """A set not clustered that reaches the threshold, or a clustered set whose fresh
-    tier holds more rows than its clusters, begins the build again; else the row is
-    written again, so the next look is an hour on."""
+    tier holds more rows than its clusters, begins the build again; so does one whose
+    fresh tier, short of that, leaves the clamp fewer probes than the set as built: 30
+    fresh rows beside two clusters of 40 pass the threshold of 100, where 20 do not, and
+    two clusters of 60 take one probe whatever the fresh tier. Else the row is written
+    again, so the next look is an hour on."""
     monkeypatch.setattr(thresholds, "scan_rows", lambda cls: 100)
     monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", 50)
     world = _World(
@@ -1478,7 +1488,7 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
                     "model": MODEL,
                     "generation": 7,
                     "sets": [[1, 10, 11]],
-                    app.FRESH: [[1, 10]],
+                    app.FRESH: [[1, sizes[1][0]]],
                 },
             )
         ]

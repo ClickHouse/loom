@@ -761,11 +761,16 @@ waited an hour for ClickHouse to apply the deletes of its rewrite, counted for
 `LoomVectorBuildFailed` under the copy, and begins again a day later. The admin status
 of the scope shows its clusters, probes, recall and the reason a build failed, or, with
 no set to cluster, that each label set is read whole until it holds the scan threshold
-(`one_cluster`). Rows move only while the `generation` row names no generation and has
+(`one_cluster`). The threshold watch judges a shadow serving clusters by the clusters
+and probes its target's `generation/documents/derived` row records, each set no cluster
+takes read whole beside them, and names `ivf` for a shadow whose label sets a build
+would cluster enough to bring it under the report share, priced set by set as the dry
+run prices it. Rows move only while the `generation` row names no generation and has
 named none for the search hold (`build.unread_after_ms`), so a read that routes by the
 clusters served before misses no moved row; a ready shadow begins again once a set not
-clustered reaches the threshold or a clustered set's fresh tier outgrows its clusters,
-from the hourly look. A rebuild that leaves no set to cluster is ready as one cluster,
+clustered reaches the threshold, or a clustered set's fresh tier outgrows its clusters
+or costs a read probes the clamp kept for the set as built, from the hourly look: no
+assignment drains a shadow's fresh tier. A rebuild that leaves no set to cluster is ready as one cluster,
 and every generation the shadow served is deleted once no read routes by it. A writer
 puts a shadow's rows in the fresh tier (`cid` 0), which every routed read of a set
 reads.

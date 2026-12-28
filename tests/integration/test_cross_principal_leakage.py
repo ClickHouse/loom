@@ -29356,6 +29356,7 @@ async def test_shadow_label_ranges_through_clusters(
         build_shadow_clusters,
         cluster_scale,
         clustered_pages,
+        mark_filled,
         routes_read,
     )
 
@@ -29381,7 +29382,7 @@ async def test_shadow_label_ranges_through_clusters(
         " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         params={**scope, "uri": marked},
     )
-    await _mark_shadow_filled(s)
+    await mark_filled(s)
     admin = s.token(s.c, role="admin")
     r = await s.set(admin, "documents", "ivf")
     assert r.status_code == 200, r.text[:400]
@@ -29405,25 +29406,3 @@ async def test_shadow_label_ranges_through_clusters(
     assert probed and {(ns, k) for ns, k, _c in probed} == {(shadow, label)}, routes
     for token in (alone, s.token(s.c, role="writer")):
         assert nonce not in await answered(token)
-
-
-async def _mark_shadow_filled(s: _ShadowServed) -> None:
-    """The target's row of its shadow's copy, `ready` for the serving model with its
-    walk's start, which a search needs to read it."""
-    from server.core.vectors.index import domain as vi
-    from server.core.vectors.index import methods
-    from server.core.vectors.index import state as index_state
-    from server.embedding import get_embedder
-    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-
-    await index_state.write_slot(
-        DOCUMENT_INDEX,
-        s.org,
-        s.c,
-        methods.SHADOW_COPY_SLOT,
-        vi.READY,
-        detail=json.dumps({"model": get_embedder().model_name}),
-        stamp=(vi.READY_AT, vi.STARTED_AT),
-        actor=DOCUMENT_INDEX.actor,
-    )
-    index_state.forget(DOCUMENT_INDEX, s.org)

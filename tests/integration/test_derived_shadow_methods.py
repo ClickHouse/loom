@@ -291,7 +291,7 @@ async def _shadow_copy_rows(s: Served) -> list[tuple[int, int]]:
     return sorted((int(r["set_id"]), int(r["label_set_id"])) for r in rows)
 
 
-async def _mark_filled(s: Served) -> None:
+async def mark_filled(s: Served) -> None:
     """The target's row of its shadow's copy, `ready` for the serving model, as a fill
     whose walk sent no statement writes it: its walk's start stamped with its mark, since
     a row that records none is stale (`shadow_copy.stale`)."""
@@ -399,7 +399,7 @@ async def test_a_shadows_set_0_rows_are_served_before_the_restamp_and_stamped_af
         settings={"lightweight_deletes_sync": 2},
     )
     assert await _shadow_copy_rows(s) == [(0, label) for _, label in stamped]
-    await _mark_filled(s)
+    await mark_filled(s)
     read = _ranges_read(monkeypatch)
 
     both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
@@ -589,7 +589,7 @@ async def test_clusters_on_a_shadow_serve_its_label_sets_once_their_recall_is_ch
     bot = s.bot(s.r1, r2, s.c)
     first = await clustered_pages(s, bot, s.r1)
     second = await clustered_pages(s, bot, r2)
-    await _mark_filled(s)
+    await mark_filled(s)
     admin = s.token(s.c, role="admin")
     ivf_slots = (methods.SHADOW_BUILD_SLOT, methods.SHADOW_METHOD_SLOT)
 

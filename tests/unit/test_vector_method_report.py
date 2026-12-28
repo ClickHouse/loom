@@ -96,6 +96,25 @@ def test_an_ivf_scope_reads_its_probed_rows_or_its_cluster_cap() -> None:
     assert r.method_share(replace(whole, clusters=50, probes=64), T) == (0.9, "vector_rows")
 
 
+def test_a_shadows_ivf_reads_its_sets_no_cluster_takes_whole() -> None:
+    """A derived shadow's label sets below the scan threshold, set 0 among them, train no
+    clusters and every read takes them whole beside the clusters it probes: 3,000,000
+    clustered rows in 300 clusters at 80 probes read 800,000 rows, which 200,000 rows
+    read whole keep under the report share and 2,000,000 take past the threshold. Its
+    clusters are told only where a build of them brings the read under the share."""
+    shadow = replace(_ivf(rows=3_200_000, clusters=300, probes=80), scope="derived", kind="derived")
+    under = r.judge(replace(shadow, whole_rows=200_000), T, r.Prev())
+    assert (under.state, under.share) == ("clear", 0.4545)
+    heavy = replace(shadow, rows=5_000_000, whole_rows=2_000_000)
+    over = r.judge(heavy, T, r.Prev())
+    assert (over.state, over.binding, over.share) == ("over", "vector_rows", 1.2727)
+    scanned = replace(shadow, configured="codes_first", serving="codes_first", clusters=0)
+    told = replace(scanned, ivf_settable=True, ivf_build_clusters=300, whole_rows=200_000)
+    assert r.judge(told, T, r.Prev()).recommended == ("ivf",)
+    big_set_0 = replace(told, rows=5_500_000, whole_rows=2_500_000)
+    assert r.judge(big_set_0, T, r.Prev()).recommended == ()
+
+
 def test_a_graph_scope_reads_its_largest_term() -> None:
     graph = facts(
         configured="hnsw",

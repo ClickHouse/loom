@@ -244,12 +244,19 @@ def _graph_serves(state: IndexState) -> bool:
     )
 
 
+def numbered(detail: Mapping[str, Any]) -> dict[str, int]:
+    """The number above every generation a build used, as its row's `detail` carries it
+    to the next build (`NUMBERED`); none before the first. A derived shadow's build
+    carries it so too (`shadow_clusters`)."""
+    n = max(int(detail.get(k) or 0) for k in ("generation", NUMBERED))
+    return {NUMBERED: n} if n else {}
+
+
 def _carried(detail: Mapping[str, Any]) -> dict[str, Any]:
     """What a build begun again keeps of its row's `detail`: the number above every
-    generation it used, and, of a graph namespace's clusters, the graph they keep serving
-    (`vi.GRAPH_KEPT`), through every reset."""
-    numbered = max(int(detail.get(k) or 0) for k in ("generation", NUMBERED))
-    carried: dict[str, Any] = {NUMBERED: numbered} if numbered else {}
+    generation it used (`numbered`), and, of a graph namespace's clusters, the graph they
+    keep serving (`vi.GRAPH_KEPT`), through every reset."""
+    carried: dict[str, Any] = dict(numbered(detail))
     if vi.GRAPH_KEPT in detail:
         carried[vi.GRAPH_KEPT] = True
     return carried

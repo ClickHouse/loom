@@ -47,7 +47,8 @@ _routers: RouterCache[Key, ivf.Centroids] = RouterCache(
         maxsize=4096,
         weigh=lambda c: 0 if c is None else int(c.matrix.nbytes),
         maxweight=ROUTER_CACHE_BYTES,
-    )
+    ),
+    unread=lambda key: f"ivf centroids of {log_value(key[2])} unread; read as one cluster",
 )
 
 
@@ -62,9 +63,7 @@ async def routed(
     """The centroids `key` names: kept in the process's cache, else loaded by `load`
     once for every caller that misses together, and kept; a load that fails is
     remembered as none for a few seconds."""
-    return await _routers.get(
-        key, load, unread=f"ivf centroids of {log_value(key[2])} unread; read as one cluster"
-    )
+    return await _routers.get(key, load)
 
 
 async def serving_value(

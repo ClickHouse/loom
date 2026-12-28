@@ -133,7 +133,7 @@ from typing import Any, Final
 import numpy as np
 
 from server.core import leases, naming, org_registry
-from server.core.ch import decision_reads, query_step_tag, set_query_tag
+from server.core.ch import decision_reads, own_write_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
@@ -662,16 +662,18 @@ async def drop_shadow_clusters(
     scope is deleted, of any model and generation, on every replica before it returns,
     so the build's next hold of the lease finds its generation gone and trains again
     (`shadow_clusters`). The rows stay under their cluster ids, which a whole read of
-    a set reads."""
+    a set reads. The row is read with sequential consistency: a replica that lags the
+    build's write of it would leave it naming a generation whose centroids are gone."""
     target, scope = methods.state_address(shadow)
     wait_s = await index_state.slot_fill_wait_seconds(
         DOCUMENT_INDEX, org, target, methods.SHADOW_BUILD_SLOT
     )
     if wait_s > 0:
         await sleep(wait_s)
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
-    )
+    with own_write_reads():
+        rows = await index_state.read_slots(
+            DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
+        )
     if rows and (rows[0]["value"] or rows[0]["detail"]):
         await index_state.write_slot(
             DOCUMENT_INDEX,

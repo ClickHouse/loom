@@ -195,6 +195,18 @@ def test_a_derived_shadows_clusters_are_counted_within_its_label_sets() -> None:
     assert "one_cluster" not in _codes(clustered)
 
 
+def test_a_derived_shadows_split_names_the_rows_every_read_takes_whole() -> None:
+    """The sets that train no clusters, set 0 and every one below the threshold, are the
+    rows a read takes whole beside the clusters of the others."""
+    sets = {0: 5_000_000, 1: 1_320_000, 3: 3_000_000}
+    split = reference.shadow_split(sets, dim=3072, scan_rows=2_200_000, target=10_000)
+    assert split == (300, 6_320_000)
+    assert reference.shadow_split({0: 10}, dim=3072, scan_rows=2_200_000, target=10_000) == (
+        0,
+        10,
+    )
+
+
 def test_the_dead_row_cadence_reads_the_planes_rule() -> None:
     """A memory graph of 1,000,000 rows with 70,000 rows written in 7 days passes its
     half-share of dead rows in ceil(0.5 x 1,000,000 / (70,000 / 604,800)) seconds."""

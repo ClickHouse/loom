@@ -227,22 +227,41 @@ def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
     return min(rows, key=lambda row: (abs(row.chunks - chunks), row.chunks))
 
 
-def clusters(method: Method, scope: Scope, *, scan_rows: int, target: int) -> int | None:
-    """The clusters an `ivf` build trains for the scope, as the build counts them: of
-    its rows (`ivf.clusters_for`), or of each of a derived shadow's label sets that
-    holds the class's scan threshold (`shadow_clusters.plan`). None where it trains none,
-    below the threshold or with no such set, so the scope is read as one cluster or
-    each set whole, and for another method."""
+def clusters(
+    method: Method,
+    *,
+    rows: int,
+    dim: int,
+    scan_rows: int,
+    target: int,
+    set_rows: Mapping[int, int] | None = None,
+) -> int | None:
+    """The clusters an `ivf` build trains for a scope of `rows` vectors, as the build
+    counts them: of its rows (`ivf.clusters_for`), or, for a derived shadow's (`set_rows`,
+    its rows by label set), of each set that holds the class's scan threshold
+    (`shadow_clusters.plan`). None where it trains none, below the threshold or with no
+    such set, so the scope is read as one cluster or each set whole, and for another
+    method."""
     if method != vi.IVF:
         return None
-    if scope.set_rows is not None:
-        runs = shadow_clusters.plan(
-            scope.set_rows, min_rows=scan_rows, target_rows=target, dim=scope.dim, first=1
-        )
-        return sum(run.clusters for run in runs) or None
-    if scope.rows < scan_rows:
+    if set_rows is not None:
+        return shadow_split(set_rows, dim=dim, scan_rows=scan_rows, target=target)[0] or None
+    if rows < scan_rows:
         return None
-    return ivf.clusters_for(scope.rows, target, scope.dim)[0]
+    return ivf.clusters_for(rows, target, dim)[0]
+
+
+def shadow_split(
+    set_rows: Mapping[int, int], *, dim: int, scan_rows: int, target: int
+) -> tuple[int, int]:
+    """The clusters an `ivf` build of a derived shadow trains within its label sets
+    (`set_rows`, its rows by set), each set that holds the class's scan threshold apart
+    (`shadow_clusters.plan`), and the rows of every other set, set 0 among them, which
+    train none and which every read takes whole."""
+    runs = shadow_clusters.plan(set_rows, min_rows=scan_rows, target_rows=target, dim=dim, first=1)
+    clustered = {run.set_id for run in runs}
+    whole = sum(n for set_id, n in set_rows.items() if set_id not in clustered)
+    return sum(run.clusters for run in runs), whole
 
 
 def memory_bytes(method: Method, scope: Scope, *, routed: int | None) -> int:
@@ -281,7 +300,14 @@ def dry_run(
     then None too. The deployment's share is a platform admin's alone: it sums other
     orgs' graphs."""
     rows, dim = scope.rows, scope.dim
-    routed = clusters(method, scope, scan_rows=scan_rows, target=target_cluster_rows)
+    routed = clusters(
+        method,
+        rows=rows,
+        dim=dim,
+        scan_rows=scan_rows,
+        target=target_cluster_rows,
+        set_rows=scope.set_rows,
+    )
     loaded = memory_bytes(method, scope, routed=routed)
     partitions = parts = storage = build = 0
     if method == vi.HNSW:

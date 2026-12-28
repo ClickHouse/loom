@@ -1313,6 +1313,15 @@ async def set_sizes(
     return out
 
 
+async def set_rows(
+    org: str, shadow: str, *, model: str, ch: _CHClient | None = None
+) -> dict[int, int]:
+    """The shadow's copy rows of `model` by label set, set 0 among them, of every cluster
+    (`set_sizes`)."""
+    sizes = await set_sizes(org, shadow, model=model, ch=ch)
+    return {set_id: sum(by.values()) for set_id, by in sizes.items()}
+
+
 async def clustered_models(org: str, shadow: str, *, ch: _CHClient | None = None) -> list[str]:
     """The models of the shadow's copy rows a cluster id holds (`CLUSTERED_MODELS`), read
     with sequential consistency: a rewrite may have inserted them on another replica."""
