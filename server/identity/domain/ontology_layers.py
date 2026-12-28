@@ -34,9 +34,10 @@ seed relation only while memory facts use it and it applies, as the relation map
 A term the org retires while a namespace follows it, or a seed relation the org hides
 (`off_at_org`), applies nowhere in the namespace; the namespace's row keeps its own fields.
 The org hiding a seed relation leaves a namespace's copy of it applying (`org_hidden`),
-with nothing to follow; where the namespace keeps no copy, `transition` refuses every
-action on it until the org shows it, while a register still stores the namespace's row
-(`register_status`).
+with nothing to follow: a write that drops the copy and leaves the relation shown is
+refused (`drops_org_hidden_copy`). Where the namespace keeps no copy, `transition` refuses
+every action on it until the org shows it, while a register still stores the namespace's
+row (`register_status`).
 An inherited spelling that folds as a namespace's own spelling, in `key_text` space or, for
 a verb, in stored form, is shadowed in that namespace: the namespace's term keeps it, and
 an inherited term whose name is shadowed applies nowhere there (`excluded`).
@@ -1328,6 +1329,14 @@ def _seed_transition(term: Term, action: Action) -> Moved | Refused | None:
     if status == wanted or (status is None and action == "inherit_memory_facts"):
         return None
     return Moved(wanted)
+
+
+def drops_org_hidden_copy(before: Term, after: Term) -> bool:
+    """Whether a write that stores `after` over `before`, a namespace's copy of a seed
+    relation the org hides (`org_hidden`), drops the copy and leaves the relation shown
+    here: the org's hide then applies, and the relation applies nowhere in the namespace
+    though the row asks it to. A row hidden here asks for that, so it may drop the copy."""
+    return before.org_hidden and not after.copy_of and not after.hidden
 
 
 def folds(rel: RelationDef) -> list[tuple[str, bool]]:

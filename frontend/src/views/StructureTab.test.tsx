@@ -1057,6 +1057,15 @@ describe("StructureTab team vocabulary", () => {
     const call = vi.mocked(toast).mock.calls.find((c) => c[0] === text);
     return must(call?.[2]?.action, `the action of the toast "${text}"`);
   };
+  /** A press of the Undo of the toast `text` as the toast viewport makes it: its button
+   *  holds the focus while the Undo starts, and the toast leaves after. */
+  const pressUndo = (text: string) => {
+    const viewport = document.body.appendChild(document.createElement("div"));
+    viewport.setAttribute("data-toast-viewport", "");
+    viewport.appendChild(document.createElement("button")).focus();
+    toastAction(text).run();
+    viewport.remove();
+  };
 
   it("names the section, says what it is for, and counts its terms", async () => {
     signIn("admin");
@@ -1881,6 +1890,12 @@ describe("StructureTab team vocabulary", () => {
       await userEvent.click(within(await rowOf(name)).getByRole("button", { name: `Actions for ${name}` }));
       return screen.findByRole("menu");
     };
+    /** A call held until the test answers it. */
+    const held = <T,>() => {
+      let answer: (value: T) => void = () => {};
+      const promise = new Promise<T>((r) => (answer = r));
+      return { promise, answer };
+    };
     /** An org dry run's reach: `namespaces` reached, said in `lines`. */
     const reachOf = (namespaces: number, ...lines: string[]): api.Reach => ({
       namespaces,
@@ -2496,6 +2511,41 @@ describe("StructureTab team vocabulary", () => {
       expect(vi.mocked(api.setInherited).mock.lastCall?.slice(1, 3)).toEqual([after, "inherit_memory_facts"]);
     });
 
+    // Fails if an Undo pressed while another write of its row runs sends a second write of
+    // the row, or frees the row while that write still runs.
+    it("undoes nothing while another write of the row runs, and keeps the row busy", async () => {
+      const before = causedBy({ memory_facts: true });
+      const after = causedBy({ memory_facts: false, memory_facts_own: true, sha256: "e".repeat(64) });
+      listed(before);
+      const hiding = held<api.InheritedAnswer>();
+      vi.mocked(api.setInherited).mockResolvedValueOnce(answered(after, before)).mockReturnValueOnce(hiding.promise);
+      signIn("admin");
+      render(<StructureTab />);
+      await userEvent.click(
+        within(await menuOf("caused_by")).getByRole("menuitem", { name: "Stop using for memory facts" }),
+      );
+      const done = "caused_by is no longer used for memory facts in team.";
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
+      await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Hide in team" }));
+      await waitFor(() => expect(api.setInherited).toHaveBeenCalledTimes(2));
+      pressUndo(done);
+      expect(toast).toHaveBeenLastCalledWith("Another change to caused_by is being saved; nothing was undone.", "info");
+      expect(screen.getByRole("button", { name: "Actions for caused_by" })).toHaveFocus();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(api.setInherited).toHaveBeenCalledTimes(2);
+      /** Whether each item of the row's menu is unavailable, as while the row is busy. */
+      const unavailable = async () => {
+        const items = within(await menuOf("caused_by")).getAllByRole("menuitem");
+        const off = items.map((item) => item.getAttribute("aria-disabled") === "true");
+        await userEvent.keyboard("{Escape}");
+        return off;
+      };
+      expect(await unavailable()).toEqual([true, true]);
+      hiding.answer(answered(causedBy({ status: "tombstoned", hidden: true }), after));
+      await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by is hidden in team.", "ok", expect.anything()));
+      expect(await unavailable()).toEqual([false, false]);
+    });
+
     it("says a server without the op does not support the change yet", async () => {
       listed(causedBy());
       vi.mocked(api.setInherited).mockRejectedValueOnce(
@@ -2609,8 +2659,9 @@ describe("StructureTab team vocabulary", () => {
         expect(dryRuns(api.registerOntologyTerm)).toEqual([true, true, false]);
       });
 
-      // Fails if the Undo of an org retire restores the term for every namespace unasked.
-      it("asks with its reach before an Undo of a retire", async () => {
+      // Fails if the Undo of an org retire restores the term for every namespace unasked, or
+      // leaves the focus on the page as its toast leaves.
+      it("asks with its reach before an Undo of a retire, the focus on its row", async () => {
         listed(customer());
         vi.mocked(api.registerOntologyTerm).mockResolvedValue({
           registered: true,
@@ -2622,8 +2673,10 @@ describe("StructureTab team vocabulary", () => {
         render(<StructureTab />);
         await userEvent.click(within(await rowOf("customer")).getByRole("button", { name: "Retire customer" }));
         await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired customer.", "ok", expect.anything()));
-        toastAction("Retired customer.").run();
+        pressUndo("Retired customer.");
+        expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
         await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored customer.", "ok"));
+        expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
         expect(asked().map((a) => a.title)).toEqual([
           "Retire customer for 14 namespaces?",
           "Restore customer for 14 namespaces?",
@@ -2686,13 +2739,6 @@ describe("StructureTab team vocabulary", () => {
         ]);
       });
 
-      /** A dry run held until the test answers it. */
-      const held = <T,>() => {
-        let answer: (value: T) => void = () => {};
-        const promise = new Promise<T>((r) => (answer = r));
-        return { promise, answer };
-      };
-
       // Fails if an org Undo, whose toast leaves as it runs, leaves the focus on the page and
       // the row free while its dry run runs, or writes before its reach is confirmed: the row
       // takes the focus, its menu button, where it has one, says "Checking reach…", as the
@@ -2750,10 +2796,8 @@ describe("StructureTab team vocabulary", () => {
             );
           else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
           await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
-          // The toast's Undo leaves as it runs, and the focus with it.
-          (document.activeElement as HTMLElement | null)?.blur();
           vi.mocked(confirmAction).mockResolvedValueOnce(false);
-          toastAction(said).run();
+          pressUndo(said);
           const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
           await waitFor(() => expect(status).toHaveTextContent("Checking reach…"));
           const row = await rowOf("caused_by");
@@ -2908,15 +2952,20 @@ describe("StructureTab team vocabulary", () => {
       };
 
       // Fails if the parent-type dialog's action applies for every namespace before the
-      // plan's reach is confirmed, or a Cancel there closes the dialog it was asked from.
+      // plan's reach is confirmed, says nothing while that reach is checked, or a Cancel
+      // there closes the dialog it was asked from.
       it("retires a parent type and its subtypes once the plan's reach is confirmed", async () => {
         typeTree();
+        const plan = held<api.OntologyPlan>();
+        vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
         signInOrgAdmin();
         render(<StructureTab />);
         await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
         const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
         vi.mocked(confirmAction).mockResolvedValueOnce(false);
         await userEvent.click(within(dialog).getByRole("button", { name: "Make it top-level, then retire" }));
+        await waitFor(() => expect(within(dialog).getByRole("status")).toHaveTextContent("Checking reach…"));
+        plan.answer({ rows: [], totals: {}, plan_sha256: "x", expect: [], reach });
         await waitFor(() =>
           expect(asked()).toEqual([
             {
@@ -2928,22 +2977,30 @@ describe("StructureTab team vocabulary", () => {
         );
         expect(api.applyOntology).not.toHaveBeenCalled();
         expect(screen.getByRole("dialog", { name: "Retire service?" })).toBeInTheDocument();
+        expect(within(dialog).getByRole("status")).toBeEmptyDOMElement();
         await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
         await waitFor(() => expect(toast).toHaveBeenCalledWith("Retired service and its subtype.", "ok"));
         expect(asked().at(-1)?.title).toBe("Retire service and its subtype for 14 namespaces?");
         expect(api.applyOntology).toHaveBeenCalledTimes(1);
       });
 
-      // Fails if Accept {parent} too asks the namespace's confirm, which names no reach, or
-      // applies before the plan's reach is confirmed.
+      // Fails if Accept {parent} too asks the namespace's confirm, which names no reach,
+      // applies before the plan's reach is confirmed, or says nothing while it is checked.
       it("accepts a pending subtype with its parent type once the plan's reach is confirmed", async () => {
         typeTree("pending");
+        const plan = held<api.OntologyPlan>();
+        vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
         signInOrgAdmin();
         render(<StructureTab />);
-        await userEvent.click(
-          await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
-        );
+        const accept = await screen.findByRole("button", { name: "Accept microservice and its parent type service" });
+        const row = must(accept.closest("li"), "the row of microservice");
+        await userEvent.click(accept);
+        const status = screen.getAllByRole("status").find((el) => el.closest(".max-w-4xl"));
+        await waitFor(() => expect(status).toHaveTextContent("Checking reach…"));
+        expect(within(row).getByRole("button", { name: "Checking reach…" })).toHaveAttribute("aria-busy", "true");
+        plan.answer({ rows: [], totals: {}, plan_sha256: "x", expect: [], reach });
         await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted service and microservice.", "ok"));
+        expect(status).not.toHaveTextContent("Checking reach…");
         expect(asked()).toEqual([
           {
             title: "Accept service and microservice for 14 namespaces?",

@@ -968,6 +968,7 @@ function Vocabulary({
   const [checking, setChecking] = useState<ReadonlySet<string>>(() => new Set());
   const checkingOf = (key: string) => (on: boolean) =>
     setChecking((was) => {
+      if (was.has(key) === on) return was;
       const next = new Set(was);
       if (on) next.add(key);
       else next.delete(key);
@@ -1150,13 +1151,30 @@ function Vocabulary({
   // row: its menu button, else its name, or, when the row is not drawn, where the row was
   // drawn when its action ran (`index`). The name is the open button, or a decision
   // relation's name, which has none; both carry `data-key`. The focus is given back as a
-  // closing menu gives it: no tooltip covers the row's inline action.
+  // closing menu gives it: no tooltip covers the row's inline action. A focus on a toast
+  // is lost too: the toast's Undo button holds it while the Undo starts, and leaves.
   const focusUndone = (key: string, index: number) => {
-    if (!focusLost()) return;
+    if (!focusLost() && !document.activeElement?.closest("[data-toast-viewport]")) return;
     const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
     const menu = name?.closest(".list-row")?.querySelector<HTMLElement>('[aria-haspopup="menu"]');
     const target = menu ?? name ?? placeAt(index);
     if (target) giveFocusBack(target);
+  };
+  // Whether an Undo of the row of `key`, drawn at `index` when its action ran, goes ahead,
+  // the row then busy until the Undo is written. A row takes one write at a time: an Undo
+  // pressed while another write of the row runs writes nothing, and leaves that write's
+  // busy mark to it. Its toast leaves as it runs: the row takes the focus when nothing is
+  // written, and at the org scope while the reach is checked, which the confirm gives back.
+  const undoStarts = (key: string, index: number, name: string) => {
+    const free = !busy.current.has(key);
+    if (orgScope || !free) focusUndone(key, index);
+    if (!free) {
+      toast(docsText("ui.structure.undo_busy", { name }), "info");
+      return false;
+    }
+    busy.current.add(key);
+    setBusyKeys(new Set(busy.current));
+    return true;
   };
   // The row of an Undo that went through: the re-read it starts draws the row as the Undo
   // left it (a retired row comes back), so the row takes the focus once that read is in.
@@ -1301,17 +1319,13 @@ function Vocabulary({
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
           // Over the term as the list last read it, and only as this change left it; at the org
-          // scope asked with its reach, as the change was. The row is busy until it is written.
+          // scope asked with its reach, as the change was.
           const undo = async () => {
+            if (!undoStarts(key, at, name)) return;
             const term = { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 };
             const back = { status: e.status };
             const pending = e.status === "pending";
             const preview = () => registerOntologyTerm(identity, term, back, { dryRun: true });
-            // The toast left as its Undo ran: at the org scope the row takes the focus while
-            // its reach is checked, and the confirm gives it back there.
-            if (orgScope) focusUndone(key, at);
-            busy.current.add(key);
-            setBusyKeys(new Set(busy.current));
             try {
               const restore = pending ? "restore_pending" : "restore";
               if (!(await reachConfirmed(identity, name, restore, preview, checkingOf(key)))) return;
@@ -1420,14 +1434,17 @@ function Vocabulary({
 
   // The subtypes dialog's two actions: retire the type with every live type below it, or
   // make its subtypes top-level and then retire it, in one apply. At the org scope the plan's
-  // reach asks first, and a no leaves the dialog open for another choice.
+  // reach asks first, and a no leaves the dialog open for another choice; the apply's export
+  // and plan are its dry run, through which the dialog says "Checking reach…".
   const retireTypes = async (detach: boolean) => {
     if (!subtypes) return;
     const { entry: e, children } = subtypes;
     const below = detach ? children : liveBelow(latest.current.entries, e.name);
     const keys = [...below, e.name].map((name) => ({ kind: "entity_type" as const, name }));
-    const asked = (plan: OntologyPlan) =>
-      detach
+    const checking = checkingOf(termKey(e));
+    const asked = (plan: OntologyPlan) => {
+      checking(false);
+      return detach
         ? confirmPlanReach(
             plan.reach,
             (reached) =>
@@ -1439,7 +1456,9 @@ function Vocabulary({
             (reached) => docsCount("ui.structure.subtypes.reach_with", below.length, { name: e.name, reached }),
             docsCount("ui.structure.subtypes.with", below.length, { name: e.name }),
           );
+    };
     setSubtypesBusy(true);
+    if (orgScope) checking(true);
     let declined = false;
     try {
       const applied = await applyTerms(
@@ -1467,14 +1486,16 @@ function Vocabulary({
     } catch (err) {
       multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
     } finally {
+      checking(false);
       setSubtypesBusy(false);
       if (!declined) setSubtypes(null);
     }
   };
 
   // Accept on a pending subtype whose parent type is pending too: both, parent first, in
-  // one apply, after a confirm, which at the org scope is the plan's reach; the focus stays
-  // on the subtype's row.
+  // one apply, after a confirm, which at the org scope is the plan's reach, the row saying
+  // "Checking reach…" through the apply's export and plan; the focus stays on the
+  // subtype's row.
   const acceptWithParent = useCallback(
     async (e: OntologyEntry, parent: string) => {
       const key = termKey(e);
@@ -1487,15 +1508,19 @@ function Vocabulary({
           confirmLabel: docsText("ui.structure.accept"),
         }));
       if (!ok) return;
-      const reachAsked = (plan: OntologyPlan) =>
-        confirmPlanReach(
+      const checking = checkingOf(key);
+      const reachAsked = (plan: OntologyPlan) => {
+        checking(false);
+        return confirmPlanReach(
           plan.reach,
           (reached) => docsText("ui.structure.accept_parent_reach_title", { name: e.name, parent, reached }),
           docsText("ui.structure.accept"),
         );
+      };
       settle();
       busy.current.add(key);
       setBusyKeys(new Set(busy.current));
+      if (orgScope) checking(true);
       try {
         const keys = [parent, e.name].map((name) => ({ kind: "entity_type" as const, name }));
         const accepted = await applyTerms(
@@ -1511,6 +1536,7 @@ function Vocabulary({
       } catch (err) {
         multiFailed(docsText("ui.structure.change_failed", { name: e.name }))(err);
       } finally {
+        checking(false);
         busy.current.delete(key);
         setBusyKeys(new Set(busy.current));
       }
@@ -1568,12 +1594,7 @@ function Vocabulary({
             : setInherited(identity, answer.entry, back, { dryRun });
         const preview = () => send(true);
         return async () => {
-          // The toast left as its Undo ran: at the org scope the row takes the focus while its
-          // reach is checked, and the confirm gives it back there. The row is busy until the
-          // Undo is written.
-          if (orgScope) focusUndone(key, at);
-          busy.current.add(key);
-          setBusyKeys(new Set(busy.current));
+          if (!undoStarts(key, at, e.name)) return;
           try {
             const asked =
               back === "inherit_memory_facts" ||
@@ -1789,6 +1810,7 @@ function Vocabulary({
           children={subtypes.children}
           below={liveBelow(entries, subtypes.entry.name).length}
           busy={subtypesBusy}
+          checking={checking.has(termKey(subtypes.entry))}
           onRetireAll={() => void retireTypes(false)}
           onDetach={() => void retireTypes(true)}
           onCancel={() => setSubtypes(null)}

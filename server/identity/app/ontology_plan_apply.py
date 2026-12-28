@@ -89,7 +89,6 @@ from server.identity.domain.ontology_layers import (
     RESERVED,
     SEED_BY_NAME,
     Layer,
-    Refused,
     Term,
     counts_live,
     is_hidden,
@@ -177,6 +176,11 @@ _TEXT: Final = {
     "relation_reserved": (
         "Not applied: {name} is a decision relation, which links read whatever {namespace} "
         "stores, so it is never hidden."
+    ),
+    "org_hidden_copy": (
+        "Not applied: {name} is hidden at org {org}, and {namespace}'s copy is the only way "
+        "it applies here; keep {name} in the file with the copy's relation fields, or as "
+        "hide: seed to leave it off. An org admin shows it with org.set_inherited_ontology."
     ),
     "code_refs_max": "Not applied: {name} would hold {n} code refs{hidden}; the limit is {max}.",
     "entries_max_row": (
@@ -1235,22 +1239,31 @@ def _check_seed_move(
     working: PlanView,
 ) -> None:
     """What a set_inherited action refuses of a seed relation's move: a decision relation
-    is never hidden, the copy of a relation the org hides is never dropped, and a show or
-    a follow must not bring back a spelling another term took meanwhile."""
+    is never hidden, the copy of a relation the org hides is not dropped while the row
+    leaves the relation shown, and a show or a follow must not bring back a spelling
+    another term took meanwhile."""
     kind, name = p.key
     if not onto.seed_name(kind, name):
         return
+    scope = onto.scope_words(input.org, input.namespace)
     was_hidden = stored is not None and is_hidden(str(stored["status"]))
     if is_hidden(str(row["status"])) and not was_hidden and relations.is_reserved(name):
-        scope = onto.scope_words(input.org, input.namespace)
         text = _TEXT["relation_reserved"].format(name=name, namespace=scope)
         raise ValidationError(text, reason="relation_reserved", field="hide")
     before = working.terms.get(kind, name)
     if before is None:
         return
     after = term_of(row)
-    drops_copy = bool(before.copy_of) and not after.copy_of
-    action = "show" if before.hidden and not after.hidden else "follow" if drops_copy else None
+    if ontology_layers.drops_org_hidden_copy(before, after):
+        # a `follow: seed` row, or a prune that leaves the copy out: as `transition`
+        # refuses the follow
+        text = _TEXT["org_hidden_copy"].format(name=name, org=input.org, namespace=scope)
+        raise ValidationError(text, reason="not_inherited", field="name")
+    action = None
+    if before.hidden and not after.hidden:
+        action = "show"
+    elif before.copy_of and not after.copy_of:
+        action = "follow"
     if action is None:
         return
     moved = NamespaceSetInheritedOntologyInput.model_validate(
@@ -1263,10 +1276,6 @@ def _check_seed_move(
         }
     )
     try:
-        if drops_copy and before.org_hidden:
-            # as `transition` refuses the follow, with a show or without: the org's hide
-            # would leave the relation applying nowhere here
-            raise ontology_inherited.refusal(moved, Refused("not_inherited"), before)
         ontology_inherited.check_moved_spellings(moved, working, before, after)
     except ValidationError as e:
         raise ValidationError(applied_text(e.message), **e.extra) from None

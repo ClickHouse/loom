@@ -10,7 +10,7 @@ import { SubtypesDialog } from "./SubtypesDialog";
 
 afterEach(cleanup);
 
-function show(children: string[], below = children.length) {
+function show(children: string[], below = children.length, checking = false) {
   const calls = { all: vi.fn(), detach: vi.fn(), cancel: vi.fn() };
   render(
     <SubtypesDialog
@@ -18,6 +18,7 @@ function show(children: string[], below = children.length) {
       children={children}
       below={below}
       busy={false}
+      checking={checking}
       onRetireAll={calls.all}
       onDetach={calls.detach}
       onCancel={calls.cancel}
@@ -37,6 +38,16 @@ describe("SubtypesDialog", () => {
     expect(calls.all).toHaveBeenCalledTimes(1);
     expect(calls.detach).toHaveBeenCalledTimes(1);
     expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  // Fails if the dialog, which hides the page's status line from a screen reader, says
+  // nothing while an org-scope action's dry run runs.
+  it("says Checking reach… in its status line while an action's dry run runs", () => {
+    show(["microservice"], 1, true);
+    expect(screen.getByRole("status")).toHaveTextContent("Checking reach…");
+    cleanup();
+    show(["microservice"]);
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
   });
 
   it("words one subtype, and Escape cancels", async () => {

@@ -710,6 +710,8 @@ export const DOCS_TEXT = {
   "ui.structure.saved_unchecked":
     "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
+  // An Undo pressed while another write of its row runs: a row takes one write at a time.
+  "ui.structure.undo_busy": "Another change to {name} is being saved; nothing was undone.",
   "ui.structure.change_failed": "Couldn't change {name}",
   // A row action or a save the term already stood as: nothing was written (`written: false`).
   "ui.structure.unchanged": "{name} is already stored this way; nothing changed.",
