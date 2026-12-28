@@ -40,8 +40,8 @@ Codex run the same switch.
 
 The quoted form stores the sentence you wrote. A fact a later write must not replace is
 a pinned fact, which this switch does not set: `memory.set` with `pinned: true`, or
-`memory.pin`, the same write. A close write against a pinned peer of its own scope is
-refused with 409 `PINNED_CONFLICT`
+`memory.pin`. A close write against a pinned peer of its own scope is refused with 409
+`PINNED_CONFLICT`
 ([pinned facts](../features/memory/conflicts-and-refusal.md#pinned-facts)).
 
 Off the record, with no token, or with the memory plane off, a save stores nothing.

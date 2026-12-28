@@ -128,3 +128,32 @@ async def test_an_append_over_a_tombstone_from_a_clock_ahead_is_kept(
         got = await _call(c, tok, "working_memory.get", block)
 
     assert got["found"] and got["content"] == "kept"
+
+
+@pytest.mark.asyncio
+async def test_compacted_prefix_can_be_fetched_without_losing_the_tail(
+    control_plane_url: str, writer: tuple[str, str]
+) -> None:
+    org, tok = writer
+    block = _block(org)
+    prefix = "Earlier observation.\n" * 40
+    tail = "Still in use."
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await _call(c, tok, "working_memory.set", {**block, "content": prefix + tail, "labels": []})
+        out = await _call(
+            c,
+            tok,
+            "working_memory.compact",
+            {**block, "replace_prefix_chars": len(prefix), "labels": []},
+        )
+        got = await _call(c, tok, "working_memory.get", block)
+        blob = await _call(
+            c,
+            tok,
+            "context.fetch",
+            {"org": org, "namespace": "wm", "agent": "a", "blob_key": out["archived_blob_key"]},
+        )
+    assert got["content"].endswith(tail)
+    assert out["archived_blob_key"] in got["content"]
+    assert out["archived_chars"] == len(prefix)
+    assert blob["found"] and blob["content"] == prefix

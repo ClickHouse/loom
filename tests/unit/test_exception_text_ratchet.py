@@ -239,6 +239,9 @@ BASELINE = {
     "server/memory/app/conflict_resolver.py": 2,
     "server/memory/app/consolidate.py": 1,
     "server/memory/app/curation.py": 1,
+    # _joined's label wait: the reason word, else the code, of a 503 the label computation
+    # raised (`derivation_pending`, `rollout_incomplete`): Loom-written, none of its message.
+    "server/memory/app/decision_lineage_write.py": 1,
     "server/memory/app/extract/handler.py": 2,
     "server/memory/app/extract/parse.py": 1,
     "server/memory/app/extract/typed.py": 2,

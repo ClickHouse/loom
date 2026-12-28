@@ -203,12 +203,16 @@ settings:
   # ch_reader_user: ""
 
   # --- analysis statements (insights.query) ---
-  # Caps and pacing for insights.query. The statement caps are pinned as a MAX in the
-  # loom_analyst user's caps profile so no statement can raise them; a boot whose
-  # ClickHouse user has access management writes that profile when one changed.
+  # The switch, caps and pacing for insights.query. The statement caps are pinned as a
+  # MAX in the loom_analyst user's caps profile so no statement can raise them; a boot
+  # whose ClickHouse user has access management writes that profile when one changed.
   # Elsewhere `loom ch-setup --apply-analyst-sql` applies a change, run in a server's
   # environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access
   # management: no finding says the profile differs.
+
+  # Allow viewers to submit SQL through insights.query. Off by default. When off, Loom
+  # skips analyst setup and probes and the op returns ANALYSIS_UNAVAILABLE. [restart]
+  # ch_analysis_enabled: false
 
   # Seconds one insights.query statement may run. [restart]
   # ch_analysis_max_execution_s: 10.0
@@ -412,6 +416,15 @@ settings:
   # refuses to start. Change it together with `embedding_dim`; a new embedding space
   # needs a full re-embed. [restart]
   # embedding_model: "fake-ngram-3072"
+
+  # Content namespaces' embedding model under the Postgres authority
+  # (docs/architecture/content-shards.md#vectors-of-record): "" is
+  # `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and
+  # renormalised, or its own width when narrower, where `<served>` is the label it
+  # stores vectors under (`embedding_model` for a provider's model);
+  # `prefix:<dims>:<served>` names another width, at most the model's. A change switches
+  # each content namespace to it from the next boot. [restart]
+  # content_embedding_model: ""
 
   # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
   # (relative: under the working directory), one directory per alias and revision; a
@@ -3685,6 +3698,12 @@ settings:
   # [live]
   # memory_extract_compact_prompt_max_chars: 1200
 
+  # Default write-time extraction density profile when a request omits
+  # `extract_profile`: "balanced" keeps current behavior, "quality" maximizes detail
+  # retention, and "compact" writes tighter statements scaled relative to input segment
+  # length. [live]
+  # memory_extract_profile: "balanced"
+
   # Existing memories (fact rows only) an extraction in the compact-prompt tier
   # (`memory_extract_compact_prompt_max_chars`) sees for update detection (sized on an
   # extraction eval); 0 lets it see the caller's full limit. A longer transcript sees
@@ -4099,38 +4118,76 @@ settings:
   # build's recall check raises it for the namespace. [live]
   # vector_ivf_codes_multiplier: 50
 
-  # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-  # which its coded copy is clustered, set to `ivf` or with its graph asked for (set to
-  # `hnsw` or built by default), and a graph that did not serve when its first clusters
-  # build was queued serves only once they pass their recall check; an `ivf` read's
-  # probes are cut to it, and it is the most rows of the coded copies one search reads
-  # whole. [live]
+  # The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which
+  # a codes-first scan of it no longer meets the search latency bar. A namespace's coded
+  # copy past it is clustered, set to `ivf` or with its graph asked for (set to `hnsw`
+  # or built by default), and a graph that did not serve when its first clusters build
+  # was queued serves only once they pass their recall check; an `ivf` read's probes are
+  # cut to it, and it is the most rows of the coded copies one search reads whole. The
+  # threshold report measures each scope against it and never changes a method. [live]
   # vector_method_threshold_documents: 2200000
 
-  # The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past
-  # which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf`
-  # read's probes are cut to it. [live]
+  # The scan threshold of a memory scope, 10,000 to 50,000,000: rows of one namespace
+  # past which its `ivf` coded copy of memories or of memory chunks is clustered and an
+  # `ivf` read's probes are cut to it. The threshold report measures each memory scope
+  # against it. [live]
   # vector_method_threshold_memory: 1070000
 
   # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
-  # 50,000,000. Reserved: nothing reads it yet. [live]
+  # 50,000,000. [live]
   # vector_method_threshold_code: 1070000
 
   # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # [live]
   # vector_method_threshold_conversations: 1070000
 
-  # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
-  # yet. [live]
+  # The scan threshold of entities, 10,000 to 50,000,000. [live]
   # vector_method_threshold_entities: 1070000
 
-  # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
-  # it yet. [live]
+  # The scan threshold of tracker items, 10,000 to 50,000,000. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
-  # nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. [live]
   # vector_method_threshold_other: 1070000
+
+  # The exact-scan threshold of documents, at least 1,000: rows of one scope past which
+  # a full-precision scan no longer meets the search latency bar. [live]
+  # vector_method_threshold_exact_documents: 300000
+
+  # The exact-scan threshold of a memory scope, at least 1,000. [live]
+  # vector_method_threshold_exact_memory: 160000
+
+  # The exact-scan threshold of a code branch's vectors, at least 1,000. [live]
+  # vector_method_threshold_exact_code: 160000
+
+  # The exact-scan threshold of conversations, at least 1,000. [live]
+  # vector_method_threshold_exact_conversations: 160000
+
+  # The exact-scan threshold of entities, at least 1,000. [live]
+  # vector_method_threshold_exact_entities: 160000
+
+  # The exact-scan threshold of tracker items, at least 1,000. [live]
+  # vector_method_threshold_exact_tracker: 160000
+
+  # The exact-scan threshold of categories and query nodes, at least 1,000. [live]
+  # vector_method_threshold_exact_other: 160000
+
+  # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
+  # lists a vector scope and an incident opens; it stays listed until the clear share.
+  # Above the clear share and at most the check share, a live change included. [live]
+  # vector_method_report_share: 0.8
+
+  # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom
+  # doctor --capacity --check` fails. [live]
+  # vector_method_check_share: 1.0
+
+  # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. [live]
+  # vector_method_clear_share: 0.5
+
+  # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or
+  # version-resolved (at least 100 reads) past which the graph is reported as not
+  # helping its searches; a scope that never built its graph is never reported. [live]
+  # vector_method_not_helping_share: 0.5
 
   # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
   # asks for more candidates keeps that many. [live]
@@ -4347,6 +4404,13 @@ settings:
   # source sets no secret policy: redact masks it, hold seals it apart and leaves a
   # placeholder that agent reads never serve, refuse stores no such document. [live]
   # knowledge_secret_policy_default: "redact"
+
+  # --- content shards (Postgres authority) ---
+
+  # Content namespaces of the cell that change embedding model at once
+  # (docs/architecture/content-shards.md#a-change-of-model): each holds both models'
+  # vectors and codes on its shards until its switch ends. [restart]
+  # content_model_switches: 4
 
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 

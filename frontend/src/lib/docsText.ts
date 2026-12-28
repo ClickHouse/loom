@@ -240,6 +240,10 @@ export const DOCS_TEXT = {
   "ui.settings.body_marks": "Body-only code changes",
   "ui.settings.body_demote": "Demote",
   "ui.settings.body_label": "Label: listed and labelled, not demoted",
+  // A source's deletion action, in its Contract section: the words of the server field's
+  // description (tests/unit/test_frontend_card_mirrors.py).
+  "ui.contract.deletion_lag_action.help":
+    "What reads do once the source's deletion clock is past its bound. Flag (the default) shows the clock behind. Withhold leaves the source's documents out of every read, and searches of its namespace scan instead of reading the vector index, which costs more CPU for each search. A mirrored source or a worker copy always withholds, so Flag is refused for it.",
   // A shared source's repository, in the source dialog.
   "ui.source.repo": "Repository its documents describe",
   "ui.source.repo_hint":
@@ -762,11 +766,16 @@ export const DOCS_TEXT = {
   "ui.structure.relation_reserved": "Links under this name are written only by Loom, from decision lineage.",
   "ui.structure.relation_shadowed":
     "This namespace keeps its own copy of the {name} relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
+  // The org scope's: the copy is the org layer's.
+  "ui.structure.relation_shadowed_org":
+    "Org {org} keeps its own copy of the {name} relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
   "ui.structure.relation_spelling_shadowed":
     "Links no longer use this relation: {name} now spells one of Loom's decision relations. Register it under another name, point source profiles and schemas at that name, then retire this one.",
   "ui.structure.relation_alias_shadowed":
     "Links read {spellings} as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
   "ui.structure.relation_drop_copy": "Drop this namespace's copy",
+  // The org scope's: the copy is the org layer's.
+  "ui.structure.relation_drop_copy_org": "Drop org {org}'s copy",
   "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
   "ui.structure.relation_drop_copy_body":
     "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
@@ -774,6 +783,7 @@ export const DOCS_TEXT = {
   "ui.structure.relation_drop_copy_body_org":
     "Links already ignore it. The copy's description and memory-facts use stay in org {org}.",
   "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
+  "ui.structure.relation_dropped_copy_org": "Dropped org {org}'s copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
   "ui.structure.kind": "Kind",
@@ -990,7 +1000,7 @@ export const DOCS_TEXT = {
     "{file} is {size} MiB; the limit is {limit} MiB. Split it into parts and apply each without retiring terms not in the file, or each with its own earlier version.",
   "ui.structure.review.base_too_large":
     "{file} is {size} MiB; the limit is {limit} MiB. Pick an earlier version that holds only the terms the file holds.",
-  "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
+  "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s.",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",
   // After a re-plan that failed, following the sentence of the plan still shown: the controls
@@ -998,8 +1008,8 @@ export const DOCS_TEXT = {
   "ui.structure.review.plan_kept": "The options are back to those of this preview.",
   "ui.structure.review.apply_failed": "Could not apply the file.",
   "ui.structure.review.retry": "Retry",
-  "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview",
-  "ui.structure.review.changed_since_one": "1 term changed in Loom after this preview",
+  "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview.",
+  "ui.structure.review.changed_since_one": "1 term changed in Loom after this preview.",
   "ui.structure.review.applied": "Applied {n} changes.",
   "ui.structure.review.applied_one": "Applied 1 change.",
   "ui.structure.review.applied_used": "Extraction uses the new terms within a minute.",
@@ -1095,7 +1105,7 @@ export const DOCS_TEXT = {
   "ui.structure.starter.reach_failed": "Could not check where the terms reach. Nothing was added.",
   "ui.structure.starter.plan_failed": "Could not check the starter vocabulary.",
   "ui.structure.starter.apply_failed": "Could not add the starter vocabulary.",
-  "ui.structure.starter.busy_retrying": "Too many vocabulary checks in {namespace} right now; trying again in {s} s",
+  "ui.structure.starter.busy_retrying": "Too many vocabulary checks in {namespace} right now; trying again in {s} s.",
   "ui.structure.starter.busy": "Too many vocabulary checks in {namespace} right now; try again in {s} s",
   "ui.structure.starter.added":
     "Added {n} terms from {starter}. Extraction uses them within a minute; agents are told nothing new until a term has usage notes.",
@@ -1119,7 +1129,12 @@ export const DOCS_TEXT = {
   "ui.structure.bulk.accepted": "Accepted {n} terms from {starter}.",
   "ui.structure.bulk.accepted_one": "Accepted 1 term from {starter}.",
   "ui.structure.bulk.nothing": "Nothing to accept: no term from {starter} is still pending in {namespace}.",
-  "ui.structure.bulk.failed": "Could not accept the terms from {starter}.",
+  // A lead-in: the failure's words follow it after a colon, worded as a read when only the
+  // export or plan failed.
+  "ui.structure.bulk.failed": "Could not accept the terms from {starter}",
+  // An org Accept all whose export or plan, which read its reach, failed short of a refusal:
+  // only they were sent. The failure's words follow, worded as a read.
+  "ui.structure.bulk.reach_failed": "Could not check where the terms from {starter} reach. Nothing was accepted.",
   // Where a file or a starter last set a term, on its row, and the latest file applied.
   "ui.structure.source_file": "Applied from {source}",
   "ui.structure.source_file_at": "Applied from {source} at {commit}",
@@ -1204,6 +1219,9 @@ export const DOCS_TEXT = {
   // A row whose org-scope dry run runs, on its menu button and in the status line: the
   // confirm opens once the reach is in.
   "ui.structure.reach_checking": "Checking reach…",
+  // That dry run failed short of a refusal: only it was sent. The failure's words follow,
+  // worded as a read; the control that asked is the retry.
+  "ui.structure.reach_failed_named": "Could not check where {name} reaches. Nothing was saved.",
   // The status line after a switch of scope: the vocabulary listed now, and its terms.
   "ui.structure.scope_listed": "{scope}: {n} terms",
   "ui.structure.scope_listed_one": "{scope}: 1 term",
@@ -1247,6 +1265,11 @@ export const DOCS_TEXT = {
   "ui.structure.subtypes.reach_with_one": "Retire {name} and its subtype for {reached}?",
   "ui.structure.subtypes.reach_detach": "Make {children} top-level, then retire {name}, for {reached}?",
   "ui.structure.accept_parent_reach_title": "Accept {parent} and {name} for {reached}?",
+  // The export or plan of that reach failed short of a refusal: only they were sent. Each
+  // names every term the plan covers; the failure's words follow, worded as a read.
+  "ui.structure.subtypes.reach_failed": "Could not check where {name} and its {n} subtypes reach. Nothing was saved.",
+  "ui.structure.subtypes.reach_failed_one": "Could not check where {name} and its subtype reach. Nothing was saved.",
+  "ui.structure.accept_parent_reach_failed": "Could not check where {parent} and {name} reach. Nothing was saved.",
   // The org scope's Show reach: each term the org layer holds a row of then counts the
   // namespaces that copy, hide or shadow it.
   "ui.structure.reach_show": "Show reach",

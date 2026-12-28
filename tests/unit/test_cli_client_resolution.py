@@ -1235,9 +1235,10 @@ _NO_NOTES = {
 # In a module that prints the notes, the one function that puts an op on the wire.
 _SENDERS = {
     "_client.py": {"post_op"},
-    "knowledge_source.py": {"_call"},
+    "knowledge_source.py": {"_send"},
     "knowledge_source_archive.py": {"_Run.send"},
     "knowledge_schema_checks.py": {"_Calls._post"},
+    "knowledge_vector_search.py": {"_report_page"},
     "shell.py": {"_search_post"},
 }
 # The functions whose own body counts an answer's notes into the run's tally

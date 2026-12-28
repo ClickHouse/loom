@@ -29,6 +29,8 @@ from server.operations.reply_shape import ReplyChars, ReplyResume
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # not a setting: the wire bound of conversation.search's top_k
 CONVERSATION_TOP_K_MAX = 200
+# Existing wire bound for the escaped conversation.get reference.
+CONVERSATION_REF_MAX_LENGTH = 600
 
 
 class ConversationCreateInput(BaseModel):
@@ -415,15 +417,21 @@ class ConversationGetInput(ReplyResume, PerItemInput, AudienceInput):
     # The thread to fetch; pass it or `ref`.
     thread_id: str | None = None
     # A turn of a search hit (`session:<id>#<n>`): reads `window` turns on each side of it.
-    ref: str | None = Field(default=None, min_length=10, max_length=600)
+    ref: str | None = Field(default=None, min_length=10, max_length=CONVERSATION_REF_MAX_LENGTH)
     # Turns read on each side of the `ref` turn (0-20).
     window: int = Field(default=3, ge=0, le=20)
-    # Characters of each turn a `ref` read returns (40-8000); a longer turn is cut and
-    # marked `truncated`.
+    mode: Literal["default", "sketch"] = Field(
+        default="default",
+        description=(
+            "Use sketch to sample the thread page or ref window without a model call "
+            "or default for the usual read."
+        ),
+    )
+    # Characters of text (40-8000) across a sketch, or per turn in a default `ref` read.
     max_chars: int = Field(default=2000, ge=40, le=8000)
     # Default off: keeps the metadata lookup to two point reads. Flip on to replay.
     include_messages: bool = False
-    # At most this many messages when `include_messages` is set (1-1000).
+    # At most this many messages for replay or the page sampled by sketch (1-1000).
     limit: int = Field(default=100, ge=1, le=1000)
     # Messages to skip from the end `order` counts from.
     offset: int = Field(default=0, ge=0)
@@ -470,7 +478,7 @@ class _SessionTurn(BaseModel):
     by: str = ""
     # The turn's text, at most `max_chars` characters.
     content: str
-    # The turn was longer than `max_chars` and `content` is cut.
+    # The turn was longer than its share of the budget and `content` is cut.
     truncated: bool = False
 
 
@@ -508,9 +516,9 @@ class ConversationGetOutput(AudienceEcho):
     source: Literal["conversation", "evidence", ""] = ""
     # On a `ref` read: the namespace the session was read in; empty on a thread read.
     namespace: str = ""
-    # On a `ref` read: the ref's turn and its live neighbours within `window`, in order. A
-    # neighbour the caller may not read or whose text reads as high is left out, and the
-    # others keep their numbers.
+    # A sketch returns its sampled turns here. A default `ref` read returns the ref's turn
+    # and its live neighbours within `window`, in order. A neighbour the caller may not read
+    # or whose text reads as high is left out, and the others keep their numbers.
     turns: list[_SessionTurn] = Field(default_factory=list)
     # Whether the caller may delete this session with `conversation.delete`: an admin of
     # the namespace, or every row of the session is the caller's. The delete checks again.

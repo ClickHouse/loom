@@ -325,12 +325,16 @@ def test_guide() -> None:
     long = render_guides([("handbook", "z" * 5_000)], 1_000, _nonce)
     assert len(long) == 1_000 and long.endswith(f"z\n{_CLOSE}{GUIDE_CUT}")
     assert render_guides([("handbook", text)], 0, _nonce) == ""
-    # The least bound holds the heading and a character of the guide of a namespace whose
-    # name is one character, with the note.
+    # The least bound holds the heading, a namespace whose name is one character, a fence,
+    # the note and a character: a guide that long is whole there, and a longer one, which
+    # it cannot hold with its floor of text, is left out and counted.
     assert GUIDE_MIN_CHARS == len(f"{GUIDE_HEADING}\n### 'x'\n{_OPEN}\n\n{_CLOSE}{GUIDE_CUT}") + 1
     assert render_guides([("x", text)], GUIDE_MIN_CHARS - 1, _nonce) == ""
-    least = render_guides([("x", text)], GUIDE_MIN_CHARS, _nonce)
-    assert len(least) == GUIDE_MIN_CHARS and least.endswith(f"\nL\n{_CLOSE}{GUIDE_CUT}")
+    short = "L" * (len(GUIDE_CUT) + 1)
+    least = render_guides([("x", short)], GUIDE_MIN_CHARS, _nonce)
+    assert least == GUIDE_HEADING + _guide("x", short) and len(least) == GUIDE_MIN_CHARS
+    left_out = render_guides([("x", text)], GUIDE_MIN_CHARS, _nonce)
+    assert left_out == f"{GUIDE_HEADING}\n[Left out to fit this answer: 1 namespace guide.]"
     assert render_guides([("handbook", "")], 8_000, _nonce) == ""
     assert render_guides([("handbook", " \n ")], 8_000, _nonce) == ""
     assert render_guides([], 8_000, _nonce) == ""
@@ -390,13 +394,15 @@ def test_guides_over_the_bound_share_it() -> None:
 
 def test_guides_the_bound_cannot_hold_are_left_out_and_counted() -> None:
     guides = [("zz-home", "z" * 500), *((f"ns-{n:02d}", "z" * 500) for n in reversed(range(11)))]
-    least = len(f"\n### 'ns-00'\n{_OPEN}\n\n{_CLOSE}{GUIDE_CUT}") + 1
+    floor = corpus_context._GUIDE_FLOOR
+    least = len(f"\n### 'ns-00'\n{_OPEN}\n\n{_CLOSE}{GUIDE_CUT}") + floor
     tail = "\n[Left out to fit this answer: 9 namespace guides.]"
     bound = len(GUIDE_HEADING) + len("\n### 'zz-home'\n") - len("\n### 'ns-00'\n") + 3 * least
     bound += len(tail)
     out = render_guides(guides, bound, _nonce)
     assert len(out) == bound and out.endswith(f"{GUIDE_CUT}{tail}")
-    assert _shown(out) == {"zz-home": "z", "ns-00": "z", "ns-01": "z"}
+    # Each guide kept holds its floor of text, never a fragment of it.
+    assert _shown(out) == {"zz-home": "z" * floor, "ns-00": "z" * floor, "ns-01": "z" * floor}
     fewer = render_guides(guides, bound - 1, _nonce)
     assert list(_shown(fewer)) == ["zz-home", "ns-00"]
     assert fewer.endswith("\n[Left out to fit this answer: 10 namespace guides.]")
@@ -415,6 +421,8 @@ def test_the_guides_stay_within_their_bound_and_show_or_count_each(seed: int) ->
         for n in range(rng.randrange(1, 20))
     ]
     listed = sum(text is None or bool(text.strip()) for _, text in guides)
+    texts = dict(guides)
+    floor = corpus_context._GUIDE_FLOOR * corpus_context._GUIDE_BREAK_SHARE
     whole = render_guides(guides, 1_000_000, _nonce)
     assert GUIDE_CUT not in whole and "Left out" not in whole and len(_shown(whole)) == listed
     for bound in [*range(GUIDE_MIN_CHARS, GUIDE_MIN_CHARS + 900, 13), 2_000, 8_000]:
@@ -425,6 +433,13 @@ def test_the_guides_stay_within_their_bound_and_show_or_count_each(seed: int) ->
             continue
         counted = re.search(r"\[Left out to fit this answer: (\d+) namespace guides?\.\]$", out)
         assert len(_shown(out)) + (int(counted[1]) if counted else 0) == listed
+        # A guide cut to fit keeps its floor of text, less what a cut at a line break drops.
+        cut = [
+            body
+            for ns, body in _shown(out).items()
+            if (text := texts[ns]) is not None and body != text.strip()
+        ]
+        assert all(len(body) >= floor for body in cut)
 
 
 def test_a_namespace_name_writes_no_line_of_its_own() -> None:

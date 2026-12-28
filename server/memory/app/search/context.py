@@ -147,8 +147,9 @@ class SearchContext:
     # The read of the caller's own private notes (`private.launch`), None when the request
     # gets none; `private.finish` joins it.
     private: Any = None
-    # The read of the namespaces the request's audience cut (`audience_count.launch`), None
-    # when the search counts none; `audience_count.count` joins it.
+    # The reads of the namespaces the request's audience cut and of the rows it withheld for
+    # their label (`audience_count.launch`), None when the search counts none;
+    # `audience_count.count` joins each.
     audience_count: Any = None
 
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None

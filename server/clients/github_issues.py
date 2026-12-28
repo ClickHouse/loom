@@ -3,7 +3,8 @@ installation's token and repositories, a repository's issue pages (its pull requ
 among them), an issue's comments with the facts it states (its duplicate marks and the
 pull requests that close it), an issue's field changes (its first and its latest timeline
 events, with their count), a pull request's detail with the issues it closes and its
-commits, whether a batch of issues still exists and one issue's own lookup.
+commits, whether a batch of issues still exists, one issue's own lookup, and the accounts
+an organization's single sign-on ties to emails.
 
 A source reads through a GitHub App installation. Its token is minted for the whole
 installation, so the permissions it answers are every permission the installation holds:
@@ -1127,6 +1128,80 @@ async def exist(inst: Installation, full_name: str, numbers: Sequence[int]) -> d
     return {n: isinstance(repo.get(f"i{k}"), dict) for k, n in enumerate(numbers)}
 
 
+# not a setting: the identities one email's filter reads; a NameID names one identity
+SSO_MATCHES = 5
+_SSO_NODES = "nodes { samlIdentity { nameId emails { value } } user { login databaseId } }"
+
+
+@functools.cache
+def _sso_query(n: int) -> str:
+    """The single sign-on query of `n` emails: an alias `e<k>` per email, which filters
+    the organization's SAML identities by NameID as the typed variable `$e<k>`, so no
+    value is ever written into the query's text."""
+    emails = "".join(f", $e{k}: String!" for k in range(n))
+    aliases = " ".join(
+        f"e{k}: externalIdentities(userName: $e{k}, first: {SSO_MATCHES}) {{ {_SSO_NODES} }}"
+        for k in range(n)
+    )
+    return (
+        f"query($owner: String!{emails}) {{ repositoryOwner(login: $owner) {{ "
+        f"... on Organization {{ samlIdentityProvider {{ {aliases} }} }} }} }}"
+    )
+
+
+def _names_email(identity: Any, email: str) -> bool:
+    """Whether a SAML identity names `email` (lower-cased) as its NameID or one of its
+    emails, compared case-insensitively."""
+    if not isinstance(identity, dict):
+        return False
+    listed = identity.get("emails")
+    named = [identity.get("nameId")]
+    named += (
+        [e.get("value") for e in listed if isinstance(e, dict)] if isinstance(listed, list) else []
+    )
+    return any(isinstance(n, str) and n.strip().lower() == email for n in named)
+
+
+async def sso_members(
+    inst: Installation, owner: str, emails: Sequence[str]
+) -> list[tuple[int, str]]:
+    """(GitHub's user id, login) of each account whose SAML identity at the organization
+    `owner` names one of `emails` (lower-cased), each once, in one query. An owner that is
+    a person, or an organization without SAML single sign-on, ties no account to an email:
+    none. MissingPermission when the installation does not read the organization's
+    members, which GitHub requires; any GraphQL error, and an answer of another shape,
+    raise VendorError, so the lookup reads whole or not at all."""
+    if inst.permissions.get("members") != "read":
+        raise MissingPermission(("members:read",))
+    what = "github sso identities"
+    variables = {"owner": owner, **{f"e{k}": e for k, e in enumerate(emails)}}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _sso_query(len(emails)), "variables": variables},
+    )
+    if not isinstance(data, dict) or data.get("errors") or not isinstance(data.get("data"), dict):
+        raise VendorError(f"{what}: graphql_error")
+    org = data["data"].get("repositoryOwner")
+    provider = org.get("samlIdentityProvider") if isinstance(org, dict) else None
+    if not isinstance(provider, dict):
+        return []
+    found: dict[int, str] = {}
+    for k, email in enumerate(emails):
+        connection = provider.get(f"e{k}")
+        for node in _nodes(connection) if isinstance(connection, dict) else ():
+            user = node.get("user")
+            if not _names_email(node.get("samlIdentity"), email) or not isinstance(user, dict):
+                continue
+            user_id, login = user.get("databaseId"), user.get("login")
+            if type(user_id) is int and user_id > 0 and isinstance(login, str) and login:
+                found.setdefault(user_id, login)
+    return sorted(found.items())
+
+
 BOARD_LIST_PAGE = 100  # not a setting: the API's page ceiling
 BOARD_ITEM_PAGE = 100  # not a setting: as BOARD_LIST_PAGE
 BOARD_FIELDS = 50  # not a setting: the fields a board's answer names, its declared ones first
@@ -1429,6 +1504,7 @@ __all__ = [
     "PAGE_SIZES",
     "REPOSITORY_PAGE",
     "REQUIRED",
+    "SSO_MATCHES",
     "UNRECOGNISED_LEVEL",
     "UNRECOGNISED_PERMISSION",
     "BoardItem",
@@ -1463,5 +1539,6 @@ __all__ = [
     "pull_detail",
     "repository",
     "smaller_page",
+    "sso_members",
     "transient",
 ]

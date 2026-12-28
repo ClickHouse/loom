@@ -74,6 +74,9 @@ class TenancyMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "").rstrip("/") or "/"
+        # Every route's class, so a check the route makes of the org its request names
+        # (`admit_org`) judges a revocation as one while a move fences the org.
+        tenancy.serving(tenancy.call_class(path, scope.get("method", "POST")))
         if not acts_in_token_org(path):
             await self.app(scope, receive, send)
             return

@@ -27,7 +27,7 @@ from server.core.read_envelope import (
     CoverageView,
 )
 from server.core.tag_sql import BlankFreeTags
-from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
+from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX, SnippetChars
 from server.memory.api.models_common import (
     HoldsPrivateNotes,
     MemoryType,
@@ -68,8 +68,7 @@ SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input boun
 
 
 class MemorySearchFields(BaseModel):
-    """The fields of memory.search, which memory.search_trace shares: every one but
-    `coverage`, the view of a block the trace does not answer."""
+    """The fields that memory.search and memory.search_trace share."""
 
     org: str
     namespace: str
@@ -677,6 +676,14 @@ class MemorySearchInput(MemorySearchFields, ReplyChars, PerItemInput, AudienceIn
 
     # How much the coverage block lists: `summary`, within 1,000 characters, or `full`.
     coverage: CoverageView = "summary"
+    snippet_chars: SnippetChars = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Limit each full or excerpt hit to this many characters around query terms. "
+            "Omit to keep the prefix."
+        ),
+    )
 
 
 # The hit fields that ride only under `include_usage`.
@@ -826,6 +833,8 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # Resolving a date can shorten the clip before a context pack selects a snippet.
+    _clipped_before_dates: bool = False
     # A record hit's memory as the record names it, private: the deep pass of memory.ask
     # and `bodies="source"` read that memory's turns. None on every other plane.
     _record_parent: RecordParent | None = None

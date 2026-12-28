@@ -248,7 +248,8 @@ recall an MCP `initialize` runs writes none ([MCP](../../reference/mcp.md)).
 
 The row of a request that wrote, removed or was served a labelled row, one stored in a
 derived shadow or carrying a removal, keeps no payload: an empty `memory_key`, and of
-`args` its closed outcome status, the request's numeric work counters and waits,
+`args` its closed outcome status, the request's numeric work counters and waits, its
+stage timings (`out_stage_ms`) and vector legs (`out_vector_legs`),
 `out_idempotent_replay`, `writer_rule` and `writer_kind`, the client's own labels
 (`toolset`, `hook_event`, `recall_trigger`, `consumer_source`), the proven `source_id`,
 `out_hint_code`, `out_cost_estimated` and `out_model_usage_status`, with
@@ -549,24 +550,26 @@ as its first call's row does. Until a handler's check, or the check of the names
 stored result records, has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
 its measurements, counts, flags and modes, and of its answer's identifier entries the same
-kinds of key: it holds no `memory_key`, no id, key, path, hash or version its answer states,
-and of the error of a call the gate admitted its code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
-body of an op whose input has no such field names nothing on the row. A call that names no
-org and is refused before the gate is recorded under the token's org, or with no token under
-the install's own org on a single-user server, so `cost.summary`, the connected-agents view
-and `subject_last_seen` count it in that org too. A call that is still in no org (one by an
+kinds of key and no list under one: it holds no `memory_key`, no id, key, path, hash or
+version its answer states, none of the members a `code.repo_group.set` answer lists in
+`removed`, and of the error of a call the gate admitted its code and class ([after the
+handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the body
+of an op whose input has no such field names nothing on the row. A call that names no org
+and is refused before the gate is recorded under the token's org, or with no token under the
+install's own org on a single-user server, so `cost.summary`, the connected-agents view and
+`subject_last_seen` count it in that org too. A call that is still in no org (one by an
 org-wide token that names none off an org host, or with no token on a server that is not a
 single-user one) is recorded under org `-`. No org's erasure of a user selects a row under
 org `-`, so that row shows the op, the outcome, the subject and the timing, and holds no
 `agent`, `user_id` or `session_id` the call sent, no `memory_key` and no argument of the
-call. A refused call in a deleting or deleted org names no org, so its deletion finds no
-row of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a
-call that did not succeed takes an identity field or `memory_key` only as a string within
-the field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the
-op's input has no field for. A served call's row keeps its `memory_key` and its arguments
-beside such a field it does not take. The row of a call that did not succeed, when it does
-not take an identity field the call sent, holds no `memory_key` and no argument of the call
-([after the handler](../../architecture/system-overview.md#http)).
+call. A refused call in a deleting or deleted org names no org, so its deletion finds no row
+of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a call
+that did not succeed takes an identity field or `memory_key` only as a string within the
+field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the op's
+input has no field for. A served call's row keeps its `memory_key` and its arguments beside
+such a field it does not take. The row of a call that did not succeed, when it does not take
+an identity field the call sent, holds no `memory_key` and no argument of the call ([after
+the handler](../../architecture/system-overview.md#http)).
 
 A caller-API route (`/v1/me/*`) files one row for a request it answers, named by the route:
 `operation` is `me.` and the route's path after `/v1/me/`
@@ -1202,6 +1205,7 @@ A level is expected to be non-zero and to drain.
 | `loom.backup.point_age_seconds`, `recovery_point_seconds`                                   | gauge     | seconds since a table group's newest restorable native backup, and the group's recovery point, by `table_group` (census probe of `loom.backup_points`, on the workers-lease holder; no series for a group with no backup row) ([native backups](../../operations/backup-and-recovery.md#native-backups))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.patch.rows_unfolded`, `oldest_unfolded_age_seconds`                                   | gauge     | the rows of a table's lightweight-update patch parts that no fold covers yet, and the age of the oldest such patch part, by `table` (the `patch_fold` worker's last pass, on the workers-lease holder)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.search.leg_cpu_seconds`, `leg_searches`                                               | gauge     | the searches of the last 10 minutes that read in a search leg, by `leg` (`knowledge_vector`, `knowledge_lexical`, `knowledge_literal`, `memory_vector`, `memory_lexical`), and the ClickHouse CPU seconds one of them spent there at `quantile` `0.5` and `0.95`: each statement of a leg names it and its search in `log_comment` (census probe, on the workers-lease holder, over every replica of `LOOM_CH_CLUSTER`; alert `LoomSearchLegCpuHigh`)                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `loom.vector.threshold_share`, `loom.vector.scope_rows`, `loom.vector.not_helping_scopes`   | gauge     | the vector method threshold watch's last pass, from the process that holds its lease, for 15 minutes after the pass completed: the largest share of its method's threshold a scope of each `class` serving each `method` reached (`loom_vector_threshold_share_ratio` in Prometheus), the vectors those scopes hold, and the scopes of each `class` whose graph is not helping their searches ([threshold reports](../document-vector-search.md#threshold-reports))                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `loom.process.open_fds`, `loom.process.fd_limit`                                            | gauge     | open descriptors and the soft limit per process (the `service.instance.id` resource attribute); a rising line is a leak                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.admission.in_use`, `loom.admission.refused_total`, `loom.admission.shed_total`        | gauge     | what each process admission pool holds (`pool`), and the requests each refused with 429 `SERVER_BUSY` (`tenant_reserve` when the pool had room and its tenant reserve refused the org) or, for a body larger than its pool less the tenant reserve, 413 (`reason`, cumulative); the request pool's refusals by the op's class (`criticality`: `batch`, `background` or `interactive`, cumulative); per process, see [process admission](../../architecture/failure-and-recovery.md#process-admission)                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.idempotent.replays_total`                                                             | gauge     | calls sent with an idempotency key, by op (`loom.operation`) and `result`: `replayed` (the stored answer served), `committed` (the answer of what an earlier send wrote), `conflict`, `in_progress`, `refused` (the store did not answer: a retryable 503 and nothing ran) or `store_failed` (an answer not kept, so a resend runs again); cumulative, per process, see [idempotency](../../reference/http-api.md#idempotency)                                                                                                                                                                                                                                                                                                                                                                                                                                          |

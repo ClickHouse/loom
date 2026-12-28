@@ -37,6 +37,7 @@ def test_the_links_install_the_documented_entry_the_server_gives_vs_code() -> No
     match = re.search(r"```json\n(\{[^`]*?\})\n```", page)
     assert match, "no JSON entry on the VS Code page"
     documented = json.loads(match.group(1))
+    assert documented["url"] == "http://localhost:7777/mcp?toolset=coding&schema_profile=compact"
     assert all(entry == documented for entry in _entries(page))
     server = client_config("vscode", "http://localhost:7777/mcp", "-")
     server_entry = server["config"]["servers"]["loom"]

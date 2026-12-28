@@ -43,7 +43,6 @@ from server.core import (
     secrets_at_rest,
     usage_counters,
 )
-from server.core.background import bounded_gather
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -553,13 +552,10 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
         for i, (m, span) in enumerate(zip(memories, spans, strict=True))
         if (hit := _stored_match(m, span, of_id.get(str(m.memory_id), ()))) is not None
     }
-    homes = sorted({naming.target_of(t.namespace) for t in matched.values()})
-    reach = await bounded_gather(
-        item_check.REACH_CHECKS_AT_ONCE, (authz.row_reach(org, h, Role.ADMIN) for h in homes)
-    )
-    if None in reach:
+    homes = {naming.target_of(t.namespace) for t in matched.values()}
+    admin = await authz.reach_among(org, homes, Role.ADMIN)
+    if admin is None:
         raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT)
-    admin = {home for home, ok in zip(homes, reach, strict=True) if ok}
     matched = {i: t for i, t in matched.items() if naming.target_of(t.namespace) in admin}
     sets = {
         (t.namespace, t.label_set_id) for t in matched.values() if naming.is_shadow(t.namespace)

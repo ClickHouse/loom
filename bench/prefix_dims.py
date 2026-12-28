@@ -47,16 +47,18 @@ ARM = "dims"  # the `params` key an arm's report names its width under
 BATCH = 1000  # window inputs per `embed_many` call, each batch kept apart
 CONCURRENT = 4  # `embed_many` calls in flight; single-question `embed` calls run 2x this many
 QUESTION_BLOCK = 256  # questions scored per matrix product
-# The flags that only shape a run against a server: a --prefix-dims run refuses them.
+# The flags that only shape a run against a server: a run that asks none refuses them.
 SERVER_FLAGS = ("param", "op", "setting", "phase", "namespace")
 
 
-def refuse_server_flags(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+def refuse_server_flags(
+    ap: argparse.ArgumentParser, args: argparse.Namespace, mode: str = "--prefix-dims"
+) -> None:
     """Exit with a usage error naming each of `SERVER_FLAGS` the command line set, which a
-    --prefix-dims run would otherwise ignore."""
+    run of `mode`, asking no server, would otherwise ignore."""
     given = [f"--{name}" for name in SERVER_FLAGS if getattr(args, name) != ap.get_default(name)]
     if given:
-        ap.error(f"--prefix-dims asks no server, so {', '.join(given)} would be ignored")
+        ap.error(f"{mode} asks no server, so {', '.join(given)} would be ignored")
 
 
 def windows(docs: Sequence[Mapping[str, Any]], counter: TokenCounter) -> list[dict[str, str]]:

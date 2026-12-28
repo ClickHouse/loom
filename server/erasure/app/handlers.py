@@ -146,6 +146,8 @@ from server.erasure.store.ledger import REACHED_NAMESPACES
 from server.erasure.store.rows import RequestStatusRow
 from server.erasure.store.stamped import may_have_tombstoned
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.restricted_access import administered_namespaces
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.app import export_receipts
 from server.knowledge.app import removal_requests
 from server.knowledge.app.sources_unread import sources_without_reader
@@ -795,8 +797,23 @@ async def _as_the_caller_reads(
     shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
     aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
-    readable = await readable_names(org, events, op="erasure.export", ledger_rows=evt_rows)
+    readable = await readable_names(
+        org,
+        events,
+        op="erasure.export",
+        ledger_rows=evt_rows,
+        filed_under=[str(r.get("namespace")) for r in aud_rows],
+    )
     listed = await listed_namespaces(org, events)
+    # The admins a label settings change names, only to an admin of the row's namespace.
+    admin_of = await administered_namespaces(
+        org,
+        (
+            str(r.get("namespace"))
+            for r, (event, subject) in zip(aud_rows, events, strict=True)
+            if names_an_admin(event, subject)
+        ),
+    )
     ledger = [scoped_ledger_row(r, readable, org) for r in evt_rows]
     audited = [
         {
@@ -808,6 +825,7 @@ async def _as_the_caller_reads(
                 # The row's own namespace is one its reader reads (`held_names_shown`).
                 readable_names=readable | {str(r.get("namespace"))},
                 listed_namespaces=listed,
+                names_admins=str(r.get("namespace")) in admin_of,
             ),
         }
         for r, (event, subject) in zip(aud_rows, events, strict=True)

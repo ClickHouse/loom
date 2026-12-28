@@ -29,6 +29,7 @@ from server.erasure.store.mutations import MutationsAhead, MutationStillRunning
 from server.erasure.store.predicates import ACTOR_SUBJECT
 from server.erasure.store.steps_proven import ProvenRecords
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
@@ -53,7 +54,7 @@ def test_the_rows_read_takes_the_live_plane_s_versions_of_the_user_s_records() -
         assert read.params == {"org": ORG, "spellings": SPELLINGS}
         assert "memory_type = 'proven_query'" in read.sql
         assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read.sql
-        # A caller's write never carries the trace, and a revision drops it.
+        # No request names the trace, and a version that holds another text drops it.
         assert "startsWith(source_trace, 'live.proven:')" in read.sql
         assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in read.sql
     # No spelling, no read.
@@ -87,6 +88,57 @@ def test_the_census_counts_the_versions_left_of_the_records_the_user_alone_wrote
     )
     records = asyncio.run(steps_proven.proven_records(ORG, SPELLINGS, ch=ch))  # type: ignore[arg-type]
     assert records.own() == {A}
+    assert records.residue() == {
+        "proven_query:loom.memory": 1,
+        "proven_query:loom.memory_versions": 2,
+    }
+
+
+def _version(key: tuple[str, str], version: int, actor: str) -> str:
+    """One `VALUES` tuple: a version of the shared record `key` that `actor` wrote and that
+    carries the live plane's trace, as the version it wrote and a pin that restates the
+    record do."""
+    namespace, memory_key = key
+    return (
+        f"('{ORG}', '{namespace}', '-', '-', '-', '{memory_key}', 'proven_query', '{{}}', "
+        f"{version}, '{actor}', 'live.proven:0123456789ab')"
+    )
+
+
+def _stored(table: str, *versions: str) -> str:
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
+        "actor, source_trace"
+    )
+    return f"INSERT INTO loom.{table} ({columns}) VALUES {', '.join(versions)}"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_pinned_record_is_purged_only_when_the_user_alone_wrote_at_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pin that restates a record keeps the live plane's trace under the pinner's name.
+    The statements run over three records: A, which the user's run proved and another
+    person pinned; B, which another person's run proved and the user pinned; and C, which
+    the user's run proved and the user pinned. A and B hold another writer's version and
+    are left; C is the user's alone and is purged."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ada, bob = "human:Ada@Example.com", "human:bob"
+    proved = [_version(A, 1, ada), _version(B, 1, bob), _version(C, 1, ada)]
+    pinned = [_version(A, 2, bob), _version(B, 2, ada), _version(C, 2, ada)]
+    local = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _stored("memory", *pinned),
+        _stored("memory_versions", *proved, *pinned),
+    )
+    records = asyncio.run(steps_proven.proven_records(ORG, SPELLINGS, ch=local))  # type: ignore[arg-type]
+    assert records.rows == {
+        "loom.memory": {B: 1, C: 1},
+        "loom.memory_versions": {A: 1, B: 1, C: 2},
+    }
+    assert records.shared == {A, B}
+    assert records.own() == {C}
     assert records.residue() == {
         "proven_query:loom.memory": 1,
         "proven_query:loom.memory_versions": 2,
