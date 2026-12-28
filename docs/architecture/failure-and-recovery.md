@@ -1772,25 +1772,27 @@ leaves parts it has yet to copy.
 
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
-`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
-Under the Postgres authority: Postgres failover with a confirmed and an unconfirmed loss, a
-publication insert outage and late landing, duplicate delivery, process loss, a
-workers-lease takeover with the old term's statements released afterwards, an embedder
-outage, the loss of one ClickHouse replica and then both, and, last, concurrent erasures of
-every scope type with an org deletion and the kill of the server running them. Erasures also
-run during the failover, the insert outage, the duplicate delivery and the replica loss.
-ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
-its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas hold every entry, merges
-apart, that their replication logs had when the wait began, and the erasures with the org
-deletion, whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)).
-Lite kills its one process during a bulk write once the erasures sent with it have their saga
-rows, then starts it again on its directory. In the profiles that delete an org, setup holds
+`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next
+starts. Under the Postgres authority: Postgres failover with a confirmed and an
+unconfirmed loss, a publication insert outage and late landing, duplicate delivery,
+process loss, a workers-lease takeover with the old term's statements released afterwards,
+an embedder outage, the loss of one ClickHouse replica and then both, and, last,
+concurrent erasures of every scope type with an org deletion and the kill of the server
+that all but one were sent to (a web process runs its sagas one at a time, so the second
+erasure of a scope still written goes to another server). Erasures also run during the
+failover, the insert outage, the duplicate delivery and the replica loss. ClickHouse-only
+runs the faults its mode has: the insert outage against the write fence and its KeeperMap
+keys, process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and
+then of both, each heal waiting until both replicas hold every entry, merges apart, that
+their replication logs had when the wait began, and the erasures with the org deletion,
+whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)). Lite kills
+its one process during a bulk write once the erasures sent with it have their saga rows,
+then starts it again on its directory. In the profiles that delete an org, setup holds
 every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
-off, so the org stop wait ends within the run. The `content` profile runs setup, the preload,
-each registered content case (below), a quiesce and the oracle, then the leakage file, with
-the shards the cases left, and the oracle again. The gate's own faults run in the `postgres`
-profile, and none reaches a shard.
+off, so the org stop wait ends within the run. The `content` profile runs setup, the
+preload, each registered content case (below), a quiesce and the oracle, then the leakage
+file, with the shards the cases left, and the oracle again. The gate's own faults run in
+the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
@@ -1925,11 +1927,12 @@ rung without them. Each run names its orgs from its run id, since a cell keeps a
 run's; the org that creates them has no registry row, so setup stops with 404
 `ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
 workers-lease term, which F1b and F6 time against, and its documents, and refuses a cell
-holding less than 90% of the row's. It waits until the deliveries owed stop growing at the
-rung's load, and the run fails when that steady phase offered less than 95% of the row's
-rate of writes, searches or gets, or left more than 1% of its requests unanswered; the
-report gives each phase's rate per op. Each quiesce is bounded by 600 s plus twice the time
-the rung's write rate takes to produce what was owed when the writers stopped.
+holding less than 90% of the row's, or running fewer than the two web pods F4 needs. It
+waits until the deliveries owed stop growing at the rung's load, and the run fails when
+that steady phase offered less than 95% of the row's rate of writes, searches or gets, or
+left more than 1% of its requests unanswered; the report gives each phase's rate per op.
+Each quiesce is bounded by 600 s plus twice the time the rung's write rate takes to
+produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
 which the gate waits until another primary answers (its address and start time). The

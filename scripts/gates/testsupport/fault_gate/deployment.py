@@ -101,6 +101,18 @@ _OWED = (
 )
 
 
+def owed_sql(orgs: str, stopped: float | None) -> str:
+    """The rows of `_OWED` of the orgs in the SQL list `orgs`. A settled memory delivery is
+    published, and stays until no earlier insert of it can still land. Once the writers have
+    `stopped` (a Unix time), the settled ones of later commits are left out: the workers go
+    on rewriting memories (the entity extractor each minute), so some are always there."""
+    counts = [f"(SELECT count(*) FROM {t} WHERE org {orgs}" for t in _OWED]
+    if stopped is not None:
+        at = _OWED.index("loom.memory_deliveries")
+        counts[at] += f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
+    return "SELECT " + " + ".join(f"{count})" for count in counts)
+
+
 class GateError(RuntimeError):
     """Setup or a step could not do what the schedule says: the run fails, apart from the
     oracle's violations."""
@@ -556,8 +568,9 @@ class Deployment:
         """`org`'s deletion record's D and stop_from, for the report."""
         return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        """What the stores still owe each other for `orgs` once the writers stopped."""
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        """What the stores still owe each other for `orgs`; `stopped` is when the writers
+        did, for a quiesce."""
         return 0
 
     def retirements_owed(self) -> int:
@@ -782,7 +795,7 @@ class ClickHouseDeployment(ReplicatedDeployment):
         )
         return "|".join(str(v) for v in rows[0]) if rows else ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """With one store nothing is owed between stores: the replicas' backlog, so every
         replica shows each row."""
         logs = {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
@@ -992,12 +1005,11 @@ class PostgresDeployment(ReplicatedDeployment):
             self.primary, f"SELECT d_s, stop_from FROM loom.org_deletions WHERE org = '{org}'"
         )
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """The rows of `orgs` still owed ClickHouse: deliveries, markers and staged
         vectors."""
         listed = ", ".join(f"'{o}'" for o in orgs)
-        counts = " + ".join(f"(SELECT count(*) FROM {t} WHERE org IN ({listed}))" for t in _OWED)
-        return int(self.psql(self.primary, f"SELECT {counts}") or 0)
+        return int(self.psql(self.primary, owed_sql(f"IN ({listed})", stopped)) or 0)
 
     def retirements_owed(self) -> int:
         sql = "SELECT count(*) FROM loom.content_key_retirements WHERE owed_since IS NOT NULL"

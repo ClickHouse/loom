@@ -383,11 +383,22 @@ def test_the_reconcile_runs_as_a_job_built_from_the_workers_pod_template(
     assert (cell.logs / "reconcile.log").read_text() == "applied"
 
 
+def test_setup_refuses_a_cell_with_one_web_pod(
+    cell: hosted.HostedDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F4, which needs the second, is the last fault: hours in."""
+    monkeypatch.setattr(cell, "pg", lambda *_: 30)  # the workers-lease term, read before
+    monkeypatch.setattr(cell, "pod_names", lambda _component: ["loom-web-a"])
+    with pytest.raises(hosted.GateError, match="1 web pods, and F4 needs two"):
+        cell.setup()
+
+
 async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """All to the pod the kill deletes, but the second contended one, since a pod runs its
-    sagas one at a time; the quiet ones once both contended sagas are registered."""
+    """All to the pod the kill deletes, but the second contended one, since two requests to
+    one pod can meet the same process, which runs one saga at a time; the quiet ones once
+    both contended sagas are registered."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
 
@@ -399,7 +410,13 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
         return {}
 
     monkeypatch.setattr(runner, "_erase", erase)
+    contended: list[tuple[str, str]] = []
+
+    async def contend(scope_type: str, org: str, _value: str) -> None:
+        contended.append((scope_type, org))
+
     monkeypatch.setattr(runner, "_registered_sagas", registered)
+    monkeypatch.setattr(runner, "_contend", contend)
     try:
         await runner.erase_f4()
         assert runner.eraser == "loom-web-a"
@@ -411,6 +428,9 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
         orgs = {runner.wl.org(org) for _, org, _, _ in schedule.F4_SCOPES}
         assert sent and {org for _, org, _ in sent} == orgs <= set(runner.wl.orgs)
         assert [server for _, _, server in sent] == ["eraser", "eraser 2", *["eraser"] * 5]
+        await asyncio.gather(*runner.background)
+        org = runner.wl.org("fg-a")
+        assert contended == [("user_id", org), ("namespace", org)]
         await runner.delete_eraser_pod()
         assert ("DELETE", "/api/v1/namespaces/cell/pods/loom-web-a", None) in kube.calls
         assert runner.wl.url("eraser") == runner.wl.url("eraser 2") == cell.url

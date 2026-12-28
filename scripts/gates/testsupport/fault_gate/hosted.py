@@ -10,7 +10,7 @@ its own, which the cell's embedding base URL names, so F7 can take it down. It r
 cell's web Service, the stores (for the oracle), the provider's failover call and the
 Kubernetes API, and refuses to start without any of them (REQUIRED). Setup reads the cell's
 workers-lease term, which the F1b and F6 timings follow, and its documents, and checks that
-F1 can see a standby rebuilt.
+F1 can see a standby rebuilt and that F4 has its two web pods.
 
 F1 goes through the provider's failover call and waits until another primary answers; F1b's
 procedure stops and starts the cell's workloads and runs the reconcile as a Job built from
@@ -40,11 +40,11 @@ import httpx
 from scripts.gates.testsupport.fault_gate import child, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.control import Control
 from scripts.gates.testsupport.fault_gate.deployment import (
-    _OWED,
     ROOT,
     Deployment,
     GateError,
     _quietly,
+    owed_sql,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
@@ -202,6 +202,13 @@ class HostedDeployment(Deployment):
 
     def pod_names(self, component: str | None = None) -> list[str]:
         return [p["metadata"]["name"] for p in self.pods(component)]
+
+    def eraser_pods(self) -> tuple[str, str]:
+        """The web pods F4 sends its erasures to: the one the kill deletes and another."""
+        names = self.pod_names("web")
+        if len(names) < 2:
+            raise GateError(f"the cell runs {len(names)} web pods, and F4 needs two")
+        return names[0], names[-1]
 
     def pod_url(self, name: str) -> str:
         (pod,) = [p for p in self.pods("web") if p["metadata"]["name"] == name]
@@ -376,11 +383,8 @@ class HostedDeployment(Deployment):
         except _PG_ERRORS:
             return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        counts = " + ".join(
-            f"(SELECT count(*) FROM {t} WHERE org = ANY($1::text[]))" for t in _OWED
-        )
-        return int(self.pg(f"SELECT {counts}", list(orgs)) or 0)
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        return int(self.pg(owed_sql("= ANY($1::text[])", stopped), list(orgs)) or 0)
 
     # -- setup and teardown -----------------------------------------------------------------
 
@@ -393,6 +397,7 @@ class HostedDeployment(Deployment):
         )
         if not self.lease_ttl_s:
             raise GateError("the cell holds no workers lease: no workers pod has run")
+        self.eraser_pods()  # F4 is the last fault, so a cell too small for it stops here
         # The planner's count, which a loaded table's last analyze keeps.
         self.documents = max(
             0,
@@ -854,16 +859,13 @@ class HostedRunner(Runner):
 
     async def erase_f4(self) -> None:
         """F4's erasures, sent to one web pod by its address, so one deletion ends their
-        sagas; the workers' erasure recovery resumes them. A pod runs its sagas one at a
-        time, so the second contended erasure goes to another pod, when there is one. Only
-        the erasures and their follow-up reads go to a named pod: the workload keeps the
-        Service."""
-        pods = await self.blocking(self.d.pod_names, "web")
-        if not pods:
-            raise GateError("F4: the cell runs no web pod")
-        self.eraser = pods[0]
+        sagas; the workers' erasure recovery resumes them. A web process runs its sagas one
+        at a time, and two requests to one pod can meet the same process, so the second
+        contended erasure goes to another pod. Only the erasures and their follow-up reads
+        go to a named pod: the workload keeps the Service."""
+        self.eraser, second = await self.blocking(self.d.eraser_pods)
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
-        self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, pods[-1])
+        self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, second)
         await self._send_f4("eraser", "eraser 2")
         self.fact("eraser", self.eraser)
 

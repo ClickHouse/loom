@@ -32,7 +32,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     answers,
     wait_for,
 )
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.erasure.store import org_deletions
 
 T = TypeVar("T")
@@ -639,28 +639,26 @@ class Runner:
 
     async def erase_f4(self) -> None:
         """The erasures, sent to the workers-lease holder, which the kill ends. Under the
-        Postgres authority a server runs its sagas one at a time, so there the second
+        Postgres authority a web process runs its sagas one at a time, so there the second
         contended erasure goes to another server."""
         holder = await self.blocking(self.d.holder)
         second = holder
         if isinstance(self.d, PostgresDeployment):
             second = next(name for name in self.wl.urls if name != holder)
-        for scope_type, org, value, contended in schedule.F4_SCOPES:
-            if contended:
-                contend = self._contend(scope_type, org, value)
-                self.background.append(asyncio.create_task(contend))
         await self._send_f4(holder, second)
         self.killed_target = holder
 
     async def _send_f4(self, first: str, second: str) -> None:
-        """The contended erasures, one to each server, then the quiet ones to `first` once
-        both contended sagas are registered: the kill stops those scopes' writers, so a saga
-        that starts after it would run on a quiet scope."""
+        """The contended erasures, one to each server and each beside writes of its own, then
+        the quiet ones to `first` once both contended sagas are registered: the kill stops
+        those scopes' writers, so a saga that starts after it would run on a quiet scope."""
         servers = itertools.cycle((first, second))
         for scope_type, org, value, contended in schedule.F4_SCOPES:
             if contended:
-                server = next(servers)
-                self._erase(scope_type, self.wl.org(org), value, contended=True, server=server)
+                here = self.wl.org(org)
+                self._erase(scope_type, here, value, contended=True, server=next(servers))
+                contend = self._contend(scope_type, here, value)
+                self.background.append(asyncio.create_task(contend))
         await self._registered_sagas()
         for scope_type, org, value, contended in schedule.F4_SCOPES:
             if not contended:
@@ -750,10 +748,12 @@ class Runner:
 
     async def quiesce(self) -> None:
         await self.wl.stop()
+        # A request its client gave up on may commit until its own timeout.
+        stopped = time.time() + TIMEOUT_S
         bound = await self.quiesce_bound()
         start = time.monotonic()
         while True:
-            owed = await self.blocking(self.d.owed, self.wl.orgs)
+            owed = await self.blocking(self.d.owed, self.wl.orgs, stopped)
             open_sagas = [t for t in self.background if not t.done()]
             if owed == 0 and not open_sagas:
                 break
