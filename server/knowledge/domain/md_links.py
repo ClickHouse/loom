@@ -45,7 +45,7 @@ _TICKS = re.compile(r"`+")
 _MARK = re.compile(rf"\\.|`+|{OPEN}", re.DOTALL)
 _QUOTE_MARKS = re.compile(r"(?: {0,3}>)+ ?")
 # A list marker, its number and the blanks after it.
-_LIST_ITEM = re.compile(r"(?:[-*+]|(\d{1,9})[.)])(\s+|$)")
+_LIST_ITEM = re.compile(r"(?:[-*+]|([0-9]{1,9})[.)])(\s+|$)")
 # A line that is a block of its own: an ATX heading, a setext underline or a rule.
 _OWN_BLOCK = re.compile(r"(?:#{1,6}(?:\s|$)|=+\s*$|([-*_])(?:[ \t]*\1)*\s*$)")
 # What opens a fence or an HTML block inside a list item or a quote.
@@ -132,7 +132,7 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
         opens = column - (widths[held - 1] if held else 0) < 4
         alone = opens and _OWN_BLOCK.match(body, column) is not None
         item = _LIST_ITEM.match(body, column) if opens and not alone else None
-        if item and run and inside and (item[1] not in (None, "1") or item.end() == len(body)):
+        if item and run and inside and (int(item[1] or 1) != 1 or item.end() == len(body)):
             item = None
         ends = alone or item is not None or quoted > depth
         table = table and inside and opens and not ends
