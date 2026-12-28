@@ -1544,6 +1544,11 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.session_term_freq",
     spelling_rollup_sql.TABLE,
 )
+# The term statistics of content namespaces on the cell: term hashes and counts of the
+# text on their content shards. Only the Postgres authority writes them. The step deletes
+# what the refresh has copied; the shards' drop of the old `ns_id` deletes them again once
+# no refresh copies it (docs/architecture/content-shards.md#term-statistics).
+CONTENT_TERM_STATS_TABLE = "loom.content_term_stats"
 
 
 class SpellingClaimBusy(StepClaimBusy):
@@ -1598,6 +1603,16 @@ async def delete_term_aggregates_by_namespace(
     for table in TERM_AGGREGATE_TABLES:
         total += await count_then_mutate(
             table,
+            count_where="org = {org:String} AND namespace = {ns:String}",
+            mutation="DELETE",
+            mutation_where="org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": namespace},
+            final=False,
+            ch=ch,
+        )
+    if pg.enabled():
+        total += await count_then_mutate(
+            CONTENT_TERM_STATS_TABLE,
             count_where="org = {org:String} AND namespace = {ns:String}",
             mutation="DELETE",
             mutation_where="org = {org:String} AND namespace = {ns:String}",

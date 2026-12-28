@@ -2284,6 +2284,28 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, term_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
+-- loom.content_term_stats
+CREATE TABLE IF NOT EXISTS loom.content_term_stats
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `org_id` UInt64,
+    `term` UInt64,
+    `ns_id` UInt64,
+    `shard` UInt64,
+    `chunks` Int64,
+    `postings` Int64,
+    `crossings` Array(Tuple(
+        UInt16,
+        Int64,
+        Int64)),
+    `refreshed` DateTime64(3) DEFAULT now64(3),
+    `is_deleted` UInt8 DEFAULT 0
+)
+ENGINE = ReplacingMergeTree(refreshed, is_deleted)
+ORDER BY (org_id, term, ns_id, shard)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.context_blobs
 CREATE TABLE IF NOT EXISTS loom.context_blobs
 (

@@ -4649,24 +4649,53 @@ settings:
   # [live]
   # knowledge_bm25_capped_blocks_max: 10000
 
-  # Postings the lexical leg on a content shard reads of a query term in a namespace,
-  # heaviest first: about this many, up to twice as many
+  # Postings the lexical leg over content shards reads of a query term across the whole
+  # search scope, before the read margin: the planner sets one level and key cut-off a
+  # term from the scope's term statistics, and every shard reads its part of them
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
-  # knowledge_content_lexical_postings_per_term: 1024
+  # knowledge_content_lexical_postings_per_term: 16384
+
+  # The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner
+  # aims a term's read at, so the read covers the scope's best postings of the term
+  # though the counts between two kept levels are estimated
+  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_read_margin: 2.0
+
+  # The share of a search scope's chunks above which a query term draws no lexical
+  # candidates on content shards: the leg reads none of its postings, and its IDF stays
+  # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
+  # [live]
+  # knowledge_content_lexical_df_share_cap: 0.1
 
   # Chunk versions the lexical leg on a content shard keeps, its best by BM25
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_candidates: 200
 
-  # The share of a content namespace a caller can read below which its lexical leg reads
-  # more postings a term: this share over the caller's times as many, at most
-  # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
+  # The most times a caller who can read only a share of a search scope widens the
+  # lexical leg's read on content shards: one over that share, at most this
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
-  # knowledge_content_lexical_widen_below_share: 0.3
+  # knowledge_content_lexical_widen_max: 10.0
 
-  # The most times a narrow caller's lexical leg on a content shard widens its read
-  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
-  # knowledge_content_lexical_widen_max: 8.0
+  # Seconds between passes of the refresh that copies the term counts content shards
+  # changed into the cell's term statistics, which the lexical leg plans from
+  # (docs/architecture/content-shards.md#term-statistics). [restart]
+  # knowledge_content_term_stats_interval_seconds: 3600
+
+  # Seconds after an hour ends before the term statistics refresh reads the counts
+  # changed in it: longer than a content writer's count insert takes, so none still adds
+  # to the hour (docs/architecture/content-shards.md#term-statistics). [live]
+  # knowledge_content_term_stats_settle_s: 300.0
+
+  # Seconds one term statistics refresh pass may run. Each shard's turn takes an even
+  # share of what is left, so a large hour is copied over several passes and no shard
+  # waits for another's backlog (docs/architecture/content-shards.md#term-statistics).
+  # [restart]
+  # knowledge_content_term_stats_pass_seconds: 1800
+
+  # Seconds before the next term statistics refresh pass when a pass ran out of time
+  # with hours left to copy (docs/architecture/content-shards.md#term-statistics).
+  # [restart]
+  # knowledge_content_term_stats_behind_interval_seconds: 60
 
   # Seconds between passes of the recount that corrects the term counts of each content
   # namespace marked after a retried or lost count write

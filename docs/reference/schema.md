@@ -249,6 +249,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `consolidation_runs` | `MergeTree` | `(org, namespace, ran_at, run_id)` | `toYYYYMM(ran_at)` | `ran_at + toIntervalDay(180)` |  |
 | `content_batch_logs` | `MergeTree` | `(org_id, ns_id, writer_bucket, head_version, kind)` | `toDate(written_at)` | `toDateTime(written_at) + toIntervalDay(8)` |  |
 | `content_screen_terms` | `ReplacingMergeTree(version)` | `(org, term_id)` |  |  |  |
+| `content_term_stats` | `ReplacingMergeTree(refreshed, is_deleted)` | `(org_id, term, ns_id, shard)` |  |  |  |
 | `context_blobs` | `ReplacingMergeTree(version)` | `(org, namespace, blob_key)` | `toYYYYMM(expires_at)` | `expires_at + toIntervalDay(1)` |  |
 | `control_state` | `KeeperMap('/loom/control_state')` |  |  |  |  |
 | `conversation_embeddings` | `ReplacingMergeTree(ts)` | `(org, namespace, embedding_model, thread_id, msg_id)` | `toYYYYMM(ts)` |  |  |

@@ -29177,7 +29177,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
 
 
 async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
-    content_shards: _content_shards.Shards | None,
+    content_shards: _content_shards.Shards | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A term that only another org's documents on the same pooled shard, documents under
     an access list, labelled documents or hidden passages of the namespace hold changes no
@@ -29186,6 +29186,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     if content_shards is None:
         return
     from server.core import content_directory
+    from server.core.ch import get_client
     from server.knowledge.app import content_bm25
     from server.knowledge.domain import content_postings as postings
     from server.knowledge.domain.content_postings import Chunk
@@ -29193,6 +29194,8 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     from server.knowledge.store import content_postings as store
     from tests.integration import _content_documents as documents
 
+    # The refresh writes, and the planner reads, the cell's term statistics.
+    await get_client().connect()
     shard = content_shards.pooled[0]
     c = await content_directory.writer_client(shard)
     spaces = []
@@ -29207,11 +29210,10 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     terms = content_bm25.query_terms("alpha unseenword")
 
     async def summed() -> postings.Summed:
+        await _content_shards.refresh_term_stats([shard])
         content_bm25.reset_cache()
-        found = await content_bm25.namespace_stats(
-            c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
-        )
-        return postings.summed(found.values(), terms)
+        scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+        return postings.summed(scope, terms)
 
     before = await summed()
     await documents.write(c, b, "theirs", ["unseenword alpha", "unseenword"])
@@ -29224,12 +29226,13 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     await documents.write(c, a, "hidden", [Chunk(0, "unseenword alpha", "", hidden)])
     after = await summed()
     assert after == before
-    found = await content_bm25.namespace_stats(
-        c, shard=shard, org_id=a.org_id, ns_ids=[a.ns_id], terms=terms
-    )
-    ranges = content_bm25.leg_ranges(found, terms, {a.ns_id: 1.0})
+    # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
+    monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
+    scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms)
+    plan = content_bm25.lexical_plan(scope, terms, 1.0)
+    assert plan.summed == after
     sql, params = content_bm25.leg_statement(
-        a.org_id, ranges, after, store.readable_groups({a.ns_id: [0]})
+        a.org_id, [a.ns_id], plan, store.readable_groups({a.ns_id: [0]})
     )
     hits = await store.leg(c, sql, params)
     assert {h.group_index for h in hits} == {0}
