@@ -4,22 +4,30 @@ registration facts and file row, each as a newer version of the same key, and fo
 file's cached header text. Its calls go to the commit's risk refresh as gone. The two
 disclosure tables are best effort: their failure never keeps the file's own rows alive. The
 contract and registration facts are not: their failure fails the delete before the file row
-goes."""
+goes.
+
+`ingest_file` retires a path the same way when the denylist now refuses it, and when no
+parser reads its new content."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any
 
 import pytest
 
 from server.code.app.index import ingest, ingest_headers, ingest_stats
+from server.code.app.index.denylist import GENERATED_REFUSAL
 from server.code.app.index.gitrepo import BlobTooLarge
+from server.code.app.index.ingest_parse import detect_lang
 from server.code.app.unit_risk import CallerMove
 from server.code.store.index import ScipSite
 from server.settings import settings
+from tests.unit.code_fixtures import NODE_SCRIPT
 
 PATH = "src/gone.cpp"
+NODE_PATH = "tools/bin/grep"  # holds `NODE_SCRIPT`
 
 
 def _live(**key: Any) -> dict[str, Any]:
@@ -45,13 +53,13 @@ class _Repo:
         self, org: str, ns: str, path: str, model: str, *, with_embedding: bool
     ) -> list[dict[str, Any]]:
         assert with_embedding, "a tombstone keeps the vector the live row had"
-        return [_live(chunk_id="c1"), _live(chunk_id="c2")]
+        return [_live(chunk_id="c1", path=path), _live(chunk_id="c2", path=path)]
 
     async def live_symbols_for_path(
         self, org: str, ns: str, path: str, tier: str
     ) -> list[dict[str, Any]]:
         self.tiers.append(("symbols", tier))
-        return [_live(symbol_id="s1", name="f", qualified_name="DB::f")]
+        return [_live(symbol_id="s1", name="f", qualified_name="DB::f", path=path)]
 
     async def live_edges_for_path(
         self, org: str, ns: str, path: str, tier: str
@@ -59,17 +67,17 @@ class _Repo:
         self.tiers.append(("edges", tier))
         ends = {"from_symbol_id": "s1", "to_symbol_id": "s9"}
         names = {"from_qualified_name": "DB::f", "to_qualified_name": "DB::g"}
-        return [_live(edge_kind="calls", line=4, **ends, **names)]
+        return [_live(edge_kind="calls", line=4, path=path, **ends, **names)]
 
     async def live_call_guards_for_path(self, org: str, ns: str, path: str) -> list[Any]:
         if self.fail == "guards":
             raise RuntimeError("code_caller_guards unavailable")
-        return [_live(from_symbol_id="s1")]
+        return [_live(from_symbol_id="s1", path=path)]
 
     async def live_call_misses_for_path(self, org: str, ns: str, path: str) -> list[Any]:
         if self.fail == "misses":
             raise RuntimeError("code_call_sites_unresolved unavailable")
-        return [_live(callee_name="helper", line=7)]
+        return [_live(callee_name="helper", line=7, path=path)]
 
     async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         if self.fail == "contracts":
@@ -82,7 +90,7 @@ class _Repo:
         return list(self.registrations)
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
-        return [_live(lang="cpp")]
+        return [_live(lang="cpp", path=path)]
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.order.append(table)
@@ -164,6 +172,115 @@ def test_a_file_the_denylist_now_refuses_hands_its_calls_to_the_risk_refresh() -
         )
     )
     assert (stats.caller_moves, stats.call_sources) == ([move], ["s1"])
+
+
+def _ingest_no_parser(repo: _Repo, **kw: Any) -> ingest_stats.FileIngestStats:
+    return asyncio.run(
+        ingest.ingest_file(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            path=NODE_PATH,
+            source=NODE_SCRIPT,
+            commit_sha="a" * 40,
+            embedding_model="m",
+            **kw,
+        )
+    )
+
+
+def test_a_file_no_parser_now_reads_is_tombstoned_as_a_delete_is() -> None:
+    """Fails when the ingest skips the file and leaves its earlier rows live: they answer
+    for bytes the path no longer holds."""
+    assert detect_lang(NODE_PATH, NODE_SCRIPT) == ""
+    contracts = [_live(facet_kind="http_call", name="GET /v1/orders/{}", path=NODE_PATH)]
+    registrations = [_live(role="table", key="T.run", path=NODE_PATH)]
+    repo = _Repo(contracts=contracts, registrations=registrations)
+    stats = _ingest_no_parser(repo)
+    assert stats.skipped and not stats.excluded
+    assert {t: len(rows) for t, rows in repo.inserted.items()} == {
+        "code_chunks": 2,
+        "code_symbols": 1,
+        "code_edges": 1,
+        "code_caller_guards": 1,
+        "code_call_sites_unresolved": 1,
+        "code_contract_facets": 1,
+        "code_registrations": 1,
+        "code_files": 1,
+    }
+    assert all(r["path"] == NODE_PATH for rows in repo.inserted.values() for r in rows)
+    assert repo.order[-1] == "code_files"
+    move = CallerMove("s9", (ScipSite("calls", "f", "g", NODE_PATH, 4),), ())
+    assert (stats.caller_moves, stats.call_sources) == ([move], ["s1"])
+
+
+class _NoRows(_Repo):
+    async def live_chunks_for_path(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_symbols_for_path(self, *a: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_edges_for_path(self, *a: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def live_call_guards_for_path(self, *a: Any) -> list[Any]:
+        return []
+
+    async def live_call_misses_for_path(self, *a: Any) -> list[Any]:
+        return []
+
+    async def live_files_for_path(self, *a: Any) -> list[dict[str, Any]]:
+        return []
+
+
+def test_a_file_no_parser_reads_with_no_live_rows_writes_no_row() -> None:
+    """A path no parser reads that was never indexed (an extension no parser claims) is
+    retired as a refused path is, and finds nothing to tombstone."""
+    repo = _NoRows()
+    stats = _ingest_no_parser(repo)
+    assert stats.skipped and not any(repo.inserted.values())
+
+
+def test_a_dependents_reextraction_of_a_file_no_parser_reads_writes_nothing() -> None:
+    """The content did not change under `edges_only`: its rows are the last full ingest's to
+    keep or retire."""
+    repo = _Repo()
+    stats = _ingest_no_parser(repo, edges_only=True)
+    assert stats.skipped and (repo.tiers, repo.inserted) == ([], {})
+
+
+@pytest.mark.parametrize(
+    ("live_hash", "retired"),
+    [(hashlib.sha256(NODE_SCRIPT).hexdigest(), False), ("0" * 64, True)],
+    ids=["unchanged", "changed"],
+)
+def test_a_scoped_heal_retires_a_file_no_parser_reads_only_when_its_bytes_changed(
+    live_hash: str, retired: bool
+) -> None:
+    """The extractor walk heals a stage scope over bytes its live row's hash names: their
+    rows were read from those bytes, by a build that reads them, and stay. Fails when the
+    walk retires them. A scope over changed bytes is not honoured, so the rows go."""
+    repo = _Repo()
+    stats = _ingest_no_parser(repo, stages=frozenset({"chunk"}), live_content_hash=live_hash)
+    assert stats.skipped and bool(repo.inserted) is retired
+
+
+class _Generated:
+    def refusal(self, path: str, source: bytes) -> str:
+        return f"{GENERATED_REFUSAL} (marker:@generated)"
+
+
+def test_a_generated_file_no_parser_reads_keeps_its_reason() -> None:
+    """A generated file is indexed for its declarations; one no parser reads keeps the
+    reason the counters report it under, and its earlier rows go."""
+    repo = _Repo()
+    stats = _ingest_no_parser(repo, denylist=_Generated())
+    assert (stats.excluded, stats.declared_only) == (
+        f"{GENERATED_REFUSAL} (marker:@generated)",
+        True,
+    )
+    assert stats.call_sources == ["s1"] and len(repo.inserted["code_files"]) == 1
 
 
 def test_a_deleted_file_takes_its_contract_rows_before_its_file_row() -> None:
