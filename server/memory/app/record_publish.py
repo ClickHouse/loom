@@ -34,10 +34,10 @@ PUBLISHER = pg_publish_jobs.Publisher(pg_records.KIND, pg_records.RECORDS, send=
 
 async def send_held(job: jobs.Job, **made: Any) -> None:
     """Send the rows of the writer's held job under its lease, then delete the job
-    (`jobs.finish_held`), or leave it done (`jobs.complete`) when an insert was sent again
-    after a dropped connection: the first one may still run on the server, and a fence waits
-    it out. A send that fails or outlasts the lease releases the job to the publish loop and
-    raises PublicationPending with `made`."""
+    (`jobs.finish_held`), or leave it done (`jobs.complete`) when an insert was, or may have
+    been, sent again after a dropped connection: the first one may still run on the server,
+    and a fence waits it out. A send that fails or outlasts the lease releases the job to the
+    publish loop and raises PublicationPending with `made`."""
     try:
         pg_lease.check_lease(job.deadline)
         with rmt_carry.claim_writes(job.deadline, keep_resent=True) as unanswered:

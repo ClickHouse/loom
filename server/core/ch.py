@@ -1750,8 +1750,9 @@ async def _make_driver(
         log.warning(
             "clickhouse-connect %s is not a release whose resend of a batch is counted "
             "(%s): a memory write on the ClickHouse authority that ClickHouse refuses keeps "
-            "its fences until they expire, and on the Postgres authority a purge, an erasure "
-            "or a redaction waits out the sends of the shared rows and records just written",
+            "its fences until they expire, and on the Postgres authority a purge, an "
+            "erasure, a redaction or a demote waits out the sends of the shared rows and "
+            "records just written",
             _DRIVER_RELEASE or "of an unknown release",
             ", ".join(_RESEND_COVERED_DRIVERS),
         )

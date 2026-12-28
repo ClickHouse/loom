@@ -604,8 +604,9 @@ async def test_a_held_job_is_sent_under_its_lease_then_deleted(
     assert sends == ["send", "finish"]
 
 
+@pytest.mark.parametrize("by", ["client", "driver"])
 async def test_a_held_job_whose_insert_was_sent_again_is_left_done(
-    sends: list[str], monkeypatch: pytest.MonkeyPatch
+    sends: list[str], monkeypatch: pytest.MonkeyPatch, by: str
 ) -> None:
     """Fails when the job is deleted while its first insert may still run on the server: a
     purge would not wait that insert out."""
@@ -613,8 +614,11 @@ async def test_a_held_job_whose_insert_was_sent_again_is_left_done(
 
     async def send(_batch: Any) -> None:
         rmt_carry.note_send("cut")  # its connection dropped before an answer
-        rmt_carry.note_send("again")
-        rmt_carry.note_ended("again")
+        if by == "client":
+            rmt_carry.note_send("again")
+            rmt_carry.note_ended("again")
+        else:  # the driver's own resend carries the same id
+            rmt_carry.note_ended("cut", resent=True)
         sends.append("send")
 
     monkeypatch.setattr(shared_publish, "send", send)

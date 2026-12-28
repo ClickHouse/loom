@@ -561,12 +561,13 @@ async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
     """`send`, a writer's send of the job its commit holds (`jobs.enqueue_held`), run under
     the job's lease, then the job deleted (`jobs.finish_held`) once ClickHouse has answered
     every insert the send made: nothing of it can still land, so a purge or an erasure that
-    follows has no run of it to wait out. An insert that lost its connection and was sent
-    again may still run on the server: the job is then left done (`jobs.complete`), and a
-    fence waits the insert bound out. A send that fails or outruns the lease releases the
-    job to the publish loop (`jobs.fail` with a retry, whose `fenced_until` an erasure waits
-    out) and raises: the commit stands. A job an erasure, a redaction or a demote took while
-    the send ran is left to them: its fence waited the send out."""
+    follows has no run of it to wait out. An insert that lost its connection and was, or may
+    have been, sent again may still run on the server: the job is then left done
+    (`jobs.end_held`), and a fence waits the insert bound out. A send that fails or outruns
+    the lease releases the job to the publish loop (`jobs.fail` with a retry, whose
+    `fenced_until` an erasure waits out) and raises: the commit stands. A job an erasure, a
+    redaction or a demote took while the send ran is left to them: its fence waited the send
+    out."""
     try:
         pg_lease.check_lease(job.deadline)
         with rmt_carry.claim_writes(job.deadline, keep_resent=True) as unanswered:
