@@ -232,6 +232,20 @@ describe("text rows", () => {
     expect(sentValue(words, "")).toEqual({ decision_categories: [] });
   });
 
+  // Fails when the mining of uploads is not an off-or-on row only an admin changes, as the
+  // server holds it, counts as a governance change, or is sent as anything but a boolean.
+  it("send the mining of uploads as a boolean, a row only an admin changes", () => {
+    const mined = SETTING_FIELDS.find((f) => f.name === "mine_uploads")!;
+    const held = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const info = { ...held, created_at: "", updated_at: "" };
+    expect(mined).toMatchObject({ tab: "governance", governance: false, control: "on_off", adminOnly: true });
+    expect(mined.label).toBe("Mine uploads");
+    expect(storedText(mined, { ...info, mine_uploads: false })).toBe("off");
+    expect(storedText(mined, { ...info, mine_uploads: true })).toBe("on");
+    expect(sentValue(mined, "on")).toEqual({ mine_uploads: true });
+    expect(sentValue(mined, "off")).toEqual({ mine_uploads: false });
+  });
+
   // Fails when a limit shows on a namespace's settings, whose save would name it ignored,
   // reads the deployment's default as a limit of its own, or sends that default as anything
   // but "", which is how collection.settings_set clears a limit.

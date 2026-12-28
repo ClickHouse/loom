@@ -957,3 +957,46 @@ async def test_the_reconcile_makes_each_writers_head_the_active_record_of_its_ke
         replaced: "superseded",
     }
     assert await records_boot.reconcile_after_restore(after, apply=False, ch=client) == (0, 0)
+
+
+async def test_the_relabel_sends_a_head_again_at_its_version_with_its_writers_label(
+    stores: str, ch_client: Any
+) -> None:
+    """A head published with the defaults whose writer's row took a removal since is sent
+    again at its own version with that row's label, its field rows too, and every other
+    column of each as it was; a head its projection row already labels as its writer's row
+    is not sent, and once the walk's pages have read every head of the org a page sends
+    nothing. The pages read this org's heads alone (`only`), as a round of one org does,
+    for a walk started before the org's first job."""
+    org = unique_org("recrelabel")
+    since = await records_copy.clock()
+    await _schema(org)
+    drifted = await h.handle_memory_record_write(_write(org, name="Acme", rating="5"))
+    await h.handle_memory_record_write(_write(org, name="Beta", rating="4"))
+    key = await pg.fetchval(
+        "SELECT memory_key FROM loom.records WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        drifted.record_id,
+    )
+    removal = ["hr#3:default_label"]
+    await _live_row(org, key, "agent-1", "vendor", reach_removed=removal)
+    of_record = "WHERE org = {org:String} AND record_id = {rid:UUID}"
+    by_id = f"SELECT * FROM loom.memory_records FINAL {of_record}"
+    fields_by_id = f"SELECT * FROM loom.memory_record_fields FINAL {of_record} ORDER BY field_name"
+    params = {"org": org, "rid": drifted.record_id}
+    (before,) = ch_client.query(by_id, parameters=params).named_results()
+    fields_before = list(ch_client.query(fields_by_id, parameters=params).named_results())
+    client = ch.get_client()
+    start = records_copy.HEADS_START
+    page = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
+    assert (page.read, page.sent, page.skipped, page.held) == (2, 1, 0, False)
+    assert (await _publish()).completed == 1
+    (after,) = ch_client.query(by_id, parameters=params).named_results()
+    assert after == before | {"reach_removed": removal}
+    fields_after = list(ch_client.query(fields_by_id, parameters=params).named_results())
+    assert fields_before and all(r["version"] == before["version"] for r in fields_before)
+    assert fields_after == [r | {"reach_removed": removal} for r in fields_before]
+    rest = await records_boot.relabel_page(page.last or [], [], since=since, ch=client, only=org)
+    assert rest == records_boot.RelabelPage(0, 0, 0, None)
+    again = await records_boot.relabel_page(start, [], since=since, ch=client, only=org)
+    assert (again.read, again.sent) == (2, 0)

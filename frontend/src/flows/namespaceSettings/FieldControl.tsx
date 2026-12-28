@@ -78,6 +78,9 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   label_person_writes:
     "On: a person's write here carries the label of what their run read, as an agent's does, " +
     "and a personal agent's write that says nothing of where it came from is refused.",
+  mine_uploads:
+    "Uploaded meeting transcripts and documents are mined for decisions. " +
+    "Mined within the deployment's daily mining budget per source; the spend shows on Health under Uploaded files.",
   recall_per_item:
     "Binds agents, bots, tokens and the CLI on the recall reads, deliberate or not, and on the reads " +
     "Loom's clients of this release, or any client that sends the automatic mark, make on their own " +
@@ -128,13 +131,14 @@ const DENY_LABELS: Readonly<Partial<Record<SettingField["name"], string>>> = {
 };
 
 /** An allow-or-deny, an on-or-off or a choice row: a select whose pick is the row's draft,
- *  sent by the tab's Save. A row only an admin changes is locked for anyone else, and says
- *  so. */
+ *  sent by the tab's Save, with its help. A row only an admin changes is locked for anyone
+ *  else, and says so before its help. */
 function ChoiceControl({ field, subject, admin, text, edit, disabled }: FieldControlProps) {
   const id = useId();
   const locked = field.adminOnly && !admin;
-  const hint = locked ? `Only an admin of the ${subject.kind} changes this.` : HINTS[field.name];
-  const described = hint ? `${id}-hint` : undefined;
+  const reason = locked ? `Only an admin of the ${subject.kind} changes this.` : "";
+  const help = HINTS[field.name] ?? "";
+  const described = reason || help ? `${id}-hint` : undefined;
   return (
     <div>
       <Select
@@ -146,9 +150,11 @@ function ChoiceControl({ field, subject, admin, text, edit, disabled }: FieldCon
         onSelect={edit}
         options={[...choices(field)]}
       />
-      {hint && (
+      {described && (
         <p id={described} className="m-0 mt-1 text-xs text-text-muted">
-          {hint}
+          {reason && <span>{reason}</span>}
+          {reason && help && " "}
+          {help}
         </p>
       )}
     </div>

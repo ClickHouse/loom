@@ -768,7 +768,7 @@ def test_a_label_scope_shapes_a_precedent_as_stored_precedents_were_hashed() -> 
     assert shape == (
         '{"scopes":[[["a"],[],false,[["a~derived",[5]]],["g1#0","g2#0"],[],"o",'
         '[["g1#0","g2#0"],[["user:p@o.test","user:p@o.test/bot"],"user:p@o.test/"],'
-        '"user:bot:fam#kept"],[],[],""]]}'
+        '"user:bot:fam#kept"],[],[],"",null]]}'
     )
 
 

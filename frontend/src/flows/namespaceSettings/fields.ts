@@ -125,6 +125,15 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     adminOnly: true,
   },
   {
+    name: "mine_uploads",
+    tab: "governance",
+    // Mining reads what the collection already holds; it widens or narrows no one's reads.
+    governance: false,
+    label: "Mine uploads",
+    control: "on_off",
+    adminOnly: true,
+  },
+  {
     name: "label_settings",
     tab: "governance",
     governance: true,
