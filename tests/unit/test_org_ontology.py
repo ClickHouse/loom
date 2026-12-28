@@ -283,7 +283,7 @@ def test_a_set_inherited_refusal_at_the_org_layer_names_the_org_register() -> No
         org="acme", namespace=ORG_LAYER, kind="relation_verb", name="blocks", action="hide"
     )
     term = Term(kind="relation_verb", name="blocks", status="pending", origin="seed")
-    refused = ontology_inherited._refusal(inp, Refused("pending_copy"), term)
+    refused = ontology_inherited.refusal(inp, Refused("pending_copy"), term)
     assert "pending in org acme; accept it with org.register_ontology" in refused.message
 
 

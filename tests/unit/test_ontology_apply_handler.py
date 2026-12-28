@@ -34,7 +34,8 @@ each of which applies back; a part's base cut from the earlier whole version app
 term that moved between parts, and retires once what no part holds; and parts whose
 writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
 term. A prune with no base sent again with the same `expect` is refused
-`changed_since_preview`, and planned again it steps its seed relations again."""
+`changed_since_preview`, and planned again it steps its seed relations again. A row that
+drops the namespace's copy of a seed relation the org hides is refused `not_inherited`."""
 
 from __future__ import annotations
 
@@ -1577,6 +1578,56 @@ async def test_an_apply_follows_hides_and_adds_org_terms_and_refuses_one_it_does
     assert {n: again[n] for n in ("invoice", "customer", "refund")} == dict.fromkeys(
         ("invoice", "customer", "refund"), "same"
     )
+
+
+_BLOCKS = {"kind": "relation_verb", "name": "blocks"}
+
+
+@pytest.mark.parametrize(
+    ("own", "entry", "prune"),
+    [
+        ("accepted", {**_BLOCKS, "follow": "seed"}, False),
+        ("accepted", {"name": "customer"}, True),
+        ("tombstoned", {**_BLOCKS, "follow": "seed"}, False),
+        ("tombstoned", {**_BLOCKS, "hide": "seed"}, False),
+    ],
+)
+async def test_a_row_that_drops_the_copy_of_a_seed_relation_the_org_hides_is_refused(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+    entry: dict[str, Any],
+    prune: bool,
+) -> None:
+    """Fails when an apply drops eng's copy of a seed relation the org hides, shown or
+    hidden in eng, through a `follow: seed` row, a hide that keeps no relation field, or
+    a prune of a file that leaves the copy out: the org's hide would then leave the
+    relation applying nowhere in eng, which `namespace.set_inherited_ontology` refuses of
+    the follow (`not_inherited`)."""
+    await _org_layer(table, monkeypatch)
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _held("_org", "relation_verb", "blocks", "tombstoned_unused"),
+            _held("eng", "relation_verb", "blocks", own, inverse="held_up_by"),
+        ],
+    )
+    document = _doc(entry)
+    row = {r.name: r for r in (await _plan(document, prune=prune)).rows}["blocks"]
+    assert row.action == "refused" and row.refusal is not None
+    assert (row.refusal.reason, row.refusal.field, row.refusal.text) == (
+        "not_inherited",
+        "name",
+        "Not applied: blocks is hidden at org acme; an org admin shows it with "
+        "org.set_inherited_ontology.",
+    )
+    before = table.final()
+    with pytest.raises(ValidationError) as refused:
+        await _apply(document, prune=prune)
+    assert refused.value.extra["reason"] == "plan_refused"
+    assert table.final() == before
 
 
 async def test_create_only_keeps_an_org_term_the_namespace_inherits_whatever_its_entry_says(

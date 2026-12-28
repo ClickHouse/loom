@@ -963,6 +963,16 @@ function Vocabulary({
   // The rows whose status write runs: a row takes one write at a time, the others stay free.
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const busy = useRef(new Set<string>());
+  // The rows whose org-scope dry run runs: each row's menu button and the status line say
+  // "Checking reach…".
+  const [checking, setChecking] = useState<ReadonlySet<string>>(() => new Set());
+  const checkingOf = (key: string) => (on: boolean) =>
+    setChecking((was) => {
+      const next = new Set(was);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
   // "What changed" opened or closed by hand, by term: open under Possibly stale otherwise.
   const [disclosed, setDisclosed] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // The status line's sentence (a confirmation, a link to a term its filter does not list),
@@ -1031,13 +1041,16 @@ function Vocabulary({
     latest.current = vocab;
   }, [vocab]);
   // After a switch of scope the focus stays on the switch, and the status line names the
-  // vocabulary listed now with its count once the list is read: "Org acme: 12 terms".
+  // vocabulary listed now with its count once the list is read: "Org acme: 12 terms". It
+  // counts the rows listed then, so it shows only while those are the rows listed: a filter,
+  // Origin, Find or a re-read after a change drops it.
   const toAnnounce = useRef(announce);
+  const [switchedTo, setSwitchedTo] = useState<{ rows: OntologyEntry[]; sentence: string } | null>(null);
   useEffect(() => {
     if (!toAnnounce.current || data === null) return;
     toAnnounce.current = false;
     const listed = orgScope ? docsText("ui.structure.scope_org", { org: identity.org }) : identity.namespace;
-    setNotice(docsCount("ui.structure.scope_listed", rows.length, { scope: listed }));
+    setSwitchedTo({ rows, sentence: docsCount("ui.structure.scope_listed", rows.length, { scope: listed }) });
   }, [data]);
 
   // After a confirmation the list is read again at the person's next action in the page (a
@@ -1273,7 +1286,7 @@ function Vocabulary({
         // An org term's change reaches every namespace that inherits it: asked with its reach
         // first. Making a term the namespace's own is a namespace's alone.
         const preview = () => registerOntologyTerm(identity, e, sent, { dryRun: true });
-        if (action !== "own" && !(await reachConfirmed(identity, name, action, preview))) return;
+        if (action !== "own" && !(await reachConfirmed(identity, name, action, preview, checkingOf(key)))) return;
         const answer = await registerOntologyTerm(identity, e, sent);
         // Nothing was written: the term already stood so, by a change made after the list was
         // read. There is nothing to undo, and an Undo would write over that change.
@@ -1288,19 +1301,20 @@ function Vocabulary({
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
           // Over the term as the list last read it, and only as this change left it; at the org
-          // scope asked with its reach, as the change was.
+          // scope asked with its reach, as the change was. The row is busy until it is written.
           const undo = async () => {
             const term = { ...(latest.current.entries.find((x) => termKey(x) === key) ?? e), sha256: answer.sha256 };
             const back = { status: e.status };
             const pending = e.status === "pending";
-            const preview = async () => {
-              const dry = await registerOntologyTerm(identity, term, back, { dryRun: true });
-              // The toast left as its Undo ran: the confirm gives the focus back to the row.
-              focusUndone(key, at);
-              return dry;
-            };
+            const preview = () => registerOntologyTerm(identity, term, back, { dryRun: true });
+            // The toast left as its Undo ran: at the org scope the row takes the focus while
+            // its reach is checked, and the confirm gives it back there.
+            if (orgScope) focusUndone(key, at);
+            busy.current.add(key);
+            setBusyKeys(new Set(busy.current));
             try {
-              if (!(await reachConfirmed(identity, name, pending ? "restore_pending" : "restore", preview))) return;
+              const restore = pending ? "restore_pending" : "restore";
+              if (!(await reachConfirmed(identity, name, restore, preview, checkingOf(key)))) return;
               await registerOntologyTerm(identity, term, back);
               toast(docsText(pending ? "ui.structure.restored_pending" : "ui.structure.restored", { name }), "ok");
               undoneRow.current = { key, index: at };
@@ -1308,6 +1322,9 @@ function Vocabulary({
             } catch (err) {
               failed(err);
               focusUndone(key, at);
+            } finally {
+              busy.current.delete(key);
+              setBusyKeys(new Set(busy.current));
             }
           };
           toast(docsText(said, { name }), "ok", {
@@ -1322,7 +1339,7 @@ function Vocabulary({
         setBusyKeys(new Set(busy.current));
       }
     },
-    [identity, refresh, settle],
+    [identity, refresh, settle, orgScope],
   );
 
   // How a seed term's change says it failed: one refused because the term changed after the
@@ -1374,7 +1391,7 @@ function Vocabulary({
       setBusyKeys(new Set(busy.current));
       try {
         const preview = () => setInherited(identity, e, "follow", { dryRun: true });
-        if (!(await reachConfirmed(identity, name, "follow", preview))) return;
+        if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key)))) return;
         await setInherited(identity, e, "follow");
         toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();
@@ -1549,18 +1566,25 @@ function Vocabulary({
           back === "copy"
             ? registerOntologyTerm(identity, answer.entry, copyFields(answer.previous), { dryRun })
             : setInherited(identity, answer.entry, back, { dryRun });
-        const preview = async () => {
-          const dry = await send(true);
-          // The toast left as its Undo ran: the confirm gives the focus back to the row.
-          focusUndone(key, at);
-          return dry;
-        };
+        const preview = () => send(true);
         return async () => {
+          // The toast left as its Undo ran: at the org scope the row takes the focus while its
+          // reach is checked, and the confirm gives it back there. The row is busy until the
+          // Undo is written.
+          if (orgScope) focusUndone(key, at);
+          busy.current.add(key);
+          setBusyKeys(new Set(busy.current));
           try {
-            if (back !== "inherit_memory_facts" && !(await reachConfirmed(identity, e.name, back, preview))) return;
+            const asked =
+              back === "inherit_memory_facts" ||
+              (await reachConfirmed(identity, e.name, back, preview, checkingOf(key)));
+            if (!asked) return;
             done(back, (await send(false)).entry ?? undefined);
           } catch (err) {
             undoFailed(back)(err);
+          } finally {
+            busy.current.delete(key);
+            setBusyKeys(new Set(busy.current));
           }
         };
       };
@@ -1568,8 +1592,9 @@ function Vocabulary({
         const preview = () => setInherited(identity, e, action, { dryRun: true });
         const asked =
           action === "use_for_memory_facts"
-            ? await memoryFactsConfirmed(identity, e)
-            : action === "inherit_memory_facts" || (await reachConfirmed(identity, e.name, action, preview));
+            ? await memoryFactsConfirmed(identity, e, checkingOf(key))
+            : action === "inherit_memory_facts" ||
+              (await reachConfirmed(identity, e.name, action, preview, checkingOf(key)));
         if (!asked) return;
         const answer = await setInherited(identity, e, action);
         if (!answer.written) toast(docsText("ui.structure.unchanged", { name: e.name }), "info");
@@ -1827,7 +1852,11 @@ function Vocabulary({
       {linked && <span hidden data-focus-pending={`term:${linked}`} />}
       {/* Each sentence its own node, so a list emptied under a kept sentence says only that. */}
       <p role="status" className="m-0 mt-2 text-sm text-text-muted">
+        {switchedTo?.rows === rows && <span>{switchedTo.sentence} </span>}
         {notice && <span>{notice} </span>}
+        {/* Said here too while the row's menu button says it: a screen reader does not say
+            the new name of a button already focused, and a row not drawn has none. */}
+        {checking.size > 0 && <span>{docsText("ui.structure.reach_checking")} </span>}
         {/* An empty list is said by the first-run block. */}
         {data !== null && entries.length > 0 && rows.length === 0 && <span>{empty}</span>}
       </p>
@@ -1852,6 +1881,7 @@ function Vocabulary({
               confirmReason={confirmReason}
               inheritedReason={inheritedReason}
               busy={busyKeys.has(termKey(e))}
+              checking={checking.has(termKey(e))}
               expanded={disclosed.get(termKey(e)) ?? filter === "stale"}
               settled={settled?.key === termKey(e) ? settled : null}
               onEdit={edit}

@@ -69,16 +69,19 @@ export function confirmReach(
  * where, and the person confirms that (`confirmReach`). In a namespace it reaches no other
  * one and goes ahead unasked, with no dry run. A dry run refuses as the change would, so a
  * refusal, like any other failure, throws before anything is asked, for the caller to say
- * as it says the change's own.
+ * as it says the change's own. `checking` is told when the dry run starts and ends, for the
+ * opener to say "Checking reach…" meanwhile.
  */
 export async function reachConfirmed(
   scope: { org: string; namespace: string },
   name: string,
   action: ReachAction,
   preview: () => Promise<{ reach?: Reach | null }>,
+  checking: (on: boolean) => void = () => {},
 ): Promise<boolean> {
   if (!isOrgScope(scope)) return true;
-  const { reach } = await preview();
+  checking(true);
+  const { reach } = await preview().finally(() => checking(false));
   return confirmReach(name, reach, action, scopeWords(scope));
 }
 

@@ -48,4 +48,26 @@ describe("memoryFactsConfirmed", () => {
       confirmLabel: "Use for memory facts",
     });
   });
+
+  // Fails if the org's dry run runs with its opener saying nothing, or says "Checking
+  // reach…" past the dry run or in a namespace, where no reach is checked.
+  it("tells the opener the org's reach is checked while the dry run runs", async () => {
+    const said: string[] = [];
+    const dryRun = async () => {
+      said.push("dry run");
+      return { consequence } as InheritedAnswer;
+    };
+    const confirm = async () => {
+      said.push("confirm");
+      return true;
+    };
+    vi.mocked(setInherited).mockImplementationOnce(dryRun).mockImplementationOnce(dryRun);
+    vi.mocked(confirmAction).mockImplementationOnce(confirm).mockImplementationOnce(confirm);
+    const checking = (on: boolean) => said.push(on ? "checking" : "checked");
+    await memoryFactsConfirmed({ org: "acme", namespace: ORG_LAYER }, CAUSED_BY, checking);
+    expect(said).toEqual(["checking", "dry run", "checked", "confirm"]);
+    said.length = 0;
+    await memoryFactsConfirmed({ org: "acme", namespace: "billing" }, CAUSED_BY, checking);
+    expect(said).toEqual(["dry run", "confirm"]);
+  });
 });

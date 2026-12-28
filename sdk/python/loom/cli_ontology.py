@@ -1054,9 +1054,7 @@ _SHADOWED = (
 )
 
 
-def render_show(
-    entry: Mapping[str, Any], confirm: str = "", *, org: str = "", namespace: str = ""
-) -> str:
+def render_show(entry: Mapping[str, Any], confirm: str = "", *, org: str, namespace: str) -> str:
     """Every field of a term that holds a value, one per line under its heading line; each
     code ref with its state and what changed, the last confirmation, that the namespace's
     copy of a seed relation the org hides keeps applying there, whether it is a decision
@@ -1105,10 +1103,9 @@ def render_show(
             field("origin", f"Loom's seed vocabulary, {copied}")
         if entry.get("org_hidden") and not entry.get("hidden"):
             # as the dashboard row says it: the org's hide stops at this copy
-            ns = _line(namespace)
             lines.append(
                 f"  Org {_line(org)} hides {_line(entry.get('name'))}; "
-                f"{ns}'s copy keeps applying here."
+                f"{_line(namespace)}'s copy keeps applying here."
             )
         field("changed", f"{entry.get('updated_at')} by {entry.get('created_by') or '-'}")
     if entry.get("reserved"):

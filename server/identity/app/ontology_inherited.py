@@ -302,7 +302,7 @@ async def _change(input: NamespaceSetInheritedOntologyInput) -> _Changed:
     onto.check_precondition(input.name, input.if_match_sha256, stored, view)
     onto.check_inherited_precondition(input.name, org, input.if_match_inherited_sha256, org_row)
     if isinstance(moved, Refused):
-        raise _refusal(input, moved, term)
+        raise refusal(input, moved, term)
     if term.origin == "org":
         await onto.require_org_fleet()
     row = _row(input, stored, moved, org_row if term.origin == "org" else None)
@@ -520,9 +520,9 @@ def _claims(term: Term) -> bool:
     return term.status == "pending" or bool(term.memory_facts) and not term.hidden
 
 
-def _refusal(
-    input: NamespaceSetInheritedOntologyInput, why: Refused, term: Term
-) -> ValidationError:
+def refusal(input: NamespaceSetInheritedOntologyInput, why: Refused, term: Term) -> ValidationError:
+    """The 422 of `input`'s action over `term`, which `transition` refused (`why`); an
+    apply words a file row's move with it too (`ontology_plan_apply`)."""
     key: str = why.reason
     scope = input.namespace
     # a hidden copy is shown before it follows; a hidden term that keeps no copy has

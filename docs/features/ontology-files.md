@@ -71,6 +71,8 @@ A copy a register made also stores the seed's relation fields the register did n
 
 `memory_facts: true` or `false` on a seed relation says the namespace chose whether memory facts use it; left out, the namespace takes the org's choice where the org layer sets the relation, else the seed's default, not used.
 
+Of a seed relation the org hides, a row that drops the namespace's copy is refused `not_inherited`: a `follow: seed`, a `hide: seed` that sets no relation field, or a prune of a file that leaves the copy out. The org's hide would leave the relation applying nowhere in the namespace, so `namespace.set_inherited_ontology` refuses that follow too.
+
 A namespace also inherits its [org's terms](team-vocabulary.md#org-vocabulary). A document lists the ones the namespace stores a row of, with the same three keys naming `org`. The fields an org term shares are every field but `code_refs`, `entity` and the aliases the namespace adds:
 
 | Key            | Means                                               | The entry holds                                                                                         |

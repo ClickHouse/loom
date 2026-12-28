@@ -152,6 +152,7 @@ export const TermRow = memo(function TermRow({
   confirmReason,
   inheritedReason,
   busy,
+  checking = false,
   expanded,
   settled,
   onEdit,
@@ -179,6 +180,9 @@ export const TermRow = memo(function TermRow({
   confirmReason: Reason;
   inheritedReason: Reason;
   busy: boolean;
+  /** The dry run of an org-scope change of the term runs: its menu button says "Checking
+   *  reach…". */
+  checking?: boolean;
   /** "What changed" is open. */
   expanded: boolean;
   /** The confirmation of this term the page has not read the list again after. */
@@ -366,7 +370,9 @@ export const TermRow = memo(function TermRow({
                 )}
               </Unavailable>
             )}
-            {menu.length > 0 && <RowMenu name={name} items={menu} />}
+            {menu.length > 0 && (
+              <RowMenu name={name} items={menu} busy={checking ? docsText("ui.structure.reach_checking") : undefined} />
+            )}
           </div>
         }
       >

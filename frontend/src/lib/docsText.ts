@@ -1191,6 +1191,9 @@ export const DOCS_TEXT = {
     "Every namespace of {org} inherits these terms; each namespace can follow, copy or hide them.",
   // Said beside the org scope's help where other sections show (a memory namespace's).
   "ui.structure.scope_org_others": "Other sections on this page are {namespace}'s.",
+  // A row whose org-scope dry run runs, on its menu button and in the status line: the
+  // confirm opens once the reach is in.
+  "ui.structure.reach_checking": "Checking reach…",
   // The status line after a switch of scope: the vocabulary listed now, and its terms.
   "ui.structure.scope_listed": "{scope}: {n} terms",
   "ui.structure.scope_listed_one": "{scope}: 1 term",

@@ -101,6 +101,17 @@ describe("ChoiceGroup", () => {
     expect(screen.getByRole("radiogroup", { name: "Size" })).toHaveAccessibleDescription("Needs a desk.");
   });
 
+  // Fails when the group with no description draws no box of its own (`display: contents`):
+  // a parent's `space-y-*` margin then reaches nothing, and the group sits flush against
+  // what follows it.
+  it("draws the full-width box the group's own root draws when it has no description", () => {
+    const { container } = render(<Harness />);
+    const box = container.firstElementChild;
+    expect(box).toContainElement(screen.getByRole("radiogroup", { name: "Size" }));
+    expect(box).toHaveClass("w-full");
+    expect(box).not.toHaveClass("contents");
+  });
+
   it("passes axe, with an unavailable option too", async () => {
     const { container, unmount } = render(<Harness />);
     expect(await axeViolations(container)).toEqual([]);
