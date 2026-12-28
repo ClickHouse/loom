@@ -298,8 +298,9 @@ def test_the_command_refuses_what_it_cannot_price_or_send(
 
 
 def test_the_command_needs_the_query_rate(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as refused:
         ec.parse_args([*WITHOUT_RATE, "--gpus", "0"])
+    assert refused.value.code == ec.REFUSED
     assert "required: --queries-a-second" in capsys.readouterr().err
 
 
@@ -428,7 +429,7 @@ def test_a_gpu_run_prices_its_tokens_and_judges_them(
     ("dollars", "first_query_s", "outcome", "code"),
     [
         (0.001, 0, "pass", 0),
-        (0.01, 0, "reprice", 1),  # between the line and the provider's price
+        (0.01, 0, "reprice", 4),  # between the line and the provider's price
         (0.001, 0.05, "slow", 1),  # one query of three past 30 ms: the p99, not the p50
     ],
 )
@@ -460,7 +461,7 @@ def test_a_gpu_run_under_the_provider_price_is_judged_on_the_line_and_the_p99(
         ((0.1, 0.9), 0.001, 0.05, "harness", 3),
         # ...and a miss on the other phase's figure stands...
         ((0.9, 0.1), 0.001, 0.05, "slow", 1),
-        ((0.1, 0.9), 0.01, 0, "reprice", 1),
+        ((0.1, 0.9), 0.01, 0, "reprice", 4),
         # ...apart from the line's beside a p99 the harness bound past 30 ms.
         ((0.1, 0.9), 0.01, 0.05, "harness", 3),
     ],

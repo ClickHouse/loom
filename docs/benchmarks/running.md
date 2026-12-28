@@ -1229,13 +1229,14 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   --line-usd <line> --queries-a-second <peak rate> --out /tmp/embedder_cost.json
 ```
 
-It exits 0 when the run passes, 1 on any other outcome or a crash, 3 on `harness`, and 2
-when it refuses the command or the content settings, before it sends anything. `--gpus 0` is
-a CPU run: it checks that the endpoint answers every input at the content width and that the
-harness counts and times them, exits 0 when they do, and gives no verdict, since a CPU's
-rate says nothing of a GPU's. `--windows N` sends only the first N windows: the rate is
-steady, so a sample that keeps the GPU busy for some minutes measures it. A CPU serves a
-light load, such as the first 60 windows and 20 queries in a few minutes:
+It exits 0 when the run passes, 4 on `reprice`, 3 on `harness`, 2 when it refuses the
+command or the content settings, before it sends anything, and 1 on any other outcome or a
+crash. A `reprice` is no failure: the self-hosted model stays, at the measured cost.
+`--gpus 0` is a CPU run: it checks that the endpoint answers every input at the content
+width and that the harness counts and times them, exits 0 when they do, and gives no
+verdict, since a CPU's rate says nothing of a GPU's. `--windows N` sends only the first N
+windows: the rate is steady, so a sample that keeps the GPU busy for some minutes measures
+it. A CPU serves a light load, such as the first 60 windows and 20 queries in a few minutes:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/scifact \

@@ -6,9 +6,10 @@ It runs two phases against the endpoint the content settings name, through the c
 embedder's client (`content_embedder`): a BEIR corpus's windows in batch calls and nothing
 else, whose tokens a second on one GPU price a million tokens, then single-text queries at
 random gaps with no batch call in flight, which give the p50 and p99. Exit 0 when a GPU run
-passes or a CPU run (`--gpus 0`) answers every input, 3 when the harness itself may have set
-a figure that decides a GPU run (no verdict: run it again from a faster core), 2 when it
-refuses the command or the content settings, and 1 when the gate fails or the run crashes.
+passes or a CPU run (`--gpus 0`) answers every input, 4 on `reprice` (no failure: only the
+cost line moves), 3 when the harness itself may have set a figure that decides a GPU run (no
+verdict: run it again from a faster core), 2 when it refuses the command or the content
+settings, and 1 when the gate fails or the run crashes.
 How to run it and how it judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
@@ -42,6 +43,9 @@ QUERY_P99_MS = 30.0
 HARNESS_CPU_SHARE = 0.8
 # Below this share of --queries-a-second sent, the server took a lighter load than asked.
 OFFERED_SHARE = 0.95
+# The exit code of a GPU run above the line that costs less than the provider and meets the
+# p99: no failure, so the self-hosted model stays and only its cost line is repriced.
+REPRICE = 4
 # The exit code of a GPU run with no verdict.
 NO_VERDICT = 3
 # The exit code of a refused command or settings, as argparse exits on a refused flag.
@@ -259,7 +263,8 @@ OUTCOMES = {
 
 def finish(result: dict[str, Any], out: Path | None) -> int:
     """Write the report to `out`, print it and its outcome; 0 when a GPU run passes or a CPU
-    run answered every input, `NO_VERDICT` when a GPU run gives none, else 1."""
+    run answered every input, `REPRICE` on a reprice, `NO_VERDICT` when a GPU run gives none,
+    else 1."""
     if out:
         out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=1))
@@ -269,6 +274,8 @@ def finish(result: dict[str, Any], out: Path | None) -> int:
         return 0
     outcome = judged["outcome"]
     print(OUTCOMES[outcome].format(**judged), file=sys.stderr)
+    if outcome == "reprice":
+        return REPRICE
     if outcome == "harness":
         return NO_VERDICT
     return 0 if outcome == "pass" else 1
