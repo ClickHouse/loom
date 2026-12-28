@@ -521,8 +521,9 @@ suggestion applies to the string branch. Other branches may copy an
 existing value. The parser must return a `NamedTuple` defined in its
 module. When the parser reads keyword options, the constructor must
 forward them. The client checks direct writes and simple comparisons
-against literal keys. Inspect the source for computed keys, changes in
-helpers and the values passed at runtime.
+against literal keys. A nested check that rejects a key or a bulk
+update can prevent a suggestion. Inspect the source for computed keys,
+changes in helpers and the values passed at runtime.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks

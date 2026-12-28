@@ -234,6 +234,24 @@ def _option_keys(
     return keys
 
 
+def _nested_key_guard(step: ast.If | ast.Assert, key: str) -> bool:
+    if isinstance(step, ast.Assert) or not any(
+        isinstance(node, (ast.Raise, ast.Assert))
+        for branch in (*step.body, *step.orelse)
+        if not isinstance(branch, ast.Raise)
+        for node in ast.walk(branch)
+    ):
+        return False
+    # Using the key to choose a validator is not a comparison of the key itself.
+    return any(
+        isinstance(term, ast.Compare)
+        and (_name(term.left) == key or any(_name(n) == key for n in term.comparators))
+        for node in ast.walk(step)
+        if isinstance(node, (ast.If, ast.Assert))
+        for term in ast.walk(node.test)
+    )
+
+
 def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
     """A loop can reject any option that reaches it, including one set by the caller."""
     match loop.target, loop.iter:
@@ -253,6 +271,9 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
     for step in loop.body:
         if not isinstance(step, (ast.If, ast.Assert)):
             continue
+        # A value check can quote the key in the exception without rejecting it.
+        if _nested_key_guard(step, key):
+            return True
         match step.test:
             case ast.Compare(ast.Name(name), [ast.In() | ast.NotIn() as op], [values]) if (
                 name == key
@@ -387,11 +408,16 @@ def _input(
     names: Mapping[str, int],
     caller: ast.FunctionDef,
 ) -> bool:
-    if fn.args.args[0].arg == field:
-        # The conditional store accepts only strings. None cannot take that path.
-        return not isinstance(_body(caller)[-1], ast.If)
     init = caller.args
     setup = _body(caller)[:-1]
+    parameter = fn.args.args[0].arg
+    sent = _option_keys(setup, init.kwarg.arg, set()) if init.kwarg and fn.args.kwarg else {}
+    # Passing a positional argument twice prevents the parser from running.
+    if parameter in sent:
+        return False
+    if parameter == field:
+        # The conditional store accepts only strings. None cannot take that path.
+        return not isinstance(_body(caller)[-1], ast.If)
     if (
         not fn.args.kwarg
         or names[fn.args.kwarg.arg] != 1
@@ -399,17 +425,14 @@ def _input(
         or field in {a.arg for a in (*init.args, *init.kwonlyargs)}
     ):
         return False
-    sent = _option_keys(setup, init.kwarg.arg, {field})
+    sent[field] = 0
     steps = _body(fn)[:-1]
     received = _option_keys(steps, fn.args.kwarg.arg, set(sent))
+    # A change after conversion can still affect a guard before the return.
     if _changes(setup, init.kwarg.arg, field, sent) or _changes(
-        before, fn.args.kwarg.arg, field, received
+        steps, fn.args.kwarg.arg, field, received
     ):
         return False
-    # A later guard can still reject the call, even after the slot is computed.
-    for step in steps[len(before) + 1 :]:
-        if any(_rejects_options(n, fn.args.kwarg.arg, received) for n in ast.walk(step)):
-            return False
     # A mapping lookup must distinguish an empty value from a missing one.
     for step in before:
         name, value = _assigned(step)

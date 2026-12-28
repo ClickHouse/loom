@@ -509,3 +509,51 @@ def test_a_rejected_sibling_option_can_also_stop_the_parse(post_conversion: bool
         _EXPECT,
         links=_LINKS,
     )
+
+
+@pytest.mark.parametrize("positional", [False, True])
+def test_forwarding_cannot_supply_the_positional_argument_twice(positional: bool) -> None:
+    if positional:
+        read = _VALUES.replace("parse_address(fragment)", "parse_address(fragment, **opts)")
+        parameter = "fragment"
+    else:
+        read = _FROM_OPTIONS
+        parameter = "path"
+    writer = _FORWARD.replace(
+        "self.parts =", f"options['{parameter}'] = name\n        self.parts ="
+    )
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+def test_a_nested_key_check_can_reject_the_component() -> None:
+    writer = _FORWARD.replace(
+        "self.parts =",
+        "for key in options:\n"
+        "            if key == 'query': continue\n"
+        "            elif key == 'fragment': raise TypeError(key)\n"
+        "        self.parts =",
+    )
+    _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "change", ["opts.setdefault('format', 'ascii')", "opts.update(format='ascii')"]
+)
+def test_a_key_added_after_conversion_can_stop_the_return(change: str) -> None:
+    read = _FROM_OPTIONS.replace(
+        "return Fields",
+        f"{change}\n    for key in opts:\n        if key != 'fragment': raise TypeError(key)\n    return Fields",
+    )
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+def test_a_validator_can_use_the_key_without_comparing_it() -> None:
+    read = _FROM_OPTIONS.replace(
+        "fragment = opts.",
+        "for key, value in opts.items():\n"
+        "        if value is not None:\n"
+        "            if len(value) > 500: raise ValueError(f'{key} too long')\n"
+        "            if not validators[key].accepts(value): raise ValueError(key)\n"
+        "    fragment = opts.",
+    )
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
