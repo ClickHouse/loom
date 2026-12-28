@@ -594,6 +594,48 @@ def test_a_private_read_bounds_its_agent() -> None:
     assert leg._chunk_identity(_q()) == ([], {})
 
 
+# The scan the chunk leg reads by while no graph or clusters serve it.
+CHUNK_SCAN = methods.scan_method("loom.memory_chunks")
+
+
+@pytest.mark.parametrize(
+    ("values", "over", "limit", "noted"),
+    [
+        (None, {}, 40, "hnsw|-|-"),
+        (None, {"run_id": "r1"}, 40, f"{CHUNK_SCAN}|filtered|filtered"),
+        (None, {"label": REMOVALS}, 40, f"{CHUNK_SCAN}|permission|permission"),
+        # A page past the ceiling is one a graph would serve.
+        (None, {}, 10**6, f"{CHUNK_SCAN}|page_size|-"),
+        # A scan runs no share count: on a scope the scan serves, any identity term counts.
+        ({(NS, vi.METHOD): "exact"}, {"user_id": "u"}, 40, f"{CHUNK_SCAN}|-|filtered"),
+        ({(NS, vi.METHOD): "exact"}, {}, 40, f"{CHUNK_SCAN}|-|-"),
+    ],
+    ids=["graph", "run", "removals", "page-size", "scan-bounded", "scan"],
+)
+@pytest.mark.asyncio
+async def test_the_chunk_leg_is_noted_as_the_memory_chunks_scope(
+    world: dict[str, Any],
+    values: dict[tuple[str, str], str] | None,
+    over: dict[str, Any],
+    limit: int,
+    noted: str,
+) -> None:
+    """The request's ledger row names the chunk leg as the memory class's `chunks` scope,
+    with the method that ranked its chunks, why the scan did, and why a graph could not
+    serve it, so the threshold watch counts the scope's reads. A supplemental leg's
+    plan, as its fact statement's, notes nothing."""
+    from server.core import request_work
+
+    if values is not None:
+        world["values"] = values
+    bag = request_work.begin()
+    await _chunk_plan(_q(**over), limit=limit)
+    assert bag.vector_legs == [f"{NS}|memory|chunks|{noted}|search"]
+    bag = request_work.begin()
+    await _chunk_plan(_q(reports_vector_leg=False, **over), limit=limit)
+    assert bag.vector_legs == []
+
+
 # --- Stage 1 over the graph's chunks ---
 
 

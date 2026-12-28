@@ -468,7 +468,9 @@ async def _row_values(
 ) -> dict[RowKey, tuple[str, str]]:
     """The current stored value text and memory_type of each live row the read's
     namespace condition admits, read by `loom.memory`'s sort-key prefix a form field at a
-    time; under Postgres from the rows' heads, each tested by `label_scope.admits`."""
+    time; under Postgres from the rows' heads in the namespace and in each shadow the scope
+    reads, each tested by `label_scope.admits`. `rows` name no namespace, so each value is
+    keyed by the read's, as `_set_chunk_rows` looks it up."""
     if q.scope == "shared":
         copies = await shared_store.live_copies(
             q.org, q.namespace, [r["memory_key"] for r in rows], ch=ch
@@ -481,12 +483,17 @@ async def _row_values(
         }
     keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     if pg.enabled():
-        heads = await pg_memory.heads_by_keys([(q.org, q.namespace, *k) for k in keys])
         label = label_of(q)
+        names = label_scope.read_names(label, table="loom.memory")
+        heads = await pg_memory.heads_by_keys([(q.org, ns, *k) for ns in names for k in keys])
         return {
-            row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
-            for h in heads.values()
-            if label_scope.admits(h, label)
+            # The read's namespace, not the head's: a head names the shadow it is stored in.
+            RowKey(q.namespace, agent, user_id, session_id, key): (
+                str(h["value"]),
+                str(h["memory_type"]),
+            )
+            for (_org, _ns, agent, user_id, session_id, key), h in heads.items()
+            if label_scope.admits(h, label, table="loom.memory")
         }
     params: dict[str, Any] = {"org": q.org, "rows": keys}
     sql = f"""

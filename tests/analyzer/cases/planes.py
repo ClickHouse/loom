@@ -1649,7 +1649,9 @@ async def _memory_chunk_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None
 _BUDGET_ROWS = rows_by_substring(
     {
         "SELECT rows FROM system.parts": [{"rows": 1}],
-        "max_parts_in_total": [{"own": "", "server": 100_000}],
+        "max_parts_in_total": [
+            {"engine": "MergeTree", "own": "", "plain": 100_000, "replicated": 100_000}
+        ],
     }
 )
 
@@ -1658,7 +1660,8 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the vector index memory budget: the cache's size, its bytes on the
     replica or on every replica, a part's rows and its table's declared index, the
     active parts of one table and its part limit, and those of a graph table and of an
-    org's partitions in it."""
+    org's partitions in it; and the part limits of several tables, as the parts gauge
+    reads them."""
     from server.core.vectors.index import budget
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
 
@@ -1669,6 +1672,8 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     await budget.part_room("chunk_vectors", 1, ch=ch)
     await budget.table_parts(DOCS, "loom.chunk_vectors_2", ch=ch)
     await budget.org_parts(DOCS, "loom.chunk_vectors_2", ORG, ch=ch)
+    tables = ["chunk_vectors", "memory_vectors"]
+    await ch.query_all(budget.MAX_PARTS_OF, params={"loom_db": "loom", "tables": tables})
 
 
 async def _ledger_engine(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2187,6 +2192,26 @@ async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         ids,
+        None,
+    )
+
+
+async def _list_kept(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list `kept_only`: the label sets of the person's kept rows in the namespace's
+    shadow, in the page, its count and the score order."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import _list_by_score
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    kept = {"kept_sets": (3, 4)}
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    await list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **kept)
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **kept)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score", kept_only=True),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": "", **kept},
         None,
     )
 
@@ -3645,6 +3670,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         proposal_id=_UUID,
         base_record_id=_UUID,
         record_json='{"outcome": "x"}',
+        source_class="derived",
         said_at=_DT,
         doc_namespace=NS,
         source_uri="a.md",
@@ -3657,6 +3683,7 @@ async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         version=5,
     )
     await store.insert(ORG, proposal, ch=ch)
+    await store.by_id(ORG, proposal.key, _UUID, ch=ch)
     await store.set_state(ORG, proposal, "superseded", ch=ch)
 
 
@@ -5705,6 +5732,7 @@ def cases() -> list[Case]:
             {"state": (False, True), "marker": (False, True)},
         )
     )
+    out.append(Case("memory_list_kept", "server.memory.app.query", _list_kept, {}))
     out.append(
         Case(
             "memory_list_decision_filters",

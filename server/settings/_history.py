@@ -350,4 +350,14 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "the interval, or every bound is refused."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="ch_analysis_enabled",
+        old=True,
+        new=False,
+        why=(
+            "A viewer can submit SQL through `insights.query` only where the operator "
+            "opts in. Serving caller SQL relies on ClickHouse to isolate namespaces."
+        ),
+    ),
 )

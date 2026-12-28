@@ -10,7 +10,8 @@ candidates' heads instead. On a scope whose graph or clusters serve, stage A ran
 live heads of the keys they propose alone. A read narrowed to a user or a session reads
 the index when the writer holds at least `vector_filter_postfilter_min_share` of the
 scope, and scans below it; a read under label removals scans. Each statement names the
-peer read's step in the query log."""
+peer read's step in the query log. The gate's read alone is the write's `conflict`
+stage."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.core import label_scope, naming
+from server.core import request_work as rw
 from server.core.vectors.index import state as index_state
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import conflicts as cf
@@ -613,6 +615,28 @@ def test_the_serving_method_is_the_private_memory_scopes(
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     monkeypatch.setattr(settings, "vector_method_default_memory", "codes_first")
     assert asyncio.run(cf._serving_method("o", "n")) == serving
+
+
+def test_the_gate_read_alone_is_the_writes_conflict_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The conflict gate's read charges its own wall to `conflict`, which the threshold
+    watch reads, and what the write did before it to no stage."""
+
+    async def slot_values(spec: Any, org: str) -> None:
+        return None
+
+    async def gate_read() -> rw.RequestWork:
+        bag = rw.begin()
+        bag.last_mark -= 5.0  # the write's five seconds before its conflict check
+        await cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY, pinned=True)
+        return bag
+
+    monkeypatch.setattr(index_state, "slot_values", slot_values)
+    ch = _TwoStageCH([("a", 0.1)], {"a"})
+    bag = asyncio.run(gate_read())
+    assert set(bag.stage_ms) == {"conflict"} and bag.stage_ms["conflict"] < 5000
+    assert [leg.rsplit("|", 1)[1] for leg in bag.vector_legs] == ["conflict"]
 
 
 @pytest.mark.parametrize("value", [conflict_candidates.PEER_LIMIT - 1, 1001])

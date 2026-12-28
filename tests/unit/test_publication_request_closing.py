@@ -9,13 +9,16 @@ close stores only the requests it reads open, above the version an open request 
 A call on an open request's version asked of other people opens it anew, a call answers the
 row's open request on another version as withdrawn and closes it only when it opens the
 next, so a dry run and a refused call store nothing, and a dry run naming no target names
-who could publish the row to its open request's target. Only the
-holder's own call declines. The worklist's cap is the cap of the read of every request
-naming the caller, and the Requests view lists every request naming the caller, reading the
-rows of one shadow in one read and their items in one read. The Requests view and the
-worklist leave out a request whose row's live head is not the version it names, and close
+who could publish the row to its open request's target. Only the holder's own call declines,
+and it reads its request first, then the requests naming the caller for every id, so a
+decline of a request that cannot be read fails. The worklist's cap is the cap of the read of
+every request naming the caller, and the Requests view lists every request naming the caller,
+reading the rows of one shadow in one read and their items in one read. The Requests view and
+the worklist leave out a request whose row's live head is not the version it names, and close
 it in one close, list one a sequentially consistent read finds on its version, and the
-worklist leaves out a declined request whose row has no live head."""
+worklist leaves out a declined request whose row has no live head. A check of a holder whose
+facts cannot be read admits no one and marks the reply the server's. A request ClickHouse
+stores carries every column of its table but the version a close leaves to the table."""
 
 from __future__ import annotations
 
@@ -26,16 +29,23 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
+from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import OpenRequest, Requested
-from server.core import ch
-from server.core.errors import AuthInsufficientError, OverloadedError, PreconditionFailedError
+from server.core import ch, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    PreconditionFailedError,
+)
 from server.core.label_scope import LabelScope
 from server.memory.api.models_publish import MemoryPublishDeclineInput, MemoryPublishRequestInput
-from server.memory.app import publish_requests, set_commit, update
+from server.memory.app import disclosure, labels, publish_requests, set_commit, update
 from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.observability import degradations
+from tests.unit.ch_fake import RecordingCH
+from tests.unit.schema_ddl import column_names, columns
 
 X = "x@acme.example"
 ROW = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
@@ -220,6 +230,43 @@ async def test_only_the_holders_own_call_declines(
     monkeypatch.setattr(publish_requests.reviewers, "own_call", lambda: True)
     assert (await publish_requests.handle_publish_decline(sent)).declined
     assert read == ["acme"] and requests["closed"] == [{"r1": store.DECLINED}]
+
+
+# Fails when a decline of a request its store cannot read is answered as for a missing one,
+# which the requests naming the caller, read as none while their store does not answer, would
+# make of it; when a request that names someone else, is closed or is not stored is closed;
+# or when a decline of one of those skips the read of the requests naming the caller.
+async def test_a_decline_reads_its_request_before_the_requests_naming_the_caller(
+    monkeypatch: pytest.MonkeyPatch, requests: dict[str, Any]
+) -> None:
+    now: dict[str, Any] = {"named": (), "stored": ConnectionError("store unreachable")}
+    reads: list[str] = []
+
+    async def named_requests(org: str) -> tuple[OpenRequest, ...]:
+        reads.append("named")
+        return now["named"]
+
+    async def by_id(org: str, request_id: str) -> store.Request | None:
+        reads.append("stored")
+        if isinstance(now["stored"], Exception):
+            raise now["stored"]
+        return now["stored"]
+
+    monkeypatch.setattr(publish_requests, "named_requests", named_requests)
+    monkeypatch.setattr(publish_requests.store, "by_id", by_id)
+    monkeypatch.setattr(publish_requests, "_own_call", lambda: True)
+    sent = MemoryPublishDeclineInput(org="acme", request_id="r1")
+    with pytest.raises(ConnectionError):
+        await publish_requests.handle_publish_decline(sent)
+    assert reads == ["stored"]
+    now["stored"] = _request("r1", "t")
+    assert not (await publish_requests.handle_publish_decline(sent)).declined
+    now["named"] = (_open("r1", "t"),)
+    for stored in (_request("r1", "t", store.DECLINED), None):
+        now["stored"] = stored
+        assert not (await publish_requests.handle_publish_decline(sent)).declined
+    assert reads == ["stored"] + ["stored", "named"] * 3
+    assert requests["closed"] == []
 
 
 @pytest.fixture
@@ -444,6 +491,33 @@ async def test_a_clickhouse_close_stores_only_the_requests_read_open(
     sent["inserted"].clear()
     await store.insert("acme", _request("r4", "t"))
     assert [r["version"] for r in sent["inserted"][0]] == [1]
+
+
+# Fails when a request is stored without a column of loom.publication_requests: under FINAL
+# the new version would serve that column's DEFAULT in place of the value the request held.
+# An open request is stored with every column; a close stores the request again as its read
+# holds it, with every column but the `version` the table stamps, and that read selects each
+# of them but the org it is keyed by.
+async def test_a_stored_request_carries_every_column_of_its_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened = _request("r1", "t")
+    recorded = RecordingCH().on(f"FROM {store.TABLE} FINAL", [asdict(opened)])
+    monkeypatch.setattr(store.pg, "enabled", lambda: False)
+    recorded.install(monkeypatch)
+    await store.insert("acme", opened)
+    await store.close("acme", {"r1": store.DECLINED}, datetime(2026, 3, 3, 8, 0))
+    first, closed = recorded.inserted(store.TABLE)
+    schema = set(column_names("publication_requests", materialized=False))
+    assert (set(first), first["state"]) == (schema, store.OPEN)
+    assert (set(closed), closed["state"]) == (schema - {"version"}, store.DECLINED)
+    [read] = recorded.statements(f"FROM {store.TABLE} FINAL")
+    assert f"SELECT {store._COLUMNS}\n" in read.sql
+    selected = {c.rsplit(" AS ", 1)[-1].strip() for c in store._COLUMNS.split(",")}
+    assert selected == schema - {"org", "version"}
+    assert columns("publication_requests")["version"] == (
+        "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+    )
 
 
 # Fails when a close that follows a publication or a revision that landed fails the call,
@@ -761,3 +835,49 @@ def test_the_requested_rows_are_read_from_the_requests_the_caller_passes() -> No
     assert Requested((first,), rows).rows == rows
     assert first.row.version == (ROW, 7, SHA)
     assert namespace_labels.NONE_REQUESTED.requests == ()
+
+
+async def test_a_request_check_that_cannot_be_made_admits_no_one_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a check of a holder whose facts cannot be read admits the holder, or
+    refuses it as though the holder had lost its place: a row read through the request
+    then answers as missing, marked as the server's failure."""
+
+    async def unread(org: str, target: str) -> bool:
+        raise BackendUnavailableError("the grants could not be read")
+
+    monkeypatch.setattr(disclosure, "writes_target", unread)
+    request_work.begin()
+    assert not await publish_requests.still_holds("acme", _open("r1", "t"))
+    assert fail_closed.answered_unverified()
+
+
+@pytest.mark.parametrize(("rights", "unverified"), [(None, True), (False, False)])
+async def test_a_holder_whose_disclosure_rights_cannot_be_read_is_refused_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch, rights: bool | None, unverified: bool
+) -> None:
+    """Fails when a holder check whose rights read fails (`disclosure.may_disclose`
+    answers None) refuses the holder as though it had lost the right, so a row read
+    through the request answers as the caller's miss, or when a right not held marks the
+    reply the server's."""
+
+    async def writes(org: str, target: str) -> bool:
+        return True
+
+    async def entries(org: str, shadow: str, label_set_id: int) -> tuple[str, ...]:
+        return tuple(KEPT)
+
+    async def items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 3, ()
+
+    async def may_disclose(org: str, items: Any) -> bool | None:
+        return rights
+
+    monkeypatch.setattr(disclosure, "writes_target", writes)
+    monkeypatch.setattr(publish_requests, "_entries", entries)
+    monkeypatch.setattr(labels, "items_of_set", items)
+    monkeypatch.setattr(disclosure, "may_disclose", may_disclose)
+    request_work.begin()
+    assert not await publish_requests.still_holds("acme", _open("r1", "t"))
+    assert fail_closed.answered_unverified() is unverified

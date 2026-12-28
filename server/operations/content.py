@@ -234,7 +234,7 @@ CENSUS: Final[Mapping[str, CensusClass]] = {
 # does a label scope check items just to count them (`per_item_scope.answers_entry`), and
 # an MCP reply measured as sent adds the entry (`mcp_outcome.reply_adds`). An op with an
 # `applied` and no such read (`knowledge.get`) answers no entry.
-# `tests/unit/test_census_classes.py` checks that each answers it.
+# `tests/unit/test_census_classes.py` checks that each answers it and that no other op does.
 PER_ITEM_ENTRY: Final = frozenset({
     "context.pack", "knowledge.search", "memory.bulk_get", "memory.export_evidence",
     "memory.get", "memory.keys", "memory.list", "memory.search", "namespace.snapshot",

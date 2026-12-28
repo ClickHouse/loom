@@ -189,6 +189,8 @@ built from it is right.
   width and at its renormalised DIMS-prefix, writes both reports and judges the prefix as
   `retrieval_gate.py --arm-field dims` does. It embeds the corpus once and keeps the
   vectors under `bench/datasets/vectors/`.
+  `--sign-codes DIMS` reads the same vectors and runs `sign_codes.py`: whether the int8
+  vectors of record and their sign codes keep the exact scan's top 10.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
   one measurement that differs in one arm (`--arm-field`, a request knob both reports
@@ -1119,6 +1121,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does document search at a vector's prefix match its full width?                | `beir_knowledge.py --prefix-dims 1024` (no Loom server; embeds once)          |
+| Do int8 vectors of record and their sign codes keep the exact top 10?          | `beir_knowledge.py --sign-codes 1024` (no Loom server; embeds nothing)        |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |

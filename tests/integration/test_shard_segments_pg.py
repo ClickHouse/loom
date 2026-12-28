@@ -181,7 +181,7 @@ async def _write(
             sealed = sealed[:-1]
         rows.setdefault(shard, []).extend({**ids, **r} for r in sealed)
     for shard, held in heads.items():
-        client = await content_directory.client(shard)
+        client = await content_directory.writer_client(shard)
         await client.insert("heads", held)
         await client.insert("segments", rows[shard])
 
@@ -261,7 +261,7 @@ async def test_a_version_without_its_key_answers_as_missing(shards: Shards) -> N
     assert (await shard_segments.text_at(org, "papers", at)).keys() == at.keys()
 
     erased = next(iter(direct))
-    client = await content_directory.client(shards.pooled[0])
+    client = await content_directory.writer_client(shards.pooled[0])
     head = {**_head(entry, erased, cs.DIRECT, 1, b""), "head_version": 2, "state": "erased"}
     await client.insert("heads", [head])
     async with pg.transaction() as conn:
@@ -303,7 +303,7 @@ async def test_a_corpus_reads_back_from_segments_within_15_percent_of_its_text_s
     await _read_back(org, "papers", corpus)
 
     read = await shard_segments.segments_at(org, "papers", _at(corpus))
-    client = await content_directory.client(shards.pooled[0])
+    client = await content_directory.search_client(shards.pooled[0])
     stored = await client.query_all(
         "SELECT count() AS n, sum(length(enc)) AS bytes FROM segments "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",

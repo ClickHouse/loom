@@ -282,14 +282,16 @@ class _Module(NamedTuple):
     facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
 
 
-def _items(parent: Node) -> Iterator[Node]:
+def _items(
+    parent: Node, *, trusted: tuple[str, ...] = ("#[derive(", "#[non_exhaustive]")
+) -> Iterator[Node]:
     """A conditional declaration or a redirected module cannot bind a call."""
     marked = False
     for item in parent.named_children:
         if item.is_extra:
             continue
         if item.type == "attribute_item":
-            marked |= not _text(item).startswith(("#[derive(", "#[non_exhaustive]"))
+            marked |= not _text(item).startswith(trusted)
             continue
         if not marked:
             yield item
@@ -308,10 +310,12 @@ def _conditional(root: Node) -> bool:
     return False
 
 
+def _available(root: Node) -> bool:
+    return not root.has_error and root.descendant_count <= 20_000 and not _conditional(root)
+
+
 def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
-    if root.has_error or root.descendant_count > 20_000:
-        return None
-    if _conditional(root):
+    if not _available(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
     result = _Module(path, root, {}, set(), {}, {}, {}, {})
@@ -813,7 +817,9 @@ def _evidence(
 ModuleLoader = Callable[[str], _Module | None]
 
 
-def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoader | None:
+def rust_loader(
+    catalog: FileCatalog, sources: Mapping[str, str], library: Node | None
+) -> ModuleLoader | None:
     """Share verified syntax trees during construction. Never keep the loader in the catalog."""
     if not rust_package(catalog) or _LIB not in sources or not (parser := _parser()):
         return None
@@ -827,7 +833,8 @@ def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoade
         if "src/" + name + "/mod.rs" in sources:
             return None
         if path not in modules and (text := sources.get(path)):
-            modules[path] = _module(path, parser.parse(text.encode()).root_node, rows)
+            root = library if path == _LIB else parser.parse(text.encode()).root_node
+            modules[path] = _module(path, root, rows) if root else None
         return modules.get(path)
 
     return load

@@ -50,7 +50,7 @@ def totals(records: Mapping[str, Derivation], digests: Collection[str]) -> tuple
 class World:
     """The ledger reads and state `catch_up` makes, each read named in `reads`, and the
     link writer as far as it keeps each owner's record: a batch records every owner it
-    wrote unless `fail`."""
+    wrote unless `fail`. Records are read of `repository`'s changes alone."""
 
     def __init__(self, *rows: dict[str, Any]) -> None:
         self.rows = {int(r["pr_number"]): r for r in rows}
@@ -59,6 +59,7 @@ class World:
         self.batches: list[list[Asserted]] = []
         self.reads: list[Any] = []
         self.fail = False
+        self.repository = REPO
 
     async def pr_history_generation(self, org: str, ns: str) -> tuple[int, int]:
         self.reads.append("generation")
@@ -87,16 +88,16 @@ class World:
         return {n: self.rows[n] for n in numbers if n in self.rows}
 
     async def derivations(self, org: str, ns: str, prefix: str) -> dict[str, Derivation]:
-        assert prefix == pr_links.change_prefix(REPO)
+        assert prefix == pr_links.change_prefix(self.repository)
         self.reads.append("records")
         return {k: d for k, d in self.records.items() if k.startswith(prefix)}
 
     async def derivation_totals(
         self, org: str, ns: str, prefix: str, digests: Collection[str]
     ) -> tuple[int, int]:
-        assert prefix == pr_links.change_prefix(REPO)
+        assert prefix == pr_links.change_prefix(self.repository)
         self.reads.append("totals")
-        return totals(self.records, digests)
+        return totals({k: d for k, d in self.records.items() if k.startswith(prefix)}, digests)
 
     async def assert_batch(
         self,

@@ -44,7 +44,7 @@ def test_each_override_is_named_with_its_source_and_effect(tmp_path: Path) -> No
         json.dumps({"env": {"LOOM_HOOK_TIMEOUT_MS": "8000", "LOOM_SHUNT_READ_CAP": "400"}})
     )
     out = _texts(dc.hook_override_check(tmp_path, {"LOOM_HOOK_EXIT_MS": "3000"}, None))
-    assert len(out) == 3
+    assert len(out) == 2
     exit_line = next(t for t in out if t.startswith("LOOM_HOOK_EXIT_MS=3000"))
     # 3000 is no floor for the grace: the timeout in the settings file is 8000
     assert "the environment" in exit_line and "redundant" not in exit_line
@@ -52,8 +52,6 @@ def test_each_override_is_named_with_its_source_and_effect(tmp_path: Path) -> No
     timeout_line = next(t for t in out if t.startswith("LOOM_HOOK_TIMEOUT_MS=8000"))
     assert "~/.claude/settings.json env" in timeout_line
     assert "hold a tool call for 8 s" in timeout_line and "round trip" in timeout_line
-    cap_line = next(t for t in out if t.startswith("LOOM_SHUNT_READ_CAP=400"))
-    assert "bench arm" in cap_line and "product default" in cap_line
 
 
 @pytest.mark.parametrize("raw", ["3000", "0xbb8", "3e3"])
@@ -117,10 +115,12 @@ def test_a_padded_value_is_read_and_shown_trimmed(tmp_path: Path) -> None:
     assert "hold a tool call for 8 s" in out
 
 
-def test_a_blank_read_cap_is_named_as_a_bench_arm(tmp_path: Path) -> None:
-    (out,) = _texts(dc.hook_override_check(tmp_path, {"LOOM_SHUNT_READ_CAP": "   "}, None))
-    assert out.startswith("LOOM_SHUNT_READ_CAP='   ' in the environment:")
-    assert "bench arm" in out
+@pytest.mark.parametrize("cap", ["0", "400", "   "])
+def test_the_code_hook_reports_read_limits_without_a_timer_warning(
+    tmp_path: Path, cap: str
+) -> None:
+    env = {"LOOM_SHUNT_READ_CAP": cap, "LOOM_SHUNT_MAX_LINES": "200"}
+    assert dc.hook_override_check(tmp_path, env, None) == []
 
 
 def test_an_empty_value_is_unset(tmp_path: Path) -> None:

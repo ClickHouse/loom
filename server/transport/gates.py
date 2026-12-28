@@ -587,6 +587,7 @@ async def authorize(
         raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
+    tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
         _note_admitted(target)
@@ -808,13 +809,13 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
 async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
-    """The handler's answer, with the per-item scope's `applied` entry when a read of the
-    request counted and the answer has `applied` (`per_item_scope.applied_entry`), and the
-    audience a content read was served for. Once the handler has answered or failed, the
-    call leaves what its handler's own admission leaves (`_row_admitted`). A call a
-    history rule refuses in its handler, after the handler's check
-    (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses has left what
-    `admitted` wrote.
+    """The handler's answer, with the per-item scope's `applied` entry when the op answers
+    it (`per_item_scope.answers_entry`), a read of the request counted and the answer has
+    `applied` (`per_item_scope.applied_entry`), and the audience a content read was served
+    for. Once the handler has answered or failed, the call leaves what its handler's own
+    admission leaves (`_row_admitted`). A call a history rule refuses in its handler,
+    after the handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy`
+    refuses has left what `admitted` wrote.
 
     A content reply leaves only once the namespaces it serves from are recorded as its
     run's reads (`run_reads.record_reply`). Whether and where it records is decided before
@@ -890,10 +891,11 @@ async def _replay_recorded(
 
 def _with_per_item_entry(result: Any) -> Any:
     """`result` with the per-item scope's `applied` entry after its own, in a copy; as it
-    is when no read of the request counted or the answer has no `applied`. A dict is the
-    JSON-mode dump of an answer that has `applied`, which an MCP reply measured as sent
-    leaves out when it is empty (`mcp_outcome.reply_adds`)."""
-    entry = per_item_scope.applied_entry()
+    is when the running op's answer carries no entry (`per_item_scope.answers_entry`), no
+    read of the request counted or the answer has no `applied`. A dict is the JSON-mode
+    dump of an answer that has `applied`, which an MCP reply measured as sent leaves out
+    when it is empty (`mcp_outcome.reply_adds`)."""
+    entry = per_item_scope.applied_entry() if per_item_scope.answers_entry() else None
     if entry is None:
         return result
     if isinstance(result, dict):
@@ -1214,10 +1216,10 @@ def per_item(
 
 
 def answers_per_item_entry(op: Operation) -> bool:
-    """Whether `op`'s answer carries the per-item scope's entry, which
-    `_with_per_item_entry` adds to its `applied`: it is one of the ops whose reads count
-    what the request leaves out (`content.PER_ITEM_ENTRY`). An answer that has an `applied`
-    and counts nothing (`knowledge.get`) carries none."""
+    """Whether `op`'s answer carries the per-item scope's entry, which `per_item` binds and
+    `_with_per_item_entry` reads: it is one of the ops whose reads count what the request
+    leaves out (`content.PER_ITEM_ENTRY`). An answer that has an `applied` and counts
+    nothing (`knowledge.get`) carries none."""
     from server.operations.content import PER_ITEM_ENTRY
 
     return op.name in PER_ITEM_ENTRY
@@ -1495,18 +1497,18 @@ async def idempotency_check(
     transport: str,
     unset: tuple[str, ...] = (),
 ) -> Replay:
-    """For an op sent with a key, once the call is admitted: the replay cache holds
-    nothing for a read-only op (its retry just reads again), one with `replays=False`
-    (its answer must not outlive what it names) or a dry run of one with
-    `dry_run_replays=False` (it answers a read under the caller's access now), so none
-    costs a lookup or an in-progress claim. Otherwise the key scoped to the verified caller,
-    the end user its token is pinned to and the parties its call runs through
-    (`acting_parties`) included (an anonymous call to the target's org), and
-    the op, the validated input's hash — `unset` names fields the transport filled for the
-    caller, the audience the call reads for stands in its `audience` field, and a private
-    note's team and session in the fields that sent them — and what the replay cache holds
-    for them. The row is filed under the org the call acted in (`target.org`), and under
-    the caller's where the call has none.
+    """For an op sent with a key, once the call is admitted: the replay cache holds nothing
+    for a read-only op (its retry just reads again), one with `replays=False` (its answer
+    must not outlive what it names), a dry run of one with `dry_run_replays=False` (it
+    answers a read under the caller's access now), or a revocation whose row would be filed
+    under an org a move fences (`tenancy.unrecorded`), so none costs a lookup or an
+    in-progress claim. Otherwise the key scoped to the verified caller, the end user its
+    token is pinned to and the parties its call runs through (`acting_parties`) included (an
+    anonymous call to the target's org), and the op, the validated input's hash — `unset`
+    names fields the transport filled for the caller, the audience the call reads for stands
+    in its `audience` field, and a private note's team and session in the fields that sent
+    them — and what the replay cache holds for them. The row is filed under the org the call
+    acted in (`target.org`), and under the caller's where the call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
     write twice. Under ClickHouse a miss binds the key the revision of a row-replayed op
@@ -1543,6 +1545,9 @@ async def idempotency_check(
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")
+    filed_under = target.org or keyed_org
+    if tenancy.unrecorded(filed_under):
+        return Replay()
     scope = idempotency.scope(
         client_key,
         org=keyed_org,
@@ -1550,7 +1555,7 @@ async def idempotency_check(
         operation=op.name,
         pinned_user=pinned_user(auth),
         acting_parties=acting_parties(auth),
-        filed_under=target.org or keyed_org,
+        filed_under=filed_under,
     )
     bound = reach.current()
     note = private_notes.addressed()

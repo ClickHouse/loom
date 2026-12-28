@@ -17,19 +17,30 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_scoped_pairs, file_subjects, file_writer_flags
+from loom import (
+    file_aggregate_errors,
+    file_field_writes,
+    file_paired_inputs,
+    file_rust_reports,
+    file_scoped_pairs,
+    file_sequence_order,
+    file_subjects,
+    file_writer_flags,
+)
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
     Behavior,
     BranchIndex,
     _available,
+    _methods,
     behavior_paths,
     behavior_request,
     branches,
 )
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
+from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
 from loom.file_construction import (
     Construction,
     can_construct,
@@ -46,7 +57,15 @@ from loom.file_filters import filter_request
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
-from loom.file_intent import _COMMAND, Sentence, sentences
+from loom.file_intent import (
+    _COMMAND,
+    _SEPARATOR,
+    _TEMPORAL,
+    Sentence,
+    paired_locations,
+    sentences,
+    simple_report,
+)
 from loom.file_intervals import interval_request, interval_sites, names_boundary
 from loom.file_limits import limit_checks
 from loom.file_links import Link
@@ -69,6 +88,7 @@ from loom.file_selection import (
     _EXCLUSION,
     _QUESTION_START,
     _checked_files,
+    _function_names,
     _locations,
     _ordered_anchors,
     _root,
@@ -91,6 +111,8 @@ from loom.pointers import (
 )
 
 if TYPE_CHECKING:
+    from tree_sitter import Node, Parser
+
     from loom.file_catalog import FileCatalog
 
 _FILE_BYTES = 256 * 1024
@@ -156,15 +178,6 @@ _DEFINITION_TARGET = re.compile(
     _DEFINITION_REQUEST.format(name=r"[a-z_]\w*") + r"(?=\s+(?:for|in|with|when)\b|[.?]?$)",
     re.I,
 )
-_SEPARATOR = re.compile(
-    r"(?:,\s*)?\b(?:and|or|plus|while|when|whenever|once|until|if|since|because|as\s+soon\s+as"
-    r"|assuming|provided|given|in\s+(?:the\s+)?(?:case|event)|on\s+condition|as\s+long\s+as"
-    r"|as\s+well\s+as|as|alongside|(?:along|together)\s+with|in\s+addition\s+to|for"
-    # "to retry" introduces another action. "to the balance" names its object.
-    r"|to(?!\s+(?:a|an|the)\b))\b|,",
-    re.I,
-)
-_TEMPORAL = re.compile(r"\b(?:before|after|during|on|upon)\b", re.I)
 _MULTIPLE = re.compile(
     r"(?:^|[.!]\s+|\b(?:please|you)\s+)trace\b"
     r"|\bboth\b.*\band\b"
@@ -202,7 +215,7 @@ def _subject_terms(text: str) -> Iterator[bytes]:
     return _terms(text, keep_common=True)
 
 
-def _stages(query: str) -> tuple[str, str] | None:
+def _stages(query: str, *, include_context: bool = True) -> tuple[str, str] | None:
     """Two location requests, or a trace from one operation to another."""
     if (
         len(query) > 256
@@ -230,7 +243,8 @@ def _stages(query: str) -> tuple[str, str] | None:
     if locations:
         if len(locations) != 2 or not re.search(r"\band\s+$", query[: locations[1].start()], re.I):
             return None
-        return query[: locations[1].start()], query[locations[1].end() :]
+        start = 0 if include_context else locations[0].start()
+        return query[start : locations[1].start()], query[locations[1].end() :]
     trace = re.fullmatch(
         r"(?:please\s+)?(?:trace|follow)\s+(.+?)\s+from\s+(.+?)\s+(?:to|through)\s+(.+)",
         query,
@@ -488,10 +502,14 @@ def _source_query(query: str, catalog: FileCatalog) -> _SourceQuery | None:
     return _SourceQuery(parts, modifiers, terms, anchor, prose, repeated)
 
 
-def _stage_terms(query: str) -> tuple[set[bytes], set[bytes]] | None:
+def _stage_terms(query: str, *, allow_report: bool = False) -> tuple[set[bytes], set[bytes]] | None:
     stages = _stages(query)
     if not stages:
         return None
+    # A report may repeat either operation. Count the words that
+    # distinguish the requests before using the report for ranking.
+    if allow_report and not _ordered_anchors(query) and (actions := _plain_actions(query)):
+        stages = actions
     left, right = (set(_terms(stage)) for stage in stages)
     # Each file must support two terms and add something to the other stage.
     if len(left) < 2 or len(right) < 2 or left <= right or right <= left:
@@ -796,7 +814,17 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     )
 
 
+def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report | None:
+    if _MULTIPLE.search(query) or _DEFINITION.search(query) or len(_REQUEST.findall(query)) != 1:
+        return None
+    return file_rust_reports.request(catalog, query, _terms)
+
+
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
+        return bool(order)
+    if needs_recovery(query, catalog):
+        return recovery_call(query, catalog, cold=True) is not None
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
@@ -812,14 +840,22 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         )
         or (
             all(p.endswith(".py") for p in paths)
-            and file_subjects.can_locate(catalog, query, _subject_terms)
+            and (
+                file_subjects.can_locate(catalog, query, _subject_terms)
+                or file_aggregate_errors.can_locate(catalog, query)
+            )
         )
         or (
-            file_scoped_pairs.request(catalog, query, _terms) is not None
+            (
+                file_scoped_pairs.request(catalog, query, _terms) is not None
+                or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
+                or file_paired_inputs.request(catalog, query) is not None
+            )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
         )
         or can_pair_operations(catalog, query)
+        or file_field_writes.can_locate(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
@@ -829,6 +865,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_diagnose(catalog, query)
         or can_trace_operator(catalog, query)
         or can_check_integer(catalog, query)
+        or _rust_report(catalog, query) is not None
         or can_omit(catalog, query)
         or (
             all(p.endswith(".py") for p in paths)
@@ -841,7 +878,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     # A live pair can use source even when a single-file hint cannot.
-    if len(paths) >= 2 and _stage_terms(query) and _locations(query, paths[:2]):
+    if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
         return True
     return _can_use_local(query, paths, catalog)
 
@@ -1111,7 +1148,8 @@ def source_catalog(
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
     go = go_loader(catalog, scripts)
-    rust = rust_loader(catalog, verified)
+    library = file_rust_reports.library_root(catalog, verified)
+    rust = rust_loader(catalog, verified, library)
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -1137,7 +1175,9 @@ def source_catalog(
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
+        _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
+        _aggregates=file_aggregate_errors.sites(catalog, python_files, trees),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
@@ -1145,7 +1185,9 @@ def source_catalog(
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
+        _recoveries=recovery_sites(catalog, scripts),
         _operations=operation_sites(catalog, go, _terms),
+        _field_writes=MappingProxyType(file_field_writes.sites(catalog, scripts, _digest)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
@@ -1154,6 +1196,7 @@ def source_catalog(
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
+        _report_sites=file_rust_reports.sites(catalog, library, lambda s: _cached_terms(s, memo)),
         _copy=copy_site(catalog, rust),
     )
 
@@ -1211,6 +1254,7 @@ class _Pair(NamedTuple):
     paths: tuple[str, ...]
     stages: tuple[set[bytes], set[bytes]]
     anchors: set[str]
+    actions: tuple[str, str] | None = None
 
 
 _FILENAME = re.compile(
@@ -1266,11 +1310,182 @@ def _filename_context(
     return (prose, parts) if pairs == {frozenset(paths)} else None
 
 
+_ACTOR = re.compile(
+    rf"where ({_AUXILIARY}) "
+    r"(?:(?P<article>the|an?|our|my|their|this|that|your) )?(?P<actor>[a-z]+) (?P<action>.+)",
+    re.I,
+)
+_GENERIC_SUBJECTS = frozenset("it service app server client system program".split())
+
+
+def _plain_actions(query: str) -> tuple[str, str] | None:
+    """Strip generic subjects before comparing exact names and ranking files."""
+    if not (pair := paired_locations(query)) or not simple_report(pair.report):
+        return None
+    actions: list[str] = []
+    for clause in (pair.first, pair.second):
+        match = _ACTOR.fullmatch(clause)
+        if (
+            not match
+            or match[1].lower() != "does"
+            or match["actor"] not in _GENERIC_SUBJECTS
+            or not re.fullmatch("[a-z ]+", match["action"])
+        ):
+            return None
+        action = re.sub(r"\b(?:an?|the) ", "", match["action"])
+        if len(set(_subject_terms(action))) < 2:
+            return None
+        actions.append(action)
+    return actions[0], actions[1]
+
+
+class _ActionEvidence(NamedTuple):
+    words: tuple[bytes, ...] = ()
+    object_name: bytes | None = None
+
+
+def _action_words(clause: str, catalog: FileCatalog) -> _ActionEvidence:
+    # The ordinary pair check also handles short or hyphenated actions.
+    # Keep a bound name, including a subject like "the Client".
+    if not (match := _ACTOR.fullmatch(" ".join(clause.split()))):
+        return _ActionEvidence()
+    if match["actor"][0].isupper() and match["actor"] in catalog._owners:
+        return _ActionEvidence()
+    # A specific subject such as "finalization" can be evidence itself.
+    # Only demand a literal verb from a generic actor.
+    if not match["article"] and match["actor"].lower() not in _GENERIC_SUBJECTS:
+        return _ActionEvidence()
+    action = match["action"]
+    # "The checkout service" can take a generic head noun, too.
+    word, _, rest = action.partition(" ")
+    if match["article"] and word.lower() in _GENERIC_SUBJECTS and rest:
+        action = rest
+    words = tuple(_subject_terms(re.sub(r"\b(?:an?|the) ", "", action)))
+    # A trailing clause can name a condition instead of the object.
+    complex_action = re.search(
+        r"\b(?:across|after|and|as|at|before|between|by|during|for|from|if|in|into|of|"
+        r"on|over|through|to|under|until|when|where|which|while|with)\b",
+        action,
+        re.I,
+    )
+    return _ActionEvidence(words, words[-1] if words and not complex_action else None)
+
+
+_PLACEHOLDER = re.compile(
+    rb"(?:not[ _-]*(?:yet[ _-]*)?implemented|unimplemented|\btodo\b|\bfixme\b)", re.I
+)
+
+
+def _substantive(node: Node, *, guarded: bool = False) -> bool:
+    """Look for executable statements, including inside a conditional block."""
+    if node.type in ("block", "statement_block", "statement_list", "else_clause"):
+        return any(_substantive(child, guarded=guarded) for child in node.named_children)
+    if node.type == "if_statement":
+        return any(
+            _substantive(child, guarded=True)
+            for branch in ("consequence", "alternative")
+            if (child := node.child_by_field_name(branch))
+        )
+    if node.type in ("throw_statement", "raise_statement"):
+        return guarded
+    value = next((n for n in node.named_children if not n.is_extra), None)
+    if not value or node.type not in ("return_statement", "expression_statement"):
+        return False
+    # Go wraps even a single return value in an expression list.
+    if value.type == "expression_list":
+        value = value.named_child(0) if value.named_child_count == 1 else None
+    if not value:
+        return False
+    # Local assignments and returning an argument unchanged are common
+    # ways to silence unused-parameter warnings in an unfinished function.
+    if node.type == "return_statement" and value.type in (
+        "attribute",
+        "member_expression",
+        "subscript",
+    ):
+        return True
+    if value.type in ("await", "await_expression"):
+        value = next((n for n in value.named_children if not n.is_extra), None)
+    if not value or value.type not in ("call", "call_expression"):
+        return False
+    callee = value.child_by_field_name("function")
+    return bool(callee and callee.text != b"panic")
+
+
+def _implemented(parser: Parser, row: Mapping[str, Any], name: str) -> bool:
+    # A preview can include a signature while omitting or clipping its body.
+    lines = row["body"].removesuffix("\n").split("\n")
+    if len(lines) != row["end_line"] - row["start_line"] + 1:
+        return False
+    source = "\n".join(line.partition("\t")[2] for line in lines)
+    try:
+        root = parser.parse(source.encode()).root_node
+    except UnicodeEncodeError:
+        return False
+    if root.has_error:
+        return False
+    declarations = [n for n in root.named_children if not n.is_extra]
+    if len(declarations) != 1:
+        return False
+    declaration = declarations[0]
+    if declaration.start_point.row != 0 or declaration.end_point.row + 1 != len(lines):
+        return False
+    functions = list(_methods(declaration))
+    if (
+        len(functions) != 1
+        or not (label := functions[0].child_by_field_name("name"))
+        or label.text != name.encode()
+        or functions[0].end_point.row != declaration.end_point.row
+    ):
+        return False
+    body = functions[0].child_by_field_name("body")
+    # A statement before a stub, for example logging before an explicit
+    # "not implemented" error, cannot turn it into an implementation.
+    return bool(body and not _PLACEHOLDER.search(body.text or b"") and _substantive(body))
+
+
+def _reported_pair(
+    catalog: FileCatalog, actions: tuple[str, str], rows: list[Any]
+) -> tuple[str, str] | None:
+    """A report can displace an implementation from the first two hits."""
+    left, right = (tuple(_subject_terms(action)) for action in actions)
+    if left == right or not (parser := _available(catalog)):
+        return None
+    by_action: dict[tuple[bytes, ...], str] = {}
+    for row in rows:
+        if not (names := _function_names(row)) or names[0]:
+            continue
+        name = names[1]
+        if not re.fullmatch("[a-zA-Z_]+", name):
+            continue  # Word splitting would silently erase numeric qualifiers.
+        words = tuple(_subject_terms(name))
+        if words not in (left, right):
+            continue
+        matches = catalog._owners.get(name, ())
+        if (
+            words in by_action
+            or row.get("kind") != "function"
+            or row.get("via") != "both"
+            or len(matches) != 1
+            or matches[0].path != row["path"]
+            or matches[0].qualified != row["symbol"]
+            or matches[0].kind != "function"
+            or matches[0].start != row["start_line"]
+            or matches[0].end != row["end_line"]
+            or not _implemented(parser, row, name)
+        ):
+            return None
+        by_action[words] = row["path"]
+    if len(by_action) != 2:
+        return None
+    return by_action[left], by_action[right]
+
+
 def _pair_request(
     catalog: FileCatalog, query: str, files: Mapping[str, str], preview: Mapping[str, Any]
 ) -> _Pair | None:
     """Reject a pair using only the declarations and the existing live reply."""
-    if not (stages := _stage_terms(query)):
+    if not (stages := _stage_terms(query, allow_report=True)):
         return None
     paths = _locations(query, tuple(files)[:2])
     if not paths:
@@ -1284,19 +1499,34 @@ def _pair_request(
     anchors = set(_ordered_anchors(query))
     # "Trace how" is a command even in a project with a function named Trace.
     # Keep any later occurrence and every explicit identifier in the request.
+    anchor_text = query
     first, _, rest = query.partition(" ")
     if (first in {"For", "In", "With"} and rest.startswith(("a ", "an ", "the "))) or (
         first.istitle()
         and _COMMAND.match(query)
         and rest.startswith(("how ", "why ", "what ", "which ", "where "))
     ):
-        query = rest
-    anchors.update(name for name in re.findall(r"\b[A-Z]\w*\b", query) if name in catalog._owners)
+        anchor_text = rest
+    anchors.update(
+        name for name in re.findall(r"\b[A-Z]\w*\b", anchor_text) if name in catalog._owners
+    )
     for name in anchors:
         # A declaration outside the pair can own a named operation.
         owners = catalog._matches(name)
         if ("." in name and not owners) or any(d.path not in paths for d in owners):
             return None
+    if not anchors and (actions := _plain_actions(query)):
+        rows = [r for r in preview["results"] if r["path"] in files]
+        if ordered := _reported_pair(catalog, actions, rows):
+            live = tuple(p for p in files if p in ordered)
+            return _Pair(
+                live, stages, anchors, actions if ordered == live else (actions[1], actions[0])
+            )
+        # Without a verified pair keep the original overlap veto. The report
+        # could have supplied every term in the second request.
+        if not (ordinary := _stage_terms(query)):
+            return None
+        stages = ordinary
     return _Pair(paths, stages, anchors)
 
 
@@ -1306,12 +1536,14 @@ def _preview_request(
     if org != catalog.org or namespace != catalog.namespace:
         return None
     files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not files or preview["as_of"]["commit"] != catalog.commit:
         return None
     if roles := method_roles(query, preview):
         members = requested_members(catalog, query, roles, files, preview, _subject_terms)
         if members and (members.paths() or _available(catalog) is not None):
             return members
+        return None
+    if len(files) < 2:
         return None
     return _pair_request(catalog, query, files, preview) or behavior_request(
         catalog, query, files, preview, _terms
@@ -1467,7 +1699,9 @@ class SourceCatalog:
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
+    _recoveries: frozenset[Link] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
+    _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
@@ -1479,22 +1713,31 @@ class SourceCatalog:
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
+    _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
+    _aggregates: tuple[file_aggregate_errors.Site, ...] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
     _copy: CopySite | None = field(repr=False)
+    _report_sites: tuple[file_rust_reports.Site, ...] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
         args = self._limits.get((name, path, bound))
         if args is None or (argument and argument not in args):
             return ()
+        doc = self._clear_leader(query, path)
+        if not doc or not context.issubset(doc.positions):
+            return ()
+        return _locations(query, (path,))
+
+    def _clear_leader(self, query: str, path: str) -> _Document | None:
+        """Require the same margin for passage, document and combined scores."""
         best, *others = self._ranked(query)
         if (
             best.doc.path != path
             or best.lead != _LEAD
-            or not context.issubset(best.doc.positions)
             or any(
                 best.passage <= _LEAD * m.passage
                 or best.document <= _LEAD * m.document
@@ -1502,8 +1745,8 @@ class SourceCatalog:
                 for m in others
             )
         ):
-            return ()
-        return _locations(query, (path,))
+            return None
+        return best.doc
 
     def _match(
         self,
@@ -1700,17 +1943,62 @@ class SourceCatalog:
         return all(support > _LEAD * score(r.doc) for r in rivals)
 
     def _corroborated(
-        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]]
+        self, pair: tuple[_Document, _Document], stages: tuple[set[bytes], set[bytes]], query: str
     ) -> bool:
         """Both operations need support. An unrelated edge cannot establish a handoff."""
         left, right = stages
 
-        def supports(doc: _Document, part: set[bytes], other: set[bytes]) -> bool:
+        # Keep a subject or identifier in the ranking. The first request
+        # must still contribute evidence of its own, outside the report.
+        operation = left
+        required = left - right
+        first = second = _ActionEvidence()
+        if (
+            (actions := _stages(query, include_context=False))
+            and re.match(r"where\s+", actions[0], re.I)
+            and not query.startswith(actions[0])
+        ):
+            # A leading command can name the requested operation.
+            # Only a report is set aside for both evidence checks.
+            requested = set(_terms(actions[0]))
+            required &= requested
+            lead = query.partition(actions[0])[0]
+            if not any(_COMMAND.match(part.strip()) for part in re.split(r"[,.] +", lead)):
+                operation = left & requested
+            first = _action_words(
+                re.sub(r",?\s+and\s+$", "", actions[0], flags=re.I), catalog=self.catalog
+            )
+            second = _action_words("where " + actions[1].rstrip("?."), catalog=self.catalog)
+
+        def supports(
+            doc: _Document, part: set[bytes], distinct: set[bytes], evidence: _ActionEvidence
+        ) -> bool:
+            words = evidence.words
             hits = part & doc.positions.keys()
-            return len(hits) >= 2 and bool(hits - other)
+            # A generic subject such as "service" adds no evidence. Two
+            # objects alone cannot confirm a different verb either.
+            if words:
+                # Common verbs such as "get" are absent from the word
+                # index. Require the whole action on a local declaration.
+                if words[0] not in doc.positions and not any(
+                    (key := _literal(name)) is not None
+                    and key in doc.positions
+                    and re.fullmatch("[a-zA-Z_]+", name)
+                    and tuple(_subject_terms(name)) == words
+                    and any(d.path == doc.path and d.kind in ("function", "method") for d in owners)
+                    for name, owners in self.catalog._owners.items()
+                ):
+                    return False
+                hits.intersection_update(words)
+                if evidence.object_name in part and evidence.object_name not in hits:
+                    return False
+            return len(hits) >= 2 and not hits.isdisjoint(distinct)
 
         orders = (pair, pair[::-1])
-        if not any(supports(a, left, right) and supports(b, right, left) for a, b in orders):
+        if not any(
+            supports(a, operation, required, first) and supports(b, right, right - left, second)
+            for a, b in orders
+        ):
             return False
         terms = left | right
         if any(doc.names.isdisjoint(terms) for doc in pair):
@@ -1742,17 +2030,19 @@ class SourceCatalog:
         request = _preview_request(self.catalog, query, org, namespace, preview)
         return self._confirm_request(query, request) if request else ()
 
-    def _ranked(self, query: str) -> list[_Match]:
-        words = tuple(_terms(query))
-        terms = sorted(set(words))
-        adjacent = {(a, b) for a, b in pairwise(words) if a != b}
+    def _ranked(self, *clauses: str) -> list[_Match]:
+        # The last word of one operation and the first word of the next
+        # cannot support a phrase, regardless of the live result order.
+        parts = [tuple(_terms(text)) for text in clauses]
+        terms = sorted(set(chain.from_iterable(parts)))
+        adjacent = {(a, b) for part in parts for a, b in pairwise(part) if a != b}
         return sorted(
             (self._match(doc, terms, adjacent, b"", 0) for doc in self._documents),
             key=lambda m: -m.score,
         )
 
     def _leads(self, path: str, action: str) -> bool:
-        # Rank the operation on its own, without the named class.
+        # Require the strongest match to be unique.
         ranked = self._ranked(action)
         return (
             len(ranked) >= 2
@@ -1765,13 +2055,22 @@ class SourceCatalog:
             return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
-        paths, stages, anchors = request
-        ranked = self._ranked(query)
+        paths, stages, anchors, actions = request
+        ranked = self._ranked(*actions) if actions else self._ranked(query)
         if len(ranked) > 2 and round(ranked[1].score, 8) <= round(ranked[2].score, 8):
             return ()
         pair = ranked[0].doc, ranked[1].doc
-        if {d.path for d in pair} != set(paths) or not self._corroborated(pair, stages):
+        if {d.path for d in pair} != set(paths) or not self._corroborated(
+            pair, stages, "" if actions else query
+        ):
             return ()
+        if actions:
+            docs = {d.path: d for d in pair}
+            for path, action in zip(paths, actions, strict=True):
+                if not self._leads(path, action) or not self._supports_part(
+                    tuple(_terms(action)), docs[path]
+                ):
+                    return ()
         for name in anchors:
             for part in name.split("."):
                 if _SPELLED.search(part) and all(
@@ -1779,6 +2078,38 @@ class SourceCatalog:
                 ):
                     return ()
         return paths
+
+    def _class_paths(self, query: str) -> tuple[str, ...] | None:
+        """An empty match vetoes further search for a recognized sequence request."""
+        if (
+            ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
+        ) is not None:
+            return ordered
+        if self._aggregates and (pair := file_aggregate_errors.paths(query, self._aggregates)):
+            return pair
+        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
+            return pair
+        if self._branches.scoped and (
+            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
+            or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
+        ):
+            return pair
+        if self._branches.direct and (
+            shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
+        ):
+            if isinstance(shared, file_scoped_pairs.RelatedActions):
+                if shared.supported(self._branches.direct):
+                    return shared.paths
+            elif (
+                shared.supported(self._branches.scoped)
+                and any(
+                    doc.path == shared.path and shared.modifiers.issubset(doc.positions)
+                    for doc in self._documents
+                )
+                and (len(self._documents) == 1 or self._leads(shared.path, query))
+            ):
+                return (shared.path,)
+        return None
 
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
@@ -1794,6 +2125,11 @@ class SourceCatalog:
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
             return _locations(query, (chosen,)) if chosen else ()
+        if needs_recovery(query, self.catalog):
+            link = recovery_call(query, self.catalog)
+            return (
+                _locations(query, (link.target.path,)) if link and link in self._recoveries else ()
+            )
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
         if needs_copy(query, self.catalog):
@@ -1818,13 +2154,13 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
-        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
-            return pair
-        if self._branches.scoped and (
-            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
-        ):
-            return pair
+        if (classes := self._class_paths(query)) is not None:
+            return classes
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
+            return pair
+        if self._field_writes and (
+            pair := file_field_writes.paths(query, self._field_writes, _digest)
+        ):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
             path = self._queries.get(_digest(lookup))
@@ -1882,6 +2218,25 @@ class SourceCatalog:
             return _locations(query, (chosen,))
         return self._rank_sources(query)
 
+    def _reported_action(self, query: str, request: file_rust_reports.Report) -> tuple[str, ...]:
+        if not request.supports(self._report_sites):
+            return ()
+        path = request.function.path
+        winner = self._clear_leader(query, path)
+        words = set(_terms(query))
+        if (
+            not winner
+            or self._unique.isdisjoint(_terms(request.question))
+            or not words.intersection(self._weights).issubset(winner.positions)
+            or not self._supports_names(query, sorted(words), "", winner)
+        ):
+            return ()
+        # A long report must not drown out the actual request.
+        for part in (request.observation, request.question):
+            if not self._leads(path, part) or not self._supports_part(tuple(_terms(part)), winner):
+                return ()
+        return (path,)
+
     def _rank_sources(self, query: str) -> tuple[str, ...]:
         """Rank source terms, then check declaration links if no file stands out."""
         paths: tuple[str, ...] = ()
@@ -1898,6 +2253,9 @@ class SourceCatalog:
                 return _locations(query, (target,)) if target else ()
         if paths:
             return paths
+        if self._report_sites and (report := _rust_report(self.catalog, query)):
+            if supported := self._reported_action(query, report):
+                return supported
         if self._hooks and (owner := hook_request(self.catalog, query)):
             return _locations(query, self._hooks.get(owner, ()))
         if self._lookups and (access := lookup_request(self.catalog, query)):

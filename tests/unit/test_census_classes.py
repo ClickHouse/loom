@@ -1,7 +1,7 @@
 """server/operations/content.py `CENSUS`: every op that answers content has a census
 class, which decides the per-item content a call is served, and its input takes
 `include_per_item` unless it renders a block; each op of `PER_ITEM_ENTRY` answers the
-field's entry."""
+field's entry, and no other op does."""
 
 from __future__ import annotations
 
@@ -101,3 +101,35 @@ def test_each_op_declared_to_carry_the_per_item_count_answers_its_entry(name: st
     finally:
         per_item_scope.clear()
     assert [a.field for a in answer.applied] == [FIELD]
+
+
+# The ops outside `PER_ITEM_ENTRY` whose input takes the field and whose answer has an
+# `applied` the entry could ride in.
+_COUNTING_NOTHING = sorted(
+    op.name
+    for op in ALL_OPERATIONS
+    if op.name not in PER_ITEM_ENTRY
+    and op.input_model is not None
+    and FIELD in op.input_model.model_fields
+    and "applied" in op.output_model.model_fields
+)
+
+
+@pytest.mark.parametrize("name", _COUNTING_NOTHING)
+def test_an_op_not_declared_to_carry_the_per_item_count_never_answers_its_entry(
+    name: str,
+) -> None:
+    """Fails when an op outside `PER_ITEM_ENTRY`, whose label scopes check no item to count
+    what a request leaves out, answers an `include_per_item` entry once a read of the
+    request counted (a search it runs inside): the number would leave those documents out,
+    and an MCP reply measured as sent (`mcp_outcome.reply_adds`) would not hold it."""
+    op = OPERATIONS_BY_NAME[name]
+    gates.per_item(op, None, SimpleNamespace(include_per_item=False), transport="http")
+    try:
+        assert per_item_scope.current().counts and not per_item_scope.answers_entry()
+        per_item_scope.note_left_out()
+        answer = op.output_model.model_construct(applied=[])
+        assert gates._with_per_item_entry(answer) is answer
+        assert gates._with_per_item_entry({"found": True}) == {"found": True}
+    finally:
+        per_item_scope.clear()

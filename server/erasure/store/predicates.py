@@ -378,9 +378,12 @@ CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # scope's rewrite (`ns_list_predicate`) applies to it too.
 CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
-# A version of a shared proven-query record (`server.live.domain.proven`) the live plane
-# wrote for the user, under one of their spellings: its reserved trace, which no caller's
-# write carries and a revision drops. `IN`, the form the bloom index serves.
+# A version of a shared proven-query record (`server.live.domain.proven`) that carries the
+# live plane's reserved trace and names the user as its writer, under one of their
+# spellings: the version the live plane wrote for the user, and a version of the user's
+# that keeps the record's text and trace, as a `memory.update` that keeps the text and a
+# pin that restates the record do. No request may name the trace, and a version that
+# holds another text drops it. `IN`, the form the bloom index serves.
 PROVEN_QUERY_ACTOR = (
     f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
     f" AND startsWith(source_trace, '{PROVEN_TRACE}')"

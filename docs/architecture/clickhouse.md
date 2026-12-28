@@ -1289,7 +1289,12 @@ rewinds only one of them. So after a restore of either store, once the erasures 
 reason `restore`: no restored `ready` row vouches for partitions, or a generation of
 centroids, that changed after the point. Until each index is built again, a namespace whose
 graph is asked for reads its fallback
-([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)).
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and one whose `method` row says `ivf` reads its clusters by the generation its
+`generation` row names, or its whole copy as one cluster where ClickHouse holds none of
+that generation (`ivf_routers.load_generation`), until its build serves a new one. The
+keyed read of `chunks` decides each hit, so clusters out of step with the copy can cost
+recall and never add a row.
 The reset is written over an erasure's `drop: pending` reset too, which a Postgres restore
 between a user erasure's two resets brings back while ClickHouse records the step as done.
 Every server and worker is stopped. An `hnsw` build drops every partition of the namespace
@@ -1811,9 +1816,10 @@ those whose graph does not fit (`over_budget`). The cached state reads those lis
 status or a search of a namespace that follows the default costs no count: one the
 lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
 other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
-a search names in `vector_index_skipped`. A code store or a derived shadow gets no such
-graph and reads `queued`, reason `default_not_built`, which no search names; an access
-mirror reads `codes_first`, its one method, `ready`.
+a search names in `vector_index_skipped`. A code store gets no such graph and reads
+`queued`, reason `default_not_built`, which no search names; an access mirror reads
+`codes_first`, its one method, `ready`, and a derived shadow its scope `derived`, a scan
+([derived shadows](vector-index-methods.md#derived-shadows)).
 
 The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
 (`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
@@ -1943,8 +1949,11 @@ names it.
 A graph or coded copy table's part budget is `vector_index_part_budget`, or half the
 `max_parts_in_total` ClickHouse holds the table to where that is less
 (`budget.part_budget`): the table's own setting, as `system.tables` shows it in its
-`SETTINGS` clause, else the server's MergeTree default from
-`system.merge_tree_settings`, which each process reads again after five minutes.
+`SETTINGS` clause, else the server's default for the table's engine, from
+`system.merge_tree_settings`, or for a Replicated engine (`LOOM_CH_REPLICATED_MERGETREE`)
+from `system.replicated_merge_tree_settings`, which ClickHouse builds from the
+`<replicated_merge_tree>` section over `<merge_tree>` (`budget.limit_of`). Each process
+reads it again after five minutes.
 ClickHouse counts that limit per table, over the active parts of all its partitions, a
 managed service's as well, so a table's room depends on its own parts alone. The other
 half is room for the parts the inserts of the namespaces already placed in the table make
@@ -1957,7 +1966,11 @@ An index of one graph table is placed there with no count read and is never held
 every documents table offered at its budget, a documents build is held before it starts:
 its row is `held` with the reason `vector_index_parts`, `limit`
 `vector_index_part_budget` (or `vector_index_parts_per_org_max`), the parts it read of
-each table, and no fill.
+each table, and no fill. Its status sentence, and a set's refusal of `hnsw` then, name
+half the tables' `max_parts_in_total` as the bound in place of the setting when every
+offered table's budget is under the setting (`half_limit_binds` in
+`server/knowledge/domain/vector_search_option.py`), since raising the setting gives none
+of them room.
 Each pass with time for it reads the counts again, once per pass however many builds it
 places, and counts the partition each placement adds (`placement.Counted`), so the
 placements of one pass spread over the tables with room. A held build holds no
@@ -1965,8 +1978,9 @@ partition, no write copies a row for it, its namespace's searches read its fallb
 ([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
 and no write reads the counts: an insert is never refused for the part budget. A table
 the build counts at 80% of its budget or more is logged once (`budget.note_parts`); the
-status's and the set's reads of the same counts log nothing. `loom.vector_index.parts`, by
-table, against `loom.vector_index.part_budget` fires `LoomVectorIndexBudget`
+status's and the set's reads of the same counts log nothing. `loom.vector_index.parts`
+against `loom.vector_index.part_budget`, each by table and matched on it, fires
+`LoomVectorIndexBudget`
 ([alerts](../operations/alerts.md#loomvectorindexbudget)). A count or a table's
 `max_parts_in_total` that cannot be read raises, and the build begins nothing.
 
@@ -2169,7 +2183,9 @@ namespace's method can be read: the search ranks each by its scan and names none
 `vector_index_skipped`. The deployment that turned its indexes off
 (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) ranks every namespace whose graph is
 asked for by its fallback's scan, the coded copy's or the exact one, and names none; one
-whose `method` row says `ivf` keeps its clustered read.
+whose `method` row says `ivf` takes the class's scan too, and names none: no process
+loads a router then, and no build or upkeep keeps the clusters, so a clustered read
+would read the whole copy, past the rows the scan threshold bounds a copy read to.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
@@ -2628,9 +2644,12 @@ many chunk rows.
 The copy is ranked codes first where its own column carries the codec, with the same
 BFloat16 values the chunks held. A derived shadow has no copy. A scan, those of the
 namespaces whose rows it reads only to count them as withheld from the caller's audience
-included, ranks the copy rows and, beside them, the chunks of the readable shadows,
-merged by distance; a tie group and the near-duplicate check read a readable shadow's
-chunks beside the copy the same way. The scan that answers a failed or short read of an
+included, ranks the copy rows and, beside them, the chunks of the readable shadows, each
+at the precision of its own method
+([derived shadows](vector-index-methods.md#derived-shadows)), merged by distance. A tie
+group and the near-duplicate check also read a readable shadow's chunks beside the copy,
+but by the codec of the `chunks` column, codes first where it carries one, whatever the
+shadow's method (`lexical.nearest`). The scan that answers a failed or short read of an
 index, the clusters or a whole copy ranks the copy rows too. A failed statement of a
 read of the copy fails that read, as a failed statement on `chunks` does
 ([failure and recovery](failure-and-recovery.md#known-limits)). An access mirror's
@@ -2639,10 +2658,9 @@ copy or the index read them from the copy rows of the chunk rows they pick
 (`vector_copy.keyed_copy_sql`), joined at the chunk's own width; the index's fill takes
 no chunk an erasure stamped, a stamp the copy rows do not carry. The clear pass's count
 reads only the arrays' sizes (`notEmpty(embedding)`, which ClickHouse reads from their
-offsets).
-`tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one
-composed of fragments included, and each distance from it that a keyed read of the chunk
-rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
+offsets). `tests/unit/test_chunk_vector_reads.py` lists each statement that names the
+column, one composed of fragments included, and each distance from it that a keyed read
+of the chunk rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
 (`query_distance_column`) and the lexical leg's.
 
 ### Clusters of the coded copy

@@ -373,8 +373,11 @@ def _coverage(
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
-    # Under the Postgres authority every ClickHouse read below, its side legs' and nested
-    # passes' included, counts on one of the org's scan slots.
+    # Under the Postgres authority every ClickHouse read below, its side legs', nested
+    # passes' and spawned tasks' included, counts on one of the org's scan slots; a load
+    # other searches join counts on none when it starts through `ch.shared_work`,
+    # `ch.shared_context` or `detached_task`, unless it puts the account back as the
+    # recall-credit closer read does.
     with scan_slots.counting(input.org):
         return await _memory_search(input)
 
@@ -531,7 +534,7 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         run.side_tasks += [
             taken_up.launch(ctx, run.taken_up_namespaces_task),
             private.launch(ctx, run.private_reach_task),
-            audience_count.launch(ctx, run.namespaces, run.audience_cut),
+            *audience_count.launch(ctx, run.namespaces, run.audience_cut),
         ]
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)
@@ -571,10 +574,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             ctx, run, final_hits, evidence_support_count
         )
 
-        # Auto-touch: recall-usage events, if this reader is credited, for the rows the verdict
-        # step serves, once (a pass merged into its parent leaves it to the parent).
-        if not getattr(input, "_merged_into_parent", False):
-            await _schedule_auto_touch(ctx)
+        # Recall credit for the rows the verdict step serves; a pass merged into its parent
+        # started no recall-credit decision, so its parent credits them.
+        await _schedule_auto_touch(ctx, run.recall_decision_task)
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(

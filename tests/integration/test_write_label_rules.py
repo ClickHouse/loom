@@ -27,9 +27,10 @@ both entry forms `test_label_sets_pg.py` runs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -242,13 +243,15 @@ GATEWAY = "gateway"  # the trusted caller of this process (`trusted_callers`)
 HANDLE = "Pat"  # a person whose login handle has capitals
 
 
-@pytest_asyncio.fixture
-async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+@contextlib.asynccontextmanager
+async def label_server(
+    monkeypatch: pytest.MonkeyPatch, *, attach: Callable[[Any], None] | None = None
+) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The real operations, gates, handlers and label scope over HTTP and MCP, and a
     document's download, on a server that requires a token and trusts `gateway`, in this
     process, beside this process's ClickHouse client; every replica runs this build. It
-    installs the label scope loader itself: a module that reuses the fixture imports no
-    second one for it."""
+    installs the label scope loader itself. `attach` adds routes of a case's own to the
+    app."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
     boot_label_loader(monkeypatch)
@@ -280,6 +283,8 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         http_transport.attach(app)
         mcp_transport.attach(app)
         download_routes.attach(app)  # mounted beside the ops, as `server.main` mounts it
+        if attach is not None:
+            attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test", timeout=60.0
@@ -288,6 +293,14 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
+
+
+@pytest_asyncio.fixture
+async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+    """`label_server`: a module that reuses the fixture imports no second one for the label
+    scope loader."""
+    async with label_server(monkeypatch) as pair:
+        yield pair
 
 
 @dataclass(frozen=True)

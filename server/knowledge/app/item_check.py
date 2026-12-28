@@ -3,7 +3,7 @@
 the item's mirror judges its copy.
 
 An item names a mirror and a source URI. Each live mirror maps to the namespace it mirrors
-(`mirrors.owners_of`); the request must reach that namespace (`authz.row_reach`, asked
+(`mirrors.owners_of`); the request must reach that namespace (`authz.reach_among`, asked
 for every namespace at once), and one read plan over the namespaces left then checks every
 item as a fetch of a copy by its address checks it (`source_access.ReadPlan.check`): its
 document still serves it, its source's listing is current, and its list admits the
@@ -61,7 +61,6 @@ from typing import Any, Final
 from server.auth import authz, reader_identity
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, label_scope, per_item_scope, pg, request_work
-from server.core.background import bounded_gather
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.label_scope import ItemRef, ItemsChecked
@@ -83,9 +82,6 @@ log = logging.getLogger(__name__)
 # The items one plan check reads, as a mirror read's bounded batch.
 # not a setting: the statement size of one plan check, the same on every deployment
 CHECK_BATCH: Final = 500
-# The namespaces whose reach one check asks the gate about at once.
-# not a setting: one request's fan-out; the client pools bound the total
-REACH_CHECKS_AT_ONCE: Final = 16
 # The per-item scope a check for a count prepares its plan under: one that serves no item
 # and counts, so the plan binds the sources it would serve and marks nothing.
 _COUNTS: Final = per_item_scope.PerItemScope(
@@ -106,11 +102,9 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     if not by_mirror:
         return ItemsChecked(frozenset())
     owners = await collections_of(org, by_mirror)
-    names = sorted(set(owners.values()))
-    reach = await bounded_gather(REACH_CHECKS_AT_ONCE, (authz.row_reach(org, n) for n in names))
-    if None in reach:
+    readable = await authz.reach_among(org, owners.values())
+    if readable is None:
         return None
-    readable = {n for n, reached in zip(names, reach, strict=True) if reached}
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
         return ItemsChecked(frozenset())

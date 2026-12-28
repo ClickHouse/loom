@@ -512,6 +512,21 @@ def test_a_dry_run_of_any_other_op_is_checked(reads: list[Any]) -> None:
     assert kept.scope is not None and reads == [(kept.scope.key, kept.body_hash)]
 
 
+def test_the_vector_search_report_never_replays(reads: list[Any]) -> None:
+    """Its answer is the threshold watch's list as it stands, ranked for the caller's reach:
+    a stored replay would answer a page of an earlier pass, or of a namespace no longer
+    in reach."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.vector_search_report"]
+    assert op.replays is False
+    inp = VectorSearchReportInput(org="acme")
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
 def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
     """Fails when `memory.instructions_sync` sent with a key reads the stored answer. Its
     handler admits the caller on each namespace the call lists and notes no single one, so
@@ -636,3 +651,42 @@ def test_a_batch_entry_that_kept_a_proof_stores_no_answer_and_the_next_entry_sto
     assert list(wired.stored.values()) == [{"runs": 1}] and runs == {"kept": 2, "none": 1}
     assert not answers[1][0].get("_meta", {}).get("idempotentReplay")
     assert answers[1][1]["_meta"]["idempotentReplay"] is True
+
+
+def test_a_revocation_in_an_org_a_move_fences_keeps_no_record(
+    reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store's fence refuses an idempotency row filed under a `moving` org: a
+    revocation, which the fence lets write there, runs without one, whichever org the
+    caller's token is of, and a write still claims its key."""
+    from server.auth import tenancy
+    from server.core import org_registry
+
+    states = {"acme": "moving", "other": "draining"}
+    monkeypatch.setattr(
+        org_registry,
+        "listing",
+        lambda org: SimpleNamespace(state=states[org]) if org in states else None,
+    )
+    platform_admin = AuthInfo(
+        subject="ops",
+        org="platform",
+        namespaces=("n",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def _go(
+        call: str, target: gates.Target = TARGET, auth: AuthInfo | None = None
+    ) -> gates.Replay:
+        tenancy.serving(call)
+        return await gates.idempotency_check(
+            _op(idempotent=False), auth, target, "k", _In(), transport="http"
+        )
+
+    assert asyncio.run(_go("narrows")) == gates.Replay() and reads == []
+    # Filed under the org the call acts in, not the token's.
+    assert asyncio.run(_go("narrows", auth=platform_admin)) == gates.Replay() and reads == []
+    assert asyncio.run(_go("write")).scope is not None and len(reads) == 1
+    draining = gates.Target(org="other", namespace="n", named_namespace="n", register_namespace="n")
+    assert asyncio.run(_go("narrows", draining)).scope is not None and len(reads) == 2

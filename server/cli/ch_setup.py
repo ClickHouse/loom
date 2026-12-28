@@ -424,10 +424,10 @@ def _set_up(ch: Any, user: str, reader: str | None) -> int:
         print(f"✗ {moving}", file=sys.stderr)
         return 2
     print(f"✓ ClickHouse {server.version}; database {quote(database())} ready for {user!r}")
-    # Strict, so only the telemetry tables can be left: name the grant itself.
+    # Strict, so only the fail-soft tables can be left: name the grant itself.
     for table in server.unreadable:
         print(
-            f"· may not read system.{table}, so its telemetry stays empty; "
+            f"· may not read system.{table}, so what Loom reads from it fails; "
             f"an admin can run GRANT SELECT ON system.{table} TO `{user}`"
         )
 
