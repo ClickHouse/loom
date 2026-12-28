@@ -762,8 +762,8 @@ when no cut parks one restates the legs of the answer that names it, but for a f
 answer's `links_expand` leg. Over MCP a page names the namespaces on the lines the first
 answer names them on; a memory leg that names both the names a limit left unread and those
 the vector search ended before has them all on the `Not read` line, since a page lists no
-`namespaces_searched`. A page's count line prints no zero for a section read partly that
-the page serves no hit of.
+`namespaces_searched`. A page's count line prints no zero for a section read partly of
+which the page serves no hit and its reply budget cut none.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and

@@ -1716,9 +1716,10 @@ def _counted(
     count line counts: those whose coverage leg served a search, at another time as
     now. A section the request left out, or one skipped, cut off or failed, gets no
     count, since a zero would read as "searched, nothing found": the coverage summary
-    the text starts with names it. Nor does a section read partly that a `page` serves
-    no hit of and whose hits no reply budget cut (`left_out`): a page lists such a leg
-    as the answer it continues read it, and searches nothing itself."""
+    the text starts with names it. Nor does a section read partly of which a `page`
+    serves no hit and the reply budget cut none (`left_out`): the page may only restate
+    the leg of the answer it continues, having searched nothing there, and the summary
+    names the leg."""
     legs = (payload.get("coverage") or {}).get("legs") or ()
     served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
     restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}

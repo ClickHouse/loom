@@ -24415,24 +24415,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `loom_search` prints the names on the lines the first answer prints them on,
      except that a memory leg holding both the names a limit left unread and those the
      vector search ended before has them all on a page's `Not read` line; a page's
-     count line prints no zero for a section read partly that the page serves no hit
-     of. N-1 ignores the key: it serves a page of a list N parked with each section it
-     reads of the list `searched`, none of the parked legs and, with nothing withheld,
-     the page `complete`, as it serves a page of its own list, and N serves a page of a
-     list N-1 parked, which holds no such key, the same way. So during a rollout the
-     pages of one list can read either way by the replica that serves each, with the
-     same hits, and a page ordered by date that follows one N-1 served restates no leg;
-     the first answer, which both builds answer alike, names what the search left
-     unread. A list lives for `search_page_ttl_s`, so N serves the pages of a list N-1
-     parked for that long after the last replica of N-1 stops. Under an audience the
-     summary of a page N serves names no leg read partly for the audience and gives no
-     count of what it withheld for the audience, as a search's does not; N-1 names the
-     documents leg and that count in the summary of a page ordered by date that
-     searched on. N reads of a parked leg those four fields alone and ignores any
-     other, and reads a `state` it does not know as `partial`, so a state a later build
-     parks does not fail a page. Nothing else is stored, so a rollback needs no step.
-     `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
-     side; the mixed-version gate does not check this rule.
+     count line prints no zero for a section read partly of which the page serves no
+     hit and its reply budget cut none. N-1 ignores the key: it serves a page of a list
+     N parked with each section it reads of the list `searched`, none of the parked
+     legs and, with nothing withheld, the page `complete`, as it serves a page of its
+     own list, and N serves a page of a list N-1 parked, which holds no such key, the
+     same way. So during a rollout the pages of one list can read either way by the
+     replica that serves each, with the same hits, and a page ordered by date that
+     follows one N-1 served restates no leg; the first answer, which both builds answer
+     alike, names what the search left unread. A list lives for `search_page_ttl_s`, so
+     N serves the pages of a list N-1 parked for that long after the last replica of
+     N-1 stops. Under an audience the summary of a page N serves names no leg read
+     partly for the audience and gives no count of what it withheld for the audience,
+     as a search's does not; N-1 names the documents leg and that count in the summary
+     of a page ordered by date that searched on. N reads of a parked leg those four
+     fields alone and ignores any other, and reads a `state` it does not know as
+     `partial`, so a state a later build parks does not fail a page. Nothing else is
+     stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
+     `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
