@@ -9,6 +9,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NamedTuple
 
 from server.core import label_scope, pg
@@ -450,6 +451,7 @@ async def _read_bodies(
     prefer_entities: list[str] | None = None,
     *,
     checked_page: bool = False,
+    max_value_chars: int | None = None,
 ) -> _Bodied:
     """Read each fact's value under its writer's identity, or its own shared copy."""
     from server.memory.store import Identity, get_many_by_keys
@@ -484,16 +486,27 @@ async def _read_bodies(
         else:
             by_writer.setdefault(_writer(h), []).append(h)
 
+    # Concurrent reads share one allowance. Check the stored JSON before
+    # decoding or hashing it, including the copies in shared namespaces.
+    groups = len(by_writer) + len(copies_by_ns)
+    share = max_value_chars // groups if groups and max_value_chars is not None else None
+
+    read_many = (
+        get_many_by_keys if share is None else partial(get_many_by_keys, max_value_chars=share)
+    )
+
     async def _read(writer: tuple[str, str, str, str], group: list[Any]) -> list[Any]:
         ns, agent, user_id, sid = writer
         try:
-            return await get_many_by_keys(
+            return await read_many(
                 Identity(org=input.org, namespace=ns, agent=agent, user_id=user_id, session_id=sid),
                 [str(h.memory_key) for h in group],
                 scope=request_scope(),
                 exclude_high_sensitivity=True,
             )
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
+            if share is not None and isinstance(e, TimeoutError):
+                return []  # The optional batch exceeded its hydration budget.
             degradations.partial("memory.search", "unit_bodies_unread", e)
             log.debug("unit bodies read failed for %s/%s: %s", ns, sid, e)
             return []
@@ -506,7 +519,12 @@ async def _read_bodies(
             log.debug("unit bodies shared read failed for %s: %s", ns, e)
             return {}
         out: dict[str, _Copy] = {}
+        left = share
         for key, (value, version) in got.items():
+            if left is not None:
+                if len(value) > left:
+                    continue
+                left -= len(value)
             try:
                 text = _value_text(json.loads(value))
             except ValueError:  # that copy alone is left its clip
@@ -597,6 +615,24 @@ def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> in
     return ground_hits(hits) if _ground_relative_excerpts_enabled(input) else 0
 
 
+async def _snippet_bodies(hits: list[_MemorySearchHit], input: MemorySearchInput) -> _Bodied:
+    """Read clipped hits in rank order, stopping when another clip cannot fit."""
+    left = SNIPPET_SCAN_CHARS
+    rows: _Bodied = []
+    # Limit the keys fetched together even when the store rejects an oversized batch.
+    width = 8
+    for start in range(0, min(len(hits), SNIPPET_SCAN_CHARS // EXCERPT_LIMIT), width):
+        if left < EXCERPT_LIMIT:
+            break
+        batch = hits[start : start + min(width, left // EXCERPT_LIMIT)]
+        for row in await _read_bodies(batch, input, max_value_chars=left):
+            text = row[1]
+            if text is not None and len(text) <= left:
+                left -= len(text)
+                rows.append(row)
+    return rows
+
+
 async def _apply_snippets(
     hits: list[_MemorySearchHit],
     input: MemorySearchInput,
@@ -625,10 +661,8 @@ async def _apply_snippets(
     if read_clipped and terms and clipped:
         from server.memory.domain.search_types import hit_row
 
-        # Bound the work on stored text, including the sensitivity scan of shared copies.
-        left = SNIPPET_SCAN_CHARS
-        for h, text, _, row in await _read_bodies(clipped, input):
-            if text is None or len(text) > left or row.version != (h._row_version or h.version):
+        for h, text, _, row in await _snippet_bodies(clipped, input):
+            if text is None or row.version != (h._row_version or h.version):
                 continue
             if not isinstance(row, _Copy):
                 ns, key = hit_row(h, input.namespace)
@@ -641,23 +675,19 @@ async def _apply_snippets(
                 row.sha256 if isinstance(row, _Copy) else row_content_sha256(row)
             ):
                 continue
-            left -= len(text)
             if not await _copy_reads_high(h, text):
                 values[id(h)] = text
-    fresh = []
+    # The anchor belongs to the first relative phrase of the original text.
+    # Cutting first could assign it to a later event instead.
+    grounded = 0 if dates_resolved else _resolve_dates(hits, input)
     for hit in eligible:
         value = values.get(id(hit))
+        if value is not None:
+            whole = hit.model_copy(update={"content_excerpt": value})
+            _resolve_dates([whole], input)
+            value = whole.content_excerpt
         snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
-        if value is not None and snippet.strip("…") not in hit.content_excerpt:
-            fresh.append(hit)
         _set_excerpt(hit, snippet, input, value=value)
-    # A whole value can put a relative date back into an already resolved excerpt.
-    # If resolving it takes more room, score again to keep the matching words.
-    grounded = _resolve_dates(fresh if dates_resolved else hits, input)
-    for hit in eligible:
-        if len(hit.content_excerpt) > chars:
-            snippet = query_snippet(hit.content_excerpt, terms, chars, key=hit.memory_key)
-            _set_excerpt(hit, snippet, input)
     return grounded
 
 

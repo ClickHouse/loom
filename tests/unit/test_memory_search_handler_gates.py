@@ -1958,3 +1958,108 @@ async def test_pack_does_not_resolve_a_second_relative_phrase(search_env, curren
         out.results, _input(query="deployed", bodies="excerpt"), 100, read_clipped=True
     )
     assert out.results[0].content_excerpt == before
+
+
+async def test_a_late_snippet_does_not_inherit_the_first_events_date(
+    search_env, monkeypatch, current_snippet_hit
+):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.store import MemoryRow
+
+    def hold(text):
+        search_env.hits = [
+            current_snippet_hit(
+                "network",
+                sim=0.95,
+                content_excerpt=build_excerpt(text, memory_key="network"),
+                temporal_anchor="2024-05-13",
+            )
+        ]
+
+    text = "Yesterday we deployed. " + "Details. " * 10 + "Tomorrow we roll back."
+    hold(text)
+    result = await _run(search_env, query="roll back", snippet_chars=40, bodies="excerpt")
+    assert "Tomorrow we roll back." in result.results[0].content_excerpt
+
+    value = "Yesterday we deployed. " + "Details. " * 175 + "Tomorrow we roll back."
+    hold(value)
+
+    async def bodies(identity, keys, **kwargs):
+        return [
+            MemoryRow.model_construct(
+                **identity.model_dump(), memory_key="network", value=value, version=42
+            )
+        ]
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", bodies)
+    pack = await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            query="roll back",
+            snippet_chars=80,
+            only_sections=["memories"],
+        )
+    )
+    assert "Tomorrow we roll back." in pack.rendered
+    assert "2024-05-13 we roll back" not in pack.rendered
+
+
+async def test_a_reply_cut_page_keeps_the_already_resolved_date():
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.output import _shape_page_hits
+
+    excerpt = "2024-05-13 we deployed. Tomorrow we roll back."
+    hit = _MemorySearchHit(
+        memory_key="network",
+        memory_type="semantic",
+        content_excerpt=excerpt,
+        temporal_anchor="2024-05-13",
+        version=42,
+        distance=0.1,
+        similarity=0.9,
+        rank_score=1.0,
+    )
+    hit._row_tags = ()
+    await _shape_page_hits([hit], _input(query="roll back", snippet_chars=100), ranked=False)
+    assert hit.content_excerpt == excerpt
+
+
+async def test_clipped_body_reads_share_the_limit_before_decoding(monkeypatch):
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search import payload
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    hits = []
+    for name in ("first", "second", SHARED_AGENT):
+        hit = _MemorySearchHit(
+            memory_key=name,
+            memory_type="semantic",
+            content_excerpt="x" * 1200,
+            version=42,
+            distance=0.1,
+            similarity=0.9,
+            rank_score=1.0,
+        )
+        hit._row_identity = (name, "-", "-")
+        hits.append(hit)
+    caps = []
+
+    async def bodies(identity, keys, **kwargs):
+        caps.append(kwargs["max_value_chars"])
+        raise TimeoutError
+
+    async def copies(org, namespace, keys):
+        return {SHARED_AGENT: ("x" * (payload.SNIPPET_SCAN_CHARS // 3 + 1), 42)}
+
+    def forbidden(*args):
+        raise AssertionError("decoded an oversized copy")
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", bodies)
+    monkeypatch.setattr("server.memory.store.shared.shared_values", copies)
+    monkeypatch.setattr(payload.json, "loads", forbidden)
+    assert not await payload._snippet_bodies(hits, _input(query="retry", snippet_chars=80))
+    assert caps == [payload.SNIPPET_SCAN_CHARS // 3] * 2

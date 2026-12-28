@@ -579,7 +579,7 @@ async def _shape_page_hits(
     # A fact or anchor row parked without its tags (by the previous build) cannot be told
     # from a decision or a constraint, so only `none` reaches it.
     shaped = [h for h in hits if _shaped_on_a_page(h, input)]
-    await _apply_snippets(shaped, input)
+    await _apply_snippets(shaped, input, dates_resolved=not ranked)
     _apply_bodies(shaped, input)
     apply_explain_default(hits, input)
     return unit_counts
