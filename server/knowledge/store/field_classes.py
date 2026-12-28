@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import Final, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import decision_reads, query_tag, sequential_reads
+from server.core.ch import decision_reads, query_step_tag, query_tag, sequential_reads
 from server.core.field_classes import Declaration, facet_origin
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.item_links import FACET_ITEMS_TABLE
@@ -55,7 +55,11 @@ class ItemValue(NamedTuple):
 async def declarations(org: str, *, ch: _CHClient | None = None) -> list[Declaration]:
     """Every active facet rule of `org` that names a class, in the namespace its source is
     registered in. More than DECLARATIONS_MAX raises DeclarationsCapped."""
-    with query_tag("knowledge.field_classes.declarations"), sequential_reads(), decision_reads():
+    with (
+        query_step_tag("knowledge.field_classes.declarations"),
+        sequential_reads(),
+        decision_reads(),
+    ):
         rows = await (ch or _default_client()).query_all(
             _DECLARATIONS, params={"org": org, "kind": FACET_KIND, "lim": DECLARATIONS_MAX + 1}
         )
