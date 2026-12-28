@@ -14,8 +14,9 @@ from server.operations.base import Operation, Role
 # A person's request, made in the dashboard's memory drawer. Addressed by the row's id: the
 # handler reads the row as the caller does and answers anyone but its person as for a
 # missing row. `replays=False`: only the person's own call asks, which the handler alone
-# checks, so a keyed call sent again is decided again; it answers the request the first
-# call opened.
+# checks, so a keyed call sent again is decided again: it answers the request the first
+# call opened while that request is open and names the same holders, and opens one
+# otherwise.
 memory_publish_request = Operation(
     name="memory.publish_request",
     maturity="experimental",
