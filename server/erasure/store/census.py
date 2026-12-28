@@ -1608,17 +1608,14 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       memory content. Every other code table is a
 #                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
-    # The content writers' batch logs and the term statistics, copies of the shards'
-    # counts: both on the cell's service and keyed by the directory's ids, not names. The
-    # content drop step must delete a content namespace's rows of both by (org_id, ns_id),
-    # and no saga step runs it yet (see `CONTENT_DROP`). The batch logs have no `org`
-    # column, and the step that deletes an org's rows of them by org_id is not built yet
-    # either: until both are, every batch log row leaves with the table's 8-day TTL
-    # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the
-    # term statistics by `org`. The drop step must delete them after the namespace's
-    # `placement` row left `active`: no refresh writes a slice that is not, and one that
-    # wrote it meanwhile takes its rows back
-    # (docs/architecture/content-shards.md#term-statistics).
+    # The content writers' batch logs, and the term statistics that copy the shards' counts:
+    # both on the cell's service and keyed by the directory's ids. The content drop step
+    # must delete a namespace's rows of both by (org_id, ns_id) once its `placement` row
+    # left `active` (no refresh writes a slice that is not, and one that wrote it meanwhile
+    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`). The batch logs
+    # have no `org` column and no org step yet, so their rows leave with the 8-day TTL
+    # (docs/architecture/content-writers.md#the-batch-log); an org's deletion takes the term
+    # statistics by `org` (docs/architecture/content-shards.md#term-statistics).
     CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this

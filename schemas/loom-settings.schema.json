@@ -4544,14 +4544,14 @@
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "The share of a search scope a caller can read below which the lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_max": {
           "default": 8.0,
           "maximum": 64,
           "minimum": 1,
           "type": "number",
-          "description": "The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "The largest factor by which the lexical leg widens its read of a term for a caller who can read little of the search scope (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_recount_behind_interval_seconds": {
           "default": 600,

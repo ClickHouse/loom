@@ -4671,13 +4671,14 @@ settings:
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_candidates: 200
 
-  # The share of a content namespace a caller can read below which its lexical leg reads
-  # more postings a term: this share over the caller's times as many, at most
+  # The share of a search scope a caller can read below which the lexical leg reads more
+  # postings a term: this share over the caller's times as many, at most
   # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_widen_below_share: 0.3
 
-  # The most times a narrow caller's lexical leg on a content shard widens its read
+  # The largest factor by which the lexical leg widens its read of a term for a caller
+  # who can read little of the search scope
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_widen_max: 8.0
 
