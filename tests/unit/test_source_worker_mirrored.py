@@ -35,6 +35,8 @@ from tests.unit.test_source_worker_ops import library as library  # the fixture
 from tests.unit.test_source_worker_ops import world as world  # the fixture
 
 MIRROR = "acl-0123456789abcdef01234567"
+# The process's cached fleet answer, beneath the world's per-migration one.
+_FLEET_STATE_CACHED = instances.fleet_state_cached
 
 
 class _Mirrors:
@@ -458,20 +460,25 @@ def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
     from server.insights.api.models_ops import OpsCapabilitiesInput
     from server.insights.app.ops import handle_ops_capabilities
 
-    reads: list[int] = []
+    reads: list[Any] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool:
-        reads.append(migration)
-        return True
+    async def fleet_schema(ch: Any) -> int:
+        reads.append(ch)
+        return instances.schema_version()
 
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", _FLEET_STATE_CACHED)
+    monkeypatch.setattr(instances, "fleet_schema", fleet_schema)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     _mirrored(world)
     assert ops._claim().status == "claimed"
+    caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
+    assert (caps.access_lists, caps.mirrored_sources) == ("enforced", True)
+    read = len(reads)
+    assert read
     assert ops._claim().status == "none"
     caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
     assert (caps.access_lists, caps.mirrored_sources) == ("enforced", True)
-    assert reads.count(ACCESS_LISTS_MIGRATION) == 1
+    assert len(reads) == read
     # With mirrored sources off a new mirrored assignment is refused, whatever the fleet.
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
     caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))

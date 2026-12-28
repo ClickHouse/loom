@@ -21,6 +21,7 @@ from tests.integration._delegation import World, add_namespace, call_op
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration.test_delegation_tokens import _grant_ada, _keyed_bot, _tokens
 from tests.integration.test_delegation_tokens import served as served  # the fixture
+from tests.unit._fleet import fleet_schema
 
 pytestmark = pytest.mark.asyncio
 
@@ -38,8 +39,8 @@ def _fleet_current(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     monkeypatch.setattr(machines, "fleet_at", current)
-    for gate in ("fleet_at_cached", "fleet_state"):
-        monkeypatch.setattr(instances, gate, current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
+    fleet_schema(monkeypatch, instances.schema_version())
 
 
 @dataclass(frozen=True)

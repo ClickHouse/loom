@@ -561,6 +561,87 @@ def test_a_fleet_that_cannot_be_read_is_read_again_after_one_heartbeat(
     assert asyncio.run(instances.live_replicas_at(None, 5)) is True
 
 
+def _fleet_read(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[bool]:
+    """`read_live` answering `answer`, rows or an exception to raise; the list grows by
+    one entry a read, its `all_deployments`."""
+    reads: list[bool] = []
+
+    async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
+        reads.append(all_deployments)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(instances, "read_live", read_live)
+    return reads
+
+
+@pytest.mark.parametrize(
+    ("versions", "lowest"),
+    [([12, 10, 11], 10), ([12, None], 0), ([], None), (RuntimeError("store down"), None)],
+    ids=["lowest", "unversioned", "none-live", "unread"],
+)
+async def test_the_fleet_schema_is_the_lowest_live_version(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    versions: Any,
+    lowest: int | None,
+) -> None:
+    """One read of every deployment's live processes; a row without a version counts as
+    0, and a fleet that cannot be read, or names no live process, answers None."""
+    rows = (
+        versions if isinstance(versions, Exception) else [{"schema_version": v} for v in versions]
+    )
+    reads = _fleet_read(monkeypatch, rows)
+    with caplog.at_level("WARNING"):
+        assert await instances.fleet_schema(None) == lowest
+    assert reads == [True]
+    warned = [r.getMessage() for r in caplog.records if "fleet read failed" in r.getMessage()]
+    assert warned == (["fleet read failed: RuntimeError"] if isinstance(rows, Exception) else [])
+
+
+@pytest.mark.parametrize("migration", [9, 10, 11, 12, 13])
+@pytest.mark.parametrize(
+    "versions", [[10, 12], [12, 12], [11, None], [], RuntimeError("store down")]
+)
+async def test_fleet_state_answers_from_the_fleet_schema(
+    monkeypatch: pytest.MonkeyPatch, versions: Any, migration: int
+) -> None:
+    """Every live row at `migration` or later, from one read a call; None for a fleet
+    that cannot be read or names no live process."""
+    rows = (
+        versions if isinstance(versions, Exception) else [{"schema_version": v} for v in versions]
+    )
+    reads = _fleet_read(monkeypatch, rows)
+    expected = (
+        None if not rows or isinstance(rows, Exception) else instances.every_row_at(rows, migration)
+    )
+    assert await instances.fleet_state(None, migration) is expected
+    assert await instances.fleet_state(None, migration) is expected
+    assert reads == [True, True]
+
+
+@pytest.mark.parametrize(("migration", "ready"), [(10, True), (11, True), (12, False)])
+async def test_a_cached_gate_answers_from_the_fleet_schema(
+    monkeypatch: pytest.MonkeyPatch, migration: int, ready: bool
+) -> None:
+    """A miss reads the fleet's lowest schema version once and compares the migration
+    with it; the migration asked again inside `FLEET_CACHE_S` reads nothing."""
+    reads: list[Any] = []
+
+    async def fleet_schema(ch: Any) -> int | None:
+        reads.append(ch)
+        return 11
+
+    client = object()
+    monkeypatch.setattr(instances, "fleet_schema", fleet_schema)
+    monkeypatch.setattr(instances, "get_client", lambda: client)
+    assert await instances.fleet_state_cached(migration) is ready
+    assert await instances.fleet_state_cached(migration) is ready
+    assert await instances.fleet_at_cached(migration) is ready
+    assert reads == [client]
+
+
 def test_the_rows_below_a_migration_are_those_every_row_at_it_waits_for() -> None:
     rows = [
         {"host": "h1", "schema_version": 5},

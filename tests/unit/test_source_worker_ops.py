@@ -323,9 +323,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def fleet_state(_ch: Any, migration: int) -> bool:
         return migration in fake.fleet
 
+    async def fleet_state_cached(migration: int) -> bool:
+        return migration in fake.fleet
+
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)

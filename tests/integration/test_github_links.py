@@ -47,6 +47,7 @@ from tests.integration._in_process import stores
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
 from tests.integration._sources import put_source
+from tests.unit._fleet import fleet_schema
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -77,7 +78,7 @@ def gate_open(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
     monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
     monkeypatch.setattr(source_profile.instances, "fleet_state_cached", opened)
-    monkeypatch.setattr(instances, "fleet_state", opened)
+    fleet_schema(monkeypatch, instances.schema_version())
 
 
 def _caller(org: str, subject: str, role: Role) -> AuthInfo:

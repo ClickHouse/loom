@@ -58,6 +58,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.unit._fleet import fleet_schema
 
 pytestmark = pytest.mark.asyncio
 
@@ -155,9 +156,6 @@ async def serving(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Asyn
     from server.transport import http as http_transport
     from server.transport.request_scope import HTTPApplication
 
-    async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
     async def fleet_at_cached(migration: int) -> bool:
         return True
 
@@ -166,7 +164,7 @@ async def serving(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Asyn
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    fleet_schema(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(run_reads, "gate", gate)
     # The loader boot installs, with the memory plane's writer rules; put back after.

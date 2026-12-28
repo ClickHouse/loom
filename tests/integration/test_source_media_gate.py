@@ -37,11 +37,16 @@ async def test_transcribing_waits_for_every_replica(
     jobs = m.queued(monkeypatch)
     source_id = m.seed_recording(ch_client, org, ns)
 
-    async def lagging(ch: Any, migration: int) -> bool | None:
+    async def lagging(migration: int) -> bool | None:
         return migration != media.SOURCE_MEDIA_MIGRATION
 
+    async def lagging_fresh(ch: Any, migration: int) -> bool | None:
+        return await lagging(migration)
+
     async with _in_process.served(monkeypatch) as client:
-        monkeypatch.setattr(instances, "fleet_state", lagging)
+        # Under `machines.require_fleet` and the cached gates alike.
+        monkeypatch.setattr(instances, "fleet_state", lagging_fresh)
+        monkeypatch.setattr(instances, "fleet_state_cached", lagging)
         m.fleet(monkeypatch, transcribes=False)
         config = {"provider": "zoom", "ids": [m.MEETING], "transcripts": "cloud"}
         sent = {
