@@ -627,7 +627,7 @@ async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
     """The finding plane's reads of a record on Postgres, through
     `records.scoped_record_rows`: a links read (`resolve_records`) resolves no finding whose
     record's `valid_to` has passed and the confirmation's read finds none, so it answers as
-    for a missing one, while the read a finding's record write links by still finds it.
+    for a missing one, while the record write's read still finds it.
     Fails when `scoped_record_rows` serves an ended head to a read, or none to a write."""
     org = unique_org("records")
     held = await _head(org, "k-held", schema_name="finding")
@@ -637,12 +637,14 @@ async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
         "WHERE org = $1 AND memory_key = 'k-ended'",
         org,
     )
-    live, gone = FindingRef(NS, "finding", "k-held"), FindingRef(NS, "finding", "k-ended")
-    addresses = [finding_address(*live), finding_address(*gone)]
+    held_ref = FindingRef(NS, "finding", "k-held")
+    ended_ref = FindingRef(NS, "finding", "k-ended")
+    addresses = [finding_address(*held_ref), finding_address(*ended_ref)]
 
     resolved = await findings.resolve_records(org, [NS], addresses)
-    confirmed = await findings._head(org, live)
-    written = await findings._head(org, gone, for_write=True)
+    confirmed = await findings._head(org, held_ref)
+    confirmed_ended = await findings._head(org, ended_ref)
+    written = await findings._head(org, ended_ref, for_write=True)
 
     # No schema is registered: the node is titled `<schema>/<key>`, and a head that stores
     # no class is served as copied text.
@@ -651,5 +653,5 @@ async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
         addresses[1]: None,
     }
     assert confirmed is not None and confirmed.record_id == held
-    assert await findings._head(org, gone) is None
+    assert confirmed_ended is None
     assert written is not None and written.record_id == ended

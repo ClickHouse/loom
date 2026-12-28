@@ -1905,11 +1905,11 @@ Each `source_uri IN docs_<name>` test is followed by its label, a single-quoted
 string, and the last string labels a document no tested set holds, so the counts
 sum to the documents of the set after `FROM`. The field takes an `AS` alias, and the
 report reads, and `doc_sets` must define, every set it tests. When a tested set is cut
-(`truncated`), the documents it lost that the set after `FROM` holds count under a later
-label, so give each tested set the filters of the set after `FROM`; its cap is then spent
-on that set's documents. Loom binds each label as a parameter and
-tests a set through a subquery on that set's generated table (`_field` in
-`server/insights/store/report.py`).
+(`truncated`), each document of the set after `FROM` that the tested set lost is
+counted under a later label, so give each tested set the filters of the set after
+`FROM`; its cap is then spent on that set's documents. Loom binds each label as a
+parameter and tests a set through a subquery on that set's generated table (`_field`
+in `server/insights/store/report.py`).
 
 Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
 place. Wait until every replica has stopped serving SQL before removing analyst

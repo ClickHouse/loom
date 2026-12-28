@@ -466,13 +466,16 @@ export async function addNotionWorkspace(page: Page, setup: SourceSetup): Promis
   await dialog.getByRole("switch", { name: "Workspace: everything shared with the integration" }).click();
   await dialog.getByLabel(/^Integration token/).fill("ntn_example_token");
   await dialog.getByLabel("Excluded data sources (one per line)").fill("0123456789abcdef0123456789abcdef");
-  await check(dialog);
+  // Every reader of the collection reads the copies: the check's offer takes the
+  // acknowledgement, whose hash the add sends with no second check.
+  await dialog.getByRole("button", { name: "Check", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Collection-wide", exact: true }).click();
+  await dialog.getByRole("checkbox", { name: /^I acknowledge that every reader of this / }).click();
   await add(dialog);
   await expect(sourceRow(page, "acme-wiki")).toBeVisible();
-  expect(sentTo(setup, "knowledge.source.add", from).at(-1)?.items).toEqual([
-    expect.objectContaining({ type: "workspace" }),
-    expect.anything(),
-  ]);
+  const added = sentTo(setup, "knowledge.source.add", from).at(-1);
+  expect(added?.items).toEqual([expect.objectContaining({ type: "workspace" }), expect.anything()]);
+  expect(added?.collection_wide_ack).toBe(checkAnswer("notion").ack_hash);
 }
 
 /** A source assigned to a worker subject's connection, which the worker reads with the

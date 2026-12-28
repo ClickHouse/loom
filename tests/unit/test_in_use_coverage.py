@@ -204,6 +204,11 @@ EXEMPT: dict[str, str] = {
         "the rows of loom.address_alias_owners ordered by alias; its view fills that table, "
         "which the check reads"
     ),
+    "loom.knowledge_presenter_listing": (
+        "what each presenter's account listed: addresses and edit times, no content, beside "
+        "the presenter's loom.knowledge_source_presenters row, which the check reads; the "
+        "source's removal and the namespace erasure delete both"
+    ),
     "loom.decision_proposals": (
         "a proposal belongs to a decision with the matching key, whose rows the lookup "
         "reads; the cited namespace identifies the document it quotes"

@@ -27,6 +27,7 @@ from server.erasure.workers import content_key_retire
 from server.knowledge.domain.content_seal import DIRECT, SourceKey, SpeakerKey
 from server.knowledge.store import source_keys
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.test_content_key_retirement import wraps_read_once
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = uuid.UUID(int=9)
@@ -432,3 +433,12 @@ def test_every_retired_statement_rewraps_only_the_retired_generation_of_one_org(
             assert "FOR UPDATE SKIP LOCKED" in page
             held = key_retirement._table_rewrap(t, after, key_retirement._WAIT_HELD)
             assert "k.generation = $2" in held and "SKIP LOCKED" not in held
+
+
+def test_each_table_rewrap_reads_the_two_wraps_once_a_statement() -> None:
+    """A table page, its held rows skipped or waited for, reads the org's two wraps once,
+    not once for each row it re-wraps."""
+    for t in RETIRED_KEY_TABLES:
+        for after in (None, ["x"] * len(t.ids)):
+            for lock in (key_retirement._SKIP_HELD, key_retirement._WAIT_HELD):
+                wraps_read_once(key_retirement._table_rewrap(t, after, lock), "$2", "page, w")

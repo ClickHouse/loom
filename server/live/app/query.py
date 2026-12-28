@@ -66,6 +66,7 @@ from server.core.read_envelope import (
     Cut,
     CutReason,
     LegCoverage,
+    LegState,
     NextCall,
     ReplyBudget,
 )
@@ -1704,30 +1705,48 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
     A leg's hits are its call's rows, or the items a composite call's parts answered
-    (`_hits`). Under an audience that narrows the read, a call skipped for it keeps its
-    leg, which keeps the answer incomplete, and the summary names no such leg."""
+    (`_hits`), and its state and reason come from `_leg_state`. Each part of a composite
+    call skipped for the request's audience counts one under `withheld["audience"]`, so
+    `asker_note` tells the asker whatever the call's leg reads. Under an audience that
+    narrows the read, the summary names neither a leg whose reason is `audience` nor the
+    `audience` count; each keeps the answer incomplete."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
         base = f"live:{c.source.namespace}/{c.source.name}" if c.source else f"live:{c.op}"
         n = seen[base] = seen.get(base, 0) + 1
         tag = f"#{n}" if n > 1 else ""
+        state, reason = _leg_state(c)
         legs.append(
             LegCoverage(
                 leg=base[: LEG_CHARS - len(tag)] + tag,
-                state="searched" if c.status == "ok" else c.status,
-                reason=c.reason,
+                state=state,
+                reason=reason,
                 hits=_hits(c),
                 ms=c.stats.elapsed_ms if c.stats is not None else None,
                 retry_after_s=c.retry_after_s,
             )
         )
+    cut = sum(
+        p.status == "skipped" and p.reason == "audience" for c in calls for p in c.parts or ()
+    )
     return read_envelope.present_coverage(
         legs,
+        withheld={"audience": cut},
         empty=not any(leg.hits for leg in legs),
         view="summary",
         narrowed=auth_reach.narrowed(),
     )
+
+
+def _leg_state(c: LiveCallResult) -> tuple[LegState, str | None]:
+    """The state and reason of call `c`'s leg: the call's own, except for a composite call
+    whose router found that the request's audience alone kept it from `ok`. That leg reads
+    `partial: audience`, or `skipped: audience` when no part answered. The call keeps its
+    own status and reason."""
+    if c._audience_alone:
+        return ("partial" if c.status == "partial" else "skipped"), "audience"
+    return ("searched" if c.status == "ok" else c.status), c.reason
 
 
 def _hits(c: LiveCallResult) -> int | None:

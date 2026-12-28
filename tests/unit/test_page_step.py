@@ -192,4 +192,6 @@ def test_the_policy_is_the_operator_s_settings(monkeypatch: pytest.MonkeyPatch) 
 
 def test_a_last_status_is_named_as_a_reason() -> None:
     assert page_step.reason_of(502) == "http_502"
+    # A success whose body could not be read, such as one that is not JSON.
+    assert page_step.reason_of(200) == "bad_answer"
     assert page_step.reason_of(0) == "unreachable"

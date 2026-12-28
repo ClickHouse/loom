@@ -54,7 +54,6 @@ from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     writes,
 )
 from tests.integration.per_item_world import R1, ROWS
-from tests.integration.per_item_writes import labelled_reads  # noqa: F401 — fixture reuse
 
 pytestmark = pytest.mark.asyncio
 
