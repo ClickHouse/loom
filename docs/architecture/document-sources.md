@@ -108,9 +108,9 @@ sources its own way, so pods rarely reach for the same source, and a turn takes 
 source's turn lease without waiting: a source another process holds is skipped, so no
 source runs two turns at once. On a workers pod a source whose last turn ended within
 half the sync interval is left to the process that ran it, unless a sync was asked for,
-that turn ended `dependency_hold`, or the request worker ran it (a prompt turn, which
-mines nothing: the pass's turn mines what it wrote): the pass leaves it out of its
-order, by the states it read at its start, and a turn checks again on the state it reads
+that turn ended `dependency_hold`, or the request worker ran it (a prompt turn, a
+reduced turn that the pass's turn follows): the pass leaves it out of its order, by the
+states it read at its start, and a turn checks again on the state it reads
 under the sources lease, reading the maps by document only once the source is due. Both
 reads also leave, on every process, a source whose upstream hold is still in force, so a
 hold another turn set since the pass began is not cut short. So with several pods each
@@ -223,17 +223,19 @@ The gap is `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after `last_synced_a
 hold is one sync interval after a turn that served a request and found nothing to
 write; `sync_now`, `update` and `loom knowledge sync --full` end it
 ([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
-source's state, counts and documents are what a poll turn writes; it mines nothing, and
-the source's next poll turn mines what it wrote. That turn does not wait half a sync
-interval on a workers pod: the turn records `prompt_synced_at` beside `last_synced_at`,
-and a pod does not count it as a recent turn. All such turns of a process handle
-`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per sync interval between
-them, one turn's budget. A poll turn clears a pending marker at its start, so a request
-the poll pass served starts no second turn. A source whose last turn failed gets no
-marker and no early turn: its provider sees no more requests than polling sends. The
-marker is latency only: with the worker stopped, a marker lost, or a pass cut inside a
-turn after the marker was cleared, the request stays in the sync state and the poll pass
-serves it. An erasure of the namespace purges the markers with the table's other rows.
+source's state, counts and documents are what a poll turn writes. It is a reduced turn:
+the archive import legs of the request worker's pass share 30 s, a GitHub source lists
+only the boards whose last listing started a sync interval before, and all such turns of
+a process handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per sync
+interval between them, one turn's budget. So the source's next poll turn does not wait
+half a sync interval on a workers pod: the turn records `prompt_synced_at` beside
+`last_synced_at`, and a pod does not count it as a recent turn. A poll turn clears a
+pending marker at its start, so a request the poll pass served starts no second turn. A
+source whose last turn failed gets no marker and no early turn: its provider sees no more
+requests than polling sends. The marker is latency only: with the worker stopped, a
+marker lost, or a pass cut inside a turn after the marker was cleared, the request stays
+in the sync state and the poll pass serves it. An erasure of the namespace purges the
+markers with the table's other rows.
 
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.

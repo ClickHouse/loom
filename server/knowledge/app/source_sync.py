@@ -678,7 +678,8 @@ class TurnResult:
     disabled: dict[str, str] | None = None
     # When the turn started, ISO UTC: a first full listing's start (`changes_from`).
     started_at: str = ""
-    # The request worker ran the turn (`Pass.prompt`), which mines nothing.
+    # The request worker ran the turn (`Pass.prompt`), a reduced turn that the next pass
+    # follows with its own (`_turned_lately`).
     prompt: bool = False
     # The kind's open session with its upstream (github: the installation its listing
     # read through), which the turn's revalidation pass reads through too: in memory
@@ -966,8 +967,10 @@ class Pass:
     # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
     # The request worker's pass (`source_requests`): its turns start from a request marker
-    # (`_prompt_start`), run as REQUEST_WORKER and mine nothing, and a github turn in it
-    # lists only the boards a sync interval old (`github_boards.step`).
+    # (`_prompt_start`), run as REQUEST_WORKER and are reduced turns, so the next pass still
+    # turns the source (`prompt_synced_at`, `_turned_lately`): together they handle one
+    # turn's documents a sync interval, their archive legs share ARCHIVE_PROMPT_LEG_MAX_S,
+    # and a github turn lists only the boards a sync interval old (`github_boards.step`).
     prompt: bool = False
 
     def cut_by(self) -> str:
@@ -5279,9 +5282,9 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         detail["disabled"] = turn.disabled
     else:
         detail.pop("disabled", None)
-    # While it equals `last_synced_at`, the last turn was a prompt turn, which mined nothing,
-    # so a pass's turn is due (`_turned_lately`). A pass's turn drops it; one of a build
-    # that does not know it moves `last_synced_at` past it.
+    # While it equals `last_synced_at`, the last turn was a prompt turn, a reduced turn
+    # (`Pass.prompt`), so a pass's turn is due (`_turned_lately`). A pass's turn drops it;
+    # one of a build that does not know it moves `last_synced_at` past it.
     if turn.prompt:
         detail["prompt_synced_at"] = now
     else:
