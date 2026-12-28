@@ -2454,6 +2454,7 @@ type CodeBisectCandidatesOutput struct {
 	DidYouMean         *map[string]string                   `json:"did_you_mean,omitempty"`
 	Mirrored           *bool                                `json:"mirrored,omitempty"`
 	Degraded           *[]string                            `json:"degraded,omitempty"`
+	Applied            *[]Applied                           `json:"applied,omitempty"`
 	Audience           Optional[string]                     `json:"audience,omitempty"`
 	Verdict            *string                              `json:"verdict,omitempty"`
 	CandidatesFrom     *string                              `json:"candidates_from,omitempty"`
@@ -2666,6 +2667,7 @@ type CodeCallersOutput struct {
 	DidYouMean          *map[string]string               `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                            `json:"mirrored,omitempty"`
 	Degraded            *[]string                        `json:"degraded,omitempty"`
+	Applied             *[]Applied                       `json:"applied,omitempty"`
 	Audience            Optional[string]                 `json:"audience,omitempty"`
 	OverlayUnused       *[]OverlayUnused                 `json:"overlay_unused,omitempty"`
 	OverlayChanges      *[]OverlayChangeWire             `json:"overlay_changes,omitempty"`
@@ -3350,6 +3352,7 @@ type CodeEnclosingOutput struct {
 	DidYouMean      *map[string]string            `json:"did_you_mean,omitempty"`
 	Mirrored        *bool                         `json:"mirrored,omitempty"`
 	Degraded        *[]string                     `json:"degraded,omitempty"`
+	Applied         *[]Applied                    `json:"applied,omitempty"`
 	Audience        Optional[string]              `json:"audience,omitempty"`
 	Lessons         *[]map[string]json.RawMessage `json:"lessons,omitempty"`
 	LessonsLeftOut  *int64                        `json:"lessons_left_out,omitempty"`
@@ -3532,6 +3535,7 @@ type CodeGrepOutput struct {
 	DidYouMean         *map[string]string            `json:"did_you_mean,omitempty"`
 	Mirrored           *bool                         `json:"mirrored,omitempty"`
 	Degraded           *[]string                     `json:"degraded,omitempty"`
+	Applied            *[]Applied                    `json:"applied,omitempty"`
 	Audience           Optional[string]              `json:"audience,omitempty"`
 	Lessons            *[]map[string]json.RawMessage `json:"lessons,omitempty"`
 	LessonsLeftOut     *int64                        `json:"lessons_left_out,omitempty"`
@@ -3671,6 +3675,7 @@ type CodeImpactOutput struct {
 	DidYouMean           *map[string]string            `json:"did_you_mean,omitempty"`
 	Mirrored             *bool                         `json:"mirrored,omitempty"`
 	Degraded             *[]string                     `json:"degraded,omitempty"`
+	Applied              *[]Applied                    `json:"applied,omitempty"`
 	Audience             Optional[string]              `json:"audience,omitempty"`
 	OverlayUnused        *[]OverlayUnused              `json:"overlay_unused,omitempty"`
 	OverlayChanges       *[]OverlayChangeWire          `json:"overlay_changes,omitempty"`
@@ -3958,6 +3963,7 @@ type CodeOutlineOutput struct {
 	DidYouMean          *map[string]string            `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                         `json:"mirrored,omitempty"`
 	Degraded            *[]string                     `json:"degraded,omitempty"`
+	Applied             *[]Applied                    `json:"applied,omitempty"`
 	Audience            Optional[string]              `json:"audience,omitempty"`
 	OverlayUnused       *[]OverlayUnused              `json:"overlay_unused,omitempty"`
 	OverlayChanges      *[]OverlayChangeWire          `json:"overlay_changes,omitempty"`
@@ -4152,6 +4158,7 @@ type CodeReadOutput struct {
 	DidYouMean     *map[string]string            `json:"did_you_mean,omitempty"`
 	Mirrored       *bool                         `json:"mirrored,omitempty"`
 	Degraded       *[]string                     `json:"degraded,omitempty"`
+	Applied        *[]Applied                    `json:"applied,omitempty"`
 	Audience       Optional[string]              `json:"audience,omitempty"`
 	Lessons        *[]map[string]json.RawMessage `json:"lessons,omitempty"`
 	LessonsLeftOut *int64                        `json:"lessons_left_out,omitempty"`
@@ -5055,6 +5062,7 @@ type CodeSearchOutput struct {
 	DidYouMean             *map[string]string            `json:"did_you_mean,omitempty"`
 	Mirrored               *bool                         `json:"mirrored,omitempty"`
 	Degraded               *[]string                     `json:"degraded,omitempty"`
+	Applied                *[]Applied                    `json:"applied,omitempty"`
 	Audience               Optional[string]              `json:"audience,omitempty"`
 	Lessons                *[]map[string]json.RawMessage `json:"lessons,omitempty"`
 	LessonsLeftOut         *int64                        `json:"lessons_left_out,omitempty"`
@@ -5259,6 +5267,7 @@ type CodeSymbolOutput struct {
 	DidYouMean          *map[string]string                       `json:"did_you_mean,omitempty"`
 	Mirrored            *bool                                    `json:"mirrored,omitempty"`
 	Degraded            *[]string                                `json:"degraded,omitempty"`
+	Applied             *[]Applied                               `json:"applied,omitempty"`
 	Audience            Optional[string]                         `json:"audience,omitempty"`
 	OverlayUnused       *[]OverlayUnused                         `json:"overlay_unused,omitempty"`
 	OverlayChanges      *[]OverlayChangeWire                     `json:"overlay_changes,omitempty"`
@@ -24300,6 +24309,7 @@ type NamespaceValidateOutput struct {
 	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
 	Mirrored    *bool                      `json:"mirrored,omitempty"`
 	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Applied     *[]Applied                 `json:"applied,omitempty"`
 	Audience    Optional[string]           `json:"audience,omitempty"`
 	Org         string                     `json:"org"`
 	Namespace   string                     `json:"namespace"`
@@ -32552,6 +32562,7 @@ type TrackerDuplicateCheckOutput struct {
 	DidYouMean         *map[string]string                     `json:"did_you_mean,omitempty"`
 	Mirrored           *bool                                  `json:"mirrored,omitempty"`
 	Degraded           *[]string                              `json:"degraded,omitempty"`
+	Applied            *[]Applied                             `json:"applied,omitempty"`
 	Audience           Optional[string]                       `json:"audience,omitempty"`
 	Verdict            *string                                `json:"verdict,omitempty"`
 	Items              *[]map[string]json.RawMessage          `json:"items,omitempty"`

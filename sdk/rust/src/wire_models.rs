@@ -20818,6 +20818,8 @@ impl CodeBackportGapsInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeBisectCandidatesOutput {
+    #[serde(default = "default_code_bisect_candidates_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_bisect_candidates_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_bisect_candidates_output_verdict")]
@@ -22110,6 +22112,8 @@ pub struct CrossRepoBlock {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeCallersOutput {
+    #[serde(default = "default_code_callers_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_callers_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_callers_output_overlay_unused")]
@@ -26263,6 +26267,8 @@ pub struct CodeEditReadSource {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeSymbolOutput {
+    #[serde(default = "default_code_symbol_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_symbol_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_symbol_output_overlay_unused")]
@@ -26642,6 +26648,8 @@ impl CodeEditContextInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeEnclosingOutput {
+    #[serde(default = "default_code_enclosing_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_enclosing_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_enclosing_output_lessons")]
@@ -27661,6 +27669,8 @@ pub enum CodeGrepOutputFallback {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeGrepOutput {
+    #[serde(default = "default_code_grep_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_grep_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_grep_output_lessons")]
@@ -28621,6 +28631,8 @@ impl CodeHookEventsInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeImpactOutput {
+    #[serde(default = "default_code_impact_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_impact_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_impact_output_overlay_unused")]
@@ -30131,6 +30143,8 @@ impl CodeOutcomeInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeOutlineOutput {
+    #[serde(default = "default_code_outline_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_outline_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_outline_output_overlay_unused")]
@@ -31441,6 +31455,8 @@ pub struct CountBlock {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeReadOutput {
+    #[serde(default = "default_code_read_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_read_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_read_output_lessons")]
@@ -36520,6 +36536,8 @@ pub enum CodeSearchOutputEpistemic {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeSearchOutput {
+    #[serde(default = "default_code_search_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_code_search_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_code_search_output_lessons")]
@@ -141833,6 +141851,8 @@ pub struct NamespaceValidateFinding {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceValidateOutput {
+    #[serde(default = "default_namespace_validate_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_namespace_validate_output_audience")]
     pub audience: Option<String>,
     pub org: String,
@@ -166930,6 +166950,8 @@ pub struct TrackerLegStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerDuplicateCheckOutput {
+    #[serde(default = "default_tracker_duplicate_check_output_applied")]
+    pub applied: Vec<Applied>,
     #[serde(default = "default_tracker_duplicate_check_output_audience")]
     pub audience: Option<String>,
     #[serde(default = "default_tracker_duplicate_check_output_verdict")]
@@ -175508,6 +175530,9 @@ fn default_code_backport_gaps_output_stale() -> bool {
 fn default_code_backport_gaps_output_ms() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_code_bisect_candidates_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_bisect_candidates_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -175801,6 +175826,9 @@ fn default_code_calibrate_output_probe_source() -> Option<CodeCalibrateOutputPro
 }
 fn default_code_calibrate_output_strata() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_code_callers_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_callers_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -176672,6 +176700,9 @@ fn default_code_draft_targets_output_targets() -> Vec<DraftTarget> {
 fn default_code_draft_targets_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_symbol_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_symbol_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -176906,6 +176937,9 @@ fn default_code_symbol_output_overlay() -> bool {
 fn default_code_symbol_output_overlay_head_sha() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_enclosing_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_enclosing_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -177041,6 +177075,9 @@ fn default_code_first_build_output_tracker_unavailable() -> bool {
 fn default_code_first_build_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_grep_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_grep_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -177172,6 +177209,9 @@ fn default_code_history_output_trace_run_id() -> String {
 }
 fn default_code_hook_events_output_dropped_reasons() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_impact_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_impact_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -177574,6 +177614,9 @@ fn default_code_map_output_commit_sha() -> String {
 fn default_code_map_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_outline_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_outline_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -177735,6 +177778,9 @@ fn default_code_pr_check_output_draft() -> std::collections::HashMap<String, Val
 }
 fn default_code_pr_check_output_trace_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_read_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_read_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -178448,6 +178494,9 @@ fn default_code_scip_status_output_commit_sha() -> String {
 }
 fn default_code_scip_status_output_applied_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_search_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -194884,6 +194933,9 @@ fn default_namespace_tune_apply_output_not_applicable() -> Integer {
 fn default_namespace_tune_apply_output_failed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_namespace_validate_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_namespace_validate_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -198000,6 +198052,9 @@ fn default_tracker_contract_output_current() -> Vec<CurrentRuleView> {
 }
 fn default_tracker_contract_output_version_rule() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_duplicate_check_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_tracker_duplicate_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

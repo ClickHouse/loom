@@ -3837,7 +3837,7 @@ def _revision_expiry(include_expired: bool) -> str:
 def _revision_order(label: LabelScope) -> str:
     """After an interrupted write both names of a key can hold a live row.
     Select one as a read by key would, before limiting the whole batch."""
-    if len(label_scope.read_names(label)) < 2:
+    if len(label_scope.read_names(label, table="loom.memory")) < 2:
         return ""
     return f"ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1 BY agent, user_id, session_id, memory_key"
 
@@ -3873,11 +3873,11 @@ async def live_revisions(
     label = await label_scope.scope(org, [namespace])
     # Under Postgres the authority picks the winner after this read.
     # Allow a candidate under each readable name until then.
-    names = len(label_scope.read_names(label))
+    names = len(label_scope.read_names(label, table="loom.memory"))
     copies = names if pg.enabled() else 1
     params: dict[str, Any] = {"org": org, "cap": (len(memory_ids) + len(identities)) * copies}
     labels = ", " + ", ".join(_REVISION_LABELS) if noted and not pg.enabled() else ""
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     # A branch is sent only for a list that names a row. Beside an `IN` over an empty
     # list, a server that does not fold it away cannot prune the other branch by the
     # sorting key or the memory_id index, and reads the whole namespace.
@@ -4007,7 +4007,7 @@ async def _served_hashes(
         }
     keys = [_row_key(r) for r in revisions]
     params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, version, id, redacted, value

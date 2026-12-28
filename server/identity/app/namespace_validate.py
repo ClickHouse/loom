@@ -77,11 +77,12 @@ _IDENT_JOIN = (
 # `memory_key IN` is a secondary-key filter inside the namespace. Every check that reads
 # loom.memory or loom.memory_embeddings carries it.
 _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
-# Where a check names its namespaces: the whole label condition of the request
-# (`/*label*/`) where versions are resolved, the names alone (`/*key*/`) before an argMax
-# that tests the condition in its HAVING, which selects the label columns it tests at
-# `/*newest_label*/`. `_validate` fills each place into each statement
-# (`label_scope.fill`).
+# Where a check names its namespaces: the whole label condition of the request on
+# loom.memory (`/*label*/`) where versions are resolved, the names alone (`/*key*/`)
+# before an argMax that tests the condition in its HAVING, which selects the label
+# columns it tests at `/*newest_label*/` and, over loom.memory, the other columns its
+# condition tests at `/*newest_head*/`, and the whole condition on loom.memory_embeddings
+# at `/*embedded_label*/`. `_filled` fills each place into each statement.
 # `_LIVE_ANY_KEY` reads past `keys`: a duplicate's canonical may be a key the caller did not name.
 _LIVE_ANY_KEY = (
     "FROM loom.memory FINAL WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL"
@@ -113,7 +114,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         FROM (SELECT {_IDENT}, memory_id, arraySort(entities) AS ents {_LIVE}) AS a
         INNER JOIN (SELECT {_IDENT}, arraySort(entities) AS ents
                     FROM loom.memory_embeddings FINAL
-                    WHERE org = {{org:String}} AND /*label*/
+                    WHERE org = {{org:String}} AND /*embedded_label*/
                       AND tombstoned_at IS NULL AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         WHERE a.ents != b.ents
@@ -132,7 +133,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         f"""
         WITH m AS (
             SELECT {_IDENT}, argMax(status, version) AS ms,
-                   argMax(memory_id, version) AS mid/*newest_label*/
+                   argMax(memory_id, version) AS memory_id/*newest_label*//*newest_head*/
             FROM loom.memory
             WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
@@ -144,10 +145,10 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
             WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
             GROUP BY {_IDENT}
-            HAVING /*label*/)
+            HAVING /*embedded_label*/)
         SELECT count() OVER () AS total, m.memory_key AS memory_key,
-               toString(m.mid) AS memory_id, m.session_id AS session_id, m.ms AS memory_status,
-               e.es AS embedding_status
+               toString(m.memory_id) AS memory_id, m.session_id AS session_id,
+               m.ms AS memory_status, e.es AS embedding_status
         FROM m INNER JOIN e USING ({_IDENT})
         WHERE m.ms != e.es
         ORDER BY memory_key, session_id
@@ -163,7 +164,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, a.memory_key AS memory_key,
                a.created_at AS created_at
         FROM (SELECT {_IDENT}, created_at FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND /*label*/
+              WHERE org = {{org:String}} AND /*embedded_label*/
                 AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} {_LIVE}) AS b
           ON {_IDENT_JOIN}
@@ -185,7 +186,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
               AND sensitivity != 'high'
               AND updated_at < now() - INTERVAL {{grace:UInt32}} SECOND) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} FROM loom.memory_embeddings FINAL
-                        WHERE org = {{org:String}} AND /*label*/
+                        WHERE org = {{org:String}} AND /*embedded_label*/
                           AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         ORDER BY age_seconds DESC
@@ -511,6 +512,29 @@ _CONTRACT: dict[str, RuleContract] = {
         ),
     ),
 }
+
+
+def _filled(sql: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """`sql` with `label`'s condition at each of its places, every value bound in `params`:
+    rendered on loom.memory, whose own rows name their writer, and at `/*embedded_label*/`
+    on loom.memory_embeddings, whose own rows are read through the memory row they embed
+    (`label_scope.OWN_ACTOR_KEYS`). An argMax read of loom.memory selects at
+    `/*newest_head*/` the newest writer and hash of each group while the condition reads
+    the label columns (`LabelScope.reads_labels`): its HAVING tests them of an own row and
+    of a requested version, beside the newest id."""
+    if "/*embedded_label*/" in sql:
+        embedded = label_scope.namespaces_sql(
+            label, params, prefix="le", table="loom.memory_embeddings"
+        )
+        sql = sql.replace("/*embedded_label*/", embedded)
+    head = (
+        ", argMax(actor, version) AS actor, argMax(content_sha256, version) AS content_sha256"
+        if label.reads_labels
+        else ""
+    )
+    return label_scope.fill(
+        sql.replace("/*newest_head*/", head), label, params, table="loom.memory"
+    )
 
 
 def _sample_rows(rows: list[dict[str, Any]], limit: int) -> tuple[int, list[dict[str, Any]]]:
@@ -844,7 +868,7 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     label = await label_scope.scope(input.org, [input.namespace])
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
-        sql = label_scope.fill(sql, label, params)
+        sql = _filled(sql, label, params)
         query = functools.partial(ch.query_all, sql, params=params)
         if name == "orphan_duplicates":
             query = functools.partial(_orphan_duplicates, ch, sql, params, label)

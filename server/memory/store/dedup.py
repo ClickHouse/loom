@@ -237,7 +237,7 @@ async def chained_duplicates(
     its `duplicate_of`: the links `dedup.duplicate_rings` follows."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     live = f"""FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {in_label} AND {DUPLICATE_SQL} AND tombstoned_at IS NULL"""
     rows = await ch.query_all(
