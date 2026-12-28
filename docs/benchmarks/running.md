@@ -2192,12 +2192,18 @@ own, and the other stores the drill lists. Then, in this order:
 1. Load the class's corpus on the class-run deployment: a run of the class without
    `--admission` loads its scopes and the load mix's corpus, which stay for the next run.
 2. Back up every group there with `loom backup run`.
-3. On the drill deployment, restore those backups with
-   `loom restore-drill run --capacity-class <class> --report drill.json`, naming the path
-   `loom backup run` printed for each group.
+3. On the drill deployment, restore those backups, with the path `loom backup run`
+   printed for each group:
+
+   ```bash
+   loom restore-drill run --capacity-class <class> \
+     --from governance=<path> --from memory=<path> --from content=<path> \
+     --report drill.json
+   ```
+
 4. Start the class run with `--admission --drill-report drill.json`.
 
-The drill so times the restore of the corpus the class run measures.
+In this order, the drill times the restore of the same corpus the class run measures.
 
 ### Web CPU a call
 

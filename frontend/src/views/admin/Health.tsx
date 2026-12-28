@@ -57,7 +57,7 @@ import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
-import { CapacityClassIncident } from "./CapacityClassPanel";
+import { CapacityClassIncident } from "./CapacityClassIncident";
 
 // Its own chunk, so the Health chunk stays within its budget.
 const HealthIndexMethods = lazy(() => import("./HealthIndexMethods"));

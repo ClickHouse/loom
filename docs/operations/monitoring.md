@@ -366,9 +366,12 @@ namespaces. The tables counted are `SIZED_TABLES` in
 prefix label's twin table, a cut of another table, a rollup of queries and the event
 stream are not counted, so no vector counts twice. Part rows count unmerged versions and
 rows a lightweight delete masks, which overstates the size; a memory version counts once
-though a memory with a key also holds its key's vector, which understates it. The largest
-of the three shares is the one used. The `capacity_class` check of
-[`ops.health`](#opshealth) reads:
+though a memory with a key also holds its key's vector, which understates it. The size is
+that of Loom's own database: the documents and vectors a
+[content shard](../architecture/content-shards.md) holds are not counted, so the class
+judges a deployment with content shards by its unsharded content alone. The largest of the
+three shares is the one used. The `capacity_class` check of [`ops.health`](#opshealth)
+reads:
 
 | State           | When                                   | Status |
 | --------------- | -------------------------------------- | ------ |

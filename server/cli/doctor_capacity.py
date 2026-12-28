@@ -33,8 +33,6 @@ from server.knowledge.api.models_vector_search import VectorSearchReportEntry
 from server.memory.app import capacity
 from server.settings import settings
 
-# The name every vector method threshold setting starts with.
-THRESHOLD = "vector_method_threshold_"
 UNREAD_OVERRIDES = "unavailable: the stored overrides could not be read"
 
 
@@ -193,7 +191,10 @@ def threshold_settings(written: Mapping[tuple[str, ...], datetime]) -> str:
     """Each vector class's stored scan and exact thresholds with where each came from:
     `set <date>` for an override, from when it was written, else the source the settings
     listing names (`default`, `env`, ...)."""
-    sources = {r["name"]: r["source"] for r in settings_overrides.rows(prefix=THRESHOLD)}
+    names = {thresholds.setting(c) for c in VECTOR_CLASSES} | {
+        thresholds.exact_setting(c) for c in VECTOR_CLASSES
+    }
+    sources = {r["name"]: r["source"] for r in settings_overrides.rows() if r["name"] in names}
 
     def one(name: str, value: int) -> str:
         source = sources.get(name, "default")
@@ -203,8 +204,8 @@ def threshold_settings(written: Mapping[tuple[str, ...], datetime]) -> str:
         return f"{value:,} ({source})"
 
     return "; ".join(
-        f"{cls} scan {one(f'{THRESHOLD}{cls}', thresholds.scan_rows(cls))}, "
-        f"exact {one(f'{THRESHOLD}exact_{cls}', thresholds.exact_rows(cls))}"
+        f"{cls} scan {one(thresholds.setting(cls), thresholds.scan_rows(cls))}, "
+        f"exact {one(thresholds.exact_setting(cls), thresholds.exact_rows(cls))}"
         for cls in VECTOR_CLASSES
     )
 

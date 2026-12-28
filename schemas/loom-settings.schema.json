@@ -594,7 +594,7 @@
             "100m"
           ],
           "type": "string",
-          "description": "The capacity class a class run admitted this deployment to: '' (none), 10m or 100m. SLOs outside it read not_admitted; past 80% of its bound an incident names the next run."
+          "description": "The capacity class a class run admitted this deployment to ('' for none), judged on Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident names the next run."
         },
         "capacity_observation_timeout_s": {
           "default": 3.0,

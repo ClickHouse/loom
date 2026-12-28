@@ -166,7 +166,8 @@ SLOS: Final[tuple[Slo, ...]] = (
 # copy table, a rollup or an event stream would count a vector again, or count what is
 # none. Part rows count unmerged versions and rows a lightweight delete masks, which
 # overstates the size; a memory version counts once though it may hold its key's vector
-# too, which understates it.
+# too, which understates it. Only Loom's own database is read: the tables of a content
+# shard, in its own database, are not counted.
 READING_SQL: Final = """
             (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
              WHERE database = {loom_db:String} AND active
@@ -261,6 +262,11 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         ),
         None,
     )
+    keeps = (
+        ()
+        if nxt is None
+        else tuple(k for s, k, _ in shares if s > NEAR_SHARE and not raises(nxt, k))
+    )
     return Judgement(
         admitted=bounds.name,
         state=state,
@@ -270,9 +276,7 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         observed=seen,
         next_class=nxt,
         next_built=nxt is not None and BOUNDS[nxt].built,
-        keeps=tuple(
-            k for s, k, _ in shares if s > NEAR_SHARE and nxt is not None and not raises(nxt, k)
-        ),
+        keeps=keeps,
     )
 
 

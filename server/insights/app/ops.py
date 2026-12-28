@@ -887,9 +887,9 @@ async def _schema_checks() -> list[OpsHealthCheck]:
 
 async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     """Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts,
-    capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail. With a
-    `namespace`, its counts are that namespace's: read only where the gate admits the
-    caller there, so a restricted namespace or a repository needs its own grant. With
+    capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail.
+    With a `namespace`, its counts are that namespace's: read only where the gate admits
+    the caller there, so a restricted namespace or a repository needs its own grant. With
     none, they are the whole org's, counted only for a caller that reads the org whole
     (`incidents.org_whole_read`): one that reads part of it could subtract the namespaces
     it reads. Any other caller gets each as not counted (`_not_counted`), which `overall`
