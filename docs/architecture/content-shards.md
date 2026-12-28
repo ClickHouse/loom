@@ -918,7 +918,10 @@ model ([a change of model](#a-change-of-model)) one statement can score two mode
 different widths. A statement over more than one model scores each through a `multiIf` on
 the row's model and runs with `short_circuit_function_evaluation = 'force_enable'`: without
 it ClickHouse computes every model's dot product or code score on every row, and a row of
-another width fails the statement. A statement over one model keeps the default.
+another width fails the statement. A statement over one model keeps the default. The
+setting is sent beside the statement's text, not in a `SETTINGS` clause, which inside a
+subquery or a `WITH` item does not reach its expressions: a statement that composes the leg
+sends it for the whole.
 
 A slice's probes come from `content_probe_table` (`vector_lists.plan`): the probes a lone
 slice read whole takes at its list count, interpolated in log space and grown at the table's
@@ -927,8 +930,8 @@ request filter's estimated share, and a factor for the slices in scope, at most 
 The recall check's `probes` mark raises them. One keyed statement a shard reads what the
 plan needs (`vector_codes.slice_stats`): the lists of each slice's newest complete
 generation, its mark, and the bitmaps' counts of its code rows and of the caller's readable
-ones, both upper bounds ([bitmaps](#bitmaps)). The plan reads `content_probe_table` once and
-carries its `coarse` to each shard's statement.
+ones, both upper bounds ([bitmaps](#bitmaps)). Each shard's plan reads `content_probe_table`
+once and carries its `coarse` to that shard's statement.
 
 The caller's access is tested while the codes are scanned. Each namespace's readable bitmap
 is computed once in the statement: the OR of the caller's principals' rows under source 0,
@@ -969,7 +972,9 @@ with `OPTIMIZE TABLE … PARTITION ID … FINAL`, on the writer service, one par
 time. It starts none while a training mark of the shard is live, and none while a due
 partition merges on any replica. On ClickHouse Cloud `OPTIMIZE` returns before its merge
 lands, and the merge may not be listed yet, so after each `OPTIMIZE` the partitions are read
-again and a run ends while the partition it merged is still due; the next run goes on. The
+again. When a partition it merged is due again, fewer rows outside its largest part than
+before the merge mean the merge landed and writers refilled it, and the run goes on to the
+next due partition; as many or more mean the merge may be in flight, and the run ends. The
 merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
 answering server alone only where it has no `default` cluster; any other failure, such as a
 replica that does not answer, ends the run with no merge.

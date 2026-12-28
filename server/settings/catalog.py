@@ -3500,6 +3500,9 @@ class ProbeTable:
 
 
 _PROBE_KEYS: Final = frozenset({"lists", "slope", "shares", "slices", "coarse"})
+# The most coarse lists a search probes in a slice: the lists one centre generation holds
+# (vector_lists.LISTS_PER_GENERATION), and within the UInt32 the leg binds it as.
+PROBE_COARSE_CEILING: Final = 1 << 24
 
 
 def _positive(value: Any) -> bool:
@@ -3546,8 +3549,9 @@ def parse_probe_table(raw: str) -> ProbeTable:
     slope, coarse = named["slope"], named["coarse"]
     if not _positive(slope):
         raise ValueError("slope is a positive number")
-    if not isinstance(coarse, int) or isinstance(coarse, bool) or coarse < 1:
-        raise ValueError("coarse is a whole number of at least 1")
+    whole = isinstance(coarse, int) and not isinstance(coarse, bool)
+    if not whole or not 1 <= coarse <= PROBE_COARSE_CEILING:
+        raise ValueError(f"coarse is a whole number from 1 to {PROBE_COARSE_CEILING:,}")
     return ProbeTable(_points(named, "lists", rising=True), float(slope), shares, slices, coarse)
 
 

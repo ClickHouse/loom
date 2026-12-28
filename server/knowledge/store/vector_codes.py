@@ -58,7 +58,7 @@ from server.knowledge.domain.vector_lists import (
     Slice,
     SliceStats,
     centres_of,
-    newer,
+    newest_lists,
 )
 from server.knowledge.store import access_groups as group_store
 
@@ -876,6 +876,7 @@ async def uncoded(
             if page.doc_keys:
                 yield page
 
+
 # -- the vector leg ---------------------------------------------------------------------------
 
 # The marker of the leg's statement, which a statement that composes it keeps.
@@ -898,21 +899,23 @@ def leg_query(vector: Sequence[float] | np.ndarray) -> LegQuery:
 
 def _by_model(models: Sequence[str], expr: Callable[[int], str]) -> str:
     """`expr(i)` of the row's model, the `i`th of `models` (bound as `m<i>`). A statement
-    that scores more than one model ends with `_each_model_alone(models)`."""
+    that scores more than one model runs with `_each_model_alone(models)`."""
     if len(models) == 1:
         return expr(0)
     arms = ", ".join(f"model = {{m{i}:String}}, {expr(i)}" for i in range(len(models)))
     return f"multiIf({arms}, 0)"
 
 
-def _each_model_alone(models: Sequence[str]) -> str:
-    """The settings clause of a statement that scores `models`. With two or more, each
-    model's arm of `_by_model` runs on that model's rows alone: ClickHouse otherwise
-    computes every arm on every row, and a model's query vector and words are as wide as
-    its own vectors and codes, so another model's row fails its arm."""
+def _each_model_alone(models: Sequence[str]) -> dict[str, Any]:
+    """The settings of a statement that scores `models`. With two or more, each model's arm
+    of `_by_model` runs on that model's rows alone: ClickHouse otherwise computes every arm
+    on every row, and a model's query vector and words are as wide as its own vectors and
+    codes, so another model's row fails its arm. They are sent beside the statement's text,
+    never in it: a `SETTINGS` clause in a subquery or a `WITH` item does not reach its
+    expressions, so a statement that composes this one sends them for the whole."""
     if len(models) == 1:
-        return ""
-    return " SETTINGS short_circuit_function_evaluation = 'force_enable'"
+        return {}
+    return {"short_circuit_function_evaluation": "force_enable"}
 
 
 def _code_score(i: int) -> str:
@@ -1038,14 +1041,15 @@ def leg_sql(
     coarse: int,
     shown: Collection[UUID] = (),
     after: Candidate | None = None,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
     bitmaps admit, scored against its model's query words, the best `keep` by code score,
     equal scores by key, past `after` when given. A slice that probes reads the code rows
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
     generation, or of the untrained list while it has none. It reads `vector_codes`,
-    `vector_centres` and `access_principal_groups` and no table by key."""
+    `vector_centres` and `access_principal_groups` and no table by key. Its text, its
+    values and the settings it runs with (`_each_model_alone`)."""
     ns_ids = [s.ns_id for s in slices]
     if len(set(ns_ids)) < len(ns_ids):
         raise ValueError("a search reads a namespace under its serving model alone")
@@ -1104,18 +1108,22 @@ def leg_sql(
         "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
         f"AND ({' OR '.join(lists)}) AND {_readable_term(ns_ids)}{past} "
         "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
-        f"{_each_model_alone(models)}"
     )
-    return sql, params
+    return sql, params, _each_model_alone(models)
 
 
 async def leg(
-    client: ch.ContentShardClient, shard: int, sql: str, params: Mapping[str, Any]
+    client: ch.ContentShardClient,
+    shard: int,
+    sql: str,
+    params: Mapping[str, Any],
+    run_with: Mapping[str, Any],
 ) -> list[Candidate]:
-    """Run a statement `leg_sql` built on `shard`'s client: its rows as candidates, best
-    first. A chunk coded again under another group is two rows of one score until they
-    merge, side by side. Its text carries the query, so the query log keeps none of it."""
-    rows = await client.query_all(sql, dict(params), settings=LOG_TEXT_CUT)
+    """Run a statement `leg_sql` built, with its settings `run_with`, on `shard`'s client:
+    its rows as candidates, best first. A chunk coded again under another group is two rows
+    of one score until they merge, side by side. Its text carries the query, so the query
+    log keeps none of it."""
+    rows = await client.query_all(sql, dict(params), settings={**run_with, **LOG_TEXT_CUT})
     return [
         Candidate(
             shard,
@@ -1155,16 +1163,6 @@ def _slices_sql(readers: str) -> str:
     )
 
 
-def _newest_lists(gens: Iterable[tuple[int, int]]) -> int:
-    """The lists of the newest of `gens`, (generation, lists) of a slice's complete
-    generations; 0 for none."""
-    newest, lists = None, 0
-    for generation, count in gens:
-        if newest is None or newer(int(generation), newest):
-            newest, lists = int(generation), int(count)
-    return lists
-
-
 async def slice_stats(
     client: ch.ContentShardClient,
     org_id: int,
@@ -1193,7 +1191,7 @@ async def slice_stats(
         out[ns] = SliceStats(
             ns,
             models[ns],
-            _newest_lists(r["gens"] or ()),
+            newest_lists((int(g), int(n)) for g, n in r["gens"] or ()),
             int(r["rows"] or 0),
             int(r["readable"] or 0),
             raised,
@@ -1203,10 +1201,12 @@ async def slice_stats(
 
 def rescore_sql(
     org_id: int, candidates: Sequence[Candidate], queries: Mapping[str, LegQuery]
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """The rescoring of `candidates` of one shard: each one's `vectors` row under its model,
     read by key, content version first, as `vectors`' key leads, with the query's dot
-    product with its int8 values times its scale, its `hidden` flag and passage."""
+    product with its int8 values times its scale, its `hidden` flag and passage. Its text,
+    its values and the settings it runs with beside the keyed-read ones
+    (`_each_model_alone`)."""
     models = sorted({c.model for c in candidates})
     keys = sorted({(c.content_version, c.ns_id, c.doc_key, c.chunk, c.model) for c in candidates})
     term, bound = ch_params.one_of(
@@ -1227,9 +1227,8 @@ def rescore_sql(
         f"content_version, chunk, {dot} * scale AS score, hidden, hidden_passage FROM vectors "
         "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
         f"AND {term} LIMIT 1 BY content_version, ns_id, doc_key, chunk, model"
-        f"{_each_model_alone(models)}"
     )
-    return sql, params
+    return sql, params, _each_model_alone(models)
 
 
 async def rescore(
@@ -1243,8 +1242,9 @@ async def rescore(
     whose vector is gone, its version erased, has no answer."""
     if not candidates:
         return []
-    sql, params = rescore_sql(org_id, candidates, queries)
-    rows = await client.query_all(sql, params, settings={**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT})
+    sql, params, run_with = rescore_sql(org_id, candidates, queries)
+    run_with = {**ch.SHARD_KEYED_READ, **run_with, **LOG_TEXT_CUT}
+    rows = await client.query_all(sql, params, settings=run_with)
     by_key = {(c.ns_id, c.model, c.doc_key, c.content_version, c.chunk): c for c in candidates}
     out = []
     for r in rows:

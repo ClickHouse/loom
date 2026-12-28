@@ -15,6 +15,7 @@ rows outside its largest part pass their share."""
 
 from __future__ import annotations
 
+import json
 import math
 import tracemalloc
 from datetime import datetime
@@ -28,7 +29,7 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import vector_lists as vl
 from server.knowledge.domain.content_batch import StoredHead
 from server.settings import settings
-from server.settings.catalog import parse_probe_table
+from server.settings.catalog import KnowledgeSettings, parse_probe_table
 
 AT = datetime(2026, 1, 1)
 WIDE, NARROW = b"\x01" * 16, b"\x02" * 16
@@ -63,6 +64,9 @@ def test_the_newest_complete_generation_is_read_and_an_incomplete_one_never() ->
     # Numbers wrap: 0 follows 255.
     assert vl.newest_complete([_gen(255), _gen(0)], "m") == _gen(0)
     assert vl.newer(0, 255) and not vl.newer(255, 0) and not vl.newer(3, 3)
+    # A search's plan reads the newest complete generation's lists, from (generation, lists).
+    assert vl.newest_lists([]) == 0
+    assert vl.newest_lists([(255, 3), (2, 6), (1, 4)]) == 6
 
 
 def _centres(generation: int, rows: list[tuple[int, list[int], float]]) -> vl.Centres:
@@ -419,6 +423,28 @@ def test_a_slice_probes_fewer_lists_as_the_slices_grow_and_more_as_its_share_fal
     # At least one list and never more than the slice holds.
     assert probes(lists=2, share=0.001) == 2
     assert vl.probes(TABLE, lists=1, slice_count=1000, share=1.0) == 1
+
+
+def test_a_table_the_setting_takes_never_overflows_the_probes() -> None:
+    def plan(table: dict[str, Any], lists: int) -> int:
+        taken = KnowledgeSettings(content_probe_table=json.dumps(table)).content_probe_table
+        stats = vl.SliceStats(9, "m", lists, 2_000_000, 2_000_000)
+        probed = vl.plan(
+            stats,
+            slice_count=1,
+            filter_share=1.0,
+            table=parse_probe_table(taken),
+            exhaustive_rows=1000,
+        )
+        return probed.probes
+
+    base = json.loads(settings.content_probe_table)
+    # Values whose product passes a float's range, and a slope whose growth does.
+    huge = {**base, "lists": [[64, 1e300], [1023, 1e308]], "shares": [[1, 1e300], [0.1, 1e301]]}
+    assert plan(huge, 512) == 512
+    assert plan({**base, "slope": 2000}, 4096) == 4096
+    # Shrunk past a float's range below the table's first count: one list.
+    assert plan({**base, "slope": 1e308}, 2) == 1
 
 
 def _stats(*, lists: int = 1023, rows: int = 2_000_000, raised: int = 0) -> vl.SliceStats:

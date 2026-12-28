@@ -94,11 +94,11 @@ async def candidates(
     """The leg's statement over the slices `planned` of `shard`, on its warehouse's search
     service, when the scope spans `shards` shards."""
     wanted = keep(shards)
-    sql, params = store.leg_sql(
+    sql, params, run_with = store.leg_sql(
         org_id, planned.slices, queries, scope, keep=wanted, coarse=planned.coarse, shown=shown
     )
     client = await content_directory.search_client(shard)
-    rows = await store.leg(client, shard, sql, params)
+    rows = await store.leg(client, shard, sql, params, run_with)
     # The bound counts every row the statement returned, a chunk's two rows under two
     # groups both; the candidates hold the chunk once.
     bound = rows[-1].code if len(rows) >= wanted else None

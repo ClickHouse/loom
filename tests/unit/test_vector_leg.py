@@ -3,14 +3,16 @@ server/knowledge/app/vector_leg.py). On clickhouse-local: the leg's code score i
 `content_vectors.code_scores` and its rescoring score `content_vectors.dot`; a code row
 passes through a bitmap of a principal the caller holds, of principal 0 in an ordinary
 namespace, or of a fetch-only group under a source the request shows, and never through a
-withheld source's group; a slice with no complete generation reads its untrained list,
-one read whole its newest complete generation's rows and no other's, and one that probes
-the lists of its best fine centres under its best coarse ones, each centre's newest row;
-two serving models of different widths score and rescore in one statement each; the
-statements read only the codes, the centres and the bitmaps of the caller's org, as their
-query log lists the tables. On fakes: the leg and rescoring run with the query log's text cut, rescoring and the slices'
-plan with the keyed-read settings; rescoring runs in rounds until the stopping rule holds
-or the limit, a drained shard counted at its bound; a probe table out of shape is refused.
+withheld source's group; a slice with no complete generation reads its untrained list, one
+read whole its newest complete generation's rows and no other's, and one that probes the
+lists of its best fine centres under its best coarse ones, each centre's newest row; two
+serving models of different widths score and rescore in one statement each, the leg as
+another statement's `WITH` item too; the statements read only the codes, the centres and the
+bitmaps of the caller's org, as their query log lists the tables. On fakes: the leg and
+rescoring run with the query log's text cut, and over two models with each model's arm on
+its own rows, a setting sent beside their text; rescoring and the slices' plan run with the
+keyed-read settings; rescoring runs in rounds until the stopping rule holds or the limit, a
+drained shard counted at its bound; a probe table out of shape is refused.
 tests/integration/test_vector_leg_pg.py runs them on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from server.knowledge.domain.content_vectors import code_scores, dot, int8_of, s
 from server.knowledge.domain.vector_lists import COARSE, FINE, Candidate, Slice
 from server.knowledge.store import vector_codes as store
 from server.settings import settings
-from server.settings.catalog import KnowledgeSettings, parse_probe_table
+from server.settings.catalog import PROBE_COARSE_CEILING, KnowledgeSettings, parse_probe_table
 from tests.unit import clickhouse_local
 from tests.unit.test_access_groups import _content_ddl, _literal
 
@@ -164,11 +166,11 @@ async def _leg(
     **kw: Any,
 ) -> list[Candidate]:
     queries = {"m": store.leg_query(query)}
-    sql, params = store.leg_sql(
+    sql, params, run_with = store.leg_sql(
         org, slices, queries, scope or _scope(ANA), keep=keep, coarse=coarse, **kw
     )
     client: Any = shard
-    return await store.leg(client, 1, sql, params)
+    return await store.leg(client, 1, sql, params, run_with)
 
 
 def _docs(found: Sequence[Candidate]) -> set[int]:
@@ -424,7 +426,7 @@ async def test_a_slice_that_probes_reads_its_best_fine_lists_under_its_best_coar
 async def test_two_models_of_two_widths_score_and_rescore_side_by_side(shard: Shard) -> None:
     """Two namespaces of a shard under serving models of different widths, as while one
     changes model: in one statement each model's scores run on its own rows alone, read
-    whole and probed, and rescored."""
+    whole and probed, as a `WITH` item of another statement too, and rescored."""
     rng = np.random.default_rng(10)
     widths = {"m": DIM, "w": 3 * DIM}
     vectors = {m: rng.normal(size=(6, d)).astype(np.float32) for m, d in widths.items()}
@@ -440,9 +442,14 @@ async def test_two_models_of_two_widths_score_and_rescore_side_by_side(shard: Sh
     client: Any = shard
     for probes in (0, 1):
         slices = [Slice(NS, "m", probes), Slice(MIRROR, "w", probes)]
-        sql, params = store.leg_sql(ORG, slices, queries, scope, keep=100, coarse=1)
-        found = await store.leg(client, 1, sql, params)
+        sql, params, run_with = store.leg_sql(ORG, slices, queries, scope, keep=100, coarse=1)
+        found = await store.leg(client, 1, sql, params, run_with)
         assert _docs(found) == {*range(6), *range(10, 16)}
+        # Composed into another statement, the leg's settings go with the whole: a SETTINGS
+        # clause inside a `WITH` item does not reach its expressions.
+        composed = f"WITH leg AS ({sql}) SELECT doc_key_hex FROM leg"
+        rows = await shard.query_all(composed, params, settings=run_with)
+        assert {bytes.fromhex(r["doc_key_hex"]) for r in rows} == {c.doc_key for c in found}
         for c in found:
             n = int.from_bytes(c.doc_key, "big") % 10
             code = np.array([sign_code(int8_of(vectors[c.model][n]).values)], dtype=np.uint64)
@@ -546,7 +553,7 @@ def test_the_leg_reads_the_codes_centres_and_bitmaps_and_rescoring_the_vectors(
     config.write_text(_QUERY_LOG)
     query = store.leg_query(np.ones(DIM, dtype=np.float32))
     slices = [Slice(NS, "m", 0), Slice(MIRROR, "m", 12)]
-    sql, params = store.leg_sql(ORG, slices, {"m": query}, _scope(ANA), keep=10, coarse=4)
+    sql, params, _ = store.leg_sql(ORG, slices, {"m": query}, _scope(ANA), keep=10, coarse=4)
     assert sql.startswith(store.LEG) and _tables(config, sql, params) == _LEG_TABLES
     # The check catches a statement that reads a table by key, through a join too.
     for table in ("vectors", "heads", "segments"):
@@ -554,7 +561,7 @@ def test_the_leg_reads_the_codes_centres_and_bitmaps_and_rescoring_the_vectors(
         planted = sql.replace(" FROM vector_codes WHERE", joined)
         assert _tables(config, planted, params) == {*_LEG_TABLES, table}
     candidate = Candidate(1, NS, "m", _doc(1), 101, 0, 3)
-    sql, params = store.rescore_sql(ORG, [candidate], {"m": query})
+    sql, params, _ = store.rescore_sql(ORG, [candidate], {"m": query})
     assert _tables(config, sql, params) == {"vectors"}
     assert "WHERE content_version IN" in sql
 
@@ -586,14 +593,28 @@ async def test_the_leg_and_rescoring_cut_the_logged_text_and_rescoring_reads_by_
         "hidden_passage": 0,
     }
     client: Any = _Client([row])
-    sql, params = store.leg_sql(ORG, [Slice(NS, "m", 0)], query, _scope(ANA), keep=5, coarse=4)
-    [found] = await store.leg(client, 4, sql, params)
+    sql, params, run_with = store.leg_sql(
+        ORG, [Slice(NS, "m", 0)], query, _scope(ANA), keep=5, coarse=4
+    )
+    [found] = await store.leg(client, 4, sql, params, run_with)
     assert found == Candidate(4, NS, "m", _doc(1), 101, 0, 3)
     await store.rescore(client, ORG, [found], query)
     assert [s for _, s in client.sent] == [LOG_TEXT_CUT, {**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT}]
     # Nothing to rescore sends nothing.
     assert await store.rescore(client, ORG, [], query) == []
     assert len(client.sent) == 2
+    # Two models: each model's arm runs on its rows alone, a setting sent beside the text.
+    alone = {"short_circuit_function_evaluation": "force_enable"}
+    two = {**query, "w": query["m"]}
+    slices = [Slice(NS, "m", 0), Slice(MIRROR, "w", 0)]
+    sql, params, run_with = store.leg_sql(ORG, slices, two, _scope(ANA), keep=5, coarse=4)
+    assert run_with == alone and "SETTINGS" not in sql
+    await store.leg(client, 4, sql, params, run_with)
+    await store.rescore(client, ORG, [found, Candidate(4, MIRROR, "w", _doc(2), 102, 0, 3)], two)
+    assert [s for _, s in client.sent[2:]] == [
+        {**alone, **LOG_TEXT_CUT},
+        {**ch.SHARD_KEYED_READ, **alone, **LOG_TEXT_CUT},
+    ]
 
 
 # -- the rounds ------------------------------------------------------------------------------
@@ -662,7 +683,9 @@ async def test_a_shards_bound_is_its_last_rows_score_when_it_filled_its_keep(
         clients.append(shard_id)
         return "client"
 
-    async def leg(client: Any, shard: int, sql: str, params: Mapping[str, Any]) -> list[Any]:
+    async def leg(
+        client: Any, shard: int, sql: str, params: Mapping[str, Any], run_with: Any
+    ) -> list[Any]:
         assert params["keep"] == 2
         return [Candidate(shard, NS, "m", _doc(d), 1, 0, c) for d, c in rows]
 
@@ -720,6 +743,9 @@ def test_the_probe_table_is_refused_out_of_shape() -> None:
         "coarse": 8,
     }
     assert parse_probe_table(json.dumps(good)).coarse == 8
+    assert PROBE_COARSE_CEILING == vl.LISTS_PER_GENERATION
+    ceiling = {**good, "coarse": PROBE_COARSE_CEILING}
+    assert parse_probe_table(json.dumps(ceiling)).coarse == PROBE_COARSE_CEILING
     bad = [
         {k: v for k, v in good.items() if k != "coarse"},
         {**good, "extra": 1},
@@ -733,6 +759,9 @@ def test_the_probe_table_is_refused_out_of_shape() -> None:
         {**good, "slope": True},
         {**good, "coarse": 0},
         {**good, "coarse": 1.5},
+        # Past the lists a generation holds, and past the UInt32 it is bound as.
+        {**good, "coarse": PROBE_COARSE_CEILING + 1},
+        {**good, "coarse": 2**32},
         # JSON's NaN and Infinity, which no comparison refuses.
         {**good, "lists": [[64, 21], [128, float("nan")]]},
         {**good, "lists": [[64, float("inf")]]},

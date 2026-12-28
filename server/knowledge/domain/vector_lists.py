@@ -92,16 +92,27 @@ class Generation:
     lists: int = 0
 
 
+def _newest_of[T](found: Iterable[T], generation: Callable[[T], int]) -> T | None:
+    """The one of `found` of the newest `generation`, None for none."""
+    best: T | None = None
+    for item in found:
+        if best is None or newer(generation(item), generation(best)):
+            best = item
+    return best
+
+
 def newest_complete(found: Iterable[Generation], model: str) -> Generation | None:
     """The generation of `model`'s space a batch assigns against and a search reads: the
     newest complete one, None for none. An incomplete one is never read."""
-    best: Generation | None = None
-    for g in found:
-        if g.model != model or not g.complete:
-            continue
-        if best is None or newer(g.generation, best.generation):
-            best = g
-    return best
+    complete = (g for g in found if g.model == model and g.complete)
+    return _newest_of(complete, lambda g: g.generation)
+
+
+def newest_lists(complete: Iterable[tuple[int, int]]) -> int:
+    """The lists of the newest of a slice's complete generations, given as (generation,
+    lists): those a search plans its probes by, 0 for none."""
+    newest = _newest_of(complete, lambda g: g[0])
+    return 0 if newest is None else newest[1]
 
 
 def training(found: Iterable[Generation], model: str) -> Generation | None:
@@ -110,15 +121,14 @@ def training(found: Iterable[Generation], model: str) -> Generation | None:
     stopped training's generation counts until the next training deletes it."""
     found = list(found)
     done = newest_complete(found, model)
-    best: Generation | None = None
-    for g in found:
-        if g.model != model or g.complete:
-            continue
-        if done is not None and not newer(g.generation, done.generation):
-            continue
-        if best is None or newer(g.generation, best.generation):
-            best = g
-    return best
+    building = (
+        g
+        for g in found
+        if g.model == model
+        and not g.complete
+        and (done is None or newer(g.generation, done.generation))
+    )
+    return _newest_of(building, lambda g: g.generation)
 
 
 def next_generation(done: Generation | None) -> int:
@@ -428,34 +438,37 @@ class Slice:
 
 
 def _log_along(points: Sequence[tuple[float, float]], x: float) -> float:
-    """y at `x` on `points`, linear between them in log x and log y, held at the ends."""
+    """log y at `x` on `points`, linear between them in log x and log y, held at the ends."""
     xs = [math.log(p[0]) for p in points]
     ys = [math.log(p[1]) for p in points]
     at = math.log(x)
     if at <= xs[0]:
-        return points[0][1]
+        return ys[0]
     for (x0, y0), (x1, y1) in itertools.pairwise(zip(xs, ys, strict=True)):
         if at <= x1:
-            return math.exp(y0 + (y1 - y0) * (at - x0) / (x1 - x0))
-    return points[-1][1]
+            return y0 + (y1 - y0) * (at - x0) / (x1 - x0)
+    return ys[-1]
 
 
 def probes(table: ProbeTable, *, lists: int, slice_count: int, share: float) -> int:
     """The lists a slice of `lists` lists probes when the scope holds `slice_count` slices
     and the caller reads a `share` of it: the table's probes for a lone slice read whole,
     grown at its slope past its counts, times its factors for the share and the slices, at
-    least 1 and at most every list. A share of 0 takes the table's smallest."""
-    first, last = table.lists[0], table.lists[-1]
-    if lists < first[0]:
-        base = first[1] * math.pow(lists / first[0], table.slope)
-    elif lists > last[0]:
-        base = last[1] * math.pow(lists / last[0], table.slope)
+    least 1 and at most every list. A share of 0 takes the table's smallest. Worked in log
+    space and held to every list there, so no table the setting takes overflows."""
+    at = math.log(lists)
+    (x0, y0), (x1, y1) = table.lists[0], table.lists[-1]
+    if lists < x0:
+        base = math.log(y0) + table.slope * (at - math.log(x0))
+    elif lists > x1:
+        base = math.log(y1) + table.slope * (at - math.log(x1))
     else:
         base = _log_along(table.lists, lists)
     smallest = table.shares[-1][0]
     by_share = _log_along(table.shares[::-1], min(1.0, max(share, smallest)))
     by_slices = _log_along(table.slices, max(1, slice_count))
-    return max(1, min(lists, math.ceil(base * by_share * by_slices)))
+    found = math.exp(min(base + by_share + by_slices, at))
+    return max(1, min(lists, math.ceil(found)))
 
 
 def plan(
@@ -585,6 +598,7 @@ __all__ = [
     "miscoded",
     "newer",
     "newest_complete",
+    "newest_lists",
     "next_generation",
     "plan",
     "probes",
