@@ -6808,12 +6808,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
-     Postgres head and keeps the ClickHouse table as the head's mirror (rule 445), and runs
-     before the task copy because that copy reads from the head the spellings of the
-     users of unfinished erasures, `tasks_copied`, which copies the live tasks and empties
-     the lease KeeperMap
-     (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
-     356), `learnings_copied`, which copies the learnings queue (rule 370),
+     Postgres head and keeps the ClickHouse table as the head's mirror (rule 445),
+     `table_copied:sso_links`, which copies every single sign-on link, unlinked ones too,
+     `table_copied:person_aliases`, which copies every person's email alias, removed ones
+     too, these three before the task copy because that copy reads from their heads the
+     spellings of the users of unfinished erasures (rule 980), `tasks_copied`, which copies
+     the live tasks and empties the lease KeeperMap (rule 428),
+     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
+     `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 561),
      `heads_copied:corrections`, the corrections' copy (rule 572),
@@ -6843,9 +6845,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      owed revocations and drops ClickHouse's `session_refresh` partition, the sign-in
      sessions' refresh grants,
      `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
-     too, `table_copied:sso_links`, which copies every single sign-on link, unlinked ones
-     too, `table_copied:person_aliases`, which copies every person's email alias, removed
-     ones too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
+     too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
      document catalog's and upload records' copies (rule 417),
      `texts_copied:knowledge_published`, which keeps the text of each document head
      committed within the restore horizon as its published copy and stores every head

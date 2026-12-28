@@ -270,9 +270,10 @@ async def _tied_spellings(org: str, user_id: str) -> list[str]:
 
 async def folded_spellings(org: str, user_id: str) -> list[str]:
     """The user's spellings, lower-cased and sorted: what each user step that selects by a
-    spelling, the census, a replay and the export's receipts select a row by; the entity
-    step keys the verified emails among them (`_verified_person_hashes`). The user id, and
-    each spelling the directory ties to it (`_tied_spellings`) that names no other account
+    spelling, the census, a replay and the export's receipts select a row by, and what the
+    first boot's task copy leaves a task out by (`names_the_users`); the entity step keys
+    the verified emails among them (`_verified_person_hashes`). The user id, and each
+    spelling the directory ties to it (`_tied_spellings`) that names no other account
     (`_named_alone`). The id alone where the directory ties nothing to it, from at most
     one registry read, and nothing for an empty id, with no read. A spelling left out is
     selected by an erasure requested under that spelling. Read at each call: nothing is
@@ -347,11 +348,13 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
 
 
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
-    """Whether a reminder or question task names one of the users under a spelling the
-    directory ties to them (`_tied_spellings`), read from the registry head alone: the
-    first boot's task copy runs before the heads that say who holds a spelling are
-    copied. With no user, no directory read and no task matches."""
-    spellings = sorted({s for user_id in user_ids for s in await _tied_spellings(org, user_id)})
+    """Whether a reminder or question task names one of the users under one of their
+    spellings (`folded_spellings`), the list their erasure's `pg_tasks.delete` selects by:
+    what the first boot's task copy leaves out for them. Read from the heads of the
+    registry, the links and the aliases, whose copies run before the task copy: a read of
+    a head not copied yet raises `mode_steps.StepOpen`, and a failed read raises. With no
+    user, no directory read and no task matches."""
+    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
     return pg_steps.names_the_user(spellings)
 
 

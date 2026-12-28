@@ -2666,6 +2666,13 @@ chunk passed, one process runs the clear and records the pass, deleting the chun
 the same transaction. The tasks step's clear empties the lease KeeperMap and leaves
 ClickHouse's `tasks` rows, which nothing reads after it and the erasure steps still reach.
 
+For a user erasure the ledger has not completed, the tasks' step leaves out the reminders
+and questions that name the user under one of the spellings that erasure selects by
+(`folded_spellings` in `server/erasure/app/saga_steps.py`), and no other task on that
+erasure's account. It reads the spellings from the heads of the registry, the single sign-on
+links and the email aliases, whose copies run before it; a read that fails stops the boot,
+and the next boot goes on from the key each chunk recorded.
+
 Each page is read from ClickHouse with sequential reads, since a replica behind would lose
 the last rows for good, and before the Postgres transaction that inserts it and advances the
 key, so no transaction stays open across a ClickHouse read. A step whose pages read nothing
