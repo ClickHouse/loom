@@ -77,7 +77,6 @@ async def granted_to_everyone(org: str, *names: str) -> None:
         await collections_repo.write(collections_repo.collection_row(org, n))
     await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
     await grants_repo.insert_rows([grant_row(org, n, "everyone", "viewer") for n in names])
-    await grant_cache.changed(org, ["everyone"])
 
 
 async def add(
