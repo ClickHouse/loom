@@ -256,21 +256,20 @@ def test_a_controls_read_that_fails_answers_off_and_is_noted(
         raise RuntimeError("store down")
 
     monkeypatch.setattr(controls_store, "read_controls", down)
-
-    async def read() -> tuple[list[str], list[str]]:
-        degradations.begin()
-        listed = await app.handle_knowledge_source_list(
-            KnowledgeSourceListInput(org=ORG, namespace=NS)
+    unread = "knowledge.source: disclosure_unread (RuntimeError)"
+    listed, noted = asyncio.run(
+        _read(app.handle_knowledge_source_list, KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert [e.disclosure for e in listed.sources] == ["off"]
+    assert unread in noted
+    inspected, noted = asyncio.run(
+        _read(
+            app.handle_knowledge_source_inspect,
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME),
         )
-        body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
-        inspected = await app.handle_knowledge_source_inspect(body)
-        return [*(e.disclosure for e in listed.sources), inspected.disclosure], (
-            degradations.current()
-        )
-
-    options, noted = asyncio.run(read())
-    assert options == ["off", "off"]
-    assert [n for n in noted if n.startswith("knowledge.source: disclosure_unread")]
+    )
+    assert inspected.disclosure == "off"
+    assert unread in noted
 
 
 # Fails when a list or an inspect whose governance read fails answers the default, which
