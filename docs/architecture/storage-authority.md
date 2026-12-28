@@ -2100,7 +2100,8 @@ out one revision alone again and again while it lands every other insert parks t
 revision. An erasure's refusal lock, or its unfinished ledger row over the whole namespace,
 holds the namespace's claims back uncounted; a session erasure's row releases each claim it
 reaches alone. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` counted failures (a refused row, a refused
-Postgres statement, a send alone with no outcome beside evidence) a delivery owing its
+Postgres statement, a stored revision the claim cannot decode, a send alone with no outcome
+beside evidence) a delivery owing its
 search document and not its memory row publishes a stub the embedding worker fills (a stub
 with no outcome after its last publish failed counts that failure unparked, and the next
 pass sends only the stub); any other is parked: no longer claimed, left out of the published

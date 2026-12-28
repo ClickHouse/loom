@@ -528,7 +528,7 @@ class AdmissionContendedError(LoomServerError):
 
 
 class SourceDeletedError(AdmissionContendedError):
-    """503 — on ClickHouse, a copy of a memory deleted since the copy read it (a status mark,
+    """503 — a copy of a memory deleted since the copy read it (a status mark,
     a touch, an unpin). Nothing was written; one that reads its heads again finds none
     there."""
 
@@ -2192,7 +2192,8 @@ async def claim_due(
     of the `refused` orgs and of deleted ones (`org_registry.work_refused`); one out of
     attempts is parked here or comes back for its stub, and one whose revision's payload
     was cleared sends its head's row, or is parked here when the revision is no longer
-    the head (storage-authority.md, "Delivery"). `scope`: only those of one (org,
+    the head (storage-authority.md, "Delivery"). One whose revision does not decode counts
+    a failed attempt here and holds back no other claim. `scope`: only those of one (org,
     namespace), in journal order, and of `seqs` alone when given (`seqs` needs a
     `scope`)."""
     started = time.monotonic()
@@ -2303,13 +2304,43 @@ async def claim_due(
                 ", the last a publish that stopped the worker" if r["taken_over"] else "",
             )
     deadline = lease_deadline(settings.pg_publish_lease_seconds, started)
-    return [_claimed(r, deadline) for r in rows if not r["parked"]]
+    claims = []
+    for r in rows:
+        if r["parked"]:
+            continue
+        try:
+            claims.append(_claimed(r, deadline))
+        except Exception as e:  # noqa: BLE001 — the other claims are held and must be sent
+            await _refuse_unreadable(r, e)
+    return claims
+
+
+async def _refuse_unreadable(r: Mapping[str, Any], error: Exception) -> None:
+    """Count a failed attempt on a delivery `claim_due` took whose stored revision does not
+    decode, and park it at the last."""
+    park = int(r["attempts"]) + 1 >= settings.pg_delivery_max_attempts
+    log.error(
+        "pg_delivery: %s/%s seq %s %s: its revision does not decode: %s",
+        r["org"],
+        r["namespace"],
+        r["seq"],
+        "parked" if park else "not sent",
+        error_summary(error),
+    )
+    await record_failure([_claim(r, {}, {}, 0.0)], error, park=park)
 
 
 def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
     """One claim of `claim_due` from its returned row."""
     # `_SENT`: the journal row's typed columns and payload row in one object.
     row = decode_head({**r["row"], "content_key": r["content_key"]})
+    return replace(_claim(r, row, decode_audit(r["audit"]), deadline), staged=_staged(r, row))
+
+
+def _claim(
+    r: Mapping[str, Any], row: dict[str, Any], audit: dict[str, Any], deadline: float
+) -> Claimed:
+    """The claim of `claim_due`'s returned row `r`, over its decoded `row` and `audit`."""
     return Claimed(
         org=r["org"],
         namespace=r["namespace"],
@@ -2318,14 +2349,13 @@ def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
         lease_token=int(r["lease_token"]),
         attempts=int(r["attempts"]),
         row=row,
-        audit=decode_audit(r["audit"]),
+        audit=audit,
         deadline=deadline,
         taken_over=bool(r["taken_over"]),
         replaced_lease_s=float(r["replaced_lease_s"]),
         suspect=bool(r["suspect"]),
         isolate=bool(r["isolate"]),
         silent_sends=int(r["silent_sends"]),
-        staged=_staged(r, row),
         age_s=float(r["age_s"]),
     )
 
