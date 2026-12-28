@@ -5706,6 +5706,11 @@ class MemorySettings(BaseModel):
     # Sources a mined decision keeps unfolded: past it, the first and latest by said time stay
     # and the earliest restating sources in between fold (their quotes emptied in place).
     memory_decision_lineage_max_sources: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
+    # Decision versions one privacy removal states again from their remaining sources: past
+    # it, each other version that removal strips is purged in its pass. 0 purges them all.
+    memory_decision_rederive_max_per_removal: Annotated[int, LIVE] = Field(
+        default=1000, ge=0, le=100_000
+    )
     # Days an open decision's owner may have left (account deactivated or removed) before
     # the decision counts toward the LoomDecisionOwnersInactive alert's gauge.
     memory_decision_owner_inactive_alert_days: Annotated[int, LIVE] = Field(
@@ -10900,6 +10905,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and a grade of each value (p95 225 ms on one server).
     "memory.definitions.list": 400,
     "memory.delete": 30,
+    # The head and its label set, the items' mirrors, sources and documents read again, then
+    # the tombstone and what follows the row.
+    "memory.delete_unreadable": 800,
     # memory.delete's work plus two committed check inserts and the read after the
     # tombstone: about 2.6x memory.delete's p99 on one server.
     "memory.delete_version": 80,
@@ -12107,6 +12115,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # decision.record: the evidence check's quote for each of at most three people fields,
     # as JSON.
     "decision_evidence": 600,
+    # the re-derivation worker: one decision restated from its remaining sources' passages
+    # as JSON, its four texts and up to three quotes.
+    "decision_rederive": 1500,
     # the entity extractor: one memory's entities.
     "entity_extract": 160,
     # the entity extractor in a namespace with entity types: one memory's entities, each an

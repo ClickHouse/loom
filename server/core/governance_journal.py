@@ -979,6 +979,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.code_answers",
             "loom.derived_facts",
             "loom.decision_proposals",
+            "loom.decision_rederivations",
             "loom.decision_reviews",
             "loom.entity_type_rows",
             "loom.entity_vectors",

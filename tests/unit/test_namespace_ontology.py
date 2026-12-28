@@ -3956,6 +3956,37 @@ async def test_a_register_over_a_seed_relation_the_org_hides_names_no_namespace_
     assert saved.layer_effect == "follows"
 
 
+@pytest.mark.parametrize(("org_inverse", "inverse"), [(None, "causes"), ("led_to", "led_to")])
+async def test_a_register_under_a_seed_relation_the_org_uses_answers_the_orgs_version(
+    table: Ontology, fleet: list[int], clock: list[datetime], org_inverse: str | None, inverse: str
+) -> None:
+    """Fails when a register of a seed relation the org uses for memory facts, and in the
+    second case copies with an inverse of its own, answers `previous` or `entry` other than
+    as the list serves the term before and after the save: read over the seed alone, with
+    memory facts not used, the seed's inverse, or no org version, so an undo would send
+    back a state the namespace never held."""
+    org = ontology_layers.ORG_LAYER
+    await _inherited("use_for_memory_facts", namespace=org, name="caused_by")
+    if org_inverse is not None:
+        await _register(namespace=org, name="caused_by", inverse=org_inverse)
+    clock[0] += timedelta(minutes=1)
+    listed = await _read_term("relation_verb", "caused_by")
+    saved = await _register(name="caused_by", description="Ours.")
+    assert saved.written
+    assert [(r["name"], r["status"]) for r in table.final() if r["namespace"] == "eng"] == [
+        ("caused_by", "follows"),
+    ]
+    caused_by = await _read_term("relation_verb", "caused_by")
+    assert (saved.previous, saved.entry) == (listed, caused_by)
+    assert (saved.entry.description, saved.entry.memory_facts, saved.entry.inverse) == (
+        "Ours.",
+        True,
+        inverse,
+    )
+    assert saved.entry.inherited_sha256 == listed.inherited_sha256 != "absent"
+    assert (saved.entry.copy_of, saved.layer_effect) == (None, "follows")
+
+
 def _draft_writes(name: str) -> tuple[Any, Any]:
     """The accept and the reject of a tune draft of entity type `name`, as the register
     reads each."""

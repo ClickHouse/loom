@@ -359,10 +359,13 @@ answer never reads as complete. The documents leg, and the memory leg of an `all
 search, count instead: their ranked reads also rank the namespaces the audience cut,
 which the gate noted after the caller's own check passed, serve none of their rows, and
 count in `withheld.audience` those their ranking windows held ahead of the last row
-served. Such a leg stays `searched` unless the audience also cost it what no count covers
-(the mirrored copies of the namespaces it reads, the memories of one user). An answer
-that lost no candidate reads complete for the audience, and the summary never states the
-count ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
+served. They count in `withheld.label` the rows of a namespace's shadow whose label the
+caller reads and the audience does not, read the same way
+([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
+also cost it what no count covers (the mirrored copies of the namespaces it reads, the
+memories of one user, the rows of a label set that carries items). An answer that lost no
+candidate reads complete for the audience, and the summary never states either count
+([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
 answer echoes the audience sent (`audience`, left out when none was). An authority
 Loom keeps for an owner, such as a source's registration, is decided for that owner
 alone, never for the audience of the request that reads it. A route that verifies a

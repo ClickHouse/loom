@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads the `origin` key of a stored access list and stores a shared source's add with
+-- `access: mirrored` in its namespace's mirror (`LIST_ORIGIN_MIGRATION` in
+-- server/knowledge/domain/access_list.py). A sync writes the key, and knowledge.source.add
+-- takes `access: mirrored` for a source holding its own credential, only once every live
+-- process runs this version (`machines.fleet_at`): an older build reads a list with a key
+-- it does not know as unread, and stores that add for every reader of the namespace.

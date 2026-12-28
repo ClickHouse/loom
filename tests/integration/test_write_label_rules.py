@@ -244,15 +244,17 @@ HANDLE = "Pat"  # a person whose login handle has capitals
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The real operations, gates, handlers and label scope over HTTP and MCP, on a server
-    that requires a token and trusts `gateway`, in this process, beside this process's
-    ClickHouse client; every replica runs this build. It installs the label scope loader
-    itself: a module that reuses the fixture imports no second one for it."""
+    """The real operations, gates, handlers and label scope over HTTP and MCP, and a
+    document's download, on a server that requires a token and trusts `gateway`, in this
+    process, beside this process's ClickHouse client; every replica runs this build. It
+    installs the label scope loader itself: a module that reuses the fixture imports no
+    second one for it."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
     boot_label_loader(monkeypatch)
     from server.auth import revocation
     from server.auth.context import set_current_auth
+    from server.knowledge.app import download_routes
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
     from server.transport.request_scope import HTTPApplication
@@ -277,6 +279,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
         app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
+        download_routes.attach(app)  # mounted beside the ops, as `server.main` mounts it
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test", timeout=60.0

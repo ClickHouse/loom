@@ -860,8 +860,12 @@ async def handle_memory_get(
 
 async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     """The memory.get op: `_memory_get_op`, with what it covered when it read the present
-    (`present_read_coverage`)."""
-    out = await _memory_get_op(input)
+    (`present_read_coverage`). Its answer counts what the request's per-item scope leaves
+    out when the scope counts (`per_item_scope.counting`), the per-item rows its label
+    scopes leave out among it (`per_item_scope.counting_rows`), so a key whose row is left
+    out answers as one no row holds."""
+    with per_item_scope.counting_rows(), per_item_scope.counting():
+        out = await _memory_get_op(input)
     if out.coverage is None:
         out.coverage = present_read_coverage(int(out.found))
     return out
@@ -1643,6 +1647,44 @@ async def _judge_unserved_summaries(row: Any) -> None:
     await _retire_summaries(
         row, op="memory.delete", served=await _admits(row.org, row.namespace), leave_served=True
     )
+
+
+async def delete_unread_row(row: Any) -> bool:
+    """Delete `row`, a live version that reads for nobody, for a caller its op admitted
+    (`items_gone.handle_delete_unreadable`): inside its key's governance removal on
+    `memory.delete`'s path, filed under the row's own identity, a tombstone that keeps the
+    row's label (`_write_tombstone_row`, over the head read). Nothing of its content is
+    read or answered and no webhook announces it. No value is refused, unlike
+    `memory.delete`: the row goes because nobody can read it, not because its writer took
+    its content back, and a refusal would keep that content out of every later write of
+    the writer's scope. The tombstone is noted, so the op's audit row, which names the
+    row's id, takes the row's label and is served only to the readers the row is
+    (`audit_label`). While another version of its key
+    stays live, the row's own vectors and chunks go and the key's ledger, record and
+    summaries stay; else they go too, the summaries the caller reads left as they are. A
+    version only a person may delete is refused 409 before anything is written. A lock on
+    the row does not refuse it, unlike `memory.delete`: `memory.unlock` reads the row by
+    its key, and a row that reads for nobody is read by no caller, so its lock would keep
+    it forever. Whether the tombstone was written: false when the head moved since it was
+    read."""
+    await protection_gate.refuse_early([row], "delete")
+    version = version_over(row)
+    async with _removal("memory.delete", row, {"ids": [str(row.memory_id)]}):
+        try:
+            await _write_tombstone_row(row, version=version, trace=DELETED_LABEL_TRACE, exact=True)
+        except AdmissionContendedError:
+            governance_journal.removed_nothing()
+            return False
+        key_live = await _key_still_live(row)
+        await _retire_followers(row, version=version, op="memory.delete", key_live=key_live)
+        if not key_live:
+            await _retire_summaries(
+                row,
+                op="memory.delete",
+                served=await _admits(row.org, row.namespace),
+                leave_served=True,
+            )
+    return True
 
 
 def _ids(rows: Sequence[Any]) -> list[str]:

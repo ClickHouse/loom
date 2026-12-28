@@ -12,10 +12,14 @@ import { axeViolations } from "../../test/axe";
 import { EMPTY_NAMESPACE_HEALTH } from "../../test/namespaceHealth";
 import { Health } from "./Health";
 import { DecisionMiningSpendPanel } from "./DecisionMiningSpend";
+import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
+import { utcDay } from "../../lib/format";
 
 // Health's Decision mining spend section: what each source's decision mining cost today and
 // over the last 7 days, in UTC, read from the ledger for the org, with an All sources row;
-// its loading, error and empty states; and who sees it.
+// its loading, error and empty states; and who sees it. Then its Re-derivation after
+// removals section: what stating decisions again from their remaining sources cost after
+// each privacy removal, by source and removal.
 
 // The panel's clock: its UTC day is TODAY.
 const NOW = new Date("2026-03-02T23:30:00Z");
@@ -48,8 +52,8 @@ const answer = (rows: CostRow[]) => ({ rows, total_ops: rows.reduce((n, r) => n 
 
 /** The table's body rows, each as its cells' text: the table repeats its heading inside each
  *  cell for a narrow screen. */
-async function tableRows() {
-  const table = await screen.findByRole("table", { name: "Decision mining spend" });
+async function tableRows(name = "Decision mining spend") {
+  const table = await screen.findByRole("table", { name });
   const headings = within(table)
     .getAllByRole("columnheader")
     .map((th) => th.textContent ?? "");
@@ -191,5 +195,118 @@ describe("Health's decision mining spend section", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(heading()).toBeNull();
     expect(listCostRollup).not.toHaveBeenCalled();
+  });
+});
+
+const RM1 = "rm-0f3a9c";
+const RM2 = "rm-77b1d2";
+const rederived = (source: string, name: string, removal: string, day: string, cost: number, ops: number) => ({
+  ...row(source, name, day, cost, ops),
+  removal,
+  operation: "worker.decision_rederive",
+});
+
+describe("The re-derivation spend panel", () => {
+  beforeEach(() => as(["ORG_ADMIN"]));
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, identity: null });
+  });
+
+  // Fails when two removals of one source share a row, when a removal is named by its id
+  // instead of its first day, or when the All sources row does not sum every row.
+  it("lists each source's spend for each removal, the org's first", async () => {
+    vi.mocked(listCostRollup).mockResolvedValue(
+      answer([
+        rederived(SUPPORT, "support", RM1, EARLIER, 0.5, 2),
+        rederived(SUPPORT, "support", RM1, TODAY, 0.25, 1),
+        rederived(SUPPORT, "support", RM2, TODAY, 1, 3),
+        rederived(GONE, "", RM1, TODAY, 0.1, 1),
+      ]),
+    );
+    const { container } = render(<DecisionRederiveSpendPanel />);
+    const table = await screen.findByRole("table", { name: "Re-derivation spend" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((h) => h.textContent),
+    ).toEqual(["Source", "Removal", "Last 7 days (UTC)", "Calls"]);
+    expect(await tableRows("Re-derivation spend")).toEqual([
+      ["All sources", "", "$1.85", "7"],
+      ["support", `Removal of ${utcDay(TODAY)}`, "$1.00", "3"],
+      ["support", `Removal of ${utcDay(EARLIER)}`, "$0.75", "3"],
+      ["Removed source", `Removal of ${utcDay(TODAY)}`, "$0.10", "1"],
+    ]);
+    // The removal's id is its cell's tooltip, never its text.
+    expect(within(table).queryByText(RM1)).toBeNull();
+    expect(within(table).getAllByRole("note")).toHaveLength(3);
+    // One org-wide read of the worker's rows, by source, removal and day, over 7 days.
+    expect(vi.mocked(listCostRollup).mock.calls).toEqual([
+      [
+        { org: "acme", namespace: "team" },
+        expect.objectContaining({
+          orgWide: true,
+          days: 7,
+          operation: "worker.decision_rederive",
+          groupBy: ["source", "removal", "day"],
+        }),
+      ],
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows a skeleton while the read runs", () => {
+    vi.mocked(listCostRollup).mockReturnValue(new Promise(() => {}));
+    render(<DecisionRederiveSpendPanel />);
+    expect(screen.getByRole("status", { name: "Loading re-derivation spend" })).toBeInTheDocument();
+  });
+
+  it("says a failed read failed, and Retry reads again", async () => {
+    vi.mocked(listCostRollup)
+      .mockRejectedValueOnce(new Error("cost.summary unavailable"))
+      .mockResolvedValueOnce(answer([]));
+    render(<DecisionRederiveSpendPanel />);
+    expect(await screen.findByText("Couldn't load re-derivation spend")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("No re-derivation spend in the last 7 days.")).toBeInTheDocument();
+    expect(listCostRollup).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Health's re-derivation section", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ ok: true, json: async () => ({ rows: [], workers: {}, ...EMPTY_NAMESPACE_HEALTH }) })),
+    );
+    vi.mocked(listCostRollup).mockResolvedValue(answer([]));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    window.history.replaceState(null, "", "/");
+    useStore.setState({ whoami: null, identity: null, myNamespaces: null });
+  });
+
+  it("?tab=rederive_spend opens Is it working scrolled to the section", () => {
+    as(["ORG_ADMIN"]);
+    window.history.replaceState(null, "", "/admin/health?tab=rederive_spend");
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    render(<Health />);
+    expect(screen.getByRole("tab", { name: "Is it working" })).toHaveAttribute("aria-selected", "true");
+    expect(scrolled.mock.contexts).toEqual([screen.getByRole("region", { name: "Re-derivation after removals" })]);
+    expect(screen.getByText(/It is an erasure step, so it runs whatever a source's mining budget says/)).toBeVisible();
+  });
+
+  it.each([["ADMIN"], ["VIEWER"]])("is hidden from %s", async (role) => {
+    as([role]);
+    useStore.setState({ myNamespaces: [] });
+    render(<Health />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Is it working" }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("heading", { name: "Re-derivation after removals", level: 2 })).toBeNull();
   });
 });

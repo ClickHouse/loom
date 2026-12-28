@@ -58,6 +58,7 @@ from server.memory.domain.decision_people import UNCONFIRMED_BASES
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import REVIEW_KINDS
+from server.memory.store import decision_rederivations
 from server.memory.store.decision_owners import open_owned_sql
 from server.memory.store.sql import attested_sql
 
@@ -79,6 +80,13 @@ _LIVE_EDGES: Final = (
 )
 _URI: Final = " AND source_uri = {source_uri:String}"
 _KEY: Final = " AND memory_key = {memory_key:String}"
+# Leaves out a decision its remaining sources are stating again after a privacy removal:
+# no review action runs on it until that ends, so no view or count but one by its
+# `memory_key` lists it.
+_SETTLED: Final = (
+    " AND (agent, user_id, session_id, memory_key)"
+    f" NOT IN ({decision_rederivations.PENDING_KEYS_SQL})"
+)
 # Where an arm of `x` takes `_KEY`.
 _KEY_AT: Final = "/*memory_key*/"
 # Whether a time is inside the window.
@@ -220,8 +228,9 @@ class MarkedPage(NamedTuple):
 
 def _unconfirmed_ctes(f: QueueFilters, narrow: str) -> list[str]:
     """`n`, `e` and `m`: the live edges in the window, one per key (`_EDGE_ORDER`), and
-    the unattested extractor rows they name."""
-    key = _KEY if f.memory_key else ""
+    the unattested extractor rows they name, but a row its remaining sources are stating
+    again (`_SETTLED`)."""
+    key = _KEY if f.memory_key else _SETTLED
     return [
         f"""n AS (
     SELECT memory_key, doc_namespace, source_uri
@@ -252,7 +261,8 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     """`x`, `xe` and `xm`: the identities holding the other kinds, the live edge of each
     mined one (`_EDGE_ORDER`), and their decision rows. `x` reads its arms once, into one
     array: ClickHouse runs a WITH subquery again at each place that names it, and `xe`,
-    `xm` and `xk` each name `x`, while it computes a scalar subquery once."""
+    `xm` and `xk` each name `x`, while it computes a scalar subquery once. A row its
+    remaining sources are stating again is left out (`_SETTLED`)."""
     key = _KEY if f.memory_key else ""
     arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace(_KEY_AT, key) for k in kinds)
     return [
@@ -279,7 +289,7 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/
       AND (agent, user_id, session_id, memory_key)
-          IN (SELECT agent, user_id, session_id, memory_key FROM x){key}
+          IN (SELECT agent, user_id, session_id, memory_key FROM x){key or _SETTLED}
       AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
 )""",
     ]
@@ -508,9 +518,11 @@ async def queue_keys(
 
 
 def marked_keys_sql(*, memory_key: bool, after: bool) -> str:
-    """S-Q2: the decisions of the namespace with a reject record, newest mark first. A
-    superset: a withdrawn mark is dropped by the handler."""
-    key = _KEY if memory_key else ""
+    """S-Q2: the decisions of the namespace with a reject record, newest mark first, but
+    those whose remaining sources are stating a version again (`_SETTLED`) unless the
+    `memory_key` filter names one. A superset: a withdrawn mark is dropped by the
+    handler."""
+    key = _KEY if memory_key else _SETTLED
     return f"""SELECT toString(memory_id) AS mid, max(at) AS marked_at,
        count() OVER () AS total
 FROM loom.decision_reviews

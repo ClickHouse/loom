@@ -367,6 +367,95 @@ async def test_set_from_messages_starts_its_link_count_at_zero(
     assert hm.detect_updates_override.get() is True
 
 
+class _OneFact:
+    """The extraction model: one fact, cited to the user's turn."""
+
+    provider = "fake"
+    model = "fake-extractor"
+
+    async def complete(self, system: str, user: str, *args: Any, **kw: Any) -> Any:
+        from server.llm.client import LLMResult
+
+        text = (
+            '{"facts": [{"key": "run_best_time", "value": "The 5K personal best is 25:50.", '
+            '"source_message_indices": [0]}]}'
+        )
+        return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="fake", model="m")
+
+
+@pytest.mark.usefixtures("no_key_versions")
+async def test_set_from_messages_answers_the_value_updates_its_write_links(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """Through the handler and memory.bulk_set: the links the write's follow-ups count are
+    the count the request answers, since the follow-ups run in the request's own task."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import server.identity.app.namespace_ontology as ont
+    import server.knowledge.app.conversations as conversations
+    import server.memory.app.extract.handler as mx
+    import server.memory.app.pipeline as pipe
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.app.extract import client as extract_client
+    from server.memory.app.extract import extract as extract_mod
+    from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+    from tests.unit.switch_state import policies_read_now
+
+    async def nothing(*a: Any, **k: Any) -> Any:
+        return 0
+
+    async def no_evidence(*a: Any, **k: Any) -> list[str]:
+        return []
+
+    async def cold(org: str, ns: str, **_: Any) -> None:
+        return None
+
+    async def no_conflict_policy(state: Any) -> bool:
+        return False
+
+    async def no_backfill(facts: Any, *, client: Any) -> Any:
+        return facts, None, 0
+
+    linked: list[list[str]] = []
+
+    async def link(*, rows: list[dict[str, Any]], **_: Any) -> Any:
+        linked.append([r["memory_key"] for r in rows])
+        return SimpleNamespace(links=["older run_best_time"], follow_links=[])
+
+    wire_stubs(monkeypatch, StubCH(), BatchEmbedder(), [])
+    no_delete_in_flight(monkeypatch)
+    monkeypatch.setattr(conversations, "namespace_recording_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr("server.memory.store.refusals.check_intake", AsyncMock())
+    monkeypatch.setattr(extract_client, "get_llm_client", _OneFact)
+    monkeypatch.setattr(extract_mod, "_backfill_relations", no_backfill)
+    monkeypatch.setattr(pipe, "_newest_wins", no_conflict_policy)
+    monkeypatch.setattr(mx, "_write_source_evidence", no_evidence)
+    monkeypatch.setattr(mx, "_link_written_memories_to_evidence", nothing)
+    monkeypatch.setattr(mx, "write_memory_chunks", nothing)
+    monkeypatch.setattr(mx, "_write_session_summary", nothing)
+    monkeypatch.setattr(ont, "snapshot_or_none", cold)
+    monkeypatch.setattr(vu, "link_value_updates", link)
+    settings_override(
+        memory_extract_coverage_sweep_auto_min_statements=0,
+        memory_extract_coverage_sweep_auto_min_uncovered=0,
+    )
+    policies_read_now({})
+    out = await mx.handle_memory_set_from_messages(
+        MemorySetFromMessagesInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            session_id="s",
+            messages=[{"role": "user", "content": "My 5K personal best is now 25:50."}],
+            pipeline_steps=[{"step_id": "loom.llm_extract"}, {"step_id": "loom.bulk_write"}],
+            detect_updates=True,
+        )
+    )
+    assert linked == [["run_best_time"]]
+    assert out.value_updates_linked == 1
+
+
 async def test_undecided_row_supersedes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     # An undecided row disputes nothing: value-update linking never retires an older
     # neighbour behind it, while a decided row of the same batch is still linked.
