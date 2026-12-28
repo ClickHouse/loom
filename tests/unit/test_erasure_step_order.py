@@ -632,6 +632,8 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("knowledge_source_passes.delete", ((D, "loom.knowledge_source_passes"),)),
     ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
     ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
+    ("knowledge_presenter_listing.delete", ((L, "loom.knowledge_presenter_listing"),)),
+    ("knowledge_presenter_sets.delete", ((L, "loom.knowledge_presenter_sets"),)),
     ("knowledge_mirrors.forget", ()),
     (
         "copy_rules.delete",
@@ -842,6 +844,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     _CONSENTS,
     ("knowledge_source_presenters.delete", ((D, "loom.knowledge_source_presenters"),)),
+    ("knowledge_presenter_listing.delete", ((L, "loom.knowledge_presenter_listing"),)),
+    ("knowledge_presenter_sets.delete", ((L, "loom.knowledge_presenter_sets"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     # The checks and locks naming the user on any memory, then the versions they wrote of

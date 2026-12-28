@@ -1523,7 +1523,7 @@ def _memory_section_lines(
     note for a hit that names code (`code_change.hit_note`), under the block's
     sentence on what was compared. A labelled hit's line (`served_label.line_label`: out
     of date, contradicted, refuted, set aside, upstream changed, undecided, an unconfirmed
-    meeting or chat decision, or scoped) carries its label before its served text and no
+    discussion decision, or scoped) carries its label before its served text and no
     `[use: …]`; a hit that names what a replaced decision was about says so after its label
     (`replaced_names.lead`). Both stand under their legend (`served_label.legend`). A
     replaced hit says so before them (`superseded_label`), as in the block. An

@@ -191,9 +191,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def get_by_id(memory_id: str, *, namespace: str | None = None, **_: Any) -> Any:
         return w.heads.get(memory_id)
 
-    async def settle(org: str, *, activate: list[str], **_: Any) -> list[dict[str, Any]]:
-        for memory_id in activate:
-            w.heads[memory_id] = w.heads[memory_id].model_copy(update={"status": "active"})
+    async def settle(
+        org: str, *, survivors: dict[str, tuple[str, list[str]]], **_: Any
+    ) -> list[dict[str, Any]]:
+        for memory_id, (status, links) in survivors.items():
+            w.heads[memory_id] = w.heads[memory_id].model_copy(
+                update={"status": status, "conflict_with": links}
+            )
         return []
 
     async def count(*_: Any, **__: Any) -> tuple[int, int, int]:

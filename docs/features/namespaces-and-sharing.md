@@ -1587,6 +1587,8 @@ channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
 `channel_proposed` kind the public Slack channels a source's propose item offered that
 wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `observed_waiting` kind the observed sources where people wait to be listed
+([below](#people-waiting-on-an-observed-source-in-the-worklist)),
 the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
@@ -1665,7 +1667,8 @@ whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
 `entity_suggestion`, `stale_term`, `report`, `answer_report`, `duplicate`,
 `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
-`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
+`channel_pending_notice`, `channel_proposed` and `observed_waiting`, which are listed to
+an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -2421,6 +2424,27 @@ then waits for the app, shown on the source's details and `inspect`, and is read
 first sync after a person adds the app. A channel not to be read leaves the kind at once
 when an exclude pattern of the propose item matches its name, nothing joined or read.
 
+#### People waiting on an observed source in the worklist
+
+The `observed_waiting` kind lists the namespace's
+[observed sources](knowledge.md#observed-sources) where people presented their own
+account while the source's rate could not list them beside its presenters at its
+`listing_cadence_s`, so they wait and nothing is listed through their account. The kind
+is listed to an admin of the namespace (`listing_role: admin`), the role that sets a
+source's cadence; a writer or a viewer gets it in `not_listed` with `cause: role`.
+
+Each source is one entry, with `target_kind` `source`, `target_key` the source's name,
+`state` `waiting`, `waiting_since` when the first of those waiting presented, and a
+`label` that names the smallest cadence, in seconds, that lists every presenter and every
+waiting person, as inspect's `observed.smallest_cadence_s` does. It names no person and
+counts none. An admin settles it (`settle_op: knowledge.source.update`,
+`settle_role: admin`) by setting `kind_options.listing_cadence_s` to at least that
+cadence; the next sync pass admits those waiting, in the order they presented, and the
+source leaves the kind once nobody waits. When that cadence is above the most an update
+takes, half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` and a day at most, the label says
+instead that no cadence lists everyone: the admin declares a higher rate for the source,
+or, while the bound is what holds the cadence below a day, an operator raises the bound.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -2575,6 +2599,7 @@ loom worklist --namespace <ns> --kind suite_draft          # the suites whose dr
 loom worklist --namespace <ns> --kind extractor_audit_due  # the source extractors whose links serve as leads, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
+loom worklist --namespace <ns> --kind observed_waiting     # the observed sources where people wait to be listed, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin

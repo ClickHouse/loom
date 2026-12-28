@@ -7493,6 +7493,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:duplicate_reason"
     );
     assert_eq!(
+        encoded["observed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:observed"
+    );
+    assert_eq!(
         encoded["permission_evidence"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:permission_evidence"

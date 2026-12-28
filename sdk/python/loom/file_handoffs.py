@@ -14,6 +14,7 @@ from loom import (
     file_flow_roles,
     file_keyed_records,
     file_result_uses,
+    file_version_aliases,
 )
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
@@ -361,6 +362,19 @@ def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
         if isinstance(flow, file_encoded_fields.Field):
             choices = {(e.target.path, e.caller.path) for e in links if e.use is flow}
             return _locations(query, choices.pop()) if len(choices) == 1 else ()
+
+        if isinstance(flow, file_version_aliases.Request):
+            choices = {
+                (e.target.path, e.caller.path)
+                for e in links
+                if isinstance(e.use, file_version_aliases.Aliases)
+                and flow.names(e.caller.declaration, e.target.declaration)
+                and flow.key in e.use.values
+            }
+            if len(choices) != 1:
+                return ()
+            paths = choices.pop()
+            return _locations(query, paths[::-1] if flow.reverse else paths)
         if isinstance(flow, file_flow_roles.Request):
             choices = {
                 (e.target.path, e.caller.path)

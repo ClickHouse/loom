@@ -24,24 +24,40 @@ _PATH = re.compile(r"\b(?:default|automatic) ([a-z]+) (?:path|directory|folder)\
 _BUILD = re.compile(r"\b(?:builds?|built|construct(?:s|ed)?|assembl(?:es?|ed)|creat(?:es?|ed))\b")
 _BASE = re.compile(r"(?:(?:an?|the|this|that) )?(?:(?:install|installation) )?(prefix|root|base)")
 _FIELD = re.compile(r"(?:the )?([a-z]+)(?:'s)? ([a-z]+)")
-_COMPARISON = re.compile(
-    r" (?:from|than|compared (?:with|to)) (?:(?:our|my|the|a) )?"
-    r"(?:(?:source|working|development|local) )?(?:checkout|tree|copy|build)$"
+_SUPPLIED = re.compile(r"^(?:given|with|using|(?:when|if) there(?:'s| is)) ")
+_COMBINE = re.compile(
+    r"where does (?:the )?([a-z]+) (?:combine|join|merge) it with "
+    r"(?:the )?([a-z]+)(?:'s)? ([a-z]+) to (?:get|build|create|construct|form) "
+    r"(?:(?:the|a|its) )?"
 )
+_CHECKOUT = (
+    r"(?:(?:our|my|the|a) )?(?:(?:source|working|development|local) )?"
+    r"(?:checkout|tree|copy|build)"
+)
+_COMPARISON = re.compile(rf" (?:from|than|compared (?:with|to)) {_CHECKOUT}$")
 _OBSERVATION = frozenset(
     "my our the a an installed local has uses shows different path folder directory".split()
 )
 
 
-def _context(text: str, owner: str, subject: str, base: str) -> bool:
-    """Separate a supplied root from a comparison, keeping both tied to the question."""
+def _root(text: str) -> tuple[str, str]:
     lead, _, last = text.rpartition(". ")
-    if re.match(r"(?:given|with|using) ", last):
-        supplied = _BASE.fullmatch(last.partition(" ")[2])
-        if not supplied or supplied[1] != base:
-            return False
-        text = lead
+    if given := _SUPPLIED.match(last):
+        if base := _BASE.fullmatch(last[given.end() :]):
+            return lead, base[1]
+    return text, ""
+
+
+def _context(text: str, owner: str, subject: str) -> bool:
+    """A report must describe this owner's path, even in a comparison."""
     if not text:
+        return True
+    installed = rf"(?:(?:our|my|the|an) )?installed {owner}"
+    if re.fullmatch(
+        rf"(?:the|my|our) {subject} (?:path|folder|directory) differs between "
+        rf"(?:{_CHECKOUT} and {installed}|{installed} and {_CHECKOUT})",
+        text,
+    ):
         return True
     if not simple_report(text):
         return False
@@ -86,20 +102,51 @@ def _key(subject: str, base: str, field: str) -> bytes:
     return _digest(f"{subject}:{base}:{field}")
 
 
+def _operands(action_text: str, path: str, supplied: str) -> tuple[str, str, str] | None:
+    # Only a single, explicit root in the condition can bind "it".
+    step = action_text.lower()
+    if step.endswith(path) and (join := _COMBINE.fullmatch(step.removesuffix(path))):
+        actor, owner, attribute = join.groups()
+        if actor == "code" and action_text[: join.end(1)].endswith(" the code"):
+            if owner == "its":
+                return None
+        elif owner not in (actor, "its"):
+            return None
+        else:
+            owner = actor
+        return (owner, supplied, attribute) if supplied else None
+    action, *inputs = re.split(r" (?:from|using|with) ", step)
+    if len(inputs) != 1 or path not in action or len(_BUILD.findall(action)) != 1:
+        return None
+    first, _, second = inputs[0].partition(" and ")
+    base = _BASE.fullmatch(first)
+    field = _FIELD.fullmatch(second)
+    if not base or not field:
+        return None
+    # Active and passive questions put the operation on opposite sides of the path.
+    remaining = re.sub(rf"(?:(?:the|its|a) )?{path}\b", "", action)
+    head = " ".join(_BUILD.sub("", remaining).split())
+    owner = _owner(head, field[1])
+    if not owner or (supplied and supplied != base[1]):
+        return None
+    return owner, base[1], field[2]
+
+
 def needs_join(catalog: FileCatalog, query: str) -> bool:
-    if (
-        len(query) > 256
-        or not query.isascii()
-        or not query.isprintable()
-        or " and " not in query.lower()
-    ):
+    if len(query) > 256 or not query.isprintable():
         return False
-    text = " ".join(query.lower().split())
+    text = " ".join(query.lower().replace("’", "'").split())
     return bool(
-        _PATH.search(text)
-        and _BUILD.search(text)
+        text.isascii()
+        and _PATH.search(text)
+        and (
+            re.search(r"\b(?:combine|join|merge) it with ", text)
+            or (
+                _BUILD.search(text)
+                and re.search(r"\b(?:from|using|with) (?:[a-z]+ ){1,4}and ", text)
+            )
+        )
         and not _ordered_anchors(query)
-        and re.search(r"\b(?:from|using|with) (?:[a-z]+ ){1,4}and ", text)
         and all(m.path.endswith(".py") for m in catalog._modules)
     )
 
@@ -110,7 +157,7 @@ def paths(
     """Check the path and its two operands before a deferred read."""
     if not needs_join(catalog, query):
         return None
-    query = " ".join(query.split())
+    query = " ".join(query.replace("’", "'").split())
     if (
         not (loc := location_request(query))
         or not (goal := _PATH.search(loc.action.lower()))
@@ -118,22 +165,14 @@ def paths(
         or _separate_request(query)
     ):
         return ()
-    action, *inputs = re.split(r" (?:from|using|with) ", loc.action.lower())
-    if len(inputs) != 1 or goal[0] not in action or len(_BUILD.findall(action)) != 1:
+    context, supplied = _root(loc.report.lower())
+    if not (inputs := _operands(loc.action, goal[0], supplied)):
         return ()
-    first, _, second = inputs[0].partition(" and ")
-    base = _BASE.fullmatch(first)
-    field = _FIELD.fullmatch(second)
-    if not base or not field:
-        return ()
-    # Active and passive questions put the operation on opposite sides of the path.
-    remaining = re.sub(rf"(?:(?:the|its|a) )?{goal[0]}\b", "", action)
-    head = " ".join(_BUILD.sub("", remaining).split())
-    owner = _owner(head, field[1])
+    owner, root, attribute = inputs
     subject = goal[1]
-    if not owner or not _context(loc.report.lower(), owner, subject, base[1]):
+    if not _context(context, owner, subject):
         return ()
-    key = _key(subject, base[1], field[2])
+    key = _key(subject, root, attribute)
     links = [
         link
         for link in _candidates(catalog)

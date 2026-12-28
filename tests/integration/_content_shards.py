@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+import random
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 
 import asyncpg
@@ -112,10 +113,53 @@ async def _unsent(org: str, seqs: list[int]) -> None:
     return None
 
 
+async def _org_ids_apart(dsn: str) -> None:
+    """Start the database's org ids at a random value: every test's Postgres starts its
+    sequences again, and the cell's ClickHouse, which every test shares, keys the batch
+    logs and the term statistics by org id."""
+    conn = await asyncpg.connect(dsn)
+    try:
+        await conn.execute(
+            f"ALTER SEQUENCE loom.content_org_ids RESTART WITH {random.randrange(1, 1 << 40)}"
+        )
+    finally:
+        await conn.close()
+
+
+async def settle_term_changes(shard_ids: Sequence[int]) -> None:
+    """Move what the shards' `term_changes` holds to an hour long settled, where the refresh
+    would find it an hour on."""
+    from server.knowledge.store import content_term_stats as term_stats_store
+
+    settled = "toDateTime('2000-01-01 00:00:00', 'UTC')"
+    for shard in shard_ids:
+        c = await content_directory.writer_client(shard)
+        await c.execute(
+            "INSERT INTO term_changes (org_id, ns_id, term, hour) "
+            f"SELECT org_id, ns_id, term, {settled} FROM term_changes WHERE hour > {settled}"
+        )
+        recent = await c.query_all(
+            "SELECT _partition_id AS p, min(hour) AS start FROM term_changes "
+            f"WHERE hour > {settled} GROUP BY p"
+        )
+        for row in recent:
+            await term_stats_store.drop_hour(c, term_stats_store.Hour(str(row["p"]), row["start"]))
+
+
+async def refresh_term_stats(shard_ids: Sequence[int]) -> None:
+    """Copy what the shards' `term_df` changed to the cell's term statistics now: the
+    changes settle (`settle_term_changes`) and the refresh runs over the shards."""
+    from server.knowledge.app import content_term_stats
+
+    await settle_term_changes(shard_ids)
+    await content_term_stats.refresh(shard_ids)
+
+
 @contextlib.asynccontextmanager
 async def own_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     async with own_database() as dsn:
+        await _org_ids_apart(dsn)
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})

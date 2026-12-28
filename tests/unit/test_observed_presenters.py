@@ -8,12 +8,16 @@ A defect these fail on: a bot, a minted token or an MCP call presenting for some
 present under an old notice, from a person who lost the collection or whose token does not
 reach it, or with no account of the kind; a present past the cap; a failed grant read
 taken as no access, or as access; a present through a new account keeping the old
-account's listing; a present filed under no collection or judged by no history rule, a
-refused one filed under the collection, or a stop judged by one; a stop refused for an old
-tab or a lost collection, or written after the source's removal; a present or stop that
-reads the source outside the lease or from a lagging replica; a list that shows a source
-on a collection the caller does not read or another person's state, or drops a sent
-`unresolved` without naming it; and a present the op does not route to the person.
+account's listing, or a present made while presenting or waiting losing the person's
+place; a present filed under no collection or judged by no history rule, a refused one
+filed under the collection, or a stop judged by one; a stop refused for an old tab or a
+lost collection, or written after the source's removal; a present or stop that reads the
+source outside the lease or from a lagging replica; a list that shows a source on a
+collection the caller does not read or another person's state, a listing in progress for
+a person who waits, or drops a sent `unresolved` without naming it; a present the op does
+not route to the person; and a listing pass that reads the caller's grants rather than
+the presenter's own, takes a deactivated person or one without the collection as
+presenting, or a failed read as an answer.
 """
 
 from __future__ import annotations
@@ -28,17 +32,18 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, reach, sharing
+from server.auth import authz, reach, scim, sharing
 from server.core import request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_sources import KnowledgeSourceListInput
-from server.knowledge.app import connected_accounts
+from server.knowledge.app import connected_accounts, observed_cadence
 from server.knowledge.app import presenters as app
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.connected_accounts import ConnectedAccount
+from server.knowledge.domain.kinds.base import SINGLE_PRESENTER_OFFER
 from server.knowledge.store import connected_accounts as connection_store
 from server.knowledge.store import presenters as store
 from server.knowledge.store import sources as source_store
@@ -83,6 +88,10 @@ class World:
     # Each source read: whether the lease was held, and whether it read sequentially.
     source_reads: list[tuple[bool, bool]] = dataclasses.field(default_factory=list)
     held: bool = False
+    # The state a new present starts in, as the source's rate decides it, and whether the
+    # lease was held at each decision.
+    join: observed.PresenterState = observed.PresenterState.PRESENTING
+    join_reads: list[bool] = dataclasses.field(default_factory=list)
 
 
 @pytest.fixture
@@ -151,6 +160,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def _handle(org: str, subject: str) -> str:
         return subject
 
+    async def _join_state(src: domain.KnowledgeSource, besides: str) -> observed.PresenterState:
+        w.join_reads.append(w.held)
+        return w.join
+
     monkeypatch.setattr(connected_accounts, "own_subject", _own_subject)
     monkeypatch.setattr(connected_accounts, "available", _available)
     monkeypatch.setattr(source_store, "latest_by_id", _latest)
@@ -164,6 +177,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(authz, "readable_among", _readable)
     monkeypatch.setattr(authz, "row_in_scope", _in_scope)
     monkeypatch.setattr(reach, "login_handle", _handle)
+    monkeypatch.setattr(observed_cadence, "join_state", _join_state)
     return w
 
 
@@ -354,6 +368,83 @@ def test_a_present_through_a_new_account_starts_with_no_listing(world: World) ->
     assert row.first_listing_state == observed.FirstListingState.IN_PROGRESS
 
 
+def test_a_present_the_source_s_rate_cannot_list_waits_and_a_presenter_keeps_their_place(
+    world: World,
+) -> None:
+    """Fails when a present starts presenting past what the source's rate can list, the
+    decision is read outside the lease, or one presenting already is sent to wait."""
+    world.join = observed.PresenterState.WAITING
+    out = asyncio.run(_set())
+    assert out.presenter_state == "waiting" and world.written[-1].state == "waiting"
+    assert world.join_reads == [True]
+    world.rows[SID] = _row(state="presenting")
+    out = asyncio.run(_set())
+    assert out.presenter_state == "presenting" and world.join_reads == [True]
+
+
+@pytest.mark.parametrize("state", ["presenting", "waiting"])
+def test_presenting_again_keeps_the_time_a_person_began_and_so_their_place(
+    world: World, state: str
+) -> None:
+    """Fails when a present made while the person presents or waits moves their
+    `consented_at`, which orders those waiting, so a re-present sends them to the back."""
+    began = datetime(2026, 12, 1, tzinfo=UTC)
+    world.rows[SID] = _row(state=state, consented_at=began)
+    out = asyncio.run(_set(single_presenter_opt_in=True))
+    row = world.written[-1]
+    assert (row.state, row.consented_at, out.consented_at) == (state, began, began)
+    assert row.single_presenter_opt_in and world.join_reads == []
+    # Through another account too: the listing starts again, the place stays.
+    world.account = dataclasses.replace(world.account, connection_id="conn-2")  # type: ignore[arg-type]
+    asyncio.run(_set())
+    assert world.written[-1].consented_at == began
+    # A present after a stop begins again now.
+    world.rows[SID] = _row(state="stopped", consented_at=began)
+    asyncio.run(_set())
+    assert world.written[-1].consented_at > began and world.join_reads == [True]
+
+
+def test_the_list_shows_a_presenter_s_first_listing_and_what_became_readable(
+    world: World,
+) -> None:
+    """Fails when a listing's counts are shown before it completed, or the counts of a
+    presenter who waits."""
+    listed = datetime(2026, 12, 20, 8, tzinfo=UTC)
+    world.rows[SID] = _row(state="presenting")
+    [entry] = _list().presentable
+    assert (entry.first_listing_state, entry.readable_from) == ("in_progress", None)
+    world.rows[SID] = _row(
+        state="presenting",
+        first_listing_state="complete",
+        complete_pass="p1",
+        last_complete_listing_at=listed,
+        readable_count=120,
+        held_back_count=3,
+    )
+    [entry] = _list().presentable
+    assert (entry.readable_from, entry.readable_count, entry.held_back_count) == (listed, 120, 3)
+    world.rows[SID] = dataclasses.replace(world.rows[SID], state="waiting")
+    [entry] = _list().presentable
+    assert (entry.readable_from, entry.readable_count, entry.held_back_count) == (None, 0, 0)
+    # A person who waits has no listing in progress.
+    world.rows[SID] = _row(state="waiting")
+    [entry] = _list().presentable
+    assert entry.first_listing_state == ""
+
+
+def test_the_list_says_whether_the_source_offers_the_single_presenter_opt_in(
+    world: World,
+) -> None:
+    [entry] = _list().presentable
+    assert entry.single_presenter_offered is True
+    world.sources = [
+        dataclasses.replace(s, kind_options={SINGLE_PRESENTER_OFFER.key: False})
+        for s in world.sources
+    ]
+    [entry] = _list().presentable
+    assert entry.single_presenter_offered is False
+
+
 def test_a_stop_reads_no_notice_and_no_grant(world: World) -> None:
     world.rows[SID] = _row()
     world.role = None
@@ -468,3 +559,79 @@ def test_the_list_reads_no_state_for_a_caller_who_is_not_a_person_s_session(
 def test_a_state_this_build_does_not_know_reads_as_none() -> None:
     assert app._state_name("presenting") == "presenting"
     assert app._state_name("a-later-state") == ""
+
+
+# -- the standing the listing pass reads -----------------------------------------------
+
+
+def _standing(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    refused: bool | Exception = False,
+    role: Role | None | Exception = Role.VIEWER,
+) -> tuple[bool | None, list[tuple[str, ...]]]:
+    """`still_presents` for PERSON's row, run as the listing pass runs it, with no request
+    auth: a read of the caller's auth or of the caller's reach fails the test. Its answer,
+    and each read it made."""
+    asked: list[tuple[str, ...]] = []
+
+    async def _refuses(subject: str, *, org: str, **_: Any) -> bool:
+        asked.append(("provisioning", org, subject))
+        if isinstance(refused, Exception):
+            raise refused
+        return refused
+
+    async def _role(org: str, person: str, namespace: str) -> Role | None:
+        asked.append(("role", org, person, namespace))
+        if isinstance(role, Exception):
+            raise role
+        return role
+
+    def _caller(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the listing pass binds no request auth")
+
+    monkeypatch.setattr(scim, "refuses_subject", _refuses)
+    monkeypatch.setattr(sharing, "person_role", _role)
+    monkeypatch.setattr(app, "current_auth", _caller)
+    monkeypatch.setattr(authz, "row_in_scope", _caller)
+    monkeypatch.setattr(authz, "row_reach", _caller)
+    row = store.presenter_row(
+        ORG,
+        "support",
+        SID,
+        PERSON,
+        connection_id="conn-1",
+        consented_at=datetime(2026, 12, 1, tzinfo=UTC),
+        notice_version=observed.NOTICE_VERSION,
+        version=1,
+    )
+    return asyncio.run(app.still_presents(WIKI, row)), asked
+
+
+def test_a_presenter_who_reads_the_collection_still_presents_on_their_own_grants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found, asked = _standing(monkeypatch, role=Role.VIEWER)
+    assert found is True
+    assert asked == [("provisioning", ORG, PERSON), ("role", ORG, PERSON, "support")]
+    assert _standing(monkeypatch, role=Role.ADMIN)[0] is True
+
+
+def test_a_deactivated_presenter_no_longer_presents_and_no_role_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found, asked = _standing(monkeypatch, refused=True)
+    assert found is False and asked == [("provisioning", ORG, PERSON)]
+
+
+def test_a_presenter_whose_grant_was_revoked_no_longer_presents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _standing(monkeypatch, role=None)[0] is False
+
+
+def test_a_failed_read_answers_none_never_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """None skips the presenter for the pass and leaves their row: neither stopped, as
+    False would, nor listed, as True would."""
+    assert _standing(monkeypatch, refused=RuntimeError("directory down"))[0] is None
+    assert _standing(monkeypatch, role=RuntimeError("grants down"))[0] is None

@@ -17,13 +17,15 @@ from server.core import label_scope
 from server.core.schema import content_migrate
 from server.core.schema.journal import split_statements
 from server.erasure.store import census
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import content_postings as postings_store
 from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
 DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
-    "access_principal_groups"
+    "access_principal_groups",
+    "term_changes",
 }
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
@@ -70,6 +72,7 @@ SHARD_OWN = {
     "access_principal_groups",
     "postings",
     "term_df",
+    "term_changes",
     "chunk_terms",
     "access_groups",
     "access_members",
@@ -122,9 +125,9 @@ def test_the_identity_tuple_is_on_every_row_but_the_derived_ones() -> None:
             assert table.columns["session_id"] == "String DEFAULT '-'", name
 
 
-def test_ins_time_is_on_every_row_but_postings_and_term_df() -> None:
+def test_ins_time_is_on_every_row_but_the_term_tables() -> None:
     for name, table in TABLES.items():
-        if name in {"postings", "term_df"}:
+        if name in {"postings", "term_df", "term_changes"}:
             assert "ins_time" not in table.columns, name
         elif name == "access_principal_groups":
             # An AggregatingMergeTree keeps a column outside its key as an aggregate.
@@ -180,9 +183,13 @@ def test_heads() -> None:
         assert column in cols, column
     assert cols["doc_key"] == "FixedString(16)"
     assert cols["content_version"] == cols["head_version"] == "UInt64"
-    assert cols["state"].startswith(
-        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5)"
+    assert cols["state"] == (
+        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5, "
+        "'taken_back' = 6)"
     )
+    # Every state the writer writes is one the column holds.
+    states = set(re.findall(r"'(\w+)' = \d+", cols["state"]))
+    assert {*cb.STATE_OF.values(), cb.WITHDRAWN, "superseded"} - {""} <= states
     assert cols["key_no"].startswith("UInt16")
     assert cols["source_id"].startswith("UUID")
     # The time a copy's access list was read, which its access group leaves out.
@@ -317,7 +324,21 @@ def test_the_granularity_file_changes_only_the_postings_granularity() -> None:
     assert new.settings == {**old.settings, "index_granularity": "2048"}
 
 
-def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
+def test_the_take_back_file_appends_one_state_to_heads() -> None:
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_head_taken_back.sql")]
+    before = content_schema.tables([f for f in files if f.name < step.name])
+    after = content_schema.tables([f for f in files if f.name <= step.name])
+    assert [name for name in after if after[name] != before[name]] == ["heads"]
+    old, new = before["heads"], after["heads"]
+    assert list(new.columns) == list(old.columns)
+    assert {c: t for c, t in new.columns.items() if t != old.columns[c]} == {
+        "state": old.columns["state"].removesuffix(")") + ", 'taken_back' = 6)"
+    }
+    assert (new.indexes, new.clauses, new.settings) == (old.indexes, old.clauses, old.settings)
+
+
+def test_the_generator_folds_drops_and_retypes_and_skips_refusals(tmp_path: Path) -> None:
     a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
     a.write_text(
         "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8\n)\nENGINE = MergeTree\nORDER BY x\n"
@@ -335,6 +356,16 @@ def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
     assert list(found["t"].columns) == ["y"] and found["t"].settings["index_granularity"] == "1024"
     b.write_text("DROP TABLE IF EXISTS t;\n")
     assert content_schema.tables([a, b]) == {}
+    b.write_text("CREATE MATERIALIZED VIEW IF NOT EXISTS v TO t\nAS SELECT x FROM s;\n")
+    assert content_schema.tables([a, b]).keys() == {"t"}
+    assert content_schema.views([a, b]) == {
+        "v": "CREATE MATERIALIZED VIEW v TO t\nAS SELECT x FROM s;\n"
+    }
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16;\n")
+    assert content_schema.tables([a, b])["t"].columns == {"x": "UInt16"}
+    b.write_text("ALTER TABLE t MODIFY COLUMN `z` UInt16;\n")
+    with pytest.raises(ValueError, match="no column z"):
+        content_schema.tables([a, b])
     b.write_text("TRUNCATE TABLE t;\n")
     with pytest.raises(ValueError, match="does not fold"):
         content_schema.tables([a, b])
@@ -366,6 +397,24 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["access_members"].columns["fetch_only"] == "UInt8 DEFAULT 0"
     for name in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert "model" in _key(name), name
+
+
+def test_term_changes_hold_each_hours_changed_terms_from_a_view_on_term_df() -> None:
+    changes = TABLES["term_changes"]
+    assert changes.clause("ENGINE =") == "ReplacingMergeTree"
+    assert _key("term_changes") == ("org_id", "ns_id", "term")
+    assert changes.columns == {
+        "org_id": "UInt64",
+        "ns_id": "UInt64",
+        "term": "UInt64",
+        "hour": "DateTime",
+    }
+    assert content_schema.views() == {
+        "term_changes_mv": (
+            "CREATE MATERIALIZED VIEW term_changes_mv TO term_changes\n"
+            "AS SELECT org_id, ns_id, term, toStartOfHour(now()) AS hour FROM term_df;\n"
+        )
+    }
 
 
 def test_document_blobs_hold_an_original_in_parts() -> None:
@@ -421,6 +470,8 @@ def test_partitions_projections_and_skip_indexes() -> None:
             assert partition == "ns_id % 64", name
         elif name == "pass_sets":
             assert partition == "run"
+        elif name == "term_changes":
+            assert partition == "hour"
         else:
             assert not partition, name
         assert "ins_time" not in partition and "source_id" not in partition, name

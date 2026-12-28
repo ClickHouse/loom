@@ -21,7 +21,6 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     ROWS,
     SHADOW,
     PerItemWorld,
-    labelled_reads,
     per_item,
     served,
 )
@@ -56,6 +55,21 @@ async def _carried(w: PerItemWorld) -> set[ItemRef]:
     return {ItemRef(str(r["mirror"]), str(r["source_uri"])) for r in rows}
 
 
+async def _set_writers(w: PerItemWorld) -> set[str]:
+    """The actors stamped on the label sets the live rows of the shadow carry."""
+    rows = await w.store.query_all(
+        "SELECT DISTINCT s.actor AS actor"
+        " FROM loom.memory AS m FINAL"
+        " INNER JOIN loom.label_sets AS s FINAL"
+        " ON s.org = m.org AND s.namespace = m.namespace AND s.label_set_id = m.label_set_id"
+        " WHERE m.org = {org:String} AND m.namespace = {shadow:String}"
+        " AND m.tombstoned_at IS NULL"
+        " SETTINGS select_sequential_consistency = 1",
+        {"org": w.org, "shadow": SHADOW},
+    )
+    return {str(r["actor"]) for r in rows}
+
+
 async def test_a_repointed_label_reads_under_the_survivors_list(
     per_item: PerItemWorld,  # noqa: F811
 ) -> None:
@@ -65,6 +79,8 @@ async def test_a_repointed_label_reads_under_the_survivors_list(
 
     assert await labels.repoint_items(w.org, {w.item_p: w.item_q}) == len(ROWS)
     assert await _carried(w) == {w.item_q}
+    # The set the pass stored names no principal as its writer.
+    assert await _set_writers(w) == {labels.REPOINT_ACTOR}
     assert await _got(w, "x") == set(ROWS)
     assert await _got(w, "l") == set()
     # The rows carry the old set no more.

@@ -300,7 +300,7 @@ async def test_a_conflicted_row_comes_back_conflicted_only_while_its_peer_lists_
             ORG,
             namespace=NS,
             retire=[loser],
-            activate=[winner],
+            survivors={winner: ("active", [loser])},
             audit_note="resolved: contract",
             when=naive_utc_now(),
         )

@@ -32,11 +32,11 @@ The wrapper hands its command the lease's holder (`HOLDER_ENV`); an upload that 
 (`code.scip_ingest`'s `entry_lease_holder`) is refused once another holder has the
 entry, so a batch completes only while its pass held the lease.
 
-In Postgres mode the other code passes hold an entry's lease the same way,
-without the host's file (`pass_lease`, `fenced`): the Python, TypeScript and Go tiers
-take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
-`code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
-`code_refresh:<org>/<namespace>`.
+The ingest pass holds an entry's lease the same way in both modes, without the host's
+file (`fenced`): the lease `code.refresh` takes, `code_refresh:<org>/<namespace>`. In
+Postgres mode the other code passes do too (`pass_lease`): the Python, TypeScript and Go
+tiers take `code_tier:<tier>:<org>/<namespace>`, and the PR history pass
+`code_pr_history:<org>/<namespace>`.
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.

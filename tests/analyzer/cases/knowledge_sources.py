@@ -377,6 +377,36 @@ async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
 
 
+async def _listing(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """An observed source's listing pass: the source's presenter rows, a listing's rows
+    written, the current listings read grouped by address, a listing's dropped
+    addresses, the presenter sets read and written under the mirror, the presenter rows'
+    tally, and the superseded listings read and deleted."""
+    await presenters.source_rows(ORG, _SOURCE, ch=ch)
+    listed = presenters.ListingRow(
+        ORG, NS, _SOURCE, "reader@example.com", "pass-1", "https://example.com/p", _DATED, _DATED
+    )
+    await presenters.write_listing([listed], ch=ch)
+
+    # Capture the current listings' statement at its stream adapter; the recorder has no
+    # raw_stream.
+    async def capture(
+        _client: Any, sql: str, params: dict[str, Any], **_: Any
+    ) -> AsyncIterator[dict[str, Any]]:
+        for row in await ch.query_all(sql, params):
+            yield row
+
+    with patch.object(presenters, "stream_rows", capture):
+        await presenters.current_addresses(ORG, _SOURCE, ch=ch)
+    await presenters.dropped_addresses(
+        ORG, _SOURCE, "reader@example.com", before="pass-0", now="pass-1", limit=10, ch=ch
+    )
+    await presenters.known_sets(ORG, _MIRROR, ["0" * 32], ch=ch)
+    await presenters.write_sets(ORG, _MIRROR, {"0" * 32: ["reader@example.com"]}, at=_DATED, ch=ch)
+    await presenters.tally(ORG, _SOURCE, fresh_from=_DATED, now=_DATED, besides="x", ch=ch)
+    await presenters.delete_superseded(ORG, _SOURCE, before=_DATED, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
@@ -394,6 +424,13 @@ def cases() -> list[Case]:
             _presenters,
             {"storage_authority": ("clickhouse",)},
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
+        Case(
+            "observed_listing_statements",
+            presenters.__name__,
+            _listing,
+            {},
+            rows=rows_by_substring({"SELECT DISTINCT pass_id": [{"pass_id": "pass-0"}]}),
         ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),

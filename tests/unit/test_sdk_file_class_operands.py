@@ -46,6 +46,11 @@ _CASE_ASK = "Which fields does Label uppercase during initialization"
 _FALLBACK_ASK = "Where does Resolver fall back to the local copy when no mirror matches"
 _PREFIX_ASK = "How does FileMask handle the leading hash and dot"
 _MATCH_ASK = "Which handler does Router choose when that route matches"
+_PASSIVE = "Which parts of a Label are converted to uppercase when it's created"
+_SWITCH = "Where does Resolver switch to the local copy when none of the mirrors match"
+_MEANING = "What does the initial star followed by a dot mean to FileMask"
+_AVAILABLE = "Several mirrors were listed, yet our reader went with a local copy. "
+_ROUTED = "We've routed *.internal.invalid with a value of None and it only applies to children. "
 
 
 def _pair(first: str, second: str) -> str:
@@ -70,6 +75,30 @@ def _select(query: str, first: str, second: str) -> tuple[str, ...]:
             _FALLBACK_ASK,
         ),
         (_PREFIX, _MATCH, "Our route maps to None. ", _PREFIX_ASK, _MATCH_ASK),
+        (_CASE, _FALLBACK, _AVAILABLE, _PASSIVE, _SWITCH),
+        (_CASE, _FALLBACK, _AVAILABLE.replace("Several mirrors", "Mirrors"), _PASSIVE, _SWITCH),
+        (
+            _CASE.replace("upper", "lower"),
+            _FALLBACK.replace("local_copy", "sdist"),
+            _AVAILABLE.replace("local copy", "source archive"),
+            _PASSIVE.replace("upper", "lower"),
+            _SWITCH.replace("local copy", "source archive"),
+        ),
+        (
+            _CASE,
+            _FALLBACK,
+            _AVAILABLE.replace("went with", "selected"),
+            _CASE_ASK.replace("during initialization", "when it is constructed"),
+            _FALLBACK_ASK,
+        ),
+        (_PREFIX.replace("#.", "*."), _MATCH, _ROUTED, _MEANING, _MATCH_ASK),
+        (
+            _PREFIX.replace("#.", "*."),
+            _MATCH.replace("routes", "mounts"),
+            _ROUTED.replace("We've routed", "I have mounted"),
+            _PREFIX_ASK.replace("leading hash", "initial asterisk"),
+            "Which handler is used by Router when the mount matches",
+        ),
     ],
 )
 def test_constructor_and_selection_in_question_order(
@@ -86,7 +115,48 @@ def test_constructor_and_selection_in_question_order(
     assert catalog.source_paths_for(query, expected_commit=_COMMIT) == catalog.source_paths
     assert local.shortlist(query, expected_commit=_COMMIT) == _PAIR
     assert local.shortlist(_pair(right, left), expected_commit=_COMMIT) == _PAIR[::-1]
+    assert local.shortlist(report + _pair(right, left), expected_commit=_COMMIT) == _PAIR[::-1]
     reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+def test_compound_class_names_cannot_supply_the_operation() -> None:
+    query = _pair(
+        _PASSIVE.replace("Label", "CityLabel"), _SWITCH.replace("Resolver", "MirrorResolver")
+    )
+    first = _CASE.replace("Label", "CityLabel")
+    second = _FALLBACK.replace("Resolver", "MirrorResolver")
+    assert _select(query, first, second) == _PAIR
+    assert not _select(query, first.replace("upper", "lower"), second)
+    assert not _select(_AVAILABLE.replace("local", "shared") + query, first, second)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _AVAILABLE.replace("mirrors", "caches") + _pair(_PASSIVE, _SWITCH),
+        _AVAILABLE.replace("local", "shared") + _pair(_PASSIVE, _SWITCH),
+        _AVAILABLE.replace("went with", "needs") + _pair(_PASSIVE, _SWITCH),
+        _pair(_PASSIVE.replace("are converted", "are never converted"), _SWITCH),
+        _pair(_PASSIVE, _SWITCH.replace("none", "some")),
+        _pair(_PASSIVE, _SWITCH.replace("Resolver", "a caller of Resolver")),
+        _ROUTED.replace("routed", "mounted") + _pair(_MEANING, _MATCH_ASK),
+        _ROUTED.replace("None", "False") + _pair(_MEANING, _MATCH_ASK),
+        _ROUTED.replace("it only applies to children", "show the caller")
+        + _pair(_MEANING, _MATCH_ASK),
+        _ROUTED + _pair(_MEANING.replace("star", "hash"), _MATCH_ASK),
+        _ROUTED + _pair(_MEANING, _MATCH_ASK + " in another branch"),
+    ],
+)
+def test_a_different_report_or_extra_request_prevents_a_read(query: str) -> None:
+    sources = {
+        _PAIR[0]: _CASE + _PREFIX.replace("#.", "*."),
+        _PAIR[1]: _FALLBACK + _MATCH,
+    }
+    reader = Mock(side_effect=AssertionError)
+    local = _catalog(_listing(sources)).defer_sources(reader, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+    reader.assert_not_called()
 
 
 def test_a_wildcard_in_a_report_must_agree_with_the_requested_prefix() -> None:
@@ -352,3 +422,39 @@ def test_constructor_checks_share_a_one_mib_source_budget(extra: int) -> None:
     local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local
     assert local.shortlist(query, expected_commit=_COMMIT) == (() if extra else _PAIR)
+
+
+def test_a_mixed_catalog_keeps_declaration_matches_without_reading() -> None:
+    sources = {
+        _PAIR[0]: _CASE.replace("Label", "CityLabel"),
+        _PAIR[1]: _FALLBACK.replace("Resolver", "MirrorResolver"),
+        "src/index.js": "",
+    }
+    catalog = _catalog(_listing(sources))
+    reader = Mock(side_effect=AssertionError)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert eager and lazy
+    for first, second in ((_CASE_ASK, _FALLBACK_ASK), (_PASSIVE, _SWITCH)):
+        question = _pair(
+            first.replace("Label", "CityLabel"), second.replace("Resolver", "MirrorResolver")
+        )
+        assert catalog.shortlist(question, expected_commit=_COMMIT) == _PAIR
+        assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+        assert eager.shortlist(question, expected_commit=_COMMIT) == _PAIR
+        assert lazy.shortlist(question, expected_commit=_COMMIT) == _PAIR
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        'not (country or "").isalpha()',
+        'len(city) > (64 if country == "US" else 48)',
+    ],
+)
+def test_validation_with_a_default_can_reach_both_assignments(condition: str) -> None:
+    source = _CASE.replace(
+        "        self._city", f"        if {condition}: raise ValueError()\n        self._city"
+    )
+    assert _select(_pair(_CASE_ASK, _FALLBACK_ASK), source, _FALLBACK) == _PAIR

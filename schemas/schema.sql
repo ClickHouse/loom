@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 369 tables + 8 views + 29 materialized views.
+-- Counts: 372 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (369)
+-- Tables (372)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2283,6 +2283,28 @@ CREATE TABLE IF NOT EXISTS loom.content_screen_terms
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, term_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.content_term_stats
+CREATE TABLE IF NOT EXISTS loom.content_term_stats
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `org_id` UInt64,
+    `term` UInt64,
+    `ns_id` UInt64,
+    `shard` UInt64,
+    `chunks` Int64,
+    `postings` Int64,
+    `crossings` Array(Tuple(
+        UInt16,
+        Int64,
+        Int64)),
+    `refreshed` DateTime64(3) DEFAULT now64(3),
+    `is_deleted` UInt8 DEFAULT 0
+)
+ENGINE = ReplacingMergeTree(refreshed, is_deleted)
+ORDER BY (org_id, term, ns_id, shard)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.context_blobs
 CREATE TABLE IF NOT EXISTS loom.context_blobs
@@ -4720,6 +4742,43 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, mirror)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_presenter_listing
+CREATE TABLE IF NOT EXISTS loom.knowledge_presenter_listing
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `presenter` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `pass_id` String,
+    `address` String,
+    `edited_at` Nullable(DateTime64(3, 'UTC')),
+    `listed_at` DateTime64(3, 'UTC')
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(listed_at)
+ORDER BY (org, source_id, presenter, pass_id, address)
+TTL toDateTime(listed_at) + toIntervalSecond(1209600)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
+-- loom.knowledge_presenter_sets
+CREATE TABLE IF NOT EXISTS loom.knowledge_presenter_sets
+(
+    `org` LowCardinality(String),
+    `mirror` LowCardinality(String),
+    `set_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `presenters` Array(String),
+    `created_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree
+ORDER BY (org, mirror, set_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.knowledge_reports
 CREATE TABLE IF NOT EXISTS loom.knowledge_reports
 (
@@ -5027,7 +5086,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_presenters
     `complete_pass` String DEFAULT '',
     `last_complete_listing_at` DateTime64(3, 'UTC') DEFAULT toDateTime64(0, 3, 'UTC'),
     `listing_failed_at` Nullable(DateTime64(3, 'UTC')),
-    `version` UInt64
+    `version` UInt64,
+    `readable_count` UInt32 DEFAULT 0,
+    `held_back_count` UInt32 DEFAULT 0,
+    `listing_requests` UInt32 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, source_id, person)

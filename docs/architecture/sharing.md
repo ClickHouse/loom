@@ -357,14 +357,14 @@ audience (`LiveReach.admits`): a call in a namespace the caller reads and the au
 does not answers `skipped` with reason `audience`, names no source, reads no registration
 and runs nothing, so its coverage leg tells the asker that the audience withheld live
 evidence, as the other reads' coverage does. `LiveReach.cut_for_audience` asks the whole
-gate for the caller alone, the namespace's default label included, so the caller reads
-such a namespace and the skip tells it nothing it could not read. A call in a namespace
-the caller cannot read answers `not_found`, as an operation that does not exist does. So
-does an operation its spec keeps to a role or a subject (`LiveReach.audience_admits`): the
-audience reads as a viewer and is no subject, whatever the caller holds. A live source's
-rows carry no user, so a token pinned to one user is refused `live.query`, while
-a read for an audience, which serves the rows of no one user, is served
-(`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
+gate for the caller alone, the namespace's default label included, so a call is skipped
+only where the caller reads the namespace, and the skip tells it nothing it could not
+read. A call in a namespace the caller cannot read answers `not_found`, as an operation
+that does not exist does. So does an operation its spec keeps to a role or a subject
+(`LiveReach.audience_admits`): the audience reads as a viewer and is no subject, whatever
+the caller holds. A live source's rows carry no user, so a token pinned to one user is
+refused `live.query`, while a read for an audience, which serves the rows of no one user,
+is served (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
 `memory.record.history`, whose records are keyed without a user: for an audience they
 serve the records, and versions, written for no one user that both the caller and the
 audience read, and refuse a query with a time field, whose past-time block counts nothing
@@ -584,7 +584,9 @@ hidden value:
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
 - a link's edge, in a graph and on a search hit, by the values of its two ends, of every
-  other item the link found at its other end's address, where an answer shows one item,
+  other item the request may read that the link found at the address of either end, where
+  an answer shows one item (the item each address form of the link found, and the item
+  each namespace that asserts the link stores at that address or names by an alias of it),
   and of every item that asserts the link, one of which stored its attributes, taken
   together, each under the namespace that stores it: an attribute under a name hidden in
   any of them reads `masked`, and its text is masked in one pass, so a value of one item
@@ -632,8 +634,8 @@ values, a search's `facets` condition or a facets dataset's `where`, is refused 
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
 refusal names a field and a class the caller sees in the namespace's facet rules. A
 search's `linked_to.attributes` is matched against each link's attributes as an edge
-serves them, masked under the item the links are read from, the link's end and each item
-asserting it, so a hidden value matches only as `masked` and confirms nothing. A
+serves them, masked under the items the link's edge is masked under, which the list
+above names, so a hidden value matches only as `masked` and confirms nothing. A
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are

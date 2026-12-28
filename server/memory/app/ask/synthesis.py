@@ -59,6 +59,7 @@ from server.memory.app.ask.state import (
 )
 from server.memory.domain import ask_attribution as _attr
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name, other_claims
+from server.memory.domain.prompt_fence import BLOCK_END_NOTE, FENCE_NOTE, QUOTED_NOTE, has_fence
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +268,10 @@ def _context_notes(
             "as the answer). Never attribute another entity's facts to "
             f"'{hedge_ident}'."
         )
+    # The notes that quote text in a `data` block share one sentence on what those
+    # markers mean, after the last of them.
+    if any(has_fence(note) for note in _notes):
+        _notes.append(f" {QUOTED_NOTE}")
     return excerpts, _notes
 
 
@@ -518,10 +523,10 @@ async def _synthesize(
     knowledge_block: str = "",
     scratchpad: str = "",
 ) -> str:
-    from server.memory.domain.prompt_fence import FENCE_NOTE
-
     memories, excerpts, order_mode, nonce = _render_window(memories, intent, question)
-    system = f"{_SYNTH_SYSTEM}{_ABSTAIN_CONSERVATIVE} {FENCE_NOTE}"
+    # The window, the knowledge passages, the source turns, the run notes and each quoted
+    # note draw a code of their own, so the instructions also say where a block ends.
+    system = f"{_SYNTH_SYSTEM}{_ABSTAIN_CONSERVATIVE} {FENCE_NOTE} {BLOCK_END_NOTE}"
     excerpts, _notes = _context_notes(
         excerpts,
         question,
