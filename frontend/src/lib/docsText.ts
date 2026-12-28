@@ -991,6 +991,8 @@ export const DOCS_TEXT = {
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",
+  // After a re-plan that failed: the controls show the plan in the table again.
+  "ui.structure.review.plan_kept": "The options are back to the plan in the table, which Apply sends.",
   "ui.structure.review.apply_failed": "Could not apply the file.",
   "ui.structure.review.retry": "Retry",
   "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview",

@@ -1,5 +1,12 @@
 import { withRequestBound } from "../../api";
-import { isOrgScope, type PlanRequest, planOntology, type Reach, scopeWords } from "../../api/structure";
+import {
+  isOrgScope,
+  type OntologyPlan,
+  type PlanRequest,
+  planOntology,
+  type Reach,
+  scopeWords,
+} from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
 
@@ -73,8 +80,8 @@ const CONSEQUENCE_LEADS: ReadonlySet<ReachAction> = new Set(["use_for_memory_fac
 export function confirmReach(
   name: string,
   { reach, consequence }: DryRun,
-  action: ReachAction = "save",
-  where = "",
+  action: ReachAction,
+  where: string,
   { lead, danger }: ReachLead = {},
 ): Promise<boolean> {
   // A caller's lead goes above the consequence rather than replacing it: a memory-facts
@@ -132,30 +139,39 @@ export function confirmBulkReach(starter: string, n: number, reach: Reach | null
   );
 }
 
+/** How an org-scope Apply file or Add starter vocabulary goes on from its reach: confirmed,
+ *  cancelled, or `unchanged` when what it sends changes no term now, which asks nothing. */
+export type ApplyReach = "confirmed" | "cancelled" | "unchanged";
+
 /** The confirm of an org-scope Apply file or Add starter vocabulary, "Apply 6 changes for 14
- *  namespaces?", from the plan of the `request` it sends: the review's plan also counts
- *  unticked terms and terms kept as Loom's. A failed plan throws; `signal` ends the plan and
- *  the confirm as the dialog goes. */
+ *  namespaces?", from the plan of the `request` it sends, which `changes` counts as the
+ *  dialog counts its primary: the review's plan also counts unticked terms, terms kept as
+ *  Loom's and terms Loom changed since. A failed plan throws; `signal` ends the plan and the
+ *  confirm as the dialog goes. */
 export async function confirmApplyReach(
   what: "file" | "starter",
-  n: number,
   scope: { org: string; namespace: string },
   request: PlanRequest,
+  changes: (plan: OntologyPlan) => number,
   signal: AbortSignal | undefined,
   checking: (on: boolean) => void,
-): Promise<boolean> {
+): Promise<ApplyReach> {
   checking(true);
-  const { reach } = await planOntology(scope, request, { signal: withRequestBound(signal) }).finally(() =>
+  const planned = await planOntology(scope, request, { signal: withRequestBound(signal) }).finally(() =>
     checking(false),
   );
+  const n = changes(planned);
+  // The server answers no reach for such a plan, and there is nothing to confirm.
+  if (n === 0) return "unchanged";
   const [title, label] =
     what === "file"
       ? (["ui.structure.review.reach_title", "ui.structure.review.apply"] as const)
       : (["ui.structure.starter.reach_title", "ui.structure.starter.apply"] as const);
-  return confirmAction({
-    title: docsCount(title, n, { reached: reachedWords(reach) }),
-    message: reachMessage(reach),
+  const ok = await confirmAction({
+    title: docsCount(title, n, { reached: reachedWords(planned.reach) }),
+    message: reachMessage(planned.reach),
     confirmLabel: docsCount(label, n),
     signal,
   });
+  return ok ? "confirmed" : "cancelled";
 }
