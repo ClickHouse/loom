@@ -1,8 +1,9 @@
 """The capacity class on a running server. A platform admin declares it through
 `settings.set`, and the `capacity_class` check of ops.health shows the org admin of any
-org the same deployment-wide block, which names no org. A viewer is refused ops.health
-and an org admin the setting, and ops.incidents lists no class incident while the
-deployment is within its class.
+org the same deployment-wide block, which names no org and judges the counts it carries.
+A viewer is refused ops.health and an org admin the setting, and ops.incidents lists no
+class incident while the deployment is within its class. The counts are the whole
+deployment's, which other tests grow, so the state is judged from them, not assumed.
 
 Needs a running server (LOOM_BASE_URL) that checks bearers; skips otherwise.
 """
@@ -16,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import capacity_class
 from tests.integration._eventually import eventually
 from tests.integration._resources import auth_on_sync, unique_org
 
@@ -62,6 +64,12 @@ async def _class_check(base: str, org: str, token: str) -> dict[str, Any]:
     return await eventually(adopted, max_wait=30, description=f"{NAME} 10m in ops.health")
 
 
+def _judged(data: dict[str, Any]) -> capacity_class.Judgement:
+    """`10m` judged against the counts a `capacity_class` block carries."""
+    seen = capacity_class.Observed(data["vectors"], data["documents"], data["namespaces"])
+    return capacity_class.judge("10m", seen)
+
+
 @pytest.mark.asyncio
 async def test_org_admins_of_two_orgs_read_the_same_deployment_block(
     declared: str, mint_test_token: Callable[..., str]
@@ -74,11 +82,12 @@ async def test_org_admins_of_two_orgs_read_the_same_deployment_block(
         for org in orgs
     ]
     first, second = (c["data"] for c in checks)
-    assert checks[0]["status"] == "ok" and first["state"] == "within", checks[0]
     assert all(isinstance(first[k], int) for k in ("vectors", "documents", "namespaces"))
+    # The block, its state and every mark included, is the judgement of its own counts.
+    j = _judged(first)
+    assert first == capacity_class.summary(j), checks[0]
+    assert checks[0]["status"] == ("warn" if capacity_class.warns(j) else "ok"), checks[0]
     assert {k: first[k] for k in STABLE} == {k: second[k] for k in STABLE}
-    marks = {(m["class"], m["mark"]) for m in first["slos"]}
-    assert marks == {("10m", "admitted"), ("100m", "not_admitted")}
     # A deployment-wide aggregate: neither answer names either org.
     text = json.dumps(checks)
     assert not [org for org in orgs if org in text]
@@ -104,7 +113,9 @@ async def test_no_class_incident_while_the_deployment_is_within_its_class(
 ) -> None:
     org = unique_org("class-incidents")
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"])
-    await _class_check(declared, org, admin)
+    check = await _class_check(declared, org, admin)
+    if capacity_class.warns(_judged(check["data"])):
+        pytest.skip("the deployment is past 80% of 10m's bound: its incident is due")
     r = await _post(declared, admin, "/v1/ops.incidents", {"org": org})
     assert r.status_code == 200, r.text[:300]
     assert not [i for i in r.json()["incidents"] if i["subject"] == NAME], r.text[:600]

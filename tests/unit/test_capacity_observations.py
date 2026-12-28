@@ -590,7 +590,6 @@ def _doctor(
     import argparse
 
     from server.cli import doctor, doctor_capacity
-    from server.core import settings_overrides
 
     monkeypatch.setattr(settings, "cell", "")
     monkeypatch.setattr(settings, "capacity_class", "")
@@ -603,10 +602,7 @@ def _doctor(
     args = argparse.Namespace(
         capacity=True, capacity_org=None, capacity_namespace=None, check=check, json=True
     )
-    try:
-        code = doctor._cmd_doctor(args)
-    finally:
-        settings_overrides.reset()
+    code = doctor._cmd_doctor(args)
     return code, {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
 
 
@@ -625,10 +621,12 @@ def test_doctor_names_the_class_near_its_bound_from_the_override_in_force(
         "next class needs the 100m class run on the reference shape "
         "(docs/benchmarks/running.md), then set capacity_class to 100m"
     )
-    # The overrides are adopted before the class is read: the CLI's environment says ''.
+    # The class is the stored override's, read before the size, and this process keeps
+    # its own settings: the CLI's environment still says ''.
     sqls = [sql for sql, _ in observed.calls]
     first_override = next(i for i, q in enumerate(sqls) if "runtime_overrides" in q)
     assert first_override < next(i for i, q in enumerate(sqls) if "AS class_vectors" in q)
+    assert settings.capacity_class == ""
 
 
 def test_doctor_check_fails_past_80_percent_and_exits_1(
@@ -643,12 +641,12 @@ def test_doctor_check_fails_past_80_percent_and_exits_1(
 def test_doctor_check_leaves_an_unread_class_a_warning(
     observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from server.insights.app import capacity_class as capacity_class_app
+    from server.insights.store import ops as ops_store
 
-    async def unread(_ch: Any) -> Any:
+    async def unread(**_kw: Any) -> Any:
         raise RuntimeError("system.parts away")
 
-    monkeypatch.setattr(capacity_class_app, "judge_now", unread)
+    monkeypatch.setattr(ops_store, "capacity_class_reading", unread)
     code, checks = _doctor(observed, monkeypatch, capsys, check=True)
     line = checks["capacity_class"]
     assert (code, line["grade"]) == (0, "WARN")
@@ -659,21 +657,18 @@ def test_doctor_leaves_unread_overrides_their_own_lines_and_judges_no_class(
     observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from server.core import runtime_overrides
-    from server.insights.app import capacity_class as capacity_class_app
 
     async def unread(**_kw: Any) -> Any:
         raise RuntimeError("overrides away")
 
-    judged = AsyncMock()
     monkeypatch.setattr(runtime_overrides, "stored", unread)
-    monkeypatch.setattr(capacity_class_app, "judge_now", judged)
     code, checks = _doctor(observed, monkeypatch, capsys, check=True)
     unavailable = "unavailable: the stored overrides could not be read"
     assert code == 0
     for name in ("capacity_class", "vector_method_threshold_settings"):
         assert (checks[name]["grade"], checks[name]["detail"]) == ("WARN", unavailable)
     # The class is not judged from the CLI's environment, and the other lines still print.
-    judged.assert_not_called()
+    assert not [sql for sql, _ in observed.calls if "AS class_vectors" in sql]
     assert {"capacity_placement", "capacity_write_requests"} <= set(checks)
     assert "capacity" not in checks
 
@@ -705,7 +700,9 @@ def test_doctor_prints_each_classs_stored_thresholds_with_their_source(
     from server.core.vectors.index.classes import VECTOR_CLASSES
 
     observed.overrides = [
-        _override("vector_method_threshold_memory", 1_640_000, datetime(2026, 12, 10, tzinfo=UTC))
+        _override("vector_method_threshold_memory", 1_640_000, datetime(2026, 12, 10, tzinfo=UTC)),
+        # Below the setting's floor: the server ignores it, and so does the line.
+        _override("vector_method_threshold_exact_documents", 5, _NOW),
     ]
     _code, checks = _doctor(observed, monkeypatch, capsys)
     line = checks["vector_method_threshold_settings"]

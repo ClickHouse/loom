@@ -160,14 +160,8 @@ SLOS: Final[tuple[Slo, ...]] = (
     Slo("other_cpu_s", "Entities, tracker, other CPU per search", 0.5, "cpu_s", True),
 )
 
-# A deployment's size, from part metadata and the active namespaces: no tenant row's
-# content is read. The vectors are the rows of the tables whose rows are corpus items,
-# bound as `{vector_tables:Array(String)}` (`classes.sized_tables`): a graph, staging or
-# copy table, a rollup or an event stream would count a vector again, or count what is
-# none. Part rows count unmerged versions and rows a lightweight delete masks, which
-# overstates the size; a memory version counts once though it may hold its key's vector
-# too, which understates it. Only Loom's own database is read: the tables of a content
-# shard, in its own database, are not counted.
+# A deployment's size, from part metadata and the active namespaces, its vectors those of
+# the tables bound as `{vector_tables:Array(String)}`: what it counts, `classes.SIZED_TABLES`.
 READING_SQL: Final = """
             (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
              WHERE database = {loom_db:String} AND active

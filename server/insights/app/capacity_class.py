@@ -1,7 +1,7 @@
 """The deployment against the capacity class a platform admin declared for it:
-`judge_now`, the reading the `capacity_class` check of `ops.health` and
-`loom doctor --capacity` judge, and the readiness check of the same name whose failure
-`ops.incidents` lists as the class-bound incident."""
+`judge_now`, the reading the `capacity_class` check of `ops.health` judges, and the
+readiness check of the same name whose failure `ops.incidents` lists as the class-bound
+incident."""
 
 from __future__ import annotations
 

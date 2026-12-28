@@ -187,11 +187,14 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
 
 # The tables of the classes' columns whose rows count toward a deployment's size against
 # its capacity class (`server/core/capacity_class.py`): each row is one item of the corpus
-# a search ranks, and no other counted table holds it again. A `memory_embeddings` row
-# counts once, though a memory with a key holds its key's vector in it too. Every other
-# such table is in `UNSIZED` with the reason it does not count;
-# tests/unit/test_capacity_class.py fails on a table in neither, so a new table states
-# whether it counts. `sized_tables` adds the code labels' own tables.
+# a search ranks, and no other counted table holds it again. Every other such table is in
+# `UNSIZED` with the reason it does not count; tests/unit/test_capacity_class.py fails on a
+# table in neither, so a new table states whether it counts. `sized_tables` adds the code
+# labels' own tables. Only Loom's own database is read: a content shard's tables, in a
+# database of its own, are not counted. The count, from the parts' row counts, is an
+# estimate: unmerged versions and rows a lightweight delete masks overstate it, and a
+# `memory_embeddings` row counts once though a memory with a key holds its key's vector in
+# it too, which understates it.
 SIZED_TABLES: Final[tuple[str, ...]] = (
     "chunks",
     "memory_embeddings",

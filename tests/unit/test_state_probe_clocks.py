@@ -30,7 +30,7 @@ class _Client:
 
 
 def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch) -> None:
-    fast = _Client([(643122, 5, 0, 1_700_000_000, 139644, 1764375, 0.0, 9, 4, 2)])
+    fast = _Client([(643122, 5, 0, 1_700_000_000, 139644, 1764375, 0.0)])
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: fast)
     monkeypatch.setattr(
         otel_probes,

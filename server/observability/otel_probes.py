@@ -44,12 +44,15 @@ def _probe_state() -> dict[str, Any]:
     exports every 3s, and the caller wraps this in a 30s TTL cache, so the
     steady-state cost is two queries a minute regardless of gauge count. It reads
     part metadata, server counters and the query log, the newest rows of the two audit
-    tables, and the active namespaces the capacity class counts. On the lease holder the
-    integrity census (`_probe_invariants_cached`) rides along on its own clocks.
+    tables, and, only while a capacity class is declared, the active namespaces it counts.
+    On the lease holder the integrity census (`_probe_invariants_cached`) rides along on
+    its own clocks.
 
     `loom.*` here, unlike the rest of this module, which writes to `default`.
     """
     client = _probe_client()
+    # The size loom.capacity.class_share judges, which observes nothing with no class.
+    classed = bool(settings.capacity_class)
     row = client.query(
         """
         SELECT
@@ -105,11 +108,9 @@ def _probe_state() -> dict[str, Any]:
                AND query_kind = 'Select'
                AND has(tables, concat({loom_db:String}, '.memory_embeddings'))
                AND has(columns, concat({loom_db:String}, '.memory_embeddings.embedding')))
-               AS vector_reads_indexed_ratio,
-            -- The deployment's size against its capacity class (loom.capacity.class_share).
-        """
-        + capacity_class.READING_SQL,
-        parameters={"vector_tables": list(sized_tables())},
+               AS vector_reads_indexed_ratio"""
+        + (f",{capacity_class.READING_SQL}" if classed else ""),
+        parameters={"vector_tables": list(sized_tables())} if classed else {},
     ).result_rows
     if not row:
         return {}
@@ -131,8 +132,10 @@ def _probe_state() -> dict[str, Any]:
         "usearch_searches_total": int(usearch_searches_total or 0),
         "usearch_adds_total": int(usearch_adds_total or 0),
         "vector_reads_indexed_ratio": float(vector_reads_indexed_ratio or 0.0),
-        **{k: int(v or 0) for k, v in zip(capacity_class.READING_KEYS, class_reading, strict=True)},
     }
+    if class_reading:
+        keys = capacity_class.READING_KEYS
+        out.update((k, int(v or 0)) for k, v in zip(keys, class_reading, strict=True))
     out.update(_probe_invariants_cached())
     return out
 

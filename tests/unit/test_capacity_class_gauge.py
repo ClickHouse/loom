@@ -1,6 +1,6 @@
-"""The capacity class share: the state probe and the ops store read the deployment's size
-through the one shared statement, and the gauge observes the share of the class
-`capacity_class` names, nothing with none."""
+"""The capacity class share: the state probe, while a class is declared, and the ops store
+read the deployment's size through the one shared statement, and the gauge observes the
+share of the class `capacity_class` names, nothing with none."""
 
 from __future__ import annotations
 
@@ -36,9 +36,11 @@ def own_code_table(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return [*SIZED_TABLES, "code_small"]
 
 
-def test_the_state_probe_reads_the_class_sizes_in_its_one_statement(
-    monkeypatch: pytest.MonkeyPatch, own_code_table: list[str]
-) -> None:
+def _probe(
+    monkeypatch: pytest.MonkeyPatch, row: tuple[Any, ...]
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The state probe's one statement, its keyword arguments and its readings, the
+    statement answered with `row`."""
     sent: list[tuple[str, dict[str, Any]]] = []
 
     class _Client:
@@ -46,7 +48,7 @@ def test_the_state_probe_reads_the_class_sizes_in_its_one_statement(
             sent.append((sql, kw))
 
             class _Rows:
-                result_rows = [(1, 0, 0, 0, 0, 0, 0.0, 8_500_000, 400_000, 2_300)]
+                result_rows = [row]
 
             return _Rows()
 
@@ -54,6 +56,15 @@ def test_the_state_probe_reads_the_class_sizes_in_its_one_statement(
     monkeypatch.setattr(otel_probes, "_probe_invariants_cached", dict)
     out = otel_probes._probe_state()
     ((sql, kw),) = sent
+    return sql, kw, out
+
+
+def test_the_state_probe_reads_the_class_sizes_in_its_one_statement(
+    monkeypatch: pytest.MonkeyPatch, own_code_table: list[str]
+) -> None:
+    monkeypatch.setattr(settings, "capacity_class", "10m")
+    row = (1, 0, 0, 0, 0, 0, 0.0, 8_500_000, 400_000, 2_300)
+    sql, kw, out = _probe(monkeypatch, row)
     assert sql.rstrip().endswith(capacity_class.READING_SQL)
     assert kw["parameters"] == {"vector_tables": own_code_table}
     assert {k: out[k] for k in capacity_class.READING_KEYS} == {
@@ -61,6 +72,19 @@ def test_the_state_probe_reads_the_class_sizes_in_its_one_statement(
         "class_documents": 400_000,
         "class_namespaces": 2_300,
     }
+
+
+def test_the_state_probe_reads_no_class_size_with_no_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The gauge observes nothing then: the probe neither counts the namespaces nor fails
+    # its other readings on that count.
+    monkeypatch.setattr(settings, "capacity_class", "")
+    sql, kw, out = _probe(monkeypatch, (1, 0, 0, 0, 0, 0, 0.0))
+    assert capacity_class.READING_SQL not in sql and "loom.namespaces" not in sql
+    assert kw["parameters"] == {}
+    assert out["vectors_stored_rows"] == 1
+    assert not set(capacity_class.READING_KEYS) & set(out)
 
 
 @pytest.mark.asyncio
