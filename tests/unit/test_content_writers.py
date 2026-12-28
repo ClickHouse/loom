@@ -349,6 +349,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
 
     async def insert(_c: Any, table: str, rows: Any, token: str = "") -> None:
         assert rmt_carry.sent_under_lease()
+        if not rows:
+            return  # as shard_writes.insert: no rows, no statement
         if f.fail == table:
             f.fail = None
             raise RuntimeError(f"{table} insert failed")
@@ -796,8 +798,8 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(fakes: _Fakes, lan
         assert [(h["content_version"], h["state"], h["head_version"]) for h in withdrawn] == [
             (200, "withdrawn", cb.head_version(5, 0))
         ]
-    # The mark first, then the withdrawn heads.
-    assert _tables(fakes) == ["pass_marks", "heads", "log"]
+    # The mark first, then the withdrawn heads: a batch that landed has none to send.
+    assert _tables(fakes) == ["pass_marks", *([] if landed else ["heads"]), "log"]
     [closing] = _logs(fakes)
     assert (closing.kind, closing.head_version, closing.prev_landed) == ("closing", at, landed)
     assert cb.rows_of(closing.payload).get("heads", []) == cb.rows_of(
@@ -1667,6 +1669,42 @@ async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
     with pytest.raises(writer_client.NamespaceMoved) as e:
         await cw.take("acme", "team", 1)
     assert e.value.extra["reason"] == "namespace_moved"
+    let_go = [f"release:{cw.lease_name(7, NS_ID, 1)}"] if released else []
+    assert sent == ["state", "take:10.0.0.1:7001", *let_go]
+    assert cw._writers.buckets == {}
+
+
+@pytest.mark.parametrize("released", [True, False])
+@pytest.mark.parametrize("failure", [ErasureRunningError("dropping"), ConnectionResetError()])
+async def test_a_take_whose_read_fails_while_holding_the_row_lets_it_go(
+    monkeypatch: pytest.MonkeyPatch, released: bool, failure: Exception
+) -> None:
+    """The directory read a take makes once it holds the row fails, as a drop that started
+    or a Postgres failover leaves it: the row goes as for a changed count, or is left to
+    expire when taken from a holder that stopped unheard, and the read's error is raised."""
+    found = (
+        leases.WriterRow("", uuid.uuid4(), None, True)
+        if released
+        else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
+    )
+    sent = _rows(monkeypatch, found)
+    reads = 0
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            raise failure
+        return TWO
+
+    async def release(lease: leases.RowLease) -> bool:
+        sent.append(f"release:{lease.name}")
+        return True
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(leases, "release_writer_row", release)
+    with pytest.raises(type(failure)):
+        await cw.take("acme", "team", 1)
     let_go = [f"release:{cw.lease_name(7, NS_ID, 1)}"] if released else []
     assert sent == ["state", "take:10.0.0.1:7001", *let_go]
     assert cw._writers.buckets == {}

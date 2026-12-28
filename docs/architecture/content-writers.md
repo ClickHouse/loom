@@ -102,11 +102,11 @@ its head version, read under sequential consistency, or when it wrote no head (r
 vectors alone). A batch that did not land gets a `withdrawn` head, at batch 0 of the new
 epoch, for each version it created, a (document, content version) its log's heads name with
 no row in `heads`; a version that already has one keeps its acknowledged head. These heads
-carry the placement guard of every head insert ([the batch](#the-batch), step 5). With no row
-below its epoch, the bucket's rows left with the table's TTL ([the batch log](#the-batch-log)),
-so whether the last batch landed is unknown; the rows of a batch that did not land then keep
-no head, and no read serves them. In both cases the namespace is first marked for the recount
-of its term counts, before any `withdrawn` head is written.
+carry the placement guard of every head insert ([the batch](#the-batch), step 5). With no
+row below its epoch, the bucket's rows left with the table's TTL ([the batch
+log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
+did not land then keep no head, and no read serves them. In both cases the namespace is
+first marked for the recount of its term counts, before any `withdrawn` head is written.
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
@@ -221,10 +221,11 @@ bucket's. A process that still holds the old count sends a change to the wrong b
 holder refuses it with `reason: "namespace_moved"`, and the caller retries once its
 directory cache has the new count. A take refuses a bucket past the count the same way,
 before it takes the row. Once it holds the row, which a change must take first, it reads the
-count again, and refuses when the count changed between the two reads: it releases the row,
-or leaves one it took from a holder that stopped unheard to expire, so the next take still
-waits. A bucket left over after a smaller count keeps its row until the namespace's deletion
-deletes it, and a larger count that makes the bucket again takes that row as any other.
+count again, and refuses when the count changed between the two reads. Then, as when that
+read fails, it releases the row, or leaves one it took from a holder that stopped unheard to
+expire, so the next take still waits. A bucket left over after a smaller count keeps its row
+until the namespace's deletion deletes it, and a larger count that makes the bucket again
+takes that row as any other.
 
 ## Unanswered sends
 

@@ -288,13 +288,16 @@ async def take(org: str, namespace: str, bucket: int) -> Bucket:
         raise NotHolder(name, None if now is None else now.pod_address)
     # A change of count may have committed and handed the row back since the first read.
     # Read while the row is held, the count is current: a change takes the lease first.
-    held = await content_directory.read_for_write(org, namespace)
-    if (held.ns_id, held.writer_buckets) != (entry.ns_id, entry.writer_buckets):
+    try:
+        held = await content_directory.read_for_write(org, namespace)
+        if (held.ns_id, held.writer_buckets) != (entry.ns_id, entry.writer_buckets):
+            raise NamespaceMoved("this namespace's writer buckets changed: retry")
+    except BaseException:
         if found is None or found.released:
             # Nothing ran under the row: its next take needs no wait. A row taken from a
             # holder that stopped unheard expires instead, keeping that wait.
             await leases.release_writer_row(lease)
-        raise NamespaceMoved("this namespace's writer buckets changed: retry")
+        raise
     b = Bucket(held, bucket, lease, starts_at=time.monotonic() + take_wait_s(found))
     _writers.buckets[b.key] = b
     _start_renewer()
@@ -1258,11 +1261,9 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         for a in answers:
             if isinstance(a, BaseException):
                 raise a
-        refused = False
         try:
-            # A batch of returned vectors alone has no head to insert.
-            if rows["heads"]:
-                refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
+            # A batch of returned vectors alone has no head: nothing is sent.
+            refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
         except Exception as e:
             # A cut connection or a driver error: the heads may have landed.
             log.warning("content writer %s: head insert failed: %s", b.name, e)

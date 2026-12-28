@@ -46,8 +46,8 @@ NOT_HOLDER: Final = "NOT_HOLDER"
 # Not a setting: a listener on the pods' private network accepts a connection within
 # milliseconds, or its pod is gone and the request was never sent.
 CONNECT_S: Final = 2.0
-# The errors a holder's answer names that a forward raises as they are; any other is
-# raised as BackendUnavailableError with its message.
+# The errors a holder's answer names that a forward raises unchanged; `error()` maps every
+# other answer.
 _ERRORS: Final = {
     c.code: c for c in (ErasureRunningError, HoldsUnreadableError, LegalHoldError, NotFoundError)
 }
