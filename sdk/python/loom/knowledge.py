@@ -1127,10 +1127,11 @@ class KnowledgeClient:
         `recording_link`, `started_at`). Sent with any other file, or to a server that
         does not transcribe, it is not applied: the job is queued without it and then
         `NotAppliedError` is raised (`stored` True), so a retry queues a second job.
-        For a `.eml` or `.mbox` file, `mailbox` and `mail_source`, sent together, write
-        its threads as the copies of the mail source that names the mailbox; with
-        neither, each thread one of your verified addresses took part in is written as
-        your own, which only you read. Each thread's address starts with `source_uri`."""
+        For a `.eml` or `.mbox` file, `mailbox` and `mail_source`, sent together by a
+        namespace admin (403 for anyone else), write its threads as the copies of the
+        mail source that names the mailbox; with neither, each thread one of your
+        verified addresses took part in is written as your own, which only you read.
+        Each thread's address starts with `source_uri`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {

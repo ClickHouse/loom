@@ -12,9 +12,10 @@ credential reach, refuses it until a person admin acknowledges the credential. A
 attestation or an acknowledgement from a service token over HTTP, or from a
 person's token over MCP, is refused 403 `person_only` and writes nothing. A thread of a
 mirrored mail source is stored with its list only when the list hashes to its mailbox's
-member report. A mail upload declared for a mailbox no mail source of the namespace names
+member report. A mail upload for a mailbox from a writer who is no admin of the namespace
+is refused 403, one an admin declares for a mailbox no mail source of the namespace names
 is refused 422 with its text, and one declared for none that holds no thread of the
-uploader's fails `mail_not_own`; neither writes a document. An upload of a person's own
+uploader's fails `mail_not_own`; none writes a document. An upload of a person's own
 thread is listed to them, signed in by their address, and to nobody else, and the same file
 uploaded again ends ready over the stored thread. Under the Postgres authority,
 the guard reads each person store that authority holds (the SCIM users, the accounts and
@@ -751,24 +752,34 @@ def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, 
 def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothing(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a mail upload declared for a mailbox no mail source of the namespace names
-    is queued, or answered without its text, or when an upload for the uploader's own
-    threads that holds none of theirs publishes a document instead of failing
-    `mail_not_own`."""
+    """Fails when a mail upload for a mailbox from a writer who is no admin of the
+    namespace is queued or answered other than 403, when one an admin declares for a
+    mailbox no mail source of the namespace names is queued, or answered without its text,
+    or when an upload for the uploader's own threads that holds none of theirs publishes a
+    document instead of failing `mail_not_own`."""
     base = control_plane_url
     org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mu")
     shared = _box("help")
     _assigned(base, host, org, shared)
-    person = mint_test_token(
-        org=org,
-        namespaces=[HOME],
-        roles=["writer"],
-        subject=_box("wes"),
-        is_service_account=False,
-        session_id=str(uuid.uuid4()),
-    )
-    other = _box("sales")
-    asked = _post(
+
+    def signed_in(role: str) -> str:
+        """A person of the namespace holding `role`, who uploads and ingests the file: an
+        upload is ingested by its uploader alone."""
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[HOME],
+                roles=[role],
+                subject=_box("wes"),
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    person, admin = signed_in("writer"), signed_in("admin")
+    # The copies are the source's, which every member of the mailbox reads: a writer is
+    # refused before any source is read.
+    refused = _post(
         base,
         person,
         "knowledge.ingest",
@@ -776,6 +787,24 @@ def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothi
             "org": org,
             "namespace": HOME,
             "upload_id": _mail_upload(base, person, org, _eml(shared, shared)),
+            "source_uri": "mail/refused",
+            "mailbox": shared,
+            "mail_source": NAME,
+        },
+    )
+    assert refused.status_code == 403, refused.text[:400]
+    assert refused.json()["detail"]["message"].startswith(
+        "a namespace administrator uploads mail for a mailbox"
+    )
+    other = _box("sales")
+    asked = _post(
+        base,
+        admin,
+        "knowledge.ingest",
+        {
+            "org": org,
+            "namespace": HOME,
+            "upload_id": _mail_upload(base, admin, org, _eml(shared, shared)),
             "source_uri": "mail/unnamed",
             "mailbox": other,
             "mail_source": NAME,
@@ -802,6 +831,13 @@ def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothi
     status = _ended(base, person, org, nobody)
     assert (status["state"], status["error_code"]) == ("failed", "mail_not_own"), status
     assert _documents_under(base, host, org, "mail/") == []
+    # Neither refused upload queued a job, so no copy of the source was written either.
+    queued = ch_client.query(
+        "SELECT count() FROM loom.knowledge_ingestions FINAL WHERE org = {org:String}"
+        " AND source_uri IN ('mail/refused', 'mail/unnamed')",
+        parameters={"org": org},
+    ).result_rows
+    assert queued == [(0,)]
 
 
 def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unchanged(

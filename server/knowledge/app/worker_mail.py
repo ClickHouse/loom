@@ -58,7 +58,7 @@ from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
-from server.knowledge.domain.sources import TOO_MANY_ENTRIES
+from server.knowledge.domain.sources import TOO_MANY_ENTRIES, KnowledgeSource
 from server.knowledge.domain.thread_records import RecordInvalid
 from server.memory.app import labels as write_labels
 from server.observability import metrics
@@ -300,7 +300,7 @@ async def _write_part(
     part = thread.parts[n]
     composed = part.composed
     own_id = email_thread.part_id(document_id, n)
-    uri = copy.uri if n == 0 else copy_uri(src, own_id)
+    uri = part_uri(src, copy, document_id, n)
     title, metadata, tags = copy.title, dict(copy.metadata), copy.tags
     if n == 0:
         metadata[PARTS_KEY] = len(thread.parts)
@@ -341,10 +341,16 @@ async def _write_part(
     return await discussion(turn, part_copy, item)
 
 
+def part_uri(src: KnowledgeSource, copy: turns.Copy, document_id: str, n: int) -> str:
+    """The address part `n` of the thread `document_id` is written at, part 0 as `copy`."""
+    return copy.uri if n == 0 else copy_uri(src, email_thread.part_id(document_id, n))
+
+
 __all__ = [
     "EMAIL_THREAD_SHAPE",
     "HELD",
     "list_past_cap",
+    "part_uri",
     "past_cap",
     "put",
     "thread_of",

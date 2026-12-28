@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import authz, machines
+from server.auth import machines
 from server.core import instances, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, utc_now
@@ -61,6 +61,7 @@ from server.knowledge.app import (
     screening,
 )
 from server.knowledge.app import media as app_media
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import hidden_text, mark_notes, media
 from server.knowledge.domain import mail_ingest as mail_rules
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
@@ -78,7 +79,6 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import ingestions, pg_uploads
 from server.knowledge.store import sources as sources_store
-from server.operations.base import Role
 from server.settings import settings
 
 
@@ -408,13 +408,9 @@ async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
     if not input.mailbox:
         return mail_rules.MailOptions(person=person_behind(current_auth()).lower())
     # The threads become the source's copies, which every member of the mailbox reads.
-    if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
-        raise await authz.scope_refusal(
-            "a namespace administrator uploads mail for a mailbox",
-            Role.ADMIN,
-            input.org,
-            input.namespace,
-        )
+    await source_ops.require_source_admin(
+        input.org, input.namespace, "a namespace administrator uploads mail for a mailbox"
+    )
     # Each thread's copy is addressed by an id the source's own ids are bounded by.
     if len(input.source_uri.encode()) + mail_rules.MAILBOX_SUFFIX_BYTES > MAX_ITEM_ID_BYTES:
         raise ValidationError(

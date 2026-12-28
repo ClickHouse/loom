@@ -4172,16 +4172,18 @@ async def uploaded_threads(
 ) -> list[dict[str, Any]]:
     """The live copies of the assigned source `source_id` at `namespace`
     (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
-    `mailbox_sha256` (`MAIL_UPLOAD_KEY`) and whose list is not `access_json`: each one's
-    address, title, tags and metadata, at most `limit`, in address order. One statement;
-    a copy already at the list is not read. A decision read, after the turn's own writes
-    of the mailbox's threads: its answer decides which copies take the mailbox's list."""
+    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address, title, tags and metadata,
+    and whether its list is not `access_json` (`stale`), at most `limit`, those off the
+    list first, then in address order. One statement: no row says no such copy is left,
+    and a row at the list says every one off it was read. A decision read, after
+    the turn's own writes of the mailbox's threads: its answer decides which copies take
+    the mailbox's list."""
     with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT source_uri, title, tags, metadata {_ASSIGNED_COPIES} "
+            "SELECT source_uri, title, tags, metadata, "
+            f"access_json != {{access_json:String}} AS stale {_ASSIGNED_COPIES} "
             "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "
-            "AND access_json != {access_json:String} "
-            "ORDER BY source_uri LIMIT {limit:UInt32}",
+            "ORDER BY stale DESC, source_uri LIMIT {limit:UInt32}",
             params={
                 "org": org,
                 "ns": namespace,
@@ -4199,6 +4201,7 @@ async def uploaded_threads(
             "title": str(r["title"]),
             "tags": [str(t) for t in r["tags"]],
             "metadata": json_object(str(r["metadata"] or "")),
+            "stale": bool(r["stale"]),
         }
         for r in rows
     ]

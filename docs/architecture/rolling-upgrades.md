@@ -27285,20 +27285,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       worker original's media write does; each holds `mail_upload_mailbox` in its
       metadata, which N's `knowledge.source.worker.stored` reads to leave the copy out of
       the worker's listing, and the job names the mailbox in the source's sync state
-      (`mail_uploaded_mailboxes`), which N's turn end reads to renew the list of that
-      mailbox's uploaded copies from its mailbox's. A turn N-1 commits keeps that key, as
-      it keeps every key of the state it does not write. N-1 lists such a copy, so a
-      worker's complete listing served by N-1 reports it absent and N-1 retires it, and
-      N-1 renews no uploaded copy's list, which is then withheld once it is past the
-      source's bound: the same file uploaded again under the same `source_uri` writes it
-      again. A person's own thread is a labelled document in the namespace's derived
-      shadow, which N-1 serves by its label as it serves any labelled document. A rollback
-      leaves the labelled threads and the jobs as they are, and N-1 runs no mail job left
-      pending, which ends `unsupported_format`. It does not keep the uploaded copies: the
-      first complete listing of the source it serves retires them, and it withholds each
-      one left once its list is past the source's bound, until the file is uploaded again
-      under the same `source_uri` on N. `tests/unit/test_mail_ingest.py` checks the gate,
-      and the mixed-version gate does not check this rule.
+      (`mail_uploaded_mailboxes`) with the hash of the list its copies carry, which N's
+      turn end reads to renew the list of that mailbox's uploaded copies once its
+      mailbox's list moves, and to drop a mailbox with no uploaded copy left. A turn N-1
+      commits keeps that key, as it keeps every key of the state it does not write. N-1
+      lists such a copy, so a worker's complete listing served by N-1 reports it absent
+      and N-1 retires it, and N-1 renews no uploaded copy's list, which is then withheld
+      once it is past the source's bound: the same file uploaded again under the same
+      `source_uri` writes it again. A person's own thread is a labelled document in the
+      namespace's derived shadow, which N-1 serves by its label as it serves any labelled
+      document. A rollback leaves the labelled threads and the jobs as they are, and N-1
+      runs no mail job left pending, which ends `unsupported_format`. It does not keep the
+      uploaded copies: the first complete listing of the source it serves retires them,
+      and it withholds each one left once its list is past the source's bound, until the
+      file is uploaded again under the same `source_uri` on N.
+      `tests/unit/test_mail_ingest.py` checks the gate, and the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

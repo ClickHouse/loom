@@ -2113,13 +2113,14 @@ proved turn's put queued, and a namespace admin's mail upload for a mailbox ([ma
 sources](../guides/mail-sources.md#uploading-mail)). Each holds the source's turn lease
 while it writes, so no turn writes beside it, and writes as the sync worker's actor. A
 mail upload's copy is the source's own: the reads scoped to that actor, the renewal of
-its list at each turn's end and the source's removal treat it as every other copy, and a
-document a member wrote at its address keeps the member's actor, so the upload's write
-there is refused. The uploader is recorded in the audit log instead: one
-`knowledge.ingest` row for each copy the job stored, under the uploader's actor, naming
-the source, the copy's address hash, the mailbox's hash and the job. The copy itself
-names nobody who uploaded it, so no erasure has to find the uploader on it, and the audit
-log outlives every erasure.
+its list at a turn's end once its mailbox's list moves, and the source's removal treat it
+as every other copy, and a document a member wrote at its address keeps the member's
+actor, so the upload's write there is refused (`source_address_taken`). The uploader is
+recorded in the audit log instead: one `knowledge.ingest` row for each part of a thread
+the job stored, written as soon as the thread's write answers, under the uploader's
+actor, naming the source, the part's address hash, the mailbox's hash and the job. The
+copy itself names nobody who uploaded it, so no erasure has to find the uploader on it,
+and the audit log outlives every erasure.
 
 **Pacing.** The worker calls its upstream itself, so a turn paces its reader's steps,
 each a page of the listing, a fetch, or a removal or move check, to a share of the worker

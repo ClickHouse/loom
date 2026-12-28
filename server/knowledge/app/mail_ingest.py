@@ -12,12 +12,13 @@ of the mailbox carry (`mail_access.list_for`), never one of the upload's own; wi
 known the job fails `mailbox_members_unknown`. A thread the source's exclusion list, or
 its retention or first-run window, keeps out is refused, as a put of it is admitted to
 nothing (`worker_originals.admit`). A copy is the source's, so it carries the sync
-worker's actor; an audit row for each copy the job stored names the uploader
-(`_audit_uploaded`). A copy an upload wrote holds `MAIL_UPLOAD_KEY`: the worker's
-listing leaves it out, so no turn reports it absent, and each turn's end renews its list
-from the mailbox's current one (`keep_lists`), so it stays as readable as the threads the
-worker sends. The source's sync state names the mailbox first
-(`UPLOADED_MAILBOXES_KEY`), so a turn's end reads nothing for a source no upload wrote to.
+worker's actor; an audit row for each part of a thread the job stored, written as its
+write answers, names the uploader (`_audit_uploaded`). A copy an upload wrote holds
+`MAIL_UPLOAD_KEY`: the worker's listing leaves it out, so no turn reports it absent, and
+a turn's end renews its list from the mailbox's current one (`keep_lists`), so it stays
+as readable as the threads the worker sends. The source's sync state names the mailbox
+first, with the list its copies carry (`UPLOADED_MAILBOXES_KEY`), so a turn's end reads
+nothing for a source no upload wrote to, nor for a mailbox whose list has not moved.
 
 A person's own thread. An upload that names no mailbox keeps, of each thread, the messages
 one of the uploader's verified addresses sent or received (`aliases.verified_tie`: their
@@ -300,8 +301,10 @@ async def _write_mailbox(
     """The guard asked about the mailbox now, the mailbox's list read and the mailbox named
     in the sync state as uploaded to (`_mark_uploaded`), then each thread the source keeps
     in (`_not_excluded`, `_kept_out`) written, every write inside the mirror's private
-    scope, and the copies stored audited as the uploader's (`_audit_uploaded`), those
-    stored before a write that stopped the job included."""
+    scope, and each thread stored audited as the uploader's at once (`_audit_uploaded`),
+    so a job stopped later leaves no stored copy without its row. A thread a write
+    refuses is named by its refusal's reason, else its code (`source_address_taken`,
+    `checks_required`)."""
     src, mailbox = turn.src, plan.mailbox
     gate = mail_guard.ThreadGate(src, turn.detail, functools.partial(turns.turn_terms, turn))
     if rule := await gate.rule(mailbox):
@@ -312,51 +315,50 @@ async def _write_mailbox(
         access = await mail_access.list_for(src, turn.home, entries, mailbox) if turn.home else None
         if access is None:
             raise JobFailed(rules.MEMBERS_UNKNOWN, rules.members_unknown_text(mailbox))
-        await _mark_uploaded(turn, mailbox)
+        await _mark_uploaded(turn, mailbox, access)
     senders = await gate.senders()
     wanted = await catalog_tags.wanted_for(src)
     threads = await _not_excluded(turn, str(job["source_uri"]), threads, counts)
     now = utc_now()
     readable = await _readable(threads, senders, counts)
-    stored: list[str] = []  # the addresses of the copies this run wrote
     async with turns.mirror_scope(src, turn.home):
-        try:
-            for thread, read in zip(threads, readable, strict=True):
-                document_id = rules.mailbox_document_id(str(job["source_uri"]), thread.key)
-                composed = await _composed(read, document_id, mailbox, senders)
-                if composed is None:
-                    counts.refused.append(rules.refusal(thread, "too_large"))
-                    continue
-                if not composed.parts:
-                    counts.skipped_automated += 1
-                    continue
-                copy = _copy(job, turn, document_id, composed, access, wanted)
-                if await _kept_out(turn, copy):
-                    counts.refused.append(rules.refusal(thread, "retention"))
-                    continue
-                try:
-                    answer = await worker_mail.write(
-                        turn,
-                        copy,
-                        document_id,
-                        composed,
-                        write_labels.Declared.implicit_empty(),
-                        now,
-                        op=OP,
-                    )
-                except _REFUSED as e:
-                    counts.refused.append(rules.refusal(thread, type(e).__name__))
-                    continue
-                if answer.status in _BUSY:
-                    raise media_sources.SourceBusy()
-                if answer.status in worker_mail.HELD:
-                    counts.kept += 1
-                    if answer.status == "stored":
-                        stored.append(copy.uri)
-                else:
-                    counts.refused.append(rules.refusal(thread, answer.status))
-        finally:
-            await _audit_uploaded(job, turn, mailbox, stored)
+        for thread, read in zip(threads, readable, strict=True):
+            document_id = rules.mailbox_document_id(str(job["source_uri"]), thread.key)
+            composed = await _composed(read, document_id, mailbox, senders)
+            if composed is None:
+                counts.refused.append(rules.refusal(thread, "too_large"))
+                continue
+            if not composed.parts:
+                counts.skipped_automated += 1
+                continue
+            copy = _copy(job, turn, document_id, composed, access, wanted)
+            if await _kept_out(turn, copy):
+                counts.refused.append(rules.refusal(thread, "retention"))
+                continue
+            try:
+                answer = await worker_mail.write(
+                    turn,
+                    copy,
+                    document_id,
+                    composed,
+                    write_labels.Declared.implicit_empty(),
+                    now,
+                    op=OP,
+                )
+            except _REFUSED as e:
+                reason = str(e.extra.get("reason") or e.code.lower())
+                counts.refused.append(rules.refusal(thread, reason))
+                continue
+            if answer.status in _BUSY:
+                raise media_sources.SourceBusy()
+            if answer.status not in worker_mail.HELD:
+                counts.refused.append(rules.refusal(thread, answer.status))
+                continue
+            counts.kept += 1
+            if answer.status == "stored":
+                parts = range(len(composed.parts))
+                uris = [worker_mail.part_uri(src, copy, document_id, n) for n in parts]
+                await _audit_uploaded(job, turn, mailbox, uris)
 
 
 async def _not_excluded(
@@ -391,10 +393,11 @@ async def _kept_out(turn: turns.Turn, copy: turns.Copy) -> bool:
 async def _audit_uploaded(
     job: Mapping[str, Any], turn: turns.Turn, mailbox: str, uris: Sequence[str]
 ) -> None:
-    """One audit row for each copy at `uris` the job stored, under the uploader's actor:
-    a copy is the source's and carries the sync worker's actor, as does the row its write
-    leaves (`turns.write_copy`), so this row is what names who uploaded it. Each names the
-    copy's address and the mailbox only by their hash, as that row does, and the job."""
+    """One audit row for each of `uris`, the addresses of the parts of a thread the job
+    stored, under the uploader's actor: a copy is the source's and carries the sync
+    worker's actor, as does the row each part's write leaves (`turns.write_copy`), so this
+    row is what names who uploaded it. Each names the part's address and the mailbox only
+    by their hash, as that row does, and the job."""
     src = turn.src
     await audit.emit_many(
         OP,
@@ -413,19 +416,32 @@ async def _audit_uploaded(
     )
 
 
-async def _mark_uploaded(turn: turns.Turn, mailbox: str) -> None:
+async def _mark_uploaded(turn: turns.Turn, mailbox: str, access: access_list.AccessList) -> None:
     """Name `mailbox` in the source's sync state as one mail uploads wrote copies for
     (`UPLOADED_MAILBOXES_KEY`), before the first is written, so each turn's end renews
-    their lists (`keep_lists`). The job holds the source's turn lease, so no turn writes
-    the state meanwhile; a mailbox the state names already writes nothing."""
-    src = turn.src
-    if mailbox in _uploaded_mailboxes(turn.detail):
-        return
+    their lists (`keep_lists`): with the hash of `access`, the list the job writes them
+    with, for a mailbox the state did not name, else with '' (not one list) unless it
+    records that hash or '' already, which writes nothing. The job holds the source's
+    turn lease, so no turn writes the state meanwhile."""
+    listed = _list_sha256(access)
+    held = _uploaded_lists(turn.detail).get(mailbox)
+    if held not in (listed, ""):
+        await _record_uploaded(turn.src, {mailbox: listed if held is None else ""})
+
+
+async def _record_uploaded(src: KnowledgeSource, changes: Mapping[str, str | None]) -> None:
+    """The source's sync state with `changes` made to `UPLOADED_MAILBOXES_KEY`: each
+    mailbox given the hash of the list every copy uploads wrote for it carries, '' for not
+    one list, or no longer named for None; the rest of the state as stored."""
     async with source_ops.sources_lease(src.org, src.namespace):
         stored = await source_ops._read_state(src)
         detail = json_object(stored.get("detail", ""))
-        named = _uploaded_mailboxes(detail)
-        detail[rules.UPLOADED_MAILBOXES_KEY] = sorted({*named, mailbox})
+        named = {**_uploaded_lists(detail), **changes}
+        kept = {m: h for m, h in sorted(named.items()) if h is not None}
+        if kept:
+            detail[rules.UPLOADED_MAILBOXES_KEY] = kept
+        else:
+            detail.pop(rules.UPLOADED_MAILBOXES_KEY, None)
         await store.write_state(
             src.org,
             src.namespace,
@@ -436,10 +452,18 @@ async def _mark_uploaded(turn: turns.Turn, mailbox: str) -> None:
         )
 
 
-def _uploaded_mailboxes(detail: Mapping[str, Any]) -> frozenset[str]:
-    """The mailboxes a source's sync state `detail` names as uploaded to."""
+def _uploaded_lists(detail: Mapping[str, Any]) -> dict[str, str]:
+    """The mailboxes a source's sync state `detail` names as uploaded to, each with the
+    hash of the list every copy uploads wrote for it carries ('' for not one list)."""
     named = detail.get(rules.UPLOADED_MAILBOXES_KEY)
-    return frozenset(str(m) for m in named) if isinstance(named, list) else frozenset()
+    if not isinstance(named, Mapping):
+        return {}
+    return {str(m): h if isinstance(h, str) else "" for m, h in named.items()}
+
+
+def _list_sha256(access: access_list.AccessList) -> str:
+    """The hash of `access` as a copy stores it (`access_list.to_json`)."""
+    return sha256_text(access_list.to_json(access))
 
 
 def _copy(
@@ -498,27 +522,35 @@ async def keep_lists(turn: turns.Turn, *, lapses_at: float) -> int:
     source reported, given the mailbox's current list (`mail_access.list_for`), each row
     alone written again (`keeps_chunks`), up to `KEEP_PAGE` a mailbox, until
     `mirror_access_sets.MOVE_ROOM_S` before the lease lapses (`lapses_at`, a
-    `time.monotonic` time). How many were renewed. Nothing is read for a source no upload
-    wrote to, and a failure is logged by type: a copy not renewed is withheld once its
-    list is past the source's bound, and the next turn's end renews it."""
+    `time.monotonic` time). How many were renewed. The state records the list a mailbox's
+    copies were all brought to (`_record_uploaded`), so a mailbox whose list has not moved
+    since reads nothing, and one whose read finds no copy left is no longer named. Nothing
+    is read for a source no upload wrote to, and a failure is logged by type: a copy not
+    renewed is withheld once its list is past the source's bound, and the next turn's end
+    renews it."""
     src = turn.src
-    uploaded = _uploaded_mailboxes(turn.detail)
-    if src.access != MIRRORED_ACCESS or not turn.home or not uploaded:
+    if src.access != MIRRORED_ACCESS or not turn.home or not _uploaded_lists(turn.detail):
         return 0
     until = lapses_at - mirror_access_sets.MOVE_ROOM_S
     renewed = 0
+    settled: dict[str, str | None] = {}
     with query_tag(KEEP_TAG):
         try:
             with sequential_reads():  # the state this turn's last commit wrote
                 stored = await source_ops._read_state(src)
-            entries = mail_guard.stored_entries(json_object(stored.get("detail", "")))
+            detail = json_object(stored.get("detail", ""))
+            entries = mail_guard.stored_entries(detail)
+            uploaded = _uploaded_lists(detail)
             guard = functools.partial(turns.commit_guard, turn)
-            for mailbox in sorted(uploaded & entries.keys()):
+            for mailbox in sorted(uploaded.keys() & entries.keys()):
                 if time.monotonic() >= until:
                     break
                 current = await mail_access.list_for(src, turn.home, entries, mailbox)
                 if current is None:
                     continue
+                listed = _list_sha256(current)
+                if uploaded[mailbox] == listed:
+                    continue  # every copy of the mailbox carries it already
                 rows = await store.uploaded_threads(
                     src.org,
                     turn.home,
@@ -527,7 +559,12 @@ async def keep_lists(turn: turns.Turn, *, lapses_at: float) -> int:
                     access_list.to_json(current),
                     KEEP_PAGE,
                 )
-                for row in rows:
+                if not rows:
+                    settled[mailbox] = None
+                    continue
+                stale = [r for r in rows if r["stale"]]
+                done = 0
+                for row in stale:
                     if time.monotonic() >= until:
                         break
                     if await turns.keeps_chunks(
@@ -540,7 +577,14 @@ async def keep_lists(turn: turns.Turn, *, lapses_at: float) -> int:
                         access=current,
                         route=KEEP_ROUTE,
                     ):
-                        renewed += 1
+                        done += 1
+                renewed += done
+                # Every copy off the list was read (a row at it, or fewer than a page) and
+                # renewed: all of them carry it now.
+                if done == len(stale) and (len(stale) < len(rows) or len(rows) < KEEP_PAGE):
+                    settled[mailbox] = listed
+            if settled:
+                await _record_uploaded(src, settled)
         except Exception as e:  # noqa: BLE001 — a failed renewal must not fail the turn's upkeep
             log.warning("mail uploads: lists not renewed: %s", type(e).__name__)
     return renewed

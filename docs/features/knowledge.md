@@ -13149,10 +13149,12 @@ warning.
   mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs: a mailbox it
   no longer admits fails the job `mailbox_refused` before any thread is written. A thread
   the source's exclusion list names, or that its retention or first-run window keeps out,
-  is not written, and its coverage names it `excluded` or `retention`. The copies carry
-  the source's actor and none of the upload's `metadata`, `source_link` or
-  `source_modified_at`, which the answer names in `ignored_args`; one `knowledge.ingest`
-  audit row for each copy written names the uploader.
+  is not written, and its coverage names it `excluded` or `retention`; one a write
+  refuses is named by the refusal's code, such as `source_address_taken`. The copies
+  carry the source's actor and none of the upload's `metadata`, `source_link` or
+  `source_modified_at`, which the answer names in `ignored_args`; a `knowledge.ingest`
+  audit row for each part of a thread stored, written as the thread is, names the
+  uploader.
 - **The uploader's own.** With neither, each thread keeps the messages one of the
   uploader's verified addresses sent or received in `To` or `Cc`, and the others are
   left out. A thread left with none is counted `not_own`; a file with no thread of theirs

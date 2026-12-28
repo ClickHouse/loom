@@ -22,7 +22,12 @@ import pytest
 from server.auth import aliases, authz, namespace_labels, own_namespace
 from server.auth.jwt import AuthorizationClaims
 from server.core import instances, label_scope, leases
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    SourceAddressTakenError,
+    ValidationError,
+)
 from server.core.hashing import sha256_text
 from server.core.label_scope import AdmitContext
 from server.knowledge.api.models_knowledge import (
@@ -54,6 +59,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     assigned_uri,
+    copy_uri,
     encode_assigned_source,
 )
 from server.knowledge.domain.card_tags import Wanted
@@ -778,7 +784,7 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
         return b.src
 
     async def read_state(src: Any) -> dict[str, Any]:
-        return {"detail": json.dumps({"mailboxes": b.entries})}
+        return {"detail": json.dumps(b.states[-1] if b.states else {"mailboxes": b.entries})}
 
     @contextlib.asynccontextmanager
     async def sources_lease(org: str, namespace: str) -> AsyncIterator[None]:
@@ -864,26 +870,41 @@ def test_a_mailbox_upload_is_written_as_its_sources_copies_marked_as_uploaded(bo
     assert "Private note for the desk." in thread.parts[0].composed.text
 
 
-def test_each_copy_an_upload_stored_is_audited_as_the_uploaders(box: _Box) -> None:
+def _uploaded_by(uri: str) -> dict[str, Any]:
+    """The subject of the audit row that names the uploader of the copy part at `uri`."""
+    return {
+        "source_id": _source().source_id,
+        "address_sha256": removal_audit.address_sha256(uri),
+        "mailbox_sha256": sha256_text(HELP),
+        "ingestion_id": "job-1",
+    }
+
+
+def test_each_thread_an_upload_stored_is_audited_as_the_uploaders_as_it_is_written(
+    box: _Box, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
     """A copy carries the sync worker's actor, as every copy of the source does: the
-    upload's own audit row is what names who uploaded it, by the copy's address hash."""
+    upload's own audit row is what names who uploaded it, by each part's address hash,
+    written as the thread's write answers, so a job stopped later leaves no stored copy
+    without one."""
     asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
-    ((actor, namespace, subjects),) = box.audited
-    assert (actor, namespace) == ("user:ana", "ns")
-    assert subjects == [
-        {
-            "source_id": _source().source_id,
-            "address_sha256": removal_audit.address_sha256(copy.uri),
-            "mailbox_sha256": sha256_text(HELP),
-            "ingestion_id": "job-1",
-        }
-        for _id, copy, _thread in box.written
+    assert box.audited == [
+        ("user:ana", "ns", [_uploaded_by(copy.uri)]) for _id, copy, _thread in box.written
     ]
     # The same file again stores nothing, so it names nobody as uploading it.
     box.status, box.audited = "unchanged", []
     assert asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX)).kept == 2
-    assert box.audited == [("user:ana", "ns", [])]
-    # A write that stops the job still audits the copies stored before it.
+    assert box.audited == []
+    # A thread written in parts names each part's address, as each part's write does.
+    box.status, box.audited, box.written = "stored", [], []
+    settings_override(knowledge_mail_messages_per_thread_max=1)
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    document_id, copy, thread = box.written[0]
+    parts = [copy_uri(box.src, email_thread.part_id(document_id, n)) for n in (1, 2)]
+    assert len(thread.parts) == 3
+    assert box.audited[0][2] == [_uploaded_by(u) for u in (copy.uri, *parts)]
+    # A write that stops the job leaves the thread stored before it audited.
+    settings_override(knowledge_mail_messages_per_thread_max=1_000)
     statuses = iter(["stored", "over_cap"])
     box.audited, box.written = [], []
 
@@ -891,12 +912,30 @@ def test_each_copy_an_upload_stored_is_audited_as_the_uploaders(box: _Box) -> No
         box.written.append(("", copy, None))  # type: ignore[arg-type]
         return KnowledgeSourceWorkerPutOutput(status=next(statuses))
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(worker_mail, "write", write)
-        with pytest.raises(media_sources.SourceBusy):
-            asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
-    ((_actor, _ns, (subject,)),) = box.audited
-    assert subject["address_sha256"] == removal_audit.address_sha256(box.written[0][1].uri)
+    monkeypatch.setattr(worker_mail, "write", write)
+    with pytest.raises(media_sources.SourceBusy):
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    assert box.audited == [("user:ana", "ns", [_uploaded_by(box.written[0][1].uri)])]
+
+
+def test_a_thread_a_write_refuses_is_named_by_its_code_and_the_others_are_written(
+    box: _Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member's document at a copy's address keeps its writer and refuses the upload's
+    write of that thread alone: the refusal is named by a stable code, never a class."""
+    real_write = worker_mail.write
+
+    async def write(turn: Any, copy: Any, document_id: str, *a: Any, **k: Any) -> Any:
+        if not box.written:
+            box.written.append((document_id, copy, None))  # type: ignore[arg-type]
+            raise SourceAddressTakenError("a document the source does not own is here")
+        return await real_write(turn, copy, document_id, *a, **k)
+
+    monkeypatch.setattr(worker_mail, "write", write)
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", "source_address_taken")]
+    assert counts.kept == 1 and len(box.written) == 2
+    assert [s[2] for s in box.audited] == [[_uploaded_by(box.written[1][1].uri)]]
 
 
 def test_a_thread_the_source_keeps_out_is_refused_and_not_written(box: _Box) -> None:
@@ -934,9 +973,21 @@ def test_a_mirrored_sources_upload_takes_the_mailboxs_list_or_fails_with_none_kn
     asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
     assert {w[1].access for w in box.written} == {box.access}
     assert {w[1].home for w in box.written} == {"ns~mirror"}
-    # The sync state names the mailbox first, so each turn's end renews these copies' list.
+    # The sync state names the mailbox first, with the list its copies carry, so a turn's
+    # end renews them once the mailbox's list moves.
     (detail,) = box.states
-    assert detail[rules.UPLOADED_MAILBOXES_KEY] == [HELP] and detail["mailboxes"] == box.entries
+    listed = sha256_text(access_list.to_json(box.access))
+    assert detail[rules.UPLOADED_MAILBOXES_KEY] == {HELP: listed}
+    assert detail["mailboxes"] == box.entries
+    # The same list again leaves the state as it is; another says the copies carry no one
+    # list, so the next turn's end reads them whatever the mailbox's list is.
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    assert len(box.states) == 1
+    box.access = access_list.AccessList(emails=(ANA,), checked_at="2026-02-04T09:00:00+00:00")
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    assert [d[rules.UPLOADED_MAILBOXES_KEY] for d in box.states[1:]] == [{HELP: ""}]
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    assert len(box.states) == 2
 
 
 def test_a_mailbox_the_guard_refuses_when_the_job_runs_writes_nothing(box: _Box) -> None:
@@ -979,18 +1030,36 @@ def test_past_the_bound_the_threads_after_it_are_counted_not_written(
 # ---- a turn's end ----------------------------------------------------------------------
 
 
-def test_a_turns_end_renews_the_list_of_each_uploaded_thread_from_its_mailboxs(
+def test_a_turns_end_renews_uploaded_copies_once_their_mailboxs_list_moved(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A turn's end reads the copies uploads wrote for a mailbox only when its list moved
+    from the one the sync state records they all carry, renews those off it, records the
+    new list once every copy carries it, and no longer names a mailbox with no copy left."""
     src = _source(access=MIRRORED_ACCESS)
     sales, desk = "sales@example.com", "desk@example.com"
     entries = {HELP: {"complete": True}, sales: {"complete": True}, desk: {"complete": True}}
     current = access_list.AccessList(emails=(ANA,), checked_at="2026-02-03T09:00:00+00:00")
+    # Uploads wrote for the desk, at an older list, and for sales; the desk's own mailbox
+    # holds no upload's copy.
+    state: dict[str, Any] = {rules.UPLOADED_MAILBOXES_KEY: {HELP: "0" * 64, sales: ""}}
+    copies = [  # those off the list first, as the read orders them
+        {"source_uri": "u1", "title": "Launch plan", "tags": [], "metadata": {}, "stale": True},
+        {"source_uri": "u2", "title": "Invoice", "tags": [], "metadata": {}, "stale": False},
+    ]
     reads: list[tuple[str, str, int]] = []
     kept: list[tuple[str, Any, str]] = []
 
     async def read_state(src: Any) -> dict[str, Any]:
-        return {"detail": "{}"}
+        return {"detail": json.dumps(state)}
+
+    @contextlib.asynccontextmanager
+    async def sources_lease(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def write_state(org: str, namespace: str, name: str, **kw: Any) -> None:
+        state.clear()
+        state.update(kw["detail"])
 
     async def list_for(src: Any, home: str, entries: Any, mailbox: str) -> Any:
         return current if mailbox == HELP else None  # no list known for sales
@@ -999,38 +1068,60 @@ def test_a_turns_end_renews_the_list_of_each_uploaded_thread_from_its_mailboxs(
         org: str, home: str, source_id: str, mailbox: str, access_json: str, limit: int
     ) -> list[dict[str, Any]]:
         reads.append((mailbox, access_json, limit))
-        return [{"source_uri": "u1", "title": "Launch plan", "tags": ["mail"], "metadata": {}}]
+        return copies[:limit]
 
     async def keeps_chunks(src: Any, home: str, guard: Any, uri: str, *a: Any, **k: Any) -> bool:
         kept.append((uri, k["access"], k["route"]))
         return True
 
     monkeypatch.setattr(source_ops, "_read_state", read_state)
+    monkeypatch.setattr(source_ops, "sources_lease", sources_lease)
+    monkeypatch.setattr(sources_store, "write_state", write_state)
     monkeypatch.setattr(mail_guard, "stored_entries", lambda detail: entries)
     monkeypatch.setattr(mail_access, "list_for", list_for)
     monkeypatch.setattr(sources_store, "uploaded_threads", uploaded_threads)
     monkeypatch.setattr(turns, "keeps_chunks", keeps_chunks)
-    # Uploads wrote for the desk and for sales; the desk's mailbox has none (no copy of an
-    # upload is read for it).
     turn = turns.Turn(
         src=src,
         config=None,  # type: ignore[arg-type]
         holder="claim-1",
         claimed_at=datetime.now(UTC),
         stored={},
-        detail={rules.UPLOADED_MAILBOXES_KEY: [HELP, sales]},
+        detail=json.loads(json.dumps(state)),
         home="ns~mirror",
         bound_s=3600,
     )
     room = mirror_access_sets.MOVE_ROOM_S
-    renewed = asyncio.run(mail_ingest.keep_lists(turn, lapses_at=time.monotonic() + room + 60))
-    assert renewed == 1
-    assert reads == [(sha256_text(HELP), access_list.to_json(current), mail_ingest.KEEP_PAGE)]
-    assert kept == [("u1", current, mail_ingest.KEEP_ROUTE)]
+
+    def keep(t: turns.Turn = turn, left: float = 60) -> int:
+        return asyncio.run(mail_ingest.keep_lists(t, lapses_at=time.monotonic() + room + left))
+
+    # A page of copies all off the list may leave more: the state records no new list.
+    monkeypatch.setattr(mail_ingest, "KEEP_PAGE", 1)
+    assert keep() == 1
+    assert reads == [(sha256_text(HELP), access_list.to_json(current), 1)]
+    assert state[rules.UPLOADED_MAILBOXES_KEY] == {HELP: "0" * 64, sales: ""}
+    # A copy at the list read past them says every one off it was renewed.
+    monkeypatch.setattr(mail_ingest, "KEEP_PAGE", 500)
+    reads.clear()
+    kept.clear()
+    assert keep() == 1
+    assert kept == [("u1", current, mail_ingest.KEEP_ROUTE)]  # the copy at the list stays
+    listed = sha256_text(access_list.to_json(current))
+    assert state[rules.UPLOADED_MAILBOXES_KEY] == {HELP: listed, sales: ""}
+    # The list has not moved since: nothing is read.
+    reads.clear()
+    assert keep() == 0 and reads == []
+    # Once it moves, a read that finds no copy left names the mailbox no longer.
+    current = access_list.AccessList(emails=(ANA, BEN), checked_at="2026-02-04T09:00:00+00:00")
+    copies.clear()
+    assert keep() == 0 and len(reads) == 1
+    assert state[rules.UPLOADED_MAILBOXES_KEY] == {sales: ""}
     # Within the room an audit's moves keep before the lease lapses nothing is read, nor
     # for a source no upload wrote to, and a namespace source holds no list.
+    state[rules.UPLOADED_MAILBOXES_KEY] = {HELP: ""}
     reads.clear()
-    assert asyncio.run(mail_ingest.keep_lists(turn, lapses_at=time.monotonic() + room - 1)) == 0
+    assert keep(left=-1) == 0
     for other in (turn._replace(detail={}), turn._replace(src=_source(), home="ns")):
-        assert asyncio.run(mail_ingest.keep_lists(other, lapses_at=time.monotonic() + 600)) == 0
+        assert keep(other) == 0
     assert reads == []

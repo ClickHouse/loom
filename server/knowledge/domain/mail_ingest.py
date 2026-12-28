@@ -31,11 +31,13 @@ MAIL_UPLOAD_MIGRATION: Final = 526
 MAX_MBOX_THREADS: Final = 1_000
 # The metadata key of a mail source's copy an upload wrote: its mailbox's hash. The
 # worker's listing of the source's copies leaves such a copy out, since no upstream holds
-# it, and its list is renewed from the mailbox's at each turn's end.
+# it, and its list is renewed from the mailbox's at a turn's end once that one moves.
 MAIL_UPLOAD_KEY: Final = "mail_upload_mailbox"
 # The key of a mirrored mail source's sync state that names the mailboxes mail uploads
-# wrote copies for, set before the first copy is written: a turn's end renews the lists of
-# those mailboxes' uploaded copies and reads nothing for a source that names none.
+# wrote copies for, set before the first copy is written, each with the hash of the list
+# every one of its copies carries ('' for not one list): a turn's end renews the lists of
+# a mailbox's uploaded copies once its list moved from that one, reads nothing for a
+# source that names none, and no longer names a mailbox with no copy left.
 UPLOADED_MAILBOXES_KEY: Final = "mail_uploaded_mailboxes"
 # The longest suffix the id of a mailbox's thread adds to the upload's `source_uri`:
 # `#thread-<16 hex>`, then a later part's `#part-<n>` within MAX_PARTS. The id is the
