@@ -690,3 +690,22 @@ def test_a_compound_literal_key_check_can_reject_the_requested_option() -> None:
         "        self.parts =",
     )
     _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("late", [True, False])
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if 'fragment' in defaults: raise TypeError()",
+        "for key in defaults:\n        if not (key != 'fragment'): raise TypeError(key)",
+    ],
+)
+def test_a_default_key_check_can_reject_the_component_before_return(guard: str, late: bool) -> None:
+    anchor = "return Fields" if late else "fragment = opts."
+    read = _FROM_OPTIONS.replace(anchor, guard + "\n    " + anchor)
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+def test_a_bare_local_annotation_can_hide_the_named_tuple() -> None:
+    read = _VALUES.replace("return Fields", "Fields: type\n    return Fields")
+    _check({**_FILES, _LOADER: read}, _QUERY, (), links=_LINKS)

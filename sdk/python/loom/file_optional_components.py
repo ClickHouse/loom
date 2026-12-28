@@ -460,9 +460,10 @@ def _changes(
     return bool(captured) and _rejects(steps, *captured)
 
 
-def _fallback(steps: list[ast.stmt], source: str, field: str) -> bool:
+def _fallback(steps: list[ast.stmt], lookup: int, source: str, field: str) -> bool:
     """A literal default cannot turn a missing component into a present value."""
-    for step in steps:
+    # The mapping must precede the lookup. Guards can still block the return afterward.
+    for step in steps[:lookup]:
         name, value = _assigned(step)
         if name != source or value is None:
             continue
@@ -546,7 +547,7 @@ def _input(
                     and key == index == field
                     and names[source] == 1
                     and source != options
-                    and _fallback(before[:i], source, field)
+                    and _fallback(steps, i, source, field)
                 )
     return False
 
@@ -636,6 +637,8 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
         or (constructor, "path") in module.changed
         or any(
             isinstance(n, (ast.Yield, ast.YieldFrom))
+            or isinstance(n, ast.AnnAssign)
+            and _name(n.target) == constructor
             or isinstance(n, ast.Return)
             and n is not body[-1]
             for n in ast.walk(fn)
