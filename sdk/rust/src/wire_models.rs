@@ -13931,6 +13931,8 @@ pub struct MemorySearchHit {
     pub score_components: std::collections::HashMap<String, f64>,
     #[serde(default = "default_memory_search_hit_resolved_from")]
     pub resolved_from: Option<String>,
+    #[serde(default = "default_memory_search_hit_matched_via_superseded")]
+    pub matched_via_superseded: Option<String>,
     #[serde(default = "default_memory_search_hit_entity_via")]
     pub entity_via: Option<String>,
 }
