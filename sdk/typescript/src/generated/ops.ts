@@ -5566,6 +5566,8 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  /** Limit each recalled memory to this many characters around query terms. Omit to keep the prefix. */
+  snippet_chars?: number | null;
   exclude_keys?: string[];
   read_scope?: "namespace" | "own_user" | "own_session";
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
@@ -5592,6 +5594,7 @@ export interface ContextPackInput {
   vocabulary_seen?: string[];
   vocabulary_query?: string | null;
   vocabulary_manifest?: boolean;
+  kept_count?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -5770,6 +5773,13 @@ export interface OutOfDateGap {
   once?: boolean;
 }
 
+export interface KeptCount {
+  count?: number;
+  capped?: boolean;
+  namespaces?: number;
+  link?: string;
+}
+
 export interface VocabularyManifest {
   version?: 1;
   label: string;
@@ -5824,6 +5834,7 @@ export interface ContextPackOutput {
   partial_reason?: string;
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
+  kept?: KeptCount | null;
   coverage?: Coverage | null;
   vocabulary_manifest?: VocabularyManifest | null;
   applied?: Applied[];
@@ -5966,6 +5977,8 @@ export interface ConversationGetInput {
   thread_id?: string | null;
   ref?: string | null;
   window?: number;
+  /** Use sketch to sample the thread page or ref window without a model call or default for the usual read. */
+  mode?: "default" | "sketch";
   max_chars?: number;
   include_messages?: boolean;
   limit?: number;
@@ -8149,6 +8162,7 @@ export interface SpeakerNameSuggestion {
   label: string;
   sources: SpeakerSuggestionSource[];
   sample_turn: string;
+  upstream_id?: string;
 }
 
 export interface SpeakerSuggestionSource {
@@ -8195,7 +8209,7 @@ export interface SpeakerMatchedId {
   kind: string;
   id: string;
   id_sha256: string;
-  step: "email" | "slack_id" | "supplied";
+  step: "email" | "directory" | "slack_id" | "supplied";
   display_names?: string[];
   current_name?: string;
   no_display_name?: boolean;
@@ -22897,6 +22911,7 @@ export interface MemoryListInput {
   pinned_only?: boolean;
   conflicted_only?: boolean;
   undecided_only?: boolean;
+  kept_only?: boolean;
   deleted_only?: boolean;
   fields?: string[];
   known_version?: number | string | null;
@@ -24092,6 +24107,8 @@ export interface MemorySearchInput {
   until?: string | null;
   entity_type?: string | null;
   coverage?: "summary" | "full";
+  /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
+  snippet_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -24385,6 +24402,7 @@ export interface MemorySetFromMessagesInput {
   count_user_corrections?: boolean;
   served_keys?: string[];
   max_tokens?: number;
+  extract_profile?: "balanced" | "quality" | "compact" | null;
   judge_extraction?: boolean;
   record_schema?: Record<string, string | string[]> | null;
   memory_key?: string | null;
@@ -32318,9 +32336,12 @@ export interface WorkingMemoryAppendInput {
   block_key?: string;
   addition: string;
   separator?: string;
+  on_overflow?: "error" | "compact";
+  compact_summary?: string;
+  ttl_seconds?: number;
 }
 
-export interface WorkingMemoryMutationOutput {
+export interface WorkingMemoryAppendOutput {
   /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
   applied?: Applied[] | null;
   /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
@@ -32336,6 +32357,41 @@ export interface WorkingMemoryMutationOutput {
   char_limit: number;
   value_length: number;
   fill_ratio?: number;
+  archived_blob_key?: string | null;
+  archived_chars?: number;
+  pointer?: string | null;
+}
+
+export interface WorkingMemoryCompactInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
+  org: string;
+  namespace: string;
+  agent: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  block_key?: string;
+  replace_prefix_chars?: number | null;
+  target_text?: string | null;
+  keep_tail_chars?: number | null;
+  summary?: string;
+  ttl_seconds?: number;
+}
+
+export interface WorkingMemoryCompactOutput {
+  block_key: string;
+  version: number;
+  char_limit: number;
+  value_length: number;
+  fill_ratio?: number;
+  archived_blob_key?: string;
+  archived_chars?: number;
+  pointer?: string;
 }
 
 export interface WorkingMemoryDeleteInput {
@@ -32434,6 +32490,24 @@ export interface WorkingMemoryReplaceInput {
   block_key?: string;
   old: string;
   new?: string;
+}
+
+export interface WorkingMemoryMutationOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
+  /** True when the server computed this write's label; null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
+  block_key: string;
+  version: number;
+  char_limit: number;
+  value_length: number;
+  fill_ratio?: number;
 }
 
 export interface WorkingMemorySetInput {
@@ -33119,6 +33193,7 @@ export type OpName =
   | "webhook.register"
   | "webhook.remove"
   | "working_memory.append"
+  | "working_memory.compact"
   | "working_memory.delete"
   | "working_memory.get"
   | "working_memory.render"
@@ -33759,7 +33834,8 @@ export interface OpMap {
   "webhook.list": { input: WebhookListInput; output: WebhookListOutput };
   "webhook.register": { input: WebhookRegisterInput; output: WebhookRegisterOutput };
   "webhook.remove": { input: WebhookRemoveInput; output: WebhookRemoveOutput };
-  "working_memory.append": { input: WorkingMemoryAppendInput; output: WorkingMemoryMutationOutput };
+  "working_memory.append": { input: WorkingMemoryAppendInput; output: WorkingMemoryAppendOutput };
+  "working_memory.compact": { input: WorkingMemoryCompactInput; output: WorkingMemoryCompactOutput };
   "working_memory.delete": { input: WorkingMemoryDeleteInput; output: WorkingMemoryDeleteOutput };
   "working_memory.get": { input: WorkingMemoryGetInput; output: WorkingMemoryGetOutput };
   "working_memory.render": { input: WorkingMemoryRenderInput; output: WorkingMemoryRenderOutput };
@@ -33878,7 +33954,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "content.screen_terms.set", group: "content", method: "screenTermsSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "context.fetch", group: "context", method: "fetch", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "context.offload", group: "context", method: "offload", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"kept_count": "", "audience": "audience"} },
   { name: "conversation.append", group: "conversation", method: "append", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "conversation.compact", group: "conversation", method: "compact", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "conversation.create", group: "conversation", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30, audit: false, readOnly: false },
@@ -34156,7 +34232,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 110, audit: true, readOnly: false, appliedFields: {"reaffirm": "", "successor_key": ""} },
-  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "reply_offset": "", "audience": "audience"} },
+  { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"decision_maker": "", "origin": "", "owner": "", "since": "", "until": "", "kept_only": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.move_to_team", group: "memory", method: "moveToTeam", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
@@ -34169,8 +34245,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.proposal_decide", group: "memory", method: "proposalDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.proposals", group: "memory", method: "proposals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.provenance", group: "memory", method: "provenance", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.publish_decline", group: "memory", method: "publishDecline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "memory.publish_request", group: "memory", method: "publishRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
+  { name: "memory.publish_decline", group: "memory", method: "publishDecline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
+  { name: "memory.publish_request", group: "memory", method: "publishRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "memory.recall", group: "memory", method: "recall", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -34401,6 +34477,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "webhook.register", group: "webhook", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "webhook.remove", group: "webhook", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": ""}, storesContent: true },
+  { name: "working_memory.compact", group: "working_memory", method: "compact", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "working_memory.delete", group: "working_memory", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
   { name: "working_memory.get", group: "working_memory", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "working_memory.render", group: "working_memory", method: "render", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -34879,6 +34956,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_webhook_register": "webhook.register",
   "loom_webhook_remove": "webhook.remove",
   "loom_working_memory_append": "working_memory.append",
+  "loom_working_memory_compact": "working_memory.compact",
   "loom_working_memory_delete": "working_memory.delete",
   "loom_working_memory_get": "working_memory.get",
   "loom_working_memory_render": "working_memory.render",
@@ -35028,6 +35106,7 @@ export const CODE_STATUS: ReadonlyMap<string, number> = new Map([
   ["LOCKED", 423],
   ["MEMORY_MOVED", 409],
   ["NOT_PROTECTED", 409],
+  ["ORG_MOVING", 503],
   ["OVERLOADED", 503],
   ["OVERRIDE_NOT_STORED", 409],
   ["PRECONDITION_FAILED", 409],

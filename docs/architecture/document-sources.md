@@ -6106,8 +6106,10 @@ deployment's operator creates and installs:
   `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
   login of digits, which the code plane's change history keys as `github:<login>`. A bot
   or App account is marked non-human. The person preview matches these keys by the user
-  id given as an upstream id (`KindSpec.author_id_form`, `github:id:<number>`), and
-  answers a `github` source `no_author_ids` while the request gives none; a person's
+  id given as an upstream id (`KindSpec.author_id_form`, `github:id:<number>`) or the
+  one the organization's SAML single sign-on ties to the person's email (read with the
+  App's read access to members), and answers a `github` source `no_author_ids` while
+  neither gives one (`directory_unreadable` when the identities could not be read); a person's
   login given as a name also finds their issues and comments by their turns' labels when
   it holds at least three letters, the least a name may hold
   (`person_hash.MIN_NAME_CHARS`); a shorter login finds none. Every write goes through

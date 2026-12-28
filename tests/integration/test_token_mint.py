@@ -161,7 +161,10 @@ async def test_a_default_token_reads_everything_and_carries_every_client_setup(
     # VS Code uses `servers`; Claude Code an http entry on the coding toolset.
     assert body["clients"]["vscode"]["config"]["servers"]["loom"]["type"] == "http"
     code = body["clients"]["claude-code"]["config"]["mcpServers"]["loom"]
-    assert code["type"] == "http" and code["url"] == f"{body['mcp_url']}?toolset=coding"
+    assert (
+        code["type"] == "http"
+        and code["url"] == f"{body['mcp_url']}?toolset=coding&schema_profile=compact"
+    )
 
     decoded = pyjwt.decode(body["token"], options={"verify_signature": False})
     # Saved to the person's token list under its own subject.

@@ -32,6 +32,7 @@ COLUMNS: Final = (
     "proposal_id",
     "base_record_id",
     "record_json",
+    "source_class",
     "said_at",
     "doc_namespace",
     "source_uri",
@@ -55,6 +56,10 @@ class Proposal:
     # The current version the proposal would supersede.
     base_record_id: str
     record_json: str
+    # The class its statement declared (`derived`, `external` or `imported`), which an
+    # accept joins into the class of the version it writes (`decision.kept_class`); ''
+    # when it declared none, or a build without the column stored it.
+    source_class: str
     said_at: datetime
     doc_namespace: str
     source_uri: str
@@ -79,6 +84,7 @@ def _decode(r: Mapping[str, Any]) -> Proposal:
         proposal_id=str(r["proposal_id"]),
         base_record_id=str(r["base_record_id"]),
         record_json=str(r["record_json"]),
+        source_class=str(r["source_class"]),
         said_at=r["said_at"],
         doc_namespace=str(r["doc_namespace"]),
         source_uri=str(r["source_uri"]),
@@ -188,6 +194,7 @@ def _row(org: str, p: Proposal) -> dict[str, Any]:
         "proposal_id": p.proposal_id,
         "base_record_id": p.base_record_id,
         "record_json": p.record_json,
+        "source_class": p.source_class,
         "said_at": p.said_at,
         "doc_namespace": p.doc_namespace,
         "source_uri": p.source_uri,

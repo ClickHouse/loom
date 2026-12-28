@@ -637,12 +637,13 @@ was said, without the quoted words. It holds the quoted document's `source_title
 serve them ([a decision's origin](./tasks-and-decisions.md#where-a-decision-came-from)), and `next`, the
 `knowledge.get` that reads the quoted document whole. A hit has no `quote` key when the caller cannot read the quoted
 document, for a decision recorded through `decision.record`, when the document's details were not read within the
-search's guidance bound, on a later page, and in an answer for another time (`known_as_of`, `as_of`). Its absence
-counts nothing, and `memory.get` of the hit reads the decision with its quote on any page. Over MCP the block leaves
-out its default values and the `offset_start_ms` its `offset_text` says, and its `next` names the connection's tool
-for `knowledge.get` or `loom_op`. The hit leaves out its `source_resource_id` when that citation names the document
-the quote's `next` reads and its section heading is empty or the quote has an `offset_text`; a document's heading, or
-the time window of a meeting quote with no turn, stays. `memory.search` serves no `quote`.
+search's guidance bound, when the document's field classes could not be read, on a later page, and in an answer for
+another time (`known_as_of`, `as_of`). Its absence counts nothing, and `memory.get` of the hit reads the decision
+with its quote on any page. Over MCP the block leaves out its default values and the `offset_start_ms` its
+`offset_text` says, and its `next` names the connection's tool for `knowledge.get` or `loom_op`. The hit leaves out
+its `source_resource_id` when that citation names the document the quote's `next` reads and its section heading is
+empty or the quote has an `offset_text`; a document's heading, or the time window of a meeting quote with no turn,
+stays. `memory.search` serves no `quote`.
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -1232,6 +1233,11 @@ documents, line by line, is `knowledge.grep`, which an agent also calls through 
 
 `context.pack` (viewer) builds the context an agent loads near the start of a task, within a token budget. The coding
 plugins' session primer and per-prompt recall call it.
+
+For a short recall, send `{"query": "retry_delay", "only_sections": ["memories"], "top_k": 5, "token_budget": 600, "snippet_chars": 320}`.
+With a query, `snippet_chars` (40–4,000) asks for [query snippets](./memory/search-and-ask.md#query-snippets).
+The memories share the section budget, including their citations. A short line leaves
+more room for longer ones. Omit the field to keep the usual prefixes.
 
 | Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

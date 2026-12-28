@@ -694,6 +694,7 @@ OpName = Literal[
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -1335,6 +1336,7 @@ OP_NAMES: tuple[str, ...] = (
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -6249,6 +6251,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "memory.publish_request": OpSpec(
         "memory.publish_request",
@@ -6261,6 +6264,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         False,
         False,
+        replays=False,
     ),
     "memory.recall": OpSpec(
         "memory.recall",
@@ -9031,11 +9035,23 @@ OPS: dict[str, OpSpec] = {
         "working_memory.append",
         "WorkingMemoryAppendInput",
         "WorkingMemoryAppendBody",
-        "WorkingMemoryMutationOutput",
+        "WorkingMemoryAppendOutput",
         False,
         "writer",
         "experimental",
         160,
+        False,
+        False,
+    ),
+    "working_memory.compact": OpSpec(
+        "working_memory.compact",
+        "WorkingMemoryCompactInput",
+        "WorkingMemoryCompactBody",
+        "WorkingMemoryCompactOutput",
+        False,
+        "writer",
+        "experimental",
+        300,
         False,
         False,
     ),
@@ -9251,6 +9267,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "conversation.import": {"per_item_outcome": ""},
     "conversation.save_message": {"per_item_outcome": ""},
     "conversation.search": {"page": "", "audience": "audience"},
+    "context.pack": {"kept_count": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {
         "decision_maker": "",
@@ -9596,6 +9613,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "",
         "since": "",
         "until": "",
+        "kept_only": "",
         "reply_offset": "",
         "audience": "audience",
     },
@@ -9888,7 +9906,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "consolidations.list": {"reply_offset": ""},
     "context.fetch": {"audience": "audience"},
     "context.offload": {"audience": "audience"},
-    "context.pack": {"audience": "audience"},
     "conversation.get": {"reply_offset": "", "audience": "audience"},
     "conversation.list": {"reply_offset": "", "audience": "audience"},
     "conversation.list_saved_messages": {"reply_offset": "", "audience": "audience"},
@@ -10643,6 +10660,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_webhook_register": "webhook.register",
     "loom_webhook_remove": "webhook.remove",
     "loom_working_memory_append": "working_memory.append",
+    "loom_working_memory_compact": "working_memory.compact",
     "loom_working_memory_delete": "working_memory.delete",
     "loom_working_memory_get": "working_memory.get",
     "loom_working_memory_render": "working_memory.render",
@@ -18219,6 +18237,7 @@ class ContextPackInput(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
@@ -18264,6 +18283,7 @@ class ContextPackInput(TypedDict, total=False):
     vocabulary_seen: NotRequired[list[str]]
     vocabulary_query: NotRequired[Optional[str]]
     vocabulary_manifest: NotRequired[bool]
+    kept_count: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -18281,6 +18301,7 @@ class ContextPackBody(TypedDict, total=False):
     procedure_explore_rate: NotRequired[Optional[float]]
     token_budget: NotRequired[int]
     top_k: NotRequired[int]
+    snippet_chars: NotRequired[Optional[int]]
     exclude_keys: NotRequired[list[str]]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
@@ -18326,6 +18347,7 @@ class ContextPackBody(TypedDict, total=False):
     vocabulary_seen: NotRequired[list[str]]
     vocabulary_query: NotRequired[Optional[str]]
     vocabulary_manifest: NotRequired[bool]
+    kept_count: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -18352,6 +18374,7 @@ class ContextPackOutput(TypedDict, total=False):
     partial_reason: NotRequired[str]
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
     out_of_date: NotRequired[Optional["OutOfDateSlot"]]
+    kept: NotRequired[Optional["KeptCount"]]
     coverage: NotRequired[Optional["Coverage"]]
     vocabulary_manifest: NotRequired[Optional["VocabularyManifest"]]
     applied: NotRequired[list["Applied"]]
@@ -18513,6 +18536,15 @@ class OutOfDateGap(TypedDict, total=False):
     cause: Required[str]
     fix: Required[str]
     once: NotRequired[bool]
+
+
+class KeptCount(TypedDict, total=False):
+    "The live rows kept in the caller's person's own scope that the caller still reads,"
+
+    count: NotRequired[int]
+    capped: NotRequired[bool]
+    namespaces: NotRequired[int]
+    link: NotRequired[str]
 
 
 class VocabularyManifest(TypedDict, total=False):
@@ -18736,6 +18768,7 @@ class ConversationGetInput(TypedDict, total=False):
     thread_id: NotRequired[Optional[str]]
     ref: NotRequired[Optional[str]]
     window: NotRequired[int]
+    mode: NotRequired[Literal["default", "sketch"]]
     max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
@@ -18758,6 +18791,7 @@ class ConversationGetBody(TypedDict, total=False):
     thread_id: NotRequired[Optional[str]]
     ref: NotRequired[Optional[str]]
     window: NotRequired[int]
+    mode: NotRequired[Literal["default", "sketch"]]
     max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
@@ -21764,6 +21798,7 @@ class SpeakerNameSuggestion(TypedDict, total=False):
     label: Required[str]
     sources: Required[list["SpeakerSuggestionSource"]]
     sample_turn: Required[str]
+    upstream_id: NotRequired[str]
 
 
 class SpeakerSuggestionSource(TypedDict, total=False):
@@ -21812,7 +21847,7 @@ class SpeakerMatchedId(TypedDict, total=False):
     kind: Required[str]
     id: Required[str]
     id_sha256: Required[str]
-    step: Required[Literal["email", "slack_id", "supplied"]]
+    step: Required[Literal["email", "directory", "slack_id", "supplied"]]
     display_names: NotRequired[list[str]]
     current_name: NotRequired[str]
     no_display_name: NotRequired[bool]
@@ -40047,6 +40082,7 @@ class MemoryListInput(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -40101,6 +40137,7 @@ class MemoryListBody(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -41724,6 +41761,7 @@ class MemorySearchInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -41837,6 +41875,7 @@ class MemorySearchBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
+    snippet_chars: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42286,6 +42325,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     count_user_corrections: NotRequired[bool]
     served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
+    extract_profile: NotRequired[Optional[Literal["balanced", "quality", "compact"]]]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
     memory_key: NotRequired[Optional[str]]
@@ -42337,6 +42377,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     count_user_corrections: NotRequired[bool]
     served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
+    extract_profile: NotRequired[Optional[Literal["balanced", "quality", "compact"]]]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
     memory_key: NotRequired[Optional[str]]
@@ -53465,6 +53506,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
 class WorkingMemoryAppendBody(TypedDict, total=False):
@@ -53483,9 +53527,12 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
-class WorkingMemoryMutationOutput(TypedDict, total=False):
+class WorkingMemoryAppendOutput(TypedDict, total=False):
     applied: NotRequired[Optional[list["Applied"]]]
     withheld: NotRequired[Optional["Withheld"]]
     withheld_from_readers: NotRequired[Optional[int]]
@@ -53496,6 +53543,60 @@ class WorkingMemoryMutationOutput(TypedDict, total=False):
     char_limit: Required[int]
     value_length: Required[int]
     fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[Optional[str]]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[Optional[str]]
+
+
+class WorkingMemoryCompactInput(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactBody(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactOutput(TypedDict, total=False):
+    block_key: Required[str]
+    version: Required[int]
+    char_limit: Required[int]
+    value_length: Required[int]
+    fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[str]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[str]
 
 
 class WorkingMemoryDeleteInput(TypedDict, total=False):
@@ -53648,6 +53749,19 @@ class WorkingMemoryReplaceBody(TypedDict, total=False):
     block_key: NotRequired[str]
     old: Required[str]
     new: NotRequired[str]
+
+
+class WorkingMemoryMutationOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
+    label_checked: NotRequired[Optional[bool]]
+    input_namespaces: NotRequired[list[str]]
+    block_key: Required[str]
+    version: Required[int]
+    char_limit: Required[int]
+    value_length: Required[int]
+    fill_ratio: NotRequired[float]
 
 
 class WorkingMemorySetInput(TypedDict, total=False):

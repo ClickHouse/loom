@@ -392,6 +392,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.search:_broad",
             "server.knowledge.app.search:_held",
             "server.knowledge.app.search:_nearest_in_copy",
+            "server.knowledge.app.search:_nearest_keys",
             "server.knowledge.app.vector_index_read:_hit_rows",
             "server.knowledge.app.vector_index_read:_kept_share",
             "server.knowledge.domain.live_chunks:has_live_chunks_sql",
@@ -486,6 +487,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.reads:_rows_sql",
+            "server.memory.store.record_query:_matching_records",
             "server.memory.store.review_queue:_other_ctes",
             "server.memory.store.review_queue:_unconfirmed_ctes",
             "server.memory.store.review_queue:queue_keys_sql",
@@ -980,6 +982,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "counts a shadow's rows per label set, less those the request's removal entries "
         "leave out (`removals_and`), which its caller sums over the sets its request's "
         "label scope admits"
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.pg_memory:set_head_counts",
+            "server.memory.store.reads:set_row_counts",
+        ),
+        (
+            "counts some shadows' rows under some of their label sets, less those the "
+            "request's removal entries leave out (`shadow_removals_and`): its caller passes "
+            "only the sets its request's label scope admits"
+        ),
     ),
     # An item's links, facets and derivation record, which copy the owner head's label
     # columns: the reads that serve them go through the owner's head, and the rest belong

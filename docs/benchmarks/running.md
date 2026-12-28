@@ -585,11 +585,16 @@ verdict and 2 when it refuses: rows of two judges, rows whose judge is not the o
 `--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
 or names an item `--items` lacks.
 
-`gate --by cohort` then gates each cohort the judgments lines name, under the same judge,
-trust snapshot and few-cluster rule. A cohort of 30 items or more (`min_units` in
-`bench/goal_report.py`) prints its own verdict block. A smaller one is reported: it prints
-the block's run health and intervals, the judge-calibrated one included, and no verdict.
-Only the pooled verdict sets the exit code, and a judgments line without a cohort refuses.
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial that broke before an answer, so an item whose every trial broke in
+both arms counts in its cohort as in the pooled gate. A cohort of 30 items or more
+(`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
+reported: it prints the block's run health and intervals, the judge-calibrated one and the
+one over stable items included, and no verdict. Only the pooled verdict sets the exit
+code. A judgments line without a cohort refuses, and so does one whose cohort is not its
+item's in `--items`, as an items file other than the judged one can hold: that item would
+count in two cohorts.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
 folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
@@ -1128,6 +1133,21 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
 The scan measures the width alone, not the deployed search: no lexical leg, reranker or
 approximate index. The committed run is in
 [results](./results.md#document-search-at-a-1024-dimension-prefix).
+
+`--sign-codes DIMS` on `beir_knowledge.py` reads the same windows and vectors and asks
+whether a content shard's stored form keeps the scan's nearest windows. Each window's
+DIMS-prefix becomes the int8 vector of record and its sign code, as a writer stores them,
+and the harness prints two recall@10 figures with the gate's verdict
+(`bench/sign_codes.py`): the exact int8 scan against the exact float scan, and the best
+1,000 windows by code score rescored by int8 against the exact int8 scan. It exits 0 only
+when both pass, and writes its report to `--out`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --sign-codes 1024 --out /tmp/sign_codes_scifact.json
+```
+
+The committed run is in [results](./results.md#vectors-of-record-and-sign-codes).
 
 ### Windows per content class
 
@@ -1803,9 +1823,10 @@ Once every pair is measured, remove the harness ClickHouse and its data:
 `bench/documents_scale.py` loads ([results](./results.md#load-mix)). It spends: each
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
-private ClickHouse the run may load, and at a server from source with auth on,
+private ClickHouse the run may load. Start a dedicated server from source with auth on,
 background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
-`LOOM_EMBEDDING_DIM=3072`:
+`LOOM_EMBEDDING_DIM=3072`. Set `LOOM_CH_ANALYSIS_ENABLED=true` on that server for
+the `insights.query` calls in the mix.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -3268,6 +3289,10 @@ follow-up on it, a second bug in another directory of the same repository, the t
 and the first bug again. Before the fourth prompt the runner breaks the test setup, and one of
 the eight notes in the session's memory says how to repair it
 ([what is measured](./methodology.md#sessions-of-five-turns)).
+
+Use a dedicated test server. The plugin arms call `insights.query` to check the first
+`context.pack` result. Start the offline server with `LOOM_CH_ANALYSIS_ENABLED=true`.
+The `settings` command for a paid run prints that line for the test stack's `.env`.
 
 The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
 `LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of

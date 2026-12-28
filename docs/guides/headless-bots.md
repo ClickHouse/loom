@@ -321,7 +321,7 @@ interactive OAuth, so the bearer rides the header:
 ```bash
 cat > loom.mcp.json <<EOF
 {"mcpServers": {"loom": {"type": "http",
-  "url": "https://<loom>/mcp?toolset=coding",
+  "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
   "headers": {"Authorization": "Bearer $LOOM_API_KEY"}}}}
 EOF
 claude -p --mcp-config loom.mcp.json --strict-mcp-config \
@@ -440,11 +440,13 @@ answers `UNKNOWN_OP` and changes nothing
 ([what the bot reads on a `context` connection](#what-the-bot-reads-on-a-context-connection)).
 The connection makes no startup recall, so the block asks for `context.pack` first.
 
-**Another listing.** Mount `?toolset=coding` for a bot that writes or mostly navigates code,
-and `?toolset=core+context` for one that writes and also reads documents. `coding+context`
-is larger than `coding`; the [footprint table](../reference/mcp.md#tool-schema-footprint) has
-each listing's size. A bot that writes takes
-[the full block](../features/integrations/agent-instructions.md#the-block) instead.
+**A bot that writes.** Keep the `X-Loom-Code-Scope` header above and use
+`?toolset=coding&schema_profile=standard` with
+[the full block](../features/integrations/agent-instructions.md#the-block).
+This keeps `loom_memory_set`, `loom_context_pack` and `loom_op` in the listing.
+With that header, `?toolset=coding&schema_profile=compact` lists only code tools.
+For a bot that writes and also reads documents, use `?toolset=core+context`.
+The [footprint table](../reference/mcp.md#tool-schema-footprint) gives each listing's size.
 
 #### Check that Loom connected
 
@@ -518,7 +520,7 @@ is `<ci-job-id>`
 ```bash
 export LOOM_API_KEY="$(cat token.txt)"
 codex exec --json \
-  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding"' \
+  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding&schema_profile=compact"' \
   -c 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' \
   "Summarise what we decided about retries; record any decision that is missing."
 ```
@@ -544,7 +546,7 @@ primer, and section 4 covers what the bot writes.
    {
      "mcpServers": {
        "loom": {
-         "url": "https://<loom>/mcp?toolset=coding",
+         "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
          "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
        }
      }

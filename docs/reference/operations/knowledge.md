@@ -3676,8 +3676,8 @@ Set the vector search method of one class and scope of a namespace, what a docum
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
-| `scope` | `str` | `''` | '' for the whole namespace; private or shared for memory; agent:&lt;agent> for one agent's conversations; mirror for the namespace's mirrored sources, which take no method. |
-| `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default'] \| None` | `None` | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
+| `scope` | `str` | `''` | '' for the whole namespace; private or shared for memory; agent:&lt;agent> for one agent's conversations; derived for the derived shadow; mirror for mirrored sources, which take no method. |
+| `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default'] \| None` | `None` | exact, codes_first, hnsw or ivf; brute_force for the scope's scan method; default to clear the scope's override, so it follows the scope's default (the class default; a derived shadow's scan). |
 | `fallback` | `Literal['copy', 'exact'] \| None` | `None` | What a documents scope reads while its graph cannot serve a search: copy, its coded copy (through its clusters once they are verified), or exact, a full-precision scan. |
 | `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |
 

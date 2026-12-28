@@ -688,12 +688,12 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
  *  `if_match_sha256` in `ignored_args`, which the term dialog says. Saves of one namespace
  *  take turns, and the server waits 5 s for its turn; a busy answer is sent once more after
  *  the wait it names, since a few saves at once can queue past that. A second busy answer
- *  throws. */
+ *  throws. `signal` ends the request. */
 export async function registerOntologyTerm(
   id: Scope,
   term: TermKey,
   changes: TermChanges = {},
-  { dryRun = false }: { dryRun?: boolean } = {},
+  { dryRun = false, signal }: RequestOpts & { dryRun?: boolean } = {},
 ): Promise<RegisterAnswer> {
   // An inherited term's status left out keeps its layer state (a follow stays one); the org
   // scope's own terms are no namespace's inherited ones.
@@ -703,19 +703,23 @@ export async function registerOntologyTerm(
   const sent = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
   const { path, op, body } = vocabularyOp(id, "register_ontology");
   const send = () =>
-    post<RegisterAnswer>(path, {
-      ...body,
-      kind: term.kind,
-      name: term.name,
-      description,
-      cardinality,
-      ...(status ? { status } : {}),
-      ...fields,
-      ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
-      ...inheritedMatch(id, term),
-      // only the org op previews a save: its answer says where the change would reach
-      ...(dryRun && isOrgScope(id) ? { dry_run: true } : {}),
-    });
+    post<RegisterAnswer>(
+      path,
+      {
+        ...body,
+        kind: term.kind,
+        name: term.name,
+        description,
+        cardinality,
+        ...(status ? { status } : {}),
+        ...fields,
+        ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+        ...inheritedMatch(id, term),
+        // only the org op previews a save: its answer says where the change would reach
+        ...(dryRun && isOrgScope(id) ? { dry_run: true } : {}),
+      },
+      signal,
+    );
   const answer = await sentTwiceIfBusy(send);
   return requireApplied(op, answer, sent, { labels: FIELD_LABELS });
 }
@@ -768,24 +772,28 @@ export interface InheritedAnswer {
 
 /** POST /v1/namespace.set_inherited_ontology. The term's `sha256` goes as `if_match_sha256`,
  *  so a term changed since the list was read is refused with 409 (`termMoved`); a server
- *  without the op answers as for an absent op (`isOpAbsent`). */
+ *  without the op answers as for an absent op (`isOpAbsent`). `signal` ends the request. */
 export async function setInherited(
   id: Scope,
   term: Pick<OntologyEntry, "kind" | "name" | "sha256" | "inherited_sha256">,
   action: InheritedAction,
-  { dryRun = false }: { dryRun?: boolean } = {},
+  { dryRun = false, signal }: RequestOpts & { dryRun?: boolean } = {},
 ): Promise<InheritedAnswer> {
   const { path, body } = vocabularyOp(id, "set_inherited_ontology");
   const r = await sentTwiceIfBusy(() =>
-    post<InheritedAnswer>(path, {
-      ...body,
-      kind: term.kind,
-      name: term.name,
-      action,
-      dry_run: dryRun,
-      ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
-      ...inheritedMatch(id, term),
-    }),
+    post<InheritedAnswer>(
+      path,
+      {
+        ...body,
+        kind: term.kind,
+        name: term.name,
+        action,
+        dry_run: dryRun,
+        ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+        ...inheritedMatch(id, term),
+      },
+      signal,
+    ),
   );
   return { ...r, entry: served(r.entry), previous: served(r.previous) };
 }

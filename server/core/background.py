@@ -11,11 +11,16 @@ request's `log_comment`, request id and auth context.
 this way belongs to the process, not to the request that happened to start it. A deferred
 task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
-takes neither the block's slots nor a `best_effort()` block's deadline. Nor does it wait for
-Postgres as the request does (`server.core.pg.leave_request`): it runs after the response,
-where a short wait would only fail work nobody retries. Nor is it inside the memory refusal
-fence block that started it (`server.core.lease_writes.leave_refusal_block`): that block
-never waits for it, so it may take refusal fences of its own.
+takes neither the block's slots nor a `best_effort()` block's deadline. It does keep the
+request's scan slot account (`server.core.scan_slots`): its reads are the request's work and
+count where the request's own do, while one started under `server.core.ch.shared_work` (a
+load other requests join) counts on none. Nor does it wait for Postgres as the request does
+(`server.core.pg.leave_request`): it runs after the response, where a short wait would only
+fail work nobody retries. A scan slot claim it sends while its search runs waits as the
+search does, and one sent after the search answered waits as the task does. Nor is it inside
+the memory refusal fence block that started it
+(`server.core.lease_writes.leave_refusal_block`): that block never waits for it, so it may
+take refusal fences of its own.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task
@@ -76,14 +81,19 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
 
 
 def outside_request() -> contextvars.Context:
-    """The context a deferred task starts in (module docstring). It keeps the request's
-    cut, which `cut_deadline.leave_cuts` removes."""
-    # Imported here: ch loads the driver, and lease_writes imports leases, which imports
-    # this module.
-    from server.core import lease_writes, pg
+    """The context a deferred task starts in (module docstring). It keeps the request's cut,
+    which `cut_deadline.leave_cuts` removes, and its scan slot account, which a load other
+    requests join leaves: it starts under `server.core.ch.shared_work`, or from a context
+    with `scan_slots.ACCOUNT` cleared, as the mentor's profile read does."""
+    # Imported here: ch loads the driver, scan_slots imports this module, and lease_writes
+    # imports leases, which imports this module.
+    from server.core import lease_writes, pg, scan_slots
     from server.core.ch import shared_context
 
-    return lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
+    ctx = lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
+    # The task's reads are its request's work: they count on the request's scan slots.
+    ctx.run(scan_slots.ACCOUNT.set, scan_slots.ACCOUNT.get())
+    return ctx
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:

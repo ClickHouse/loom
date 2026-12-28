@@ -309,6 +309,7 @@ async def test_the_version_reader_answers_each_writer_at_a_key_on_its_own(
             proposal_id="prop-1",
             base_record_id="p1",
             record_json="{}",
+            source_class="derived",
             said_at=sw.WHEN,
             doc_namespace=NS,
             source_uri=PLANNING,

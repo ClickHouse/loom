@@ -283,6 +283,7 @@ def _masked(value: Any, key: str = "") -> Any:
 
 def _stream(name: str) -> list[Any]:
     with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "ch_analysis_enabled", True)
         _, events = run_answer(mp, QUESTION, progress=True, **_outcome(name))
     return [_masked(e) for e in events]
 

@@ -229,10 +229,11 @@ async def test_a_list_title_and_an_earlier_revisions_value_are_masked(
 
 
 async def test_a_viewer_is_refused_an_analysis_of_a_document_set(
-    ch_client: Any, gates_open: None
+    ch_client: Any, gates_open: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a viewer whose grant leaves out the class reads a document set, whose
     rows serve its members' titles and tags unmasked."""
+    monkeypatch.setattr(analysis.settings, "ch_analysis_enabled", True)
     org = unique_org("field-classes-analysis")
     query = InsightsQueryInput(
         org=org, namespace=NS, sql="SELECT title FROM docs_x", doc_sets={"x": DocSetSpec()}

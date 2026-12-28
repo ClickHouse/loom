@@ -583,6 +583,18 @@ def collect_served() -> Iterator[Served]:
         _served.reset(token)
 
 
+@contextmanager
+def uncollected() -> Iterator[None]:
+    """Inside the block, a read notes nothing as served: for a count a content read makes
+    beside its rows, which serves no row it counts, so the run's record takes none of
+    what the count's label scopes let in."""
+    token = _served.set(None)
+    try:
+        yield
+    finally:
+        _served.reset(token)
+
+
 def note_served(namespace: str) -> None:
     """Note a namespace the running content read serves an item from, without the label
     columns of its row (`note_served_row`); nothing outside `collect_served` or for an

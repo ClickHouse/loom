@@ -1771,10 +1771,14 @@ answers, per namespace:
 
 - each account it matched, with the step that found it: a Slack member id stored beside
   the person's email, or a Slack member id or user id held by a participant whose stored
-  identity holds one of the emails' person keys (`email`), or found by the Slack lookup
-  by email in each workspace (`slack_id`), or an account given (`supplied`; a code-host
-  login is always given), and for a Slack member id the display names its turns show and
-  its current name. A Slack member id found in one namespace is searched in every namespace of
+  identity holds one of the emails' person keys (`email`), or a GitHub, Linear or Notion
+  user id the source's user directory holds under the email (`directory`: a GitHub
+  organization's SAML single sign-on, read with the App's read access to members, a
+  Linear workspace's accounts, disabled ones too, or a Notion workspace's people), or
+  found by the Slack lookup by email in each workspace (`slack_id`), or an account given
+  (`supplied`; a code-host login is always given), and for a Slack member id the display
+  names its turns show and its current name, for a user id a directory found its login
+  or name there. A Slack member id found in one namespace is searched in every namespace of
   the preview, as the erasure built from it removes the person's turns by it in each; one
   that is another person's (a reused email) is left out with `left_out_slack_user_ids`: it
   matches no document, though a document that stores the email beside it still matches by
@@ -1798,9 +1802,10 @@ answers, per namespace:
 - what could not be checked, per source, and why: transcripts without attendee emails or
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
   not read emails or did not answer, a Slack workspace whose member names could not be
-  read, a GitHub, Linear or Notion source the request gives no user id of its kind for
-  (an email does not find its items, and a name does not find a Notion source's items
-  either; the hint names the id to give), a Linear source's projects and their documents,
+  read, a GitHub, Linear or Notion source the request gives, and its user directory
+  holds under the email, no user id of its kind for (an email does not find its items by
+  itself, and a name does not find a Notion source's items either; the hint names the id
+  to give), one whose user directory could not be read, a Linear source's projects and their documents,
   which name their authors by display name alone, and the
   documents that hold only the person's edits of passages others created, such as a
   Notion block another person created and the person last edited;
@@ -1815,7 +1820,8 @@ answers, per namespace:
   unless its request leaves the line, and removing the source or erasing the namespace
   removes them. The line names a switched source in `retiring`: its copies are being
   retired by the switch and need no action;
-- names the person may appear under, with a count and a sample turn, never a bot's;
+- names the person may appear under, with a count, a sample turn and the user id its
+  account holds where its source keys authors by one, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are. Each decision is
   judged over its versions and pending proposals and listed once: among those that quote

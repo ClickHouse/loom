@@ -167,7 +167,9 @@ def test_each_purge_site_requests_the_purge_after_its_delete(table: str) -> None
         # The state module's request, or the decision purge's `request_index_purge`.
         request = re.search(r"request_(index_)?purge(_within)?\(", source)
         assert request is not None
-        assert source.index("execute(") < request.start()
+        # The delete is sent by `execute`, or by `mutate_org` where it mutates an org's rows.
+        delete = re.search(r"\b(execute|mutate_org)\(", source)
+        assert delete is not None and delete.start() < request.start()
 
 
 def test_a_redaction_purges_the_index_of_the_table_it_deleted() -> None:

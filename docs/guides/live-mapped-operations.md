@@ -17,14 +17,13 @@ read by a source named `status` in the namespace `ops`.
 ## The operator's three files
 
 1. **The live profile**, a JSON file under `/etc/loom-source-worker/live/` on the worker:
-   the organizations it serves, the one origin every operation goes to, the transport
-   (`http`, or `mcp` with `mcp_path`), the service records,
-   [service headers](#service-headers) or a [credential block](#a-credential-block), and
-   the operations (`live_ops`). It holds no
-   secret. A profile with a `connected` or `obo` operation also names `account_profile`,
-   the digest of an approved profile of the worker's configuration at the same origin,
-   whose person accounts those operations read with; the worker refuses to load it
-   without one.
+   the organizations it serves, the one origin every operation goes to, the
+   transport (`http`, or `mcp` with `mcp_path`), the service records, [service
+   headers](#service-headers) or a [credential block](#a-credential-block), and the
+   operations (`live_ops`). It holds no secret. A profile with a `connected` or `obo`
+   operation also names `account_profile`, the digest of an approved profile of the
+   worker's configuration at the same origin, whose person accounts those operations
+   read with; the worker refuses to load it without one.
 
    ```json
    {
@@ -185,8 +184,10 @@ that header:
 ```
 
 - Each record is a `bearer` service record for the profile's `bearer_audience`, as
-  above. The worker reads every record before it sends anything: a missing or refused
-  record answers `denied`, an expired one `reconnect`, and nothing goes upstream.
+  above. The worker reads every record before it sends anything, in the order the
+  profile writes the headers, and the first that fails gives the answer: a header
+  that names no record for the organization, or a refused record, answers `denied`; a
+  missing, deleted or expired record answers `reconnect`; and nothing goes upstream.
 - A `service` operation sends the headers and no `Authorization` header, to the
   profile's origin alone; a `401` answers `reconnect` and is not sent again.
 - A profile does not load when a service header is named `Authorization`,

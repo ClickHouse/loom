@@ -735,6 +735,11 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
+    # `LABELLED_COMPACTION_UNSUPPORTED`: Server code
+    class LabelledCompactionUnsupported < Error
+      CODE = "LABELLED_COMPACTION_UNSUPPORTED"
+    end
+
     # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace as it is stored (`memory.promote`, `memory.move_to_team`, `knowledge.move`): one written from reads of other namespaces, served only…
     class LabelledCopyRefused < Error
       CODE = "LABELLED_COPY_REFUSED"
@@ -998,6 +1003,11 @@ module ClickHouse
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
+    end
+
+    # `ORG_MOVING`: HTTP 503. 503 — the org a call acts in is moving between cells and this cell refuses the call for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while its writes drain, any write…
+    class OrgMoving < Error
+      CODE = "ORG_MOVING"
     end
 
     # `ORG_NAME_RETIRED`: HTTP 409. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org").
@@ -1685,6 +1695,11 @@ module ClickHouse
       CODE = "WORKING_MEMORY_BLOCK_NOT_FOUND"
     end
 
+    # `WORKING_MEMORY_EMPTY`: Server code
+    class WorkingMemoryEmpty < Error
+      CODE = "WORKING_MEMORY_EMPTY"
+    end
+
     # `WORKING_MEMORY_LIMIT_EXCEEDED`: Server code
     class WorkingMemoryLimitExceeded < Error
       CODE = "WORKING_MEMORY_LIMIT_EXCEEDED"
@@ -1848,6 +1863,7 @@ module ClickHouse
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
+      "LABELLED_COMPACTION_UNSUPPORTED" => LabelledCompactionUnsupported,
       "LABELLED_COPY_REFUSED" => LabelledCopyRefused,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
@@ -1901,6 +1917,7 @@ module ClickHouse
       "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
@@ -2038,6 +2055,7 @@ module ClickHouse
       "VECTOR_INPUT_TOO_LARGE" => VectorInputTooLarge,
       "VIEWS_NOT_READABLE" => ViewsNotReadable,
       "WORKING_MEMORY_BLOCK_NOT_FOUND" => WorkingMemoryBlockNotFound,
+      "WORKING_MEMORY_EMPTY" => WorkingMemoryEmpty,
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,

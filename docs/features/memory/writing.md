@@ -2155,6 +2155,11 @@ They answer predicate questions without parsing text.
   whose text the fence passes to a model as data
   ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+- Under an audience, `memory.record.query` and `memory.record.history` serve the records
+  written for no one user (`user_id` `-`) that both the caller and the audience read, and
+  count under `coverage.withheld.label` those a label kept from the audience. A query with
+  `as_of` or `known_as_of` is refused for an audience, 403 `audience_unsupported`
+  ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)).
 
 ### Findings as links
 

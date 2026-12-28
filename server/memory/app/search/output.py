@@ -50,11 +50,12 @@ from server.memory.app.search.knobs import (
 )
 from server.memory.app.search.payload import (
     _apply_bodies,
+    _apply_snippets,
     _expand_source_bodies,
     _expand_unit_bodies,
     _fill_hit_tags,
     _fill_optional_hit_fields,
-    _resolve_relative_words,
+    _resolve_dates,
 )
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.scope import _SearchRun
@@ -424,6 +425,8 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
+    if input.snippet_chars is not None:
+        input = input.model_copy(update={"query": payload.get("query") or input.query})
     unit_counts = await _shape_page_hits(
         hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
     )
@@ -575,7 +578,9 @@ async def _shape_page_hits(
         unit_counts = await _expand_unit_bodies([h for h in allowed if h.governed], input)
     # A fact or anchor row parked without its tags (by the previous build) cannot be told
     # from a decision or a constraint, so only `none` reaches it.
-    _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
+    shaped = [h for h in hits if _shaped_on_a_page(h, input)]
+    await _apply_snippets(shaped, input, dates_resolved=not ranked)
+    _apply_bodies(shaped, input)
     apply_explain_default(hits, input)
     return unit_counts
 
@@ -1105,13 +1110,14 @@ async def _shape_final_hits(
     if _source_bodies != (0, 0):
         ctx.actual_work["source_bodies"] = _source_bodies[0]
         ctx.actual_work["source_bodies_over_budget"] = _source_bodies[1]
+    grounded = await _apply_snippets(final_hits, input)
     if summaries_short := _apply_bodies(final_hits, input):
         actual_work["summaries_short"] = summaries_short
     _clock.mark("bodies")
-    # A hit that still says "yesterday" beside its resolved event date is re-resolved by every
-    # reader; state the date once, in the text, at read time. Applies to the excerpt every
-    # consumer reads (the reader block, memory.ask's window, the wire).
-    _resolve_relative_words(final_hits)
+    if grounded is None:
+        grounded = _resolve_dates(final_hits, input)
+    if _ground_relative_excerpts_enabled(input):
+        actual_work["relative_excerpts_grounded"] = grounded
 
     # Say which namespaces were in scope (they already lead with the addressed one), and mark
     # every hit that came from a namespace other than the addressed one.
@@ -1122,14 +1128,6 @@ async def _shape_final_hits(
             _sc = dict(getattr(_h, "score_components", None) or {})
             _sc["foreign"] = 1.0
             _h.score_components = _sc
-
-    # A fact excerpt that still carries a bare relative phrase ("… gala yesterday") gets the
-    # date its row resolved it to appended, so no reader shifts the labelled date a second
-    # time. Default on; a request or deployment can turn it off.
-    if _ground_relative_excerpts_enabled(input):
-        from server.memory.domain.reader_dates import ground_hits
-
-        actual_work["relative_excerpts_grounded"] = ground_hits(final_hits)
 
     actual_work.update(await _fill_optional_hit_fields(final_hits, input, _namespaces_searched))
     await _fill_entity_via(ctx, final_hits)
@@ -1313,6 +1311,11 @@ async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the reads of other namespaces the pass made beside its own, whose hits `output`
     answers apart from its results: the taken-up ones and the caller's private notes."""
     await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
+    if ctx.input.snippet_chars is not None and ctx.input.bodies in ("full", "excerpt"):
+        # The side reads have spent their deadline. Score only what they returned.
+        hits = [*output.taken_up_results, *output.private_results]
+        await _apply_snippets(hits, ctx.input, read_clipped=False)
+        _apply_bodies(hits, ctx.input)
     private.name_home(output)
 
 

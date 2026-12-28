@@ -1070,6 +1070,19 @@ async def test_a_scope_that_checks_rows_items_alone_checks_the_copy_and_marks_no
     assert plan.sources and not plan.marked and not world["bag"].mirror_marked
 
 
+async def test_a_counts_check_beside_a_read_that_serves_documents_marks_nothing(world):
+    """Fails when the item check of a count beside a pack that serves documents (the kept
+    count of a pack sent `include_per_item: true`) flags the call as one that served a
+    mirrored copy: the count serves none of the rows it checks."""
+    recall = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED, counts=True
+    )
+    with per_item_scope.bound(recall), per_item_scope.checking_rows(serves=False):
+        plan = await app.prepare("acme", ["docs"], clamps=False)
+        assert len(await plan.check([candidate()], chunks=True)) == 1
+    assert plan.sources and not plan.marked and not request_work.mirror_marked()
+
+
 def _clamped(caller_kind: per_item_scope.CallerKind = "other") -> per_item_scope.PerItemScope:
     """A recall read's scope that asks for per-item content: the recall limit clamps it."""
     facts = per_item_scope.RequestFacts(op="context.pack", transport="mcp", caller_kind=caller_kind)

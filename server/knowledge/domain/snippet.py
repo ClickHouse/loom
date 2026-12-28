@@ -48,6 +48,39 @@ def window(
     return _snapped(text, _centred(keep, chars, len(text)), chars, keep)
 
 
+_BREAK = re.compile(r"\r\n?|\n|(?<=[.!?])[ \t]+")
+_ALNUM = re.compile(r"[^\W_]+")  # The alphanumeric runs memory recall tokenizes.
+
+
+def sentence_window(text: str, *, chars: int, terms: Collection[str]) -> Window | None:
+    """The densest query span, expanded to lines or sentences, or None for no match."""
+    # Recall splits punctuation and underscores. Within those runs use the
+    # lexical index's word boundaries for languages written without spaces.
+    wanted = {term[a:b].lower() for term in terms for a, b in word_spans(term)}
+    if not wanted:
+        return None
+    hits = [
+        (m.start() + a, m.start() + b, word)
+        for m in _ALNUM.finditer(text)
+        for a, b in word_spans(m.group())
+        if (word := text[m.start() + a : m.start() + b].lower()) in wanted
+    ]
+    keep = _best_span(hits, chars, compact=True)
+    if keep is None:
+        return None
+    span = _centred(keep, min(chars, len(text)), len(text))
+    start, end = _snapped(text, span, chars, keep)
+    # Leave the matching words intact even on a single line longer than the budget.
+    if start:
+        first = _BREAK.search(text, span.start, keep.start)
+        if first:
+            start = first.end()
+    if end < len(text):
+        for last in _BREAK.finditer(text, keep.end, span.end):
+            end = last.start()
+    return Window(start, end)
+
+
 def _first_match(text: str, needles: Sequence[str], whole: bool) -> Window | None:
     """Where the earliest match of any of `needles` lies in `text`, in any case; None
     when none matches."""
@@ -77,13 +110,21 @@ def _densest(text: str, terms: Collection[str], chars: int) -> Window | None:
         for start, end in word_spans(text)
         if (word := text[start:end].lower()) in wanted
     ]
+    return _best_span(hits, chars)
+
+
+def _best_span(
+    hits: list[tuple[int, int, str]], chars: int, *, compact: bool = False
+) -> Window | None:
+    """Slide over matching words, keeping the earliest span with the most distinct terms."""
     held: Counter[str] = Counter()
     best: tuple[int, Window] | None = None
     left = 0
     for i, (_, end, word) in enumerate(hits):
         held[word] += 1
         # A word longer than `chars` on its own leaves the span empty.
-        while left <= i and end - hits[left][0] > chars:
+        # A repeated word in a preamble need not pull a matching code line out of view.
+        while left <= i and (end - hits[left][0] > chars or (compact and held[hits[left][2]] > 1)):
             gone = hits[left][2]
             held[gone] -= 1
             if not held[gone]:
@@ -130,4 +171,4 @@ def _unsplit(text: str, span: Window, keep: Window) -> Window:
     return Window(start, end)
 
 
-__all__ = ["SNIPPET_MAX", "SNIPPET_MIN", "Window", "window"]
+__all__ = ["SNIPPET_MAX", "SNIPPET_MIN", "Window", "sentence_window", "window"]
