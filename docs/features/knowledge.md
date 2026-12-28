@@ -3862,7 +3862,7 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
 not read it.
 `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`, and as
-`off`, noted in `degraded`, when the source's controls cannot be read.
+`off` when the source's controls cannot be read, and `degraded` names `disclosure_unread`.
 
 ### A shared source read per item
 
