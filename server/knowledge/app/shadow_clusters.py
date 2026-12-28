@@ -88,7 +88,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Final
 
 import numpy as np
@@ -160,9 +160,11 @@ class Pass:
     # The targets' build states, for their pending resets.
     states: Mapping[tuple[str, str], IndexState]
     started: float
-    # The builds in flight of every index, those under way of the shadows among them
-    # (`build.AfterPass.flights`): a shadow's build takes a slot as a unit's does.
-    flights: budget.Flights = field(default_factory=budget.Flights)
+    # The pass's reader of the builds in flight of every index, those under way of the
+    # shadows among them (`build.AfterPass.flights`), called when a build begins: a pass
+    # whose turns begin none reads none, and a failed read is that turn's error. A
+    # shadow's build takes a slot as a unit's does.
+    flights: build.PassFlights
 
     @property
     def deadline(self) -> float:
@@ -342,11 +344,6 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     )
     if below_live:
         return {"shadow_ivf.waiting": len(due)}
-    # A retire takes no build slot, so a pass of retires alone, as every pass is with
-    # every index turned off, reads no builds in flight.
-    building = any(
-        (held.get((*ot, methods.SHADOW_METHOD_SLOT)) or {}).get("value") == vi.IVF for ot in due
-    )
     embedder = get_embedder()
     env = Pass(
         model=embedder.model_name,
@@ -354,7 +351,7 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
         slots=held,
         states={(s.org, s.namespace): s for s in after.states},
         started=after.started,
-        flights=await after.flights() if building else budget.Flights(),
+        flights=after.flights,
     )
     outcome: Counter[str] = Counter()
     for org, target in due:
@@ -437,9 +434,10 @@ async def _begin(t: _Turn) -> str:
     if not await shadow_copy.filled(t.org, values, [t.target], model=env.model):
         return "unfilled"
     if not budget.clusters_in_flight(t.build):
-        if wait := env.flights.wait(t.org):
+        flights = await env.flights()
+        if wait := flights.wait(t.org):
             return await _queue(t, wait)
-        env.flights.take(t.org)
+        flights.take(t.org)
     if t.serving:
         await t.unserve()
     t.detail = t.reset_detail()
