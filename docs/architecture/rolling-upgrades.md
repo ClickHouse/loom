@@ -24265,6 +24265,65 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_mining_selection.py` check N's side; the mixed-version gate does
      not check this rule.
 
+982. **A version written over a decision's record keeps the copied class the decision is
+     read by** (no migration, no stored shape changes). On N the version
+     `decision.outcome`, a correction or an accept of `decision.review` writes over a
+     decision stores, on its row and on its typed record, the stricter of the class of the
+     writer's live row at the key and, where the live record stores one, of that record:
+     `imported` when either stores it, else `external` when either does, else `derived`
+     when either is a model's inference; a version a later statement mined from a document
+     writes of its decision, current or past, stores the strictest of those two and its
+     own source's class; and the memory row a settle of a mined decision's versions moves
+     to another version stores the stricter of the row's class and that version's
+     record's. N-1 writes the first and the third with the class of the row alone and the
+     second with its source's class alone, whatever the row and the record store. So over
+     a record a copy wrote, whose writer's row a write in Loom replaced, N's version stays
+     copied and N fences its text over MCP, where N-1's version stores no copied class and
+     both builds then read it as written in Loom (rule 961); a version N-1 writes from a
+     later statement of a `derived` source, over a decision a copy wrote, stores `derived`
+     with that decision's category and scenario; and a row N-1's settle moves to a version
+     a copy wrote keeps the row's class, so a read of the row alone, such as `memory.get`,
+     serves that version's text as written in Loom. On a decision row, a row of
+     `decision.review_queue` and a question's `answer` the two builds read alike what
+     either wrote: each reads a version by the classes its row and its record store. They
+     differ on two reads. N's `decision.review` answer names, beside its `stored_people`,
+     the copied class of the record that stores them as well as of the row, and a version
+     `memory.chain` serves names the copied class of the decision's row as well as of its
+     own record, with no outcome in a link's sentence; N-1 names the row's class alone on
+     the first and the record's alone on the second. N reads the record's class in the
+     reads it already makes of the live record, of a key's held versions and of each named
+     writer's newest record, and writes no column N-1 does not, so nothing stored differs
+     in shape and a rollback needs no step. `tests/unit/test_decision_ops.py`,
+     `tests/unit/test_decision_review_revisions.py`,
+     `tests/unit/test_decision_revision.py`, `tests/unit/test_decision_retirement.py` and
+     `tests/unit/test_chain_decision_leg.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+983. **Under the Postgres authority a record head stores the label its version was
+     published with, and its close publishes that label** (Postgres migration
+     `188_record_published_label.sql`: the nullable `jsonb` column `published_label` of
+     `loom.records`, no default; [labels](labels.md#every-rewrite-carries-them)). N's
+     record write stores on the head it inserts the label it publishes the record with,
+     as a `record.publish` entry carries it beside the rows (`{}` for the defaults); N's
+     restamp stores the label columns of the version it rewrites, N's first boot's copy
+     those of the ClickHouse row it copies, and N's `loom reconcile` the writer's row's
+     label it sends a head again with. N's write and retirement publish a head's closed
+     version with the label the head stores, and with its writer's memory row's, as rule
+     952 says, where the column is NULL. N-1 names its columns in every statement on the
+     table, so it never reads the column, and every head it inserts (a write, a restamp,
+     its first boot's copy) leaves it NULL: N closes such a head as N-1 does. N-1 closes a
+     head N wrote with its writer's row's label, so while N-1 serves, a close it publishes
+     after that row lost a removal reaches the readers the removal left out, as before N.
+     N-1's `loom reconcile` sends a head again without storing the label it sends, which
+     leaves the head's label apart from the projection's version, as nothing else N-1
+     does; N's `loom reconcile` sends such a head again at its version and stores the
+     label. So when `loom reconcile` ran from N-1 during the rollout (after a restore), run
+     it again from N with the same `--point` once no N-1 process serves; no other rollout
+     needs a step. **Rollback**: the column and its values stay, and N-1 ignores them; the
+     heads N-1 writes leave it NULL, which N reads as before the column once rolled
+     forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -5,7 +5,16 @@ from __future__ import annotations
 
 import asyncio
 
-from loom import Agent, CallResult, Datapack, RetryPolicy, SyncAgent
+from loom import (
+    AccessListDict,
+    Agent,
+    CallResult,
+    Datapack,
+    PushDocument,
+    RateLimit,
+    RetryPolicy,
+    SyncAgent,
+)
 from loom.errors import NotFound, RateLimited
 from loom.ops import OPS, MemoryGetInput, MemorySearchBody, MemorySearchInput, spec
 
@@ -17,6 +26,7 @@ async def main() -> None:
     out: dict[str, object] = await agent.call("memory.search", body, user_id="u-42")
     meta: CallResult = await agent.call_with_meta("memory.search", body, retry={"max_attempts": 1})
     rid: str = meta.request_id
+    _limit: RateLimit | None = meta.rate_limit
     probe = await agent.probe(ops=["memory.ask"], fields={"memory.search": ["exclude_keys"]})
     ok: bool = bool(probe["ok"])
     get_body: MemoryGetInput = {
@@ -62,7 +72,12 @@ async def main() -> None:
         _sync_out: dict[str, object] = sa.call("memory.search", body)
         _sync_meta: CallResult = sa.call_with_meta("memory.search", body)
     await agent.close()
-    _ = (out, rid, ok, get_body, full, idem, hits)
+    at = "2026-01-02T03:04:05Z"
+    # An access list names when it was read; every other key is optional.
+    nobody: AccessListDict = {"checked_at": at}
+    access: AccessListDict = {"emails": ["ann@example.com"], "anyone": False, "checked_at": at}
+    page: PushDocument = {"id": "p1", "title": "Refunds", "revision": "r1", "access": access}
+    _ = (out, rid, ok, get_body, full, idem, hits, nobody, page)
 
 
 asyncio.run(main())

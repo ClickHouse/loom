@@ -7126,6 +7126,7 @@ async def test_a_writers_record_is_live_only_by_the_heads_the_authority_holds(
             "session_id": "-",
             "record_json": "{}",
             "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "source_class": "asserted",
         }
     )
     head = await records.live_writer_record("o", "n", "k", ch=ch)
@@ -7134,6 +7135,37 @@ async def test_a_writers_record_is_live_only_by_the_heads_the_authority_holds(
     sql, args = sent[-1]
     assert args == ("o", "n", "decision", "k")
     assert "FROM loom.memory_current m" in sql and "m.row->>'tombstoned_at' IS NULL" in sql
+
+
+@pytest.mark.parametrize("stored", ["imported", "external", ""])
+async def test_a_writers_record_under_postgres_carries_the_class_it_stores(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Under Postgres the record of a live decision writer is read with the class its head
+    stores, '' for a head that stores none, in the same read: a rewrite stores the next
+    version by it, as it does from the ClickHouse read."""
+    from server.memory.store import records
+
+    sent: list[str] = []
+
+    async def _fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        sent.append(sql)
+        return {
+            "identity_agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "record_json": "{}",
+            "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+            "source_class": stored,
+        }
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    unasked: Any = object()
+    head = await records.live_writer_record("o", "n", "k", ch=unasked)
+    assert head is not None and (head.agent, head.source_class) == ("a", stored)
+    (sql,) = sent
+    assert "r.source_class" in sql.split(" FROM ")[0]
 
 
 async def test_a_snapshot_under_postgres_reads_the_authoritys_heads(

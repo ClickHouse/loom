@@ -411,6 +411,13 @@ support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
 
+A filename example such as “a filename ending in daily-sales.csv” can
+look like a symbol. When a hyphenated example describes the input to
+the first operation, the SDK can use the rest of the question if the
+caller and target names identify the same pair through a cataloged
+call. It still checks other identifiers in the question.
+Use `include_links=True` to include calls in the catalog.
+
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`
 returns `None` on a commit mismatch, missing or extra paths, invalid text

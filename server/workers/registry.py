@@ -1985,8 +1985,8 @@ NOT_PICKS: dict[str, str] = {
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.erasure.store.key_retirement._SKIP_HELD": (
-        "re-wraps the rows of an org its retirement claimed in the other tables of keys, "
-        "skipping a row a delete holds"
+        "re-wraps the rows of `content_keys.RETIRED_KEY_TABLES` of an org its retirement "
+        "claimed, skipping a row a delete holds"
     ),
     "server.erasure.store.key_retirement._heap_page": (
         "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"

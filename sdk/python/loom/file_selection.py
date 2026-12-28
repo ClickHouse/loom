@@ -12,7 +12,14 @@ from textwrap import dedent
 from typing import Any
 
 from loom.file_annotations import names_annotation
-from loom.file_intent import _COMMAND, command_text, inline_names, pair_text, sentences
+from loom.file_intent import (
+    _COMMAND,
+    command_text,
+    inline_names,
+    location_request,
+    pair_text,
+    sentences,
+)
 from loom.file_scopes import script_source
 from loom.pointers import _TEST_PATH, DOC_WORDS, TEST_WORDS, implementation_path
 
@@ -222,14 +229,65 @@ def _needs_context(query: str) -> bool:
     return _separate_request(query) or bool(_CONDITION.search(query))
 
 
+_LOCATE = re.compile(
+    r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point(?: me)? to)\s+", re.I
+)
+_SECOND_ROLE = re.compile(
+    r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
+    r"(?:helper|method|function|class|constructor|manager|handler|caller|callback|definition"
+    r"|implementation|check|guard|logic|code|loop|branch)\s+(?:that|which|[a-z]+ing)\b",
+    re.I | re.ASCII,
+)
+_JOINED_INPUTS = re.compile(
+    r"\b(?:that|which|when|if|while|unless|taking|accepting|receiving)\b[^,]*\bboth "
+    r"(?:(?!and\b)[\w-]+ +)+$",
+    re.I,
+)
+
+
+def _partial_match(query: str, row: Mapping[str, Any]) -> bool:
+    """One opening must cover the request, even when the report names a file."""
+    parts = sentences(" ".join(query.split()) if len(query) <= 256 else query)
+    for index, part in enumerate(parts):
+        action = part.action
+        lead = ""
+        if command := _LOCATE.search(action):
+            # A method can take both a value and a callback. Only the first
+            # conjunction joins those inputs.
+            if any(
+                not _JOINED_INPUTS.search(action, command.end(), second.start())
+                for second in _SECOND_ROLE.finditer(action, command.end())
+            ):
+                return True
+            lead, action = action[: command.start()], action[command.start() :]
+        elif request := location_request(action):
+            lead, action = request
+        elif not (_QUESTION_START.match(action) or _COMMAND.match(action)):
+            before, comma, after = action.rpartition(",")
+            if not comma or not _QUESTION_START.match(after.lstrip()):
+                continue
+            lead, action = before, after
+        # A possessive can point back to the object named in the report.
+        if row["symbol"] or re.search(r"\b(?:its|their)\b", action, re.I):
+            continue
+        stem = PurePosixPath(row["path"]).stem.strip("_").lower()
+        report = " ".join([*(p.text for p in parts[:index]), lead])
+        if _mentions_stem(report, stem) and not _mentions_stem(action, stem):
+            return True
+    return False
+
+
 def _supports_question(query: str, rows: list[Any], path: str) -> bool:
     """A verified opening can corroborate both sides of one condition."""
+    row = next(row for row in rows if row["path"] == path)
+    if _partial_match(query, row):
+        return False
     if not _needs_context(query):
         return True
     parts = _CONDITION.split(query)
     if len(parts) != 2 or _separate_request(query):
         return False
-    opening = next(row["body"] for row in rows if row["path"] == path)
+    opening = row["body"]
     words = {word.lower() for word in re.findall("[a-zA-Z]{4,}", opening)} - _COMMON_WORDS
     left, right = (words & set(re.findall("[a-z]{4,}", part.lower())) for part in parts)
     return bool(left and right - left)
@@ -615,7 +673,8 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
     if len(chosen) == 1 and not _supports_question(query, rows, chosen[0]):
-        return ()
+        # Rejecting an incomplete answer cannot corroborate a lower ranked file.
+        return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
     if not anchors and len(chosen) == 1 and len(files) > 1:

@@ -6,6 +6,7 @@ the sets serves none of them."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import authz, namespace_labels, reach
+from server.auth import authz, fail_closed, namespace_labels, reach
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
@@ -372,6 +373,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     return w
 
 
+@pytest.fixture
+def gate_checks() -> Iterator[namespace_labels.GateChecks]:
+    """The gate checks of one request, bound as a request binds them."""
+    checks = namespace_labels.GateChecks()
+    token = namespace_labels.reach_memo.set(checks)
+    yield checks
+    namespace_labels.reach_memo.reset(token)
+
+
 async def test_the_sets_of_every_entry_the_caller_reads_are_let_in(world: Any) -> None:
     scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
     assert scope.shadows == {"c~derived": (R1,)} and scope.capped == frozenset()
@@ -532,7 +542,7 @@ async def test_a_request_asks_the_gate_once_per_label_namespace(
         return name == "r1"
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    token = namespace_labels.reach_memo.set({})
+    token = namespace_labels.reach_memo.set(namespace_labels.GateChecks())
     try:
         assert await namespace_labels._admission(ORG, {"r1", "r2"}) == (_ctx("r1#0"), False)
         assert await namespace_labels._admission(ORG, {"r1", "r3"}) == (_ctx("r1#0"), False)
@@ -589,11 +599,13 @@ async def test_an_unverifiable_reach_holds_nothing(world: Any, monkeypatch: Any)
     assert scope.shadows == {} and noted and scope.shadows_unread
 
 
+@pytest.mark.usefixtures("gate_checks")
 async def test_a_reach_unverified_earlier_in_the_request_leaves_the_scope_unread(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gate is asked once a request: a later scope naming a namespace whose answer
-    could not be verified is not whole either, though it asks the gate nothing."""
+    could not be verified is not whole either, and hears that it could not, though it asks
+    the gate nothing."""
     asked: list[str] = []
 
     async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
@@ -601,14 +613,279 @@ async def test_a_reach_unverified_earlier_in_the_request_leaves_the_scope_unread
         return None if name == "r2" else name == "r1"
 
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    token = namespace_labels.reach_memo.set({})
+    assert await namespace_labels._admission(ORG, {"r2"}) == (_ctx(), True)
+    scope, heard = await fail_closed.noting_unverified(
+        namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    )
+    assert asked == ["r2", "r1"]
+    assert scope.shadows == {"c~derived": (R1,)} and scope.shadows_unread and heard
+
+
+@pytest.mark.usefixtures("gate_checks")
+async def test_scopes_built_at_once_share_the_gate_s_check_of_a_namespace(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two scopes of a request built at the same time ask the gate once per namespace, one
+    awaiting the other's check, and each hears that a check it awaited could not verify."""
+    asked: list[str] = []
+    release = asyncio.Event()
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
+        asked.append(name)
+        if len(asked) == 3:  # every check is in flight
+            release.set()
+        await release.wait()
+        return None if name == "r2" else name == "r1"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    async with asyncio.timeout(5):
+        first, second = await asyncio.gather(
+            fail_closed.noting_unverified(namespace_labels._admission(ORG, {"r1", "r2"})),
+            fail_closed.noting_unverified(namespace_labels._admission(ORG, {"r2", "r3"})),
+        )
+    assert sorted(asked) == ["r1", "r2", "r3"]
+    assert first == ((_ctx("r1#0"), True), True)
+    assert second == ((_ctx(), True), True)
+
+
+@pytest.mark.usefixtures("gate_checks")
+async def test_a_check_that_raises_fails_each_scope_awaiting_it_and_is_asked_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every scope of a burst awaiting a check that raises raises as it would have alone,
+    and the failure is no answer for a later scope: that one asks the gate again."""
+    asked: list[str] = []
+    down = True
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        await asyncio.sleep(0)
+        if down:
+            raise RuntimeError("grants unreadable")
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    burst = await asyncio.gather(
+        *(namespace_labels._admission(ORG, {"r1"}) for _ in range(3)), return_exceptions=True
+    )
+    assert [type(answer) for answer in burst] == [RuntimeError] * 3
+    assert asked == ["r1"]
+    down = False
+    assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+    assert asked == ["r1", "r1"]
+
+
+@pytest.mark.usefixtures("gate_checks")
+async def test_a_scope_that_stops_waiting_leaves_the_check_to_the_scope_still_awaiting_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leg cut at its deadline does not cancel the check another scope awaits: that scope
+    gets the gate's answer, from the one check."""
+    asked: list[str] = []
+    asking, release = asyncio.Event(), asyncio.Event()
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        asking.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    cut = asyncio.ensure_future(namespace_labels._admission(ORG, {"r1"}))
+    kept = asyncio.ensure_future(namespace_labels._admission(ORG, {"r1"}))
+    await asyncio.wait_for(asking.wait(), 5)
+    cut.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cut
+    release.set()
+    assert await kept == (_ctx("r1#0"), False)
+    assert asked == ["r1"]
+
+
+@pytest.mark.usefixtures("gate_checks")
+async def test_a_check_no_scope_awaits_any_longer_is_cancelled_and_asked_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check the request no longer waits for sends nothing more, and a later scope asks
+    the gate again rather than take the cancelled check for its answer."""
+    asked: list[str] = []
+    stopped: list[str] = []
+    asking, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        asking.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            stopped.append(name)
+            cancelled.set()
+            raise
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    cut = asyncio.ensure_future(namespace_labels._admission(ORG, {"r1"}))
+    await asyncio.wait_for(asking.wait(), 5)
+    cut.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cut
+    await asyncio.wait_for(cancelled.wait(), 5)
+    release.set()
+    assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+    assert asked == ["r1", "r1"] and stopped == ["r1"]
+
+
+@pytest.mark.usefixtures("gate_checks")
+async def test_a_scope_asking_while_a_check_is_being_cancelled_asks_the_gate_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check its last scope cancelled may still be unwinding when another scope asks: that
+    scope starts a check of its own rather than join one that ends cancelled."""
+    asked: list[str] = []
+    asking, release, stopping, finish, unwound = (asyncio.Event() for _ in range(5))
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        asking.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            stopping.set()
+            await finish.wait()
+            unwound.set()
+            raise
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    cut = asyncio.ensure_future(namespace_labels._admission(ORG, {"r1"}))
+    await asyncio.wait_for(asking.wait(), 5)
+    cut.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cut
+    await asyncio.wait_for(stopping.wait(), 5)
+    release.set()
+    async with asyncio.timeout(5):
+        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+    finish.set()
+    await asyncio.wait_for(unwound.wait(), 5)
+    assert asked == ["r1", "r1"]
+
+
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.usefixtures("gate_checks")
+async def test_a_scope_whose_other_check_raises_leaves_its_checks_to_the_scopes_awaiting_them(
+    world: Any, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """A scope stops waiting when one of its checks raises. Its check of r2 runs on for
+    another scope awaiting it, which takes the answer of that one check, and with no other
+    scope awaiting it is cancelled."""
+    asked: list[str] = []
+    stopped: list[str] = []
+    started, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        if name == "r1":
+            await started.wait()
+            raise RuntimeError("grants unreadable")
+        started.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            stopped.append(name)
+            cancelled.set()
+            raise
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    async with asyncio.timeout(5):
+        other = asyncio.create_task(namespace_labels._admission(ORG, {"r2"})) if shared else None
+        await asyncio.sleep(0)
+        with pytest.raises(RuntimeError):
+            await namespace_labels._admission(ORG, {"r1", "r2"})
+        if other is None:
+            await cancelled.wait()
+        release.set()
+        if other is not None:
+            assert await other == (_ctx("r2#0"), False)
+    assert sorted(asked) == ["r1", "r2"]
+    assert stopped == ([] if shared else ["r2"])
+
+
+async def test_a_request_s_scopes_take_turns_on_one_set_of_gate_check_slots(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks of a request's scopes run in the request's slots, whichever scope started
+    them: scopes built at the same time ask the gate about no more namespaces at once than
+    one scope may."""
+    running = peak = 0
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_GATE_CHECKS_AT_ONCE", 2)
+    token = namespace_labels.reach_memo.set(namespace_labels.GateChecks())
     try:
-        assert await namespace_labels._admission(ORG, {"r2"}) == (_ctx(), True)
-        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        async with asyncio.timeout(5):
+            answers = await asyncio.gather(
+                namespace_labels._admission(ORG, {"r1", "r2"}),
+                namespace_labels._admission(ORG, {"r3"}),
+            )
     finally:
         namespace_labels.reach_memo.reset(token)
-    assert asked == ["r2", "r1"]
-    assert scope.shadows == {"c~derived": (R1,)} and scope.shadows_unread
+    assert answers == [(_ctx("r1#0", "r2#0"), False), (_ctx("r3#0"), False)]
+    assert peak == 2
+
+
+async def test_a_check_runs_outside_the_asking_scope_s_clickhouse_blocks(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another leg's scope may await the check, so the blocks of the leg that asked stay out
+    of it: its statements are not sent as reads the asking leg's cut stops."""
+    from server.core import ch
+
+    sent: list[dict[str, Any]] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        sent.append(ch.statement_settings("SELECT 1"))
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    with ch.stops_when_cut():
+        assert await namespace_labels._admission(ORG, {"r1"}) == (_ctx("r1#0"), False)
+        assert ch.statement_settings("SELECT 1")["readonly"] == 2
+    assert ["readonly" in settings for settings in sent] == [False]
+
+
+@pytest.mark.usefixtures("gate_checks")
+async def test_scopes_reading_under_two_reaches_at_once_each_ask_the_gate(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check is shared only by scopes asking the same question: a scope reading under
+    another reach at the same time is answered for its own."""
+    asked: list[str] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        bound = reach.current()
+        assert bound is not None
+        asked.append(bound.person)
+        await asyncio.sleep(0)
+        return bound.person == "ann"
+
+    async def admitted_as(person: str) -> tuple[AdmitContext, bool]:
+        with reach.rebound(reach.Reach(org=ORG, person=person)):
+            return await namespace_labels._admission(ORG, {"r1"})
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    ann, bob = await asyncio.gather(admitted_as("ann"), admitted_as("bob"))
+    assert ann == (_ctx("r1#0"), False) and bob == (_ctx(), False)
+    assert sorted(asked) == ["ann", "bob"]
 
 
 @pytest.mark.parametrize(
