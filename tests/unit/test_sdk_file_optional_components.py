@@ -312,6 +312,7 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
     [
         "options.pop('fragment', None)",
         "options.clear()",
+        "cfg = options; cfg.pop('fragment', None)",
         "options['fragment'] = None",
         "options.update(fragment=None)",
         "del options['fragment']",
@@ -379,3 +380,23 @@ def test_other_components_and_a_byte_conversion_can_leave_the_option_intact() ->
         _check({_WRITER: other, _LOADER: read}, _QUERY, (), links=_LINKS)
     changed = read.replace("if 'address' in opts:", "if 'fragment' in opts:")
     _check({_WRITER: writer, _LOADER: changed}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "reject",
+    [
+        "if not fragment: raise ValueError()",
+        "if fragment is None: raise ValueError()",
+        "assert fragment",
+    ],
+)
+def test_the_component_must_reach_the_conversion(reject: str) -> None:
+    source = _VALUES.replace("    end =", f"    {reject}\n    end =")
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_the_converted_value_must_reach_the_return() -> None:
+    source = _VALUES.replace(
+        "    return Fields", "    if not end: raise ValueError()\n    return Fields"
+    )
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)

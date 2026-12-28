@@ -102,6 +102,27 @@ def paths(
     return None
 
 
+def _rejects(steps: list[ast.stmt], *names: str) -> bool:
+    """A guard can reject one of the values before it reaches the consumer."""
+    for step in steps:
+        for node in ast.walk(step):
+            if not isinstance(node, (ast.If, ast.Assert)):
+                continue
+            if not any(
+                isinstance(term, ast.Name)
+                and term.id in names
+                or isinstance(term, ast.Constant)
+                and term.value in names
+                for term in ast.walk(node.test)
+            ):
+                continue
+            if isinstance(node, ast.Assert) or any(
+                isinstance(n, ast.Raise) for n in ast.walk(node)
+            ):
+                return True
+    return False
+
+
 def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
     """Require the direct result of the imported parser in the constructor."""
     args = [a.arg for a in fn.args.args]
@@ -113,6 +134,7 @@ def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
         or names[parser.name]
         or names["self"] != 1
         or names[args[1]] != 1
+        or _rejects(body[:-1], args[1])
         or _barriers(body[:-1]).intersection(body[:-1])
         or any(
             isinstance(node, ast.Return)
@@ -203,6 +225,13 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str) -> bool:
     while pending:
         node = pending.pop()
         match node:
+            case (
+                ast.Assign(value=ast.Name(alias))
+                | ast.AnnAssign(value=ast.Name(alias))
+                | ast.NamedExpr(value=ast.Name(alias))
+            ) if alias == mapping:
+                # Mutation through another reference cannot be excluded.
+                return True
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
             ) if receiver == mapping and key != field:
@@ -271,6 +300,7 @@ def _input(
         or names[fn.args.kwarg.arg] != 1
         or not init.kwarg
         or field in {a.arg for a in (*init.args, *init.kwonlyargs)}
+        or _rejects(_body(caller)[:-1], field)
         or _changes(_body(caller)[:-1], init.kwarg.arg, field)
         or _changes(before, fn.args.kwarg.arg, field)
     ):
@@ -391,7 +421,7 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
     if names[field] != 1 or names[constructor]:
         return False
     slot = _slot(module, constructor, result, field)
-    if not slot or names[slot] != 1:
+    if not slot or names[slot] != 1 or _rejects(body[:-1], field, slot):
         return False
     for i, step in enumerate(body[:-1]):
         name, expr = _assigned(step)
