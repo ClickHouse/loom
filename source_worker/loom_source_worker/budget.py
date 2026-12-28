@@ -136,6 +136,10 @@ class Pacer:
         self.rps = 0.0
         self.renewals = 0
         self.paused_s = 0.0
+        # One interval of the share's rate for each step it let go, at the rate it went
+        # at: over a run of steps, how long after the first of them the share's rate alone
+        # lets the next start, no pause and no wait for a renewal counted.
+        self.spaced_s = 0.0
         self._ends = self._renew_at = self._paused_until = self._next_at = 0.0
         self._started = now()
         self._steps: deque[float] = deque()
@@ -249,6 +253,8 @@ class Pacer:
                 return Step.SPENT
             if at > now:
                 await self._sleep(at - now)
-            self._next_at = at + 1 / self.rps
+            interval = 1 / self.rps
+            self._next_at = at + interval
+            self.spaced_s += interval
             self._steps.append(at)
             return Step.GO

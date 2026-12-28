@@ -833,6 +833,7 @@
  "knowledge_mail_mailboxes_per_source_max": 50,
  "knowledge_mail_messages_per_thread_max": 1000,
  "knowledge_mail_thread_window_days": 30,
+ "knowledge_mine_decisions_default_origins": "",
  "knowledge_mining_queue_alert_days": 3,
  "knowledge_mining_quiet_period_seconds": 21600,
  "knowledge_mirrored_sources_enabled": false,

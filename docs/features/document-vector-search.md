@@ -583,7 +583,8 @@ A namespace whose stored method is `ivf` is read through its clusters
 one does not serve. This release ranks a namespace whose stored method it does not serve
 by the class's scan, so while a fleet runs both releases a search returns the same rows
 from either. A set to `brute_force` over such a stored method writes the class's scan.
-The documents default `ivf` is refused while a server below this release is live.
+The documents default `ivf` and the memory default `hnsw` or `ivf` are refused while a
+server below this release is live.
 
 ## Namespaces the upgrade kept on their scan
 

@@ -4176,17 +4176,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      older parts without the columns. N-1 names its columns on each insert and leaves
      the three out, so a link it writes, like a link stored before the migration, reads
      with an empty key. A link with an empty key names no row and supports no pair. The
-     first two legs of the `graph_relink` worker, which the first sweep a build begins
-     runs (rule 970), read each link table a slice of 20,000 stored links at a time and
-     write each link whose newest copy has no key again with its row's key. Both tables
-     are ReplacingMergeTree with no version column and the key is outside their sort
-     key, so the keyed copy replaces the stored one at a merge. A link whose row is gone
-     or is stored under another user, and a pair link of a `high` row to a pair the row
-     does not name, is left without a key, and the worker logs how many a pass left. The
-     worker's cursor carries an eighth element, the sweeps finished since sweeps key
-     links. N-1 runs the worker too: it resumes from the first seven elements of N's
-     cursor and stores a cursor without the eighth, which N reads as the start of a
-     sweep that has keyed nothing, so N sweeps every namespace for its keys once it
+     first two legs of the `graph_relink` worker, which a sweep runs in a namespace it
+     reads whole (rule 970), read each link table a slice of 20,000 stored links at a
+     time and write each link whose newest copy has no key again with its row's key.
+     Both tables are ReplacingMergeTree with no version column and the key is outside
+     their sort key, so the keyed copy replaces the stored one at a merge. A link whose
+     row is gone or is stored under another user, and a pair link of a `high` row to a
+     pair the row does not name, is left without a key, and the worker logs how many a
+     pass left. The worker's cursor carries an eighth element, the sweeps finished since
+     sweeps key links. N-1 runs the worker too: it resumes from the first seven elements
+     of N's cursor and stores a cursor without the eighth, which N reads as the start of
+     a sweep that has keyed nothing, so N sweeps every namespace for its keys once it
      holds the worker lease. A namespace reads by rule 195 once such a sweep has gone
      past it; until then N follows every open pair there, also where rule 195 applied
      before the upgrade. An N-1 whose own sweep had passed the namespace keeps testing
@@ -4195,14 +4195,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      so a row a cancelled pass wrote late moves no namespace back. A link N-1 writes
      again while both builds serve is stored without a key beside the keyed copy: the
      link supports its pair while a stored copy carries the key, and supports nothing
-     from the merge that keeps the copy without one until the worker's next sweep keys
-     it. A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S` seconds (default 3600) after the
-     one before it ended; set it to 60 while both builds serve. After a rollback N-1
-     names no key column in a read or an insert: the columns stay, the links keep their
-     keys, and N-1 opens its gate from the first seven elements of the cursor and tests
-     support by its own reads. `tests/integration/test_graph_link_projection.py` checks
-     that the key is read through the projection from a part written before the
-     migration, with the key and without it, also after a merge and after a delete;
+     from the merge that keeps the copy without one until a sweep that reads the
+     namespace whole keys it (rule 970). A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S`
+     seconds (default 3600) after the one before it ended. A shorter interval keys no
+     link sooner: a later sweep of the build that holds the worker lease reads a
+     namespace whole only where rule 970 says. After a rollback N-1 names no key column
+     in a read or an insert: the columns stay, the links keep their keys, and N-1 opens
+     its gate from the first seven elements of the cursor and tests support by its own
+     reads. `tests/integration/test_graph_link_projection.py` checks that the key is
+     read through the projection from a part written before the migration, with the key
+     and without it, also after a merge and after a delete;
      `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
      the mixed-version gate checks that a link either build writes is in the projection
      with an empty key or its row's key.
@@ -4675,15 +4677,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `loom.integrity.graph_facts_unlinked` reads 0 once a pass of the worker finds no
      fact unlinked and no link to key. A link N-1 writes while both builds serve
      carries no sort key, and a relation or a pair its revision carries over stays
-     linked at the replaced value (rules 126 and 199): N serves no fact on the
-     strength of such a link until the worker's next sweep, and at no time a fact
-     whose only row N-1 deleted. N-1 runs no settle of a single-valued relation, so a
-     relation whose current value N-1 deleted or rejected reads on N as having no
-     value until the next write that touches it
+     linked at the replaced value (rules 126 and 199): N serves no fact on the strength
+     of a link without a key until a sweep that reads the namespace whole keys it (rules
+     199 and 970), nor of a carried-over link until the worker's next sweep, and at no
+     time a fact whose only row N-1 deleted. N-1 runs no settle of a single-valued
+     relation, so a relation whose current value N-1 deleted or rejected reads on N as
+     having no value until the next write that touches it
      ([failure and recovery](failure-and-recovery.md#consistency-boundaries)). Set
-     `LOOM_GRAPH_RELINK_INTERVAL_S` to 60 while both builds serve (rule 199). After a
-     rollback N-1 serves every open relation and pair again, those of deleted rows
-     among them: a delete ends none on either build.
+     `LOOM_GRAPH_RELINK_INTERVAL_S` to 60 while both builds serve, which brings the
+     sweep that relinks a carried-over link sooner (rule 199). After a rollback N-1
+     serves every open relation and pair again, those of deleted rows among them: a
+     delete ends none on either build.
      `tests/integration/test_graph_retirement_sequence.py` and
      `tests/integration/test_graph_retirement_chaos.py` check N's side; the
      mixed-version gate does not check this rule.
@@ -23235,10 +23239,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
      place (`mode_views`). N-1's variant is the same text, since both build the filter from
      `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
-     ledger leaves the view as N made it. A rollback keeps N's views.
+     ledger leaves the view as N made it. A rollback keeps N's views. N's analyst event
+     views carry the same term (`analysis.event_views_sql`): their text changes, so the
+     analyst entity version is 14, and N-1, at version 13, never puts its own views back
+     over N's (rule 108); after a rollback the entities stay at version 14.
      `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
-     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
-     not show; the mixed-version gate does not check this rule.
+     term, `tests/unit/test_analysis_boundary.py` pins the entity version to the digest of
+     the event views, and `tests/integration/test_sql_surface_live_ch.py` checks that a run
+     under `_org` does not show; the mixed-version gate checks the entities' version, as
+     rule 108 says, and nothing else of this rule.
 
 948. **Link target checks carry removals** (`475_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
@@ -24530,7 +24539,70 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.
 
-989. **`memory.ask` neither serves nor stores an answer for an ask that shows source
+989. **A new source mines by default only for an origin the deployment lists**
+     (`knowledge_mine_decisions_default_origins`; no migration). N stores the switch an
+     add or the assignment that makes a worker source sends, and with none the default
+     for the source's origin, off unless the setting lists it, and names the default in
+     the answer's `applied` and `mining_origin`. N-1 registers an added source that
+     sends no switch as mining (rule 110) and names `mine_decisions` in `ignored_args`
+     on `knowledge.source.worker_assign`, storing no switch, so that source reads off.
+     While both serve, a source added through N-1 with no switch mines whatever its
+     origin: an operator who wants such a source off reads `mine_decisions` from
+     `knowledge.source.list` after the rollout and turns it off. N stores the reason the
+     switch holds (`default_reason` in the source's mining options) only once every live
+     process runs migration 488
+     (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), since a write of the
+     controls by an older build drops the options; before then the source card and
+     `inspect` give no reason. A default for a worker source waits for the same fleet
+     and stores nothing before it, naming `mining_default_unset` in the answer's
+     `degraded`, and a sent switch answers 503 `OVERLOADED`, reason
+     `rollout_incomplete`, as rule 973's update does. `knowledge.source.list` and
+     `knowledge.source.inspect` answer `mining` on N and not on N-1, and N's dashboard
+     shows no mining card for an answer without it. A dashboard tab loaded from N-1
+     preselects mining on and sends no switch for it, so an add it posts to N takes the
+     origin default, off unless listed, while the tab showed on and reads no `applied`:
+     reload the dashboard after the rollout, and check the switch of a source added from
+     an older tab. A Slack add's notice names decision mining by the switch its dry run
+     answered, the default of the replica that served it, and the add that confirms the
+     notice may reach a replica that defaults otherwise: N-1, or N after
+     `knowledge_mine_decisions_default_origins` changed between the two calls. N's CLI
+     therefore prints the confirming command with `--mining` or `--no-mining` from the
+     dry run's `applied`, and N's dashboard sends that switch with the Add after its
+     Check, so either build stores the switch the posted notice named; N stores one equal
+     to its own default with the default's reason, as when none is sent. An add confirmed
+     from an N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining
+     with each channel's notice recorded as naming it: turn such a source's mining off
+     after the rollout.
+     **Rollback**: N-1 reads the switch N stored, so a source N added with its default
+     off stays off, and keeps `default_reason` in a controls write as it keeps the other
+     options. `tests/unit/test_mining_defaults.py` and, for the Slack notice,
+     `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+990. **Decision and review text drawn from per-item reads is refused, and capture review
+     reads the caller's own kept captures** (no migration; nothing stored). N refuses
+     `decision.record`, `decision.outcome` and a `decision.review` correction, note or
+     reject reason 422 `derived_from_mirror` when the item entries of the writer's run, or
+     of its writer identity's reads within `labels_token_run_window_s`, attribute the
+     text, holds them 503 `derivation_pending` while those reads are not all recorded, and
+     writes nothing ([decisions and user
+     corrections](labels.md#decisions-and-user-corrections)). N-1 stores the same text as
+     an ordinary decision, outcome or review record. So while both serve, such a call, or
+     its retry, that reaches an N-1 replica is stored, and the decision, its outcome or its
+     corrected fields are served to every reader of the namespace, and a note or reason to
+     its writers. That text carries no item, so nothing tells it apart once every replica
+     runs N: its writer revises or deletes it as any other. N's `memory.proposals` counts,
+     lists and previews the caller's own kept captures at `include_per_item: "own"`, and
+     at `true` those of a set a collection limit clamps, and its Postgres barrier waits for
+     their shadow; N-1 reads none of them, so the same listing counts them on an N replica
+     and leaves them out on an N-1 one. N stores nothing N-1 does not, so a rollback needs
+     no step, and N-1 then stores such text again. `tests/unit/test_per_item_write.py`,
+     `tests/unit/test_decision_ops.py`, `tests/unit/test_decision_review_marks.py`,
+     `tests/unit/test_decision_review_revisions.py` and
+     `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+991. **`memory.ask` neither serves nor stores an answer for an ask that shows source
      passages, whatever the probation hold is set to** (no migration; no wire field
      added or removed; a stored answer's key is unchanged). Where stored answers are on,
      by `LOOM_MEMORY_ASK_PRECEDENTS` or by a request's `precedents: true`, N looks up no

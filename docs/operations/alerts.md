@@ -992,17 +992,21 @@ First steps:
   source's entry.
 - Health's **Decision mining spend** section (Is it working) shows what each source spent
   today and over the last 7 days, in UTC.
+- `loom knowledge source inspect` and the source card print the source's budget, what it
+  spent today and the documents queued.
 
 Remedies: raise the source's daily budget, or narrow what it mines, with
-`loom call knowledge.source.update` and `mining`. Only the fields sent change:
+`loom knowledge source update` (or the source card's budget, for a namespace
+administrator). Only the flags given change:
 
 ```bash
-loom call knowledge.source.update namespace=team name=support 'mining:={"daily_budget_usd": 50}'
-loom call knowledge.source.update namespace=team name=support 'mining:={"select": {"channels": ["C0DESIGN1"]}}'
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select channels=C0DESIGN1
 ```
 
-`reset` returns a field to the deployment's value, or a selection or exclusion list to
-none. Documents a narrower selection leaves out are skipped at their next choice, and the
+`--mining-budget default` returns the budget to the deployment's value, and
+`--mining-select all` and `--mining-exclude none` clear the selection and the exclusions.
+Documents a narrower selection leaves out are skipped at their next choice, and the
 queued ones the budget then allows are mined.
 
 A source id the log line names that `knowledge.source.list` does not hold is a namespace's

@@ -19,6 +19,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceMiningView,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
     KnowledgeSourceUnshare,
@@ -314,6 +315,33 @@ def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
     assert not any("profile" in line for line in _shown(monkeypatch, capsys, _plain()))
     bare = _shown(monkeypatch, capsys, _plain(profile=SourceProfile(), profile_version=1))
     assert "  container: none" in bare and "  extractors: 0 rules" not in bare
+
+
+def test_a_source_s_decision_mining_prints_the_card_s_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the view prints as its raw fields rather than the lines the source card
+    prints (`sdk/testdata/mining_view_lines.json`), or an answer without it prints a block."""
+    view = KnowledgeSourceMiningView(
+        origin="issue",
+        default_reason="origin_not_listed",
+        daily_budget_usd=25.0,
+        quiet_period_s=21_600,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(kind="linear", mining=view))
+    assert lines[-5:] == [
+        "Decision mining: off. Off by default: issue sources are not mined until their decision "
+        "quality check passes.",
+        "Mines everything",
+        "Daily budget: $25 (deployment default)",
+        "Spent today (UTC): $0",
+        "Quiet period: 6 h (deployment default)",
+    ]
+    assert not any(line.startswith("mining:") for line in lines)
+    never = KnowledgeSourceMiningView(not_mined="Decisions are mined only from a source shown.")
+    lines = _shown(monkeypatch, capsys, _plain(mining=never))
+    assert lines[-1] == "Decision mining: not mined. Decisions are mined only from a source shown."
+    assert not any("Decision mining" in line for line in _shown(monkeypatch, capsys, _plain()))
 
 
 def test_an_admin_s_unread_record_prints_under_not_read(

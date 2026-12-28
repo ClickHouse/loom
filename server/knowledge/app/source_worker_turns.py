@@ -1292,6 +1292,8 @@ def _claimed(
                 selection=config.selection,
                 changed_since=False,
                 full=True,
+                page_size_floor=settings.knowledge_page_size_floor,
+                page_retries=settings.knowledge_page_retries,
                 access="mirrored" if mirrored else "namespace",
                 permission_lag_bound_s=copy_bound_s(src, config),
                 qualify=None,

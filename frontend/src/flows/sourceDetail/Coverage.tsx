@@ -325,7 +325,7 @@ export function Coverage({
   caller,
   hidden,
   channels,
-  waitingAtMining = false,
+  waitingAtMining = 0,
   onWaitingChanged,
 }: {
   org: string;
@@ -335,8 +335,9 @@ export function Coverage({
   /** The source's details are withheld from this caller. */
   hidden: boolean;
   channels: ChannelControls;
-  /** The waiting list starts on the page of the channels waiting for the mining notice. */
-  waitingAtMining?: boolean;
+  /** How many times the channels waiting for the mining notice were asked for: each ask
+   *  starts the waiting list again on their page, and 0 on its first. */
+  waitingAtMining?: number;
   /** Channels waiting for their notice were confirmed: the details are read again. */
   onWaitingChanged: () => void;
 }) {
@@ -378,12 +379,14 @@ export function Coverage({
       {controls ? (
         <>
           <WaitingChannels
+            // Asked for the mining group: the list starts again on its page.
+            key={waitingAtMining}
             org={org}
             namespace={namespace}
             detail={detail}
             expired={channels.expired}
             focusAfterId={channels.headingId}
-            atMining={waitingAtMining}
+            atMining={waitingAtMining > 0}
             onChanged={onWaitingChanged}
           />
           <SlackChannelsSection detail={detail} controls={channels} />

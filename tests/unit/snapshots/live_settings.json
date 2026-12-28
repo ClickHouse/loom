@@ -234,6 +234,7 @@
  "knowledge_mail_mailboxes_per_source_max",
  "knowledge_mail_messages_per_thread_max",
  "knowledge_mail_thread_window_days",
+ "knowledge_mine_decisions_default_origins",
  "knowledge_mining_queue_alert_days",
  "knowledge_mining_quiet_period_seconds",
  "knowledge_mode_advice_cache_repeat_share",
