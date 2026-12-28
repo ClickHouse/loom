@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from loom.cli_memory_import import RESERVED_TRACES
+from loom.cli_skill import DECLARED_SOURCE_CLASSES
 from loom.errors import LoomError
 
 Row = dict[str, Any]
@@ -525,6 +526,7 @@ async def _set_pin(
             "tags",
             "entities",
             "source_trace",
+            "source_resource_id",
             "stage",
             "char_limit",
             "valid_at",
@@ -533,8 +535,11 @@ async def _set_pin(
         if head.get(k) is not None
     }
     # The op refuses a trace the server stamps on its own writes: the pin leaves it out.
-    if str(fields.get("source_trace") or "").startswith(RESERVED_TRACES):
+    if fields.get("source_trace", "").startswith(RESERVED_TRACES):
         del fields["source_trace"]
+    # A body that names no class stores the row as the caller's own statement.
+    if head.get("source_class") in DECLARED_SOURCE_CLASSES:
+        fields["source_class"] = head["source_class"]
     # An omitted list lets paths in the text replace explicit file bindings.
     fields["files"] = list(dict.fromkeys([*head.get("files", []), *(files or [])]))
     result = await agent.call(

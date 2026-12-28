@@ -256,21 +256,29 @@ async def test_distinct_session_and_monthly_run_windows() -> None:
     assert await review._usage(agent, "key", NOW) is None
 
 
-# Fails when a pin sends back a trace the server stamps on its own writes, which the op
-# refuses from a caller (422): a copy or a correction could then be neither pinned nor
-# bound to files.
-@pytest.mark.parametrize("trace", ["copy_rule:r1", "correction:c1", "live.proven:q1"])
-async def test_a_pin_leaves_out_a_trace_the_server_reserves(trace: str) -> None:
+# Fails when a pin sends back a trace the op refuses from a caller (422), or drops the
+# class and resource of text that is not the caller's own, which the op then stores as
+# asserted.
+@pytest.mark.parametrize(
+    ("trace", "sent"),
+    [("copy_rule:r1", None), ("correction:c1", None), ("notes/a.md", "notes/a.md")],
+)
+async def test_a_pin_leaves_out_a_reserved_trace_and_keeps_the_row_s_source(
+    trace: str, sent: str | None
+) -> None:
     item = {"agent": "a", "memory_key": "k", "memory_id": "m", "content_sha256": "h"}
     head = {"value": "v", "memory_type": "semantic", "source_trace": trace}
+    source = {"source_class": "imported", "source_resource_id": "res-1"}
     agent = SimpleNamespace(call=AsyncMock(return_value={"memory_id": "m", "pinned": True}))
-    await review._set_pin(agent, item, head, preview=False)
+    await review._set_pin(agent, item, {**head, **source}, preview=False)
     op, body = agent.call.await_args.args
-    assert op == "memory.pin" and "source_trace" not in body
+    assert op == "memory.pin" and body.get("source_trace") == sent
     assert body["value"] == "v" and body["if_match_sha256"] == "h"
-    # A caller's own trace goes back with the row.
-    await review._set_pin(agent, item, {**head, "source_trace": "notes/a.md"}, preview=False)
-    assert agent.call.await_args.args[1]["source_trace"] == "notes/a.md"
+    assert {k: body[k] for k in source} == source
+    # The server stamps every class a caller may not declare.
+    for stamped in ("asserted", "extracted", "observed"):
+        await review._set_pin(agent, item, {**head, "source_class": stamped}, preview=False)
+        assert "source_class" not in agent.call.await_args.args[1]
 
 
 def test_rotation_stops_if_a_pin_cannot_be_accounted_for() -> None:
