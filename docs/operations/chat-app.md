@@ -273,8 +273,9 @@ Loom's consent link: "To include documents only you can open, let the app read a
 here: _link_. The link works for a short time; send "_word_" here for a new one. The app
 reads as you only in this conversation, and you can revoke this in Loom under Settings →
 Connected accounts → Bots that read as you." _word_ is `ui.commands.sources`, the
-command that shows a fresh link at any time; the expired callback page names it too. A consent that ends soon gets "Your permission for the app to read as
-you ends soon. Renew it: _link_". Each line is a normal message in the asker's direct
+command that shows a fresh link at any time; the expired callback page names it too.
+A consent that ends soon gets "Your permission for the app to read as you ends soon.
+Renew it: _link_". Each line is a normal message in the asker's direct
 conversation with the app, never an ephemeral one, and goes to a person at most once
 per `delegation.prompt_interval_days` (7 by default), whichever replica answers. Within
 the interval the app makes no `delegation.consent_link` call, which Loom records; a link
