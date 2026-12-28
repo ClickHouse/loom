@@ -158,6 +158,7 @@ describe("a branch's settings", () => {
     const editor = await change("Depends on");
     const save = editor.getByRole("button", { name: "Save" });
     expect(editor.getByRole("textbox")).toHaveValue("");
+    expect(editor.getByRole("textbox")).toHaveAccessibleDescription(/Leave the field empty to clear all dependencies/);
     expect(save).toBeDisabled();
     fireEvent.click(editor.getByRole("checkbox", { name: /Replace the entire list/ }));
     fireEvent.click(save);
@@ -223,6 +224,7 @@ describe("a branch's settings", () => {
     const editor = await change("Access token");
     const input = editor.getByLabelText("New access token");
     expect(input).toHaveValue("");
+    expect(input).toHaveAccessibleDescription(/git\.example\/acme\/app\.git/);
     const save = editor.getByRole("button", { name: "Save" });
     fireEvent.change(input, { target: { value: "entered-value" } });
     fireEvent.click(save);

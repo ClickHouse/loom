@@ -98,11 +98,12 @@ export function RepositorySettingEditor({
     >
       {field === "access_token_stored" && (
         <>
-          <p className="mb-3 text-sm text-text-muted wrap-anywhere">
+          <p id="repository-token-hint" className="mb-3 text-sm text-text-muted wrap-anywhere">
             Loom checks the new token against {settings.remote} before storing it encrypted.
           </p>
           <PasswordField
             id="repository-new-token"
+            aria-describedby="repository-token-hint"
             label="New access token"
             autoComplete="off"
             value={token}
@@ -115,6 +116,7 @@ export function RepositorySettingEditor({
         <div className="space-y-3">
           <TextField
             id="repository-dependencies"
+            aria-describedby="repository-dependencies-hint"
             label="Namespaces, separated by commas"
             value={dependencies}
             onChange={(v) => {
@@ -123,7 +125,7 @@ export function RepositorySettingEditor({
             }}
             disabled={busy}
           />
-          <p className="text-sm text-text-muted">
+          <p id="repository-dependencies-hint" className="text-sm text-text-muted">
             Only namespaces you can read are shown. Leave the field empty to clear all dependencies.
           </p>
           <Checkbox
