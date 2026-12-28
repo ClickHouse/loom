@@ -200,8 +200,9 @@ class Erasure:
     # The saga's id once known, and its last census (erasure.status `census`).
     ref: str = ""
     census: dict[str, int] = field(default_factory=dict)
-    # The fault it was sent during, and when a server took the request.
-    fault: str = ""
+    # When the request was first sent, and when a server took it. A request no server took
+    # leaves the state `refused`, and what it met in `failure_reason`.
+    asked: float | None = None
     accepted: float | None = None
 
     def namespaces(self) -> tuple[str, ...]:
@@ -731,7 +732,8 @@ def invariant_2(
         if e.state == "failed":
             report.add("I2", f"erasure {e.id} ({e.scope_type})", f"failed: {e.failure_reason}")
         elif e.t_done is None:
-            report.add("I2", f"erasure {e.id} ({e.scope_type})", "never completed")
+            why = f": {e.failure_reason}" if e.failure_reason else ""
+            report.add("I2", f"erasure {e.id} ({e.scope_type})", f"never completed{why}")
     for f in snapshot.finds:
         if f.row.get("org") in deleted or sentinel_org(f.sentinel) in deleted:
             report.add("I2", place(f.store, f.table), f"{f.sentinel} left of deleted org")

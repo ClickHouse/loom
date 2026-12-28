@@ -1838,10 +1838,12 @@ census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing 
 statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
 the gate releases the held statements and judges the other checks, not the stale-term one.
 
-A run also fails on a phase past its budget or when the host's memory use, sampled every
-five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
-answers by code, the failover rebuild and reconcile times, and the copies of an erased write
-found outside the erasure's scope.
+A run also fails on a phase past its budget or when the host's memory use, sampled every five
+seconds, peaks above 12 GB. It reports, not gates, what the preload stored, each fault's stop
+time and 5xx answers by code, the writes it met by outcome, the erasures sent for it that a
+server took only after its heal or never, the writes each contended erasure met, the failover
+rebuild and reconcile times, and the copies of an erased write found outside the erasure's
+scope.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.

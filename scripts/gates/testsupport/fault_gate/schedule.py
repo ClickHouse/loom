@@ -159,10 +159,10 @@ class Phase:
     steps: tuple[Step, ...] = ()
 
 
-def _burst(at_s: float) -> Step:
+def _burst(at_s: float, server: str = "A") -> Step:
     # Writes in flight for the kill in the next step to cut: the writers' own rate leaves
-    # about none.
-    return Step("bulk_burst", at_s, args={"calls": 4, "entries": 10})
+    # about none. `server` reaches the store the step kills.
+    return Step("bulk_burst", at_s, args={"calls": 4, "entries": 10, "server": server})
 
 
 def _erase(at_s: float, fault: str) -> Step:
@@ -251,7 +251,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             "F8",
             5,
             (
-                _burst(0),
+                _burst(0, server="B"),
                 Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
                 Step("switch_b_to_ch1"),
                 _erase(5, "F8a"),
@@ -301,8 +301,8 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         ),
         # Every server reaches replica 1, as a self-hosted replicated cluster must
         # (docs/architecture/clickhouse.md, "What sequential consistency covers"), so F8a
-        # loses the other one. Each heal waits until both replicas caught up; R compares
-        # them once the writers stop.
+        # loses the other one, and its burst leaves parts replica 2 has yet to copy.
+        # Each heal waits until both replicas caught up; R compares them once the writers stop.
         Phase(
             "F8",
             6,
