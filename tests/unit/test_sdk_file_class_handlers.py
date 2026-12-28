@@ -197,9 +197,11 @@ def test_nested_and_competing_methods_do_not_resolve_the_action() -> None:
 
 def test_the_source_span_must_still_match_the_direct_method() -> None:
     sources = dict(zip(_PAIR, (_COPY, _RETRY), strict=True))
-    catalog = _catalog(_listing(sources))
-    changed = {**sources, _PAIR[0]: "\n" + _COPY.removesuffix("\n")}
-    eager = catalog.with_sources(changed, expected_commit=_COMMIT)
+    files = _listing(sources)
+    files[0]["declarations"][1]["end_line"] -= 1
+    catalog = _catalog(files)
+    assert catalog.source_paths_for(_READING, expected_commit=_COMMIT)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert eager
     assert not eager.shortlist(_READING, expected_commit=_COMMIT)
 
@@ -230,7 +232,9 @@ def test_the_verb_test_still_means_a_check_with_two_compound_names(pattern: str)
     _check(left + " and " + right + "?", first, second, _PAIR)
     _check(right + " and " + left + "?", first, second, _PAIR[::-1])
     _check(left + " and " + right.replace("test ", "test  ") + "?", first, second, _PAIR)
-    _check(left + " and " + right.replace("test ", "write tests for ") + "?", first, second, ())
+    _check(
+        left + " and " + right.replace("test ", "write tests to check ") + "?", first, second, ()
+    )
 
 
 def test_a_passive_request_cannot_be_used_as_an_observation() -> None:
@@ -461,6 +465,7 @@ def test_the_report_can_use_an_alias_for_the_first_decoder(alias: str) -> None:
     [
         "True or value",
         "value or 1",
+        "value or not False",
         "not (False and value)",
         "True or (value and self)",
         "(True or value) is True",
@@ -480,6 +485,7 @@ def test_a_name_in_a_short_circuited_test_does_not_make_a_later_match_reachable(
     "prefix,guard",
     [
         ("", "False and self.title"),
+        ("", "not True and self.title"),
         ("from typing import TYPE_CHECKING\n", "TYPE_CHECKING"),
         ("import typing as t\n", "t.TYPE_CHECKING"),
         ("from typing import TYPE_CHECKING as checking\n", "checking and self.title"),

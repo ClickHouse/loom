@@ -354,6 +354,8 @@ if the bytes are not valid UTF-8?” Another example is “How does Reader
 report a decoding failure and where does Predicate check for a match at
 the start of the text?” In Python source catalogs up to 1 MiB with the
 optional parser installed, these checks take precedence over names.
+The check stops at a branch whose condition uses `and`, `or` or a
+conditional expression.
 If the catalog abstains, the source index can suggest files for a question
 of up to 256 ASCII characters. It compares whole files, 48-term passages
 and declarations.

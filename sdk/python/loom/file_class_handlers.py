@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_class_operands import _barriers
+from loom.file_class_operands import _barriers, _constant_guard
 from loom.file_conflicts import only_implementation
 from loom.file_intent import sentences, simple_report
 from loom.file_keyed_records import private_member, replacements
@@ -228,21 +228,10 @@ def _stop(step: ast.stmt) -> bool:
     """Follow only simple branches to a handler, prefix check or copy."""
     if not isinstance(step, ast.If):
         return not isinstance(step, (ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass))
-    # Comparisons and calls can wrap a short-circuited expression.
-    seen_name = False
-    for node in ast.walk(step.test):
-        if isinstance(node, ast.Name):
-            seen_name = True
-        if isinstance(node, ast.BoolOp) and any(
-            isinstance(operand, ast.Constant) and bool(operand.value) == isinstance(node.op, ast.Or)
-            for operand in node.values
-        ):
-            return True
-        if isinstance(node, ast.IfExp) and not any(
-            isinstance(n, ast.Name) for n in ast.walk(node.test)
-        ):
-            return True
-    return not seen_name
+    # A short circuit can hide inside a call or comparison.
+    return _constant_guard(step) or any(
+        isinstance(n, (ast.BoolOp, ast.IfExp)) for n in ast.walk(step.test)
+    )
 
 
 def _actions(fn: ast.FunctionDef, guards: frozenset[str]) -> Iterator[bytes]:
