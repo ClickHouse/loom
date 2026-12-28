@@ -148,9 +148,11 @@ def pg_reach_sql(
 ) -> str:
     """`reach_sql`'s predicate for a Postgres statement: `namespace` and `writer` are the
     statement's expressions for a row's namespace and for who wrote its session, and the
-    arrays are appended to `args` and named by their numbers. A row before its namespace's
-    retention window, read from `time_column`, is left out too (the term and its two
-    arrays are dropped when no namespace has a window)."""
+    arrays are appended to `args` and named by their numbers. It reads the namespaces
+    alone, not their derived shadows: no Postgres statement that takes it reads a shadow's
+    turns or the label condition that admits them. A row before its namespace's retention
+    window, read from `time_column`, is left out too (the term and its two arrays are
+    dropped when no namespace has a window)."""
     everyone, mine_only = reach.split()
     args += [everyone, mine_only, list(reach.mine)]
     n = len(args)

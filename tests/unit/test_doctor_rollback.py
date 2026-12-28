@@ -642,7 +642,11 @@ def test_a_target_that_leaves_kept_versions_beside_checks_the_disclosure_option_
         kept=1,
     )
     lines = _lines(KEPT_SIDES_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_disclosure_off", "rollback_conversation_turns"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_disclosure_off",
+        "rollback_conversation_turns",
+    ]
     assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
 
 
