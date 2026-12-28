@@ -6,7 +6,7 @@ import ast
 import re
 from collections.abc import Mapping
 from functools import cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_class_operands import _barriers
 from loom.file_intent import paired_locations
@@ -101,7 +101,7 @@ def paths(
     return None
 
 
-def _stored(fn: ast.FunctionDef, parser: str) -> str:
+def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
     """Require the direct result of the imported parser in the constructor."""
     args = [a.arg for a in fn.args.args]
     names = _bindings(fn, namespace_only=True)
@@ -109,14 +109,14 @@ def _stored(fn: ast.FunctionDef, parser: str) -> str:
     if (
         len(args) < 2
         or not body
-        or names[parser]
+        or names[parser.name]
         or names["self"] != 1
         or names[args[1]] != 1
         or _barriers(body[:-1]).intersection(body[:-1])
         or any(
             isinstance(node, ast.Return)
             or isinstance(node, ast.AnnAssign)
-            and _name(node.target) == parser
+            and _name(node.target) == parser.name
             for node in ast.walk(fn)
         )
     ):
@@ -132,8 +132,11 @@ def _stored(fn: ast.FunctionDef, parser: str) -> str:
                 return ""
     match step:
         case ast.Assign([target], ast.Call(ast.Name(callee), [ast.Name(arg)], keywords)) if (
-            callee == parser and arg == args[1]
+            callee == parser.name and arg == args[1]
         ):
+            # A default lookup does not establish that the caller supplied options.
+            if bool(keywords) != bool(parser.args.kwarg):
+                return ""
             if keywords and not (
                 len(keywords) == 1
                 and keywords[0].arg is None
@@ -220,12 +223,18 @@ def _input(
     return False
 
 
-def _slot(tree: ast.Module, constructor: str, call: ast.Call, field: str) -> str:
+class _Module(NamedTuple):
+    tree: ast.Module
+    names: Mapping[str, int]
+    redirected: frozenset[str]
+
+
+def _slot(module: _Module, constructor: str, call: ast.Call, field: str) -> str:
     """Only direct arguments to a named tuple give a known field order."""
     if any(isinstance(a, ast.Starred) for a in call.args):
         return ""
     cls = next(
-        (c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == constructor), None
+        (c for c in module.tree.body if isinstance(c, ast.ClassDef) and c.name == constructor), None
     )
     if not cls or cls.decorator_list or cls.keywords or bool(getattr(cls, "type_params", ())):
         return ""
@@ -237,21 +246,17 @@ def _slot(tree: ast.Module, constructor: str, call: ast.Call, field: str) -> str
                 and n.module == "typing"
                 and not n.level
                 and any(a.name == base and not a.asname for a in n.names)
-                for n in tree.body
+                for n in module.tree.body
             )
         case [ast.Attribute(ast.Name("typing"), "NamedTuple")]:
             base = "typing"
             imported = any(
                 isinstance(n, ast.Import) and any(a.name == base and not a.asname for a in n.names)
-                for n in tree.body
+                for n in module.tree.body
             )
         case _:
             return ""
-    if (
-        not imported
-        or _bindings(tree, namespace_only=True)[base] != 1
-        or base in _scope(tree).redirected
-    ):
+    if not imported or module.names[base] != 1 or base in module.redirected:
         return ""
     fields = []
     required = set()
@@ -283,7 +288,7 @@ def _slot(tree: ast.Module, constructor: str, call: ast.Call, field: str) -> str
     return _name(slots[field]) if field in slots and required.issubset(slots) else ""
 
 
-def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
+def _preserved(fn: ast.FunctionDef, field: str, module: _Module) -> bool:
     """Find a None-preserving conversion in the matching result slot."""
     body = _body(fn)
     if not body or fn.decorator_list or not isinstance(body[-1], ast.Return):
@@ -296,8 +301,8 @@ def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
         or fn.args.kwonlyargs
         or fn.args.vararg
         or not (constructor := _name(result.func))
-        or _bindings(tree, namespace_only=True)[constructor] != 1
-        or constructor in _scope(tree).redirected
+        or module.names[constructor] != 1
+        or constructor in module.redirected
         or any(
             isinstance(n, (ast.Yield, ast.YieldFrom))
             or isinstance(n, ast.Return)
@@ -310,7 +315,7 @@ def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
     names = _bindings(fn, namespace_only=True)
     if names[field] != 1 or names[constructor]:
         return False
-    slot = _slot(tree, constructor, result, field)
+    slot = _slot(module, constructor, result, field)
     if not slot or names[slot] != 1:
         return False
     for i, step in enumerate(body[:-1]):
@@ -335,8 +340,6 @@ def sites(
     link, owner = pairing
     a, b = link.caller, link.target
     paths = (a.path, b.path)
-    if not all(path in sources for path in paths):
-        return frozenset()
     try:
         for path in paths:
             if path not in trees:
@@ -346,16 +349,16 @@ def sites(
     origin, target = trees[a.path], trees[b.path]
     bindings = cache(_bindings)
     start = _bindings(origin, namespace_only=True)
-    end = _bindings(target, namespace_only=True)
+    module = _Module(target, _bindings(target, namespace_only=True), _scope(target).redirected)
     redirected = _scope(origin).redirected
     changed = replacements(origin)
     if (
         start[owner.name] != 1
         or (owner.name, a.name) in changed
         or start[b.name] != 1
-        or end[b.name] != 1
+        or module.names[b.name] != 1
         or start["*"]
-        or end["*"]
+        or module.names["*"]
         or start["property"]
         or start["str"]
         or start["isinstance"]
@@ -364,11 +367,13 @@ def sites(
         or not (parser := _function(catalog, target, b.path, b.name))
         or any(getattr(node, "type_params", ()) for node in (*member, parser))
         or not redirected.isdisjoint((owner.name, a.name, b.name, "property", "isinstance", "str"))
-        or b.name in _scope(target).redirected
-        or not (receiver := _stored(member[1], b.name))
+        or b.name in module.redirected
+        or not (receiver := _stored(member[1], parser))
     ):
         return frozenset()
     fields = set()
+    init = member[1].args
+    consumed = {a.arg for a in (*init.args, *init.kwonlyargs)}
     for fn in member[0].body:
         if (
             isinstance(fn, ast.FunctionDef)
@@ -377,8 +382,9 @@ def sites(
             and not private(fn.name)
             and (owner.name, fn.name) not in changed
             and (field := _write(fn, receiver))
+            and (not parser.args.kwarg or field not in consumed)
             and (row := indexed_method(owner, fn.name, catalog._owners.get(fn.name, ())))
             and _member(origin, owner, row, bindings=bindings, allow_property=True)
         ):
             fields.add(field)
-    return frozenset((link, field) for field in fields if _preserved(parser, field, target))
+    return frozenset((link, field) for field in fields if _preserved(parser, field, module))

@@ -289,3 +289,19 @@ def test_an_early_constructor_return_can_skip_the_parser() -> None:
         "        self.parts =", "        if not name: return\n        self.parts ="
     )
     _check({**_FILES, _WRITER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
+    source = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(path, **opts):\n"
+        "    defaults = {'fragment': None}\n"
+        "    fragment = opts.get('fragment', defaults['fragment'])",
+    )
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+    writer = _RENDER.replace("self, name", "self, name, **options").replace(
+        "parse_address(name)", "parse_address(name, **options)"
+    )
+    _check({_WRITER: writer, _LOADER: source}, _QUERY, _EXPECT, links=_LINKS)
+    captured = writer.replace("name, **options):", "name, fragment=None, **options):")
+    _check({_WRITER: captured, _LOADER: source}, _QUERY, (), links=_LINKS)

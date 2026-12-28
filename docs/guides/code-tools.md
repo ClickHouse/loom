@@ -514,8 +514,9 @@ an empty fragment from a missing one, and where does that difference
 affect the bytes returned for the URL?” The client checks how the
 parser preserves a missing value and how a method adds the delimiter
 before encoding. The constructor must store the result of a cataloged
-call to the parser, which must return a `NamedTuple` defined in the parser’s
-module. Check the input to see which value the parser got.
+call to the parser. The parser must return a `NamedTuple` defined in its
+module. When the parser reads keyword options, the constructor must
+forward them. Check the input to see which value the parser got.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
