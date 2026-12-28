@@ -42,8 +42,12 @@ A repository the installation lists, or one GitHub answers the token for (a list
 stopped early can miss one), is read, unless it is private and no person attested that
 the namespace's readers are its audience. A rate limit and a refused credential end the
 turn; a repository the turn cannot read, or whose listing fails, is `no_access` with the
-reason in its state, fails the turn and keeps its stamp, and the others are read; one the
-turn reads is `ok` again. A page past the client's byte bound is asked again in smaller
+reason in its state and keeps its stamp, and the others are read; one the turn reads is
+`ok` again. Each repository is a container of the source (`source_containers`), recorded
+at the turn's end from its status (`_note_repositories`): a `no_access` one holds only
+itself, its synced-through time kept, and the turn ends ok unless every repository the
+source holds, withdrawn ones aside, is `no_access`, one the turn did not reach by the
+status it last recorded. A page past the client's byte bound is asked again in smaller
 pages first, and the page after it in a full one. A page of issues, comments or the
 installation's list that fails with a server error or no answer is asked again at half the
 size, down to the operator's floor and a few times at most, with no try starting once the
@@ -141,6 +145,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
 )
 from server.knowledge.domain.removals import Mechanism
+from server.knowledge.domain.source_containers import ContainerHealth
 from server.knowledge.domain.sources import (
     BACKFILL_STATUSES,
     NO_ACCESS_KEY,
@@ -188,6 +193,13 @@ _CURSORS: Final = ("stamp", "full_since", "full_listed_at", "ignore_digest")
 CURSORS_LEFT = "cursors_left"
 # The turn statuses that end every read of the turn: its board step reads nothing then.
 _TURN_ENDED: Final = frozenset({"rate_limited", "credential_invalid"})
+# A repository's container health by its status; a withdrawn one is no longer read.
+_HEALTH: Final[Mapping[str, ContainerHealth]] = {
+    "ok": "ok",
+    "rate_limited": "rate_limited",
+    "no_access": "no_access",
+    WITHDRAWN: "stopped",
+}
 
 
 def application(credential: str) -> github_feed.Application:
@@ -238,6 +250,9 @@ class _Repository:
     written_pulls: set[str] = field(default_factory=set)  # the pull requests the turn wrote
     # The start of the turn's listing of changes, once it reached its end.
     listed_at: str = ""
+    # Why the turn could not read it (`_no_access`, `_stuck`): the turn's error when it
+    # could read none of its repositories.
+    failed_with: str = ""
 
 
 @dataclass
@@ -272,6 +287,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     kept = _states_of(detail)
     items = github.repositories_of(src)
     keys = list(items)
+    result.container_ids = frozenset(keys)
     whole = sync.full_due({"full_listed_at": detail.get(INSTALLATION_LISTED, "")})
     opened = await _installation(src, run, result, keys, whole=whole)
     if opened is None:
@@ -281,11 +297,6 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     inst, installed = opened
     # With no repository's stamp, the turn begins the source's first listing, from its start.
     result.walk_began = bool(keys) and not any(_stamped(kept.get(k) or {}) for k in keys)
-    if whole:
-        # Complete or not: a list that never completes (a page that keeps failing, or one
-        # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
-        # every turn. An incomplete one counts no withdrawal, so it only delays one.
-        result.kind_state[INSTALLATION_LISTED] = utc_now().isoformat()
     stored = await sync.stored_copies_with_room(src, result)
     by_repo = _by_repository(result.copies or ())
     # A held issue a required suite released is named by a full listing alone.
@@ -325,6 +336,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             stuck_after = len(read)
         if not go_on:
             break
+    _note_repositories(result, read, named, kept)
     candidates = _candidates(read, kept, named, by_repo, lookups=go_on)
     decided = await _retire(src, run, result, candidates, read, by_repo, inst=inst, states=kept)
     retired = _retired(candidates, by_repo, result.addresses_touched)
@@ -340,6 +352,47 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
+
+
+def _note_repositories(
+    result: sync.TurnResult,
+    read: Collection[_Repository],
+    named: Collection[str],
+    states: Mapping[str, Any],
+) -> None:
+    """Each repository the turn read as a container of the source, named by its key, with
+    the health its status maps to (`_HEALTH`) and its status reason as the code, or the
+    health itself for a rate-limited one. An `ok` one is synced through the start of its
+    listing of changes, less the stamp's margin, once that listing reached its end; any
+    other keeps its time, and a repository the turn did not reach keeps its entry. Each
+    waiting issue counts under its repository (`listed_in`), which keeps that repository's
+    time (`source_sync._record_containers`). The turn fails, with the first error it met,
+    only when none of the source's repositories reads, withdrawn ones aside, by their
+    `states`: this turn's for the ones it read, the stored ones for the ones it did not
+    reach. A turn the pass bound cut after one failing repository fails no source whose
+    other repositories read."""
+    result.listed_in = {
+        f: key for f in (*result.waits, *result.waited) if (key := _repository_of(f)) in named
+    }
+    for repo in read:
+        if (health := _HEALTH.get(str(repo.state.get("status") or ""))) is None:
+            continue
+        listed = parse_iso_aware(repo.listed_at) if health == "ok" else None
+        synced = listed - timedelta(seconds=sync.STAMP_SKEW_S) if listed is not None else None
+        # A rate limit leaves the reason an earlier failure set, which is not its own.
+        reason = "" if health == "rate_limited" else str(repo.state.get("status_reason") or "")
+        result.container(
+            repo.key,
+            name=repo.key,
+            health=health,
+            synced_through=synced.isoformat() if synced is not None else None,
+            # A renamed repository's reason names the new one: its code alone.
+            error="" if health == "ok" else reason.partition(":")[0] or health,
+        )
+    failed = [r.failed_with for r in read if r.failed_with]
+    statuses = [(states.get(k) or {}).get("status") for k in named]
+    if failed and all(s == "no_access" for s in statuses if s != WITHDRAWN):
+        result.fail("failed", failed[0])
 
 
 def _stamped(state: Mapping[str, Any]) -> bool:
@@ -406,9 +459,9 @@ async def _installation(
 ) -> tuple[Installation, _Installed] | None:
     """The installation's token and the repositories its list names: the whole list when
     `whole`, else as far as it names the source's `keys`; None when the credential or a
-    rate limit ends the turn, with the reason in `result`. The installation goes into
-    `result` too, which the turn's revalidation pass reads through
-    (`revalidation_github`)."""
+    rate limit ends the turn, with the reason in `result`. A whole list read records when
+    (`INSTALLATION_LISTED`). The installation goes into `result` too, which the turn's
+    revalidation pass reads through (`revalidation_github`)."""
     try:
         credential = await source_ops.credential_for(src, deadline=run.budget.stop_after)
     except (ValidationError, TimeoutError):
@@ -440,6 +493,11 @@ async def _installation(
         )
         result.fail(status, sync.client_error(e))
         return None
+    if whole:
+        # Complete or not: a list that never completes (a page that keeps failing, or one
+        # past `github_issues.MAX_REPOSITORY_PAGES`) is read whole once a full interval, not
+        # every turn. An incomplete one counts no withdrawal, so it only delays one.
+        result.kind_state[INSTALLATION_LISTED] = utc_now().isoformat()
     by_name = {r.full_name: r for r in found}
     by_id = {r.repo_id: r for r in found}
     result.upstream = inst
@@ -764,7 +822,7 @@ async def _listing(
             )
         except github_issues.TooLarge:
             if not (size := github_issues.smaller_page(size)):
-                return _no_access(result, repo, "too_large")
+                return _no_access(repo, "too_large")
             url = ""  # the same page again, from where it started, smaller
             continue
         except page_step.PageStuck as e:
@@ -777,7 +835,7 @@ async def _listing(
             return None
         except github_issues.VendorError as e:
             # This repository's listing failed: its cursor stays, the others are read.
-            return _no_access(result, repo, _reason(e))
+            return _no_access(repo, _reason(e))
         if answered < size:
             size = limit = answered
         for entry in (*page.issues, *(page.pulls if repo.pulls else ())):
@@ -1052,10 +1110,10 @@ async def _access(
     result: sync.TurnResult,
 ) -> bool | None:
     """Whether the turn reads the repository: True (it is `ok` unless its listing fails),
-    False (it is skipped this turn: `no_access` with the reason, which fails the turn, or
-    `withdrawn_pending`) or None (a rate limit or a refused credential ended the turn). One
-    the installation lists is read, and so is one GitHub answers the token for, which a
-    list that stopped early may have missed; a private one only once a person attested it.
+    False (it is skipped this turn: `no_access` with the reason, or `withdrawn_pending`) or
+    None (a rate limit or a refused credential ended the turn). One the installation lists
+    is read, and so is one GitHub answers the token for, which a list that stopped early may
+    have missed; a private one only once a person attested it.
     One a complete list lacks though it was installed, or that GitHub no longer answers for
     though it was read, is withdrawn (`_withdrawn`); one GitHub lists under another name by
     its id was renamed, and the item names the old one."""
@@ -1065,7 +1123,7 @@ async def _access(
     renamed = installed.by_id.get(known) if found is None and known is not None else None
     if renamed is not None:
         state.update(in_installation="1", withdrawn_listings=0)
-        return _no_access(result, repo, f"renamed: {renamed.full_name}")
+        return _no_access(repo, f"renamed: {renamed.full_name}")
     if found is not None:
         state["in_installation"] = "1"
     elif installed.complete and state.get("in_installation") == "1":
@@ -1084,9 +1142,9 @@ async def _access(
         except github_issues.NotFound:
             if installed.complete and known is not None:
                 return _withdrawn(repo, counting=installed.counting)
-            return _no_access(result, repo, "http_404")
+            return _no_access(repo, "http_404")
         except github_issues.VendorError as e:
-            return _no_access(result, repo, _reason(e))
+            return _no_access(repo, _reason(e))
     if _number(state.get("withdrawn_listings")) >= WITHDRAWN_AFTER:
         # Its issues were retired: every one is written again.
         _list_again(state)
@@ -1095,7 +1153,7 @@ async def _access(
     # id: never one that turned private, or was made again, since. A fresh read applies
     # the same rule to what the state records (`github.readable_id`).
     if found.private and found.repo_id not in github.attested_ids(src.kind_options):
-        return _no_access(result, repo, github.PRIVATE_UNATTESTED)
+        return _no_access(repo, github.PRIVATE_UNATTESTED)
     # Read this turn: what an earlier turn's failure or rate limit said no longer holds.
     state.update(status="ok", status_reason="", reset_at="")
     return True
@@ -1125,11 +1183,12 @@ def _reason(e: github_issues.VendorError) -> str:
     return f"http_{e.status}" if e.status else "bad_answer"
 
 
-def _no_access(result: sync.TurnResult, repo: _Repository, reason: str) -> bool:
-    """The repository is not read on this turn: its state says why, and the turn fails
-    naming it. False, as `_access` answers a skipped repository."""
+def _no_access(repo: _Repository, reason: str) -> bool:
+    """The repository is not read on this turn: its state says why, and its container
+    fails naming it (`_note_repositories`). False, as `_access` answers a skipped
+    repository."""
     repo.state.update(status="no_access", status_reason=reason, reset_at="")
-    result.fail("failed", f"no_access: {repo.key}")
+    repo.failed_with = repo.failed_with or f"no_access: {repo.key}"
     return False
 
 
@@ -1145,8 +1204,8 @@ def _stuck(
     reason, keeps every issue handled before the page and the stamp of the last whole
     page, so its next listing starts with the page, and records how it is stuck (`stuck`:
     the listing, the size, the tries and the reason it set) and since when, the first
-    turn's time kept while no page of that listing answers. The turn fails naming it, and
-    asks its later pages once. False, as `_no_access` answers."""
+    turn's time kept while no page of that listing answers. Its container fails naming
+    it, and the turn asks its later pages once. False, as `_no_access` answers."""
     at = (_stuck_of(repo.state, cursor) or {}).get("at")
     reason = page_step.reason_of(e.status)
     repo.stuck = result.page_stuck = True
@@ -1167,7 +1226,7 @@ def _stuck(
         e.tries,
         e.status,
     )
-    result.fail("failed", f"listing_stuck: {repo.key} {e}")
+    repo.failed_with = repo.failed_with or f"listing_stuck: {repo.key} {e}"
     return False
 
 

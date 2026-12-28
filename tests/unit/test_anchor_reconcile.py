@@ -994,15 +994,15 @@ async def test_needs_reparses_version_6_only_once_the_gate_opens() -> None:
 
 
 @pytest.mark.usefixtures("no_rules")
-async def test_version_6_without_decisions_stays_current() -> None:
-    """Fails when the gate opening re-parses every document an org holds, not only those
-    naming decisions."""
+@pytest.mark.parametrize("version", [6, 7])
+async def test_old_link_records_need_one_new_parse_even_without_decisions(version: int) -> None:
     cur, doc = _v6(names_decisions=False)
+    cur["parse_version"] = version
     rules = anchor_reconcile._Rules(ORG)
-    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True) is False
-    assert anchor_reconcile.anchor_grammar.parse_current(
-        cur["parse_version"], names_decisions=False, links_open=True
-    )
+    assert not await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=False)
+    assert await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True)
+    cur["parse_version"] = anchor_reconcile.anchor_grammar.PARSE_VERSION
+    assert not await anchor_reconcile.needs(ORG, cur, doc, rules, links_open=True)
 
 
 @pytest.mark.usefixtures("no_rules")

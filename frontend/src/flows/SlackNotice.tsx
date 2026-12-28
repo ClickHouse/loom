@@ -154,7 +154,6 @@ export function NoticeAttestation({
           onCheckedChange={(v) => onChange(v === true)}
           aria-describedby={described}
         />
-        {/* A div: the link's icon is a block element, which a paragraph may not hold. */}
         <div id={helpId} className="mt-1 text-xs text-text-muted">
           {help}{" "}
           <ExternalLink href={docsHref} size="sm">

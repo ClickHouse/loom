@@ -3816,6 +3816,7 @@ type CodeIndexStatusOutput struct {
 	EmbeddingCoverage  *float64                      `json:"embedding_coverage,omitempty"`
 	EventCoverage      Optional[EventCoverage]       `json:"event_coverage,omitempty"`
 	Groups             *[]string                     `json:"groups,omitempty"`
+	Settings           Optional[CodeRepoSettings]    `json:"settings,omitempty"`
 }
 
 // CodeLanguageCoverage is a model used by Loom operations.
@@ -4723,6 +4724,34 @@ type CodeRepoSetSourceOutput struct {
 	EffectiveWithinS          int64              `json:"effective_within_s"`
 	NotCovering               *[]string          `json:"not_covering,omitempty"`
 	Warning                   *string            `json:"warning,omitempty"`
+}
+
+// CodeRepoSettings is a model used by Loom operations.
+type CodeRepoSettings struct {
+	Source              string             `json:"source"`
+	Remote              *string            `json:"remote,omitempty"`
+	Branch              *string            `json:"branch,omitempty"`
+	Forge               *string            `json:"forge,omitempty"`
+	DependsOn           *[]string          `json:"depends_on,omitempty"`
+	OrgReadable         *bool              `json:"org_readable,omitempty"`
+	Trunk               *bool              `json:"trunk,omitempty"`
+	ScipProducer        *string            `json:"scip_producer,omitempty"`
+	ScipExtraProducers  *[]string          `json:"scip_extra_producers,omitempty"`
+	ScipTsProjects      *[]string          `json:"scip_ts_projects,omitempty"`
+	PathPrefixes        *[]string          `json:"path_prefixes,omitempty"`
+	Exclude             *[]string          `json:"exclude,omitempty"`
+	ExcludeGenerated    *bool              `json:"exclude_generated,omitempty"`
+	EmbedExclude        *[]string          `json:"embed_exclude,omitempty"`
+	IncludeContrib      *bool              `json:"include_contrib,omitempty"`
+	IncludeContribPaths *[]string          `json:"include_contrib_paths,omitempty"`
+	IgnoreFile          *string            `json:"ignore_file,omitempty"`
+	EmbedReuseFrom      *string            `json:"embed_reuse_from,omitempty"`
+	GitExtraBranches    *string            `json:"git_extra_branches,omitempty"`
+	GitFetchPrHeads     *bool              `json:"git_fetch_pr_heads,omitempty"`
+	Indexer             *string            `json:"indexer,omitempty"`
+	AccessTokenStored   *bool              `json:"access_token_stored,omitempty"`
+	Applies             *map[string]string `json:"applies,omitempty"`
+	AtDefault           *[]string          `json:"at_default,omitempty"`
 }
 
 // CodeRepoSummary is a model used by Loom operations.
@@ -14710,6 +14739,20 @@ type KnowledgeSourceCheckOutput struct {
 	TranscriptionUnread *bool                                  `json:"transcription_unread,omitempty"`
 }
 
+// KnowledgeSourceContainer is a model used by Loom operations.
+type KnowledgeSourceContainer struct {
+	ID             string    `json:"id"`
+	Name           *string   `json:"name,omitempty"`
+	Health         string    `json:"health"`
+	Error          *string   `json:"error,omitempty"`
+	SyncedThrough  *string   `json:"synced_through,omitempty"`
+	HealthSince    *string   `json:"health_since,omitempty"`
+	FirstSeen      *string   `json:"first_seen,omitempty"`
+	Failures       *int64    `json:"failures,omitempty"`
+	FailingItems   *int64    `json:"failing_items,omitempty"`
+	FailingItemIds *[]string `json:"failing_item_ids,omitempty"`
+}
+
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
 type KnowledgeSourceCopyCounts struct {
 	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
@@ -15782,6 +15825,9 @@ type KnowledgeSourceSync struct {
 	Unextracted                   *int64                                  `json:"unextracted,omitempty"`
 	ExtractError                  *string                                 `json:"extract_error,omitempty"`
 	Identities                    Optional[KnowledgeSourceIdentities]     `json:"identities,omitempty"`
+	Containers                    *[]KnowledgeSourceContainer             `json:"containers,omitempty"`
+	ContainersTotal               *int64                                  `json:"containers_total,omitempty"`
+	LaggingContainer              *string                                 `json:"lagging_container,omitempty"`
 }
 
 // KnowledgeSourceSyncFields is a model used by Loom operations.
@@ -25465,25 +25511,26 @@ type OrgSetRetentionOutput = OrgRetentionOutput
 
 // OrgSourceRow is a model used by Loom operations.
 type OrgSourceRow struct {
-	Namespace       string                            `json:"namespace"`
-	Name            string                            `json:"name"`
-	Kind            string                            `json:"kind"`
-	State           *string                           `json:"state,omitempty"`
-	LastSyncedAt    Optional[string]                  `json:"last_synced_at,omitempty"`
-	LagBoundS       Optional[int64]                   `json:"lag_bound_s,omitempty"`
-	Detail          *string                           `json:"detail,omitempty"`
-	Rate            Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
-	CanRetry        *bool                             `json:"can_retry,omitempty"`
-	FailedCounts    Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
-	Status          *string                           `json:"status,omitempty"`
-	Disabled        Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
-	DependencyHold  Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
-	Probe           Optional[ProbeOut]                `json:"probe,omitempty"`
-	LastSuccessAgeS Optional[int64]                   `json:"last_success_age_s,omitempty"`
-	FirstFullAt     *string                           `json:"first_full_at,omitempty"`
-	LastFullAt      *string                           `json:"last_full_at,omitempty"`
-	Progress        Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
-	LastGoodPass    *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
+	Namespace        string                            `json:"namespace"`
+	Name             string                            `json:"name"`
+	Kind             string                            `json:"kind"`
+	State            *string                           `json:"state,omitempty"`
+	LastSyncedAt     Optional[string]                  `json:"last_synced_at,omitempty"`
+	LagBoundS        Optional[int64]                   `json:"lag_bound_s,omitempty"`
+	Detail           *string                           `json:"detail,omitempty"`
+	Rate             Optional[KnowledgeSourceRate]     `json:"rate,omitempty"`
+	CanRetry         *bool                             `json:"can_retry,omitempty"`
+	FailedCounts     Optional[FailedCountsOut]         `json:"failed_counts,omitempty"`
+	Status           *string                           `json:"status,omitempty"`
+	Disabled         Optional[KnowledgeSourceDisabled] `json:"disabled,omitempty"`
+	DependencyHold   Optional[DependencyHoldOut]       `json:"dependency_hold,omitempty"`
+	Probe            Optional[ProbeOut]                `json:"probe,omitempty"`
+	LastSuccessAgeS  Optional[int64]                   `json:"last_success_age_s,omitempty"`
+	FirstFullAt      *string                           `json:"first_full_at,omitempty"`
+	LastFullAt       *string                           `json:"last_full_at,omitempty"`
+	Progress         Optional[KnowledgeSourceProgress] `json:"progress,omitempty"`
+	LastGoodPass     *[]KnowledgeSourcePass            `json:"last_good_pass,omitempty"`
+	LaggingContainer *string                           `json:"lagging_container,omitempty"`
 }
 
 // OrgSourceTotals is a model used by Loom operations.

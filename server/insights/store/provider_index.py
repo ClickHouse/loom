@@ -9,8 +9,9 @@ The document graph tables (`loom.chunk_vectors` and the three beside it),
 width, each vector class's `loom.<class>_hnsw` holds copies of its base tables' vectors,
 and so do the staging tables a build fills before it moves the parts into them, so they
 get no rebuild twin. At publication their rows, which are the old model's, are removed,
-and each index is declared for the new width (`server/core/schema/vector_index_ddl.py`):
-ClickHouse refuses every insert of another width.
+and each index is declared for the new width and its class's quantization
+(`server/core/schema/vector_index_ddl.py`): ClickHouse refuses every insert of another
+width.
 
 Each statement is decided by what the table holds and declares, so a publication
 that runs again after a lost response changes nothing a second time, and a table
@@ -39,16 +40,20 @@ async def _empty(table: str, client: _CHClient) -> None:
 
 
 async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -> None:
-    """Empty every index table and declare its index for `dimensions`-wide vectors.
+    """Empty every index table and declare its index for `dimensions`-wide vectors at its
+    class's quantization (`vector_index_ddl.quantization`).
 
     The caller holds the rebuild's exclusive fence with every writer drained, as for
     the table renames beside it."""
-    wanted = vector_index_ddl.index_type(dimensions)
     client = ch or _default_client()
     for table in vector_index_ddl.INDEX_TABLES:
         await _empty(table, client)
         declared = await client.query_one(
             vector_index_ddl.DECLARED, {"table": table, "name": vector_index_ddl.INDEX_NAME}
+        )
+        cls = vector_index_ddl.table_class(table)
+        wanted = vector_index_ddl.index_type(
+            dimensions, vector_index_ddl.quantization(dimensions, cls)
         )
         if declared is not None and str(declared["type_full"]) == wanted:
             continue

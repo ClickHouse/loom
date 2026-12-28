@@ -118,6 +118,16 @@ def _repositories(world: _World) -> dict[str, Any]:
     return _detail(world)["github_repositories"]
 
 
+def _containers(world: _World) -> dict[str, Any]:
+    """Each repository's container entry (`source_containers`), by its key."""
+    return _detail(world)["containers"]
+
+
+def _health(world: _World, key: str) -> tuple[str, str]:
+    entry = _containers(world)[key]
+    return entry["health"], entry["error"]
+
+
 def _upserted(world: _World) -> dict[str, Any]:
     return {inp.source_uri: inp for inp, _ in world.upserts}
 
@@ -531,7 +541,10 @@ def test_a_private_repository_is_read_only_once_attested(world: _World, hub: Fak
     assert (state["status"], state["status_reason"]) == ("no_access", "private_unattested")
     # Each entry records what its turn found, which a fresh read applies the same rule to.
     assert (state["private"], _repositories(world)[API]["private"]) == (True, False)
-    assert _detail(world)["error"] == "no_access: acme/secret"
+    # Its container fails alone: the turn ends ok, saying a container could not be read.
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("ok", source_sync.TurnMark.CONTAINER_FAILED)
+    assert _health(world, "acme/secret") == ("no_access", "private_unattested")
     # An attestation covers the private repositories it was given for, by GitHub's id.
     other = _attested(hub, API)
     world.sources = [dataclasses.replace(world.sources[0], kind_options=other)]
@@ -544,6 +557,7 @@ def test_a_private_repository_is_read_only_once_attested(world: _World, hub: Fak
     _sync()
     assert "github://acme/secret/issues/1" in _upserted(world)
     assert _repositories(world)["acme/secret"]["status"] == "ok"
+    assert _health(world, "acme/secret") == ("ok", "")
 
 
 def _attested(hub: FakeGitHub, *names: str) -> dict[str, Any]:
@@ -579,14 +593,20 @@ def test_a_public_repository_outside_the_installation_is_read(
     world.sources = [dataclasses.replace(src, items=items)]
     result = _sync()
     assert "github://acme/open/issues/4" in _upserted(world)
-    # One the token cannot see is named, and fails the turn.
+    # One the token cannot see is named, and fails its container alone.
     states = _repositories(world)
     assert states["acme/open"]["status"] == "ok"
     assert (states["acme/hidden"]["status"], states["acme/hidden"]["status_reason"]) == (
         "no_access",
         "http_404",
     )
-    assert result.failed == 1 and _detail(world)["error"] == "no_access: acme/hidden"
+    assert result.failed == 0 and _detail(world)["status"] == "ok"
+    assert _health(world, "acme/hidden") == ("no_access", "http_404")
+    assert _health(world, "acme/open") == ("ok", "")
+    # A rate limit on its next lookup is its code, not the reason an earlier turn left.
+    hub.queue("/repos/acme/hidden", httpx.Response(429, headers={"retry-after": "30"}))
+    _sync()
+    assert _health(world, "acme/hidden") == ("rate_limited", "rate_limited")
 
 
 def test_a_repository_removed_from_the_items_has_its_issues_retired_then_its_entry_dropped(
@@ -721,7 +741,15 @@ def test_a_failed_listing_keeps_that_repository_s_stamp_and_reads_the_others(
     states = _repositories(world)
     assert "stamp" not in states[API] and states[WEB]["status"] == "ok"
     assert (states[API]["status"], states[API]["status_reason"]) == ("no_access", "http_502")
-    assert _detail(world)["status"] == "failed"
+    assert _detail(world)["status"] == "ok"
+    containers = _containers(world)
+    assert _health(world, API) == ("no_access", "http_502")
+    assert containers[API]["synced_through"] == "" and containers[API]["failures"] == 1
+    # The repository read is synced through its listing's start, less the stamp's margin.
+    listed = parse_iso_aware(states[WEB]["listed_at"])
+    assert listed is not None
+    skew = timedelta(seconds=source_sync.STAMP_SKEW_S)
+    assert parse_iso_aware(containers[WEB]["synced_through"]) == listed - skew
 
 
 def test_the_sync_block_shows_each_repository(world: _World, hub: FakeGitHub) -> None:
@@ -1350,12 +1378,13 @@ def test_a_swept_issue_is_retired_only_when_its_own_lookup_answers_it_gone_or_mo
 
 
 @pytest.mark.parametrize("status", [403, 500])
-def test_a_listed_repository_github_refuses_keeps_its_issues_and_fails_the_turn(
+def test_a_listed_repository_github_refuses_keeps_its_issues_and_fails_its_container(
     world: _World, hub: FakeGitHub, status: int
 ) -> None:
     hub.issue(API, 1, updated=10)
     hub.issue(WEB, 2, updated=10)
     _sync()
+    before = _containers(world)
     hub.issues[API] = []
     _ask_full(world)
     hub.queue(f"/repos/{API}/issues", httpx.Response(status))
@@ -1365,8 +1394,80 @@ def test_a_listed_repository_github_refuses_keeps_its_issues_and_fails_the_turn(
     state = _repositories(world)[API]
     assert (state["status"], state["status_reason"]) == ("no_access", f"http_{status}")
     detail = _detail(world)
-    assert (detail["status"], detail["no_access"]) == ("failed", [API])
-    assert result.failed == 1 and _repositories(world)[WEB]["status"] == "ok"
+    assert (detail["status"], detail["no_access"]) == ("ok", [API])
+    assert result.failed == 0 and _repositories(world)[WEB]["status"] == "ok"
+    # It keeps the time its last read reached, and the other's moves on.
+    after = _containers(world)
+    assert _health(world, API) == ("no_access", f"http_{status}")
+    assert after[API]["synced_through"] == before[API]["synced_through"]
+    assert after[WEB]["synced_through"] > before[WEB]["synced_through"]
+    # The full request it served is settled: one repository that keeps failing holds none.
+    assert "requested_at" not in detail
+
+
+def test_a_turn_that_reads_none_of_its_repositories_fails_with_the_first_one_s_error(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a turn none of whose repositories could be read ends ok: the source then
+    reads current until its containers pass the bound, with no failing status to show."""
+    hub.queue(f"/repos/{API}/issues", httpx.Response(403))
+    hub.queue(f"/repos/{WEB}/issues", httpx.Response(500))
+    result = _sync()
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("failed", f"no_access: {API}")
+    assert result.failed == 1 and detail["no_access"] == [API, WEB]
+    assert _health(world, API) == ("no_access", "http_403")
+    assert _health(world, WEB) == ("no_access", "http_500")
+
+
+def test_a_turn_cut_after_an_unreadable_repository_fails_only_once_none_reads(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn the pass bound cut after its first, unreadable repository fails
+    the source though the repository it did not reach reads, or ends ok once that one too
+    is recorded unreadable."""
+    from server.code.app.index.pass_budget import PassBudget
+
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    # The time runs out once acme/api's listing was refused: acme/web is not reached.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(_listings(hub, API)))
+    hub.requests.clear()
+    hub.queue(f"/repos/{API}/issues", httpx.Response(403))
+    assert _sync().failed == 0
+    assert _detail(world)["status"] == "ok" and _listings(hub, WEB) == []
+    assert _health(world, API) == ("no_access", "http_403")
+    assert _health(world, WEB) == ("ok", "")
+    # The next turn starts with acme/web, refused too and cut after it: acme/api's status
+    # stands for it, so no repository of the source reads.
+    monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(_listings(hub, WEB)))
+    hub.requests.clear()
+    hub.queue(f"/repos/{WEB}/issues", httpx.Response(403))
+    assert _sync().failed == 1
+    detail = _detail(world)
+    assert (detail["status"], detail["error"]) == ("failed", f"no_access: {WEB}")
+    assert _listings(hub, API) == []
+
+
+def test_each_repository_status_maps_to_its_container_health(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a withdrawn repository holds the source behind, when one the source no
+    longer names keeps its entry, or when a rate limit is not that repository's health."""
+    hub.issue(API, 1, updated=10)
+    hub.issue(WEB, 2, updated=10)
+    _sync()
+    assert set(_containers(world)) == {API, WEB}
+    hub.repos[WEB].installed = False
+    _sync()
+    assert _health(world, WEB) == ("stopped", "withdrawn")
+    assert _detail(world)["status"] == "ok"
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.queue(f"/repos/{API}/issues", httpx.Response(429, headers={"retry-after": "30"}))
+    _sync()
+    assert set(_containers(world)) == {API}
+    assert _health(world, API) == ("rate_limited", "rate_limited")
 
 
 def test_a_repository_the_installation_no_longer_lists_is_retired_after_two_whole_lists(
@@ -1784,7 +1885,9 @@ def test_a_repository_the_installation_lists_by_its_id_under_another_name_keeps_
     state = _repositories(world)[API]
     assert (state["status"], state["status_reason"]) == ("no_access", "renamed: acme/new")
     detail = _detail(world)
-    assert (detail["status"], detail["no_access"]) == ("failed", [API]) and result.failed == 1
+    assert (detail["status"], detail["no_access"]) == ("ok", [API]) and result.failed == 0
+    # Its code alone: the new name is in the repository's state.
+    assert _health(world, API) == ("no_access", "renamed")
     assert github.address(API, 1) in world.docs and _removals(world) == {}
     assert not [p for p in hub.paths() if p.startswith(("/repos/acme/api", "/repos/acme/new"))]
 

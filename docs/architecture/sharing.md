@@ -571,11 +571,13 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
-- a link's edge, in a graph and on a search hit, by the values of its two ends and of
-  every item that asserts the link, one of which stored its attributes, taken together,
-  each under the namespace that stores it: an attribute under a name hidden in any of them
-  reads `masked`, and its text is masked in one pass, so a value of one item inside a
-  longer value of another is replaced whole. A derived link's edge carries no attribute;
+- a link's edge, in a graph and on a search hit, by the values of its two ends, of every
+  other item the link found at its other end's address, where an answer shows one item,
+  and of every item that asserts the link, one of which stored its attributes, taken
+  together, each under the namespace that stores it: an attribute under a name hidden in
+  any of them reads `masked`, and its text is masked in one pass, so a value of one item
+  inside a longer value of another is replaced whole. A derived link's edge carries no
+  attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -730,8 +732,10 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, a value shorter than three
-  characters (its cell is masked, its spellings in text are not), and a live leg's item
-  hit, which names no field;
+  characters, holding a line break or of the type datetime, duration or boolean (its cell
+  is masked, its spellings in text are not), a person's handle or an address's key shorter
+  than three characters (the whole value is masked in text, the handle or key alone is
+  not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item

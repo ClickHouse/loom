@@ -5,6 +5,7 @@ schemas/schema.sql defines it."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -61,6 +62,7 @@ def test_a_read_of_no_key_or_source_sends_nothing() -> None:
     assert asyncio.run(store.held_counts([], ch=ch)) == (0, 0)
     asyncio.run(store.write(ORG, [], ch=ch))
     asyncio.run(store.forget(ORG, "docs", [], ch=ch))
+    asyncio.run(store.ask_compare(ORG, "docs", [], 1, ch=ch))
     assert ch.calls == []
 
 
@@ -221,6 +223,39 @@ def test_rows_are_read_by_key_counted_and_forgotten(kept: KeptCH) -> None:
     asyncio.run(store.forget(ORG, "docs", ["u1"], ch=kept))
     left = asyncio.run(store.rows_of(ORG, [r.key for r in rows], ch=kept))
     assert sorted(left) == [(A, "docs", u) for u in ("u2", "u3", "u4", "u5")]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_an_ask_adds_its_keys_to_the_mined_or_open_rows_of_its_documents(kept: KeptCH) -> None:
+    """Fails when an ask to compare decisions again misses a mined or open row of the
+    namespace's documents, reaches another namespace's, a skipped or a given-up row, or
+    another document, keeps a key twice, or changes any other column but the state of a
+    mined row, which turns pending."""
+    mined_at = T0 + timedelta(hours=2)
+    mined = {"state": "mined", "mined_revision": "r1", "mined_at": mined_at}
+    rows = [
+        _row(A, "u1", 0, **mined),
+        _row(A, "u2", 1, state="waiting", reason="not_searchable", waits=2),
+        _row(A, "u3", 2, state="failed", reason="not_run", tries=3),
+        _row(A, "u4", 3, state="skipped", reason="excluded"),
+        _row(B, "u5", 4, namespace="other", **mined),
+        _row(A, "u6", 5, **mined),
+    ]
+    asyncio.run(store.write(ORG, rows, ch=kept))
+    asks = [("docs", u, "decision:a") for u in ("u1", "u2", "u3", "u4", "u5")]
+    asks.append(("docs", "u1", "decision:b"))
+    asyncio.run(store.ask_compare(ORG, "docs", asks, 5, ch=kept))
+    asyncio.run(store.ask_compare(ORG, "docs", [("docs", "u1", "decision:a")], 5, ch=kept))
+    found = asyncio.run(store.rows_of(ORG, [r.key for r in rows], ch=kept))
+    u1 = found[(A, "docs", "u1")]
+    assert u1 == dataclasses.replace(
+        rows[0], state="pending", compare_keys=("decision:a", "decision:b"), version=u1.version
+    )
+    assert u1.version > 2
+    u2 = found[(A, "docs", "u2")]
+    assert u2 == dataclasses.replace(rows[1], compare_keys=("decision:a",), version=u2.version)
+    for r in rows[2:]:
+        assert found[r.key] == r
 
 
 _CHUNK_TABLES = ("SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"))

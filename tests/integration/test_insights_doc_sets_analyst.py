@@ -16,6 +16,7 @@ import pytest_asyncio
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis as app
 from server.insights.domain import analysis as boundary
+from server.insights.domain.report import parse
 from server.insights.store import analysis as store
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.app import doc_set_resolve as resolver
@@ -65,7 +66,7 @@ async def _run(monkeypatch: pytest.MonkeyPatch, form: str) -> Any:
     asked = InsightsQueryInput(
         org=unique_org("doc-sets-analyst"), namespace="docs", sql=SQL, doc_sets={"big": {}}
     )
-    return await app._run(asked)
+    return await app._run(asked, parse(asked.sql))
 
 
 async def test_ten_thousand_addresses_of_512_bytes_reach_the_statement_as_one_table(

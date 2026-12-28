@@ -5,8 +5,8 @@ items name authors by an account id the request gives and its directory holds no
 by display name alone while no name is given, or whose directory could not be read, a
 repository's change-history rows by the person's login, counted under the org bound, a
 history read elsewhere answered as not searched, and suggestions that carry their account
-id, offer a second account in a source the account found keys, and never name a bot.
-CH-free."""
+id, offer a second account in a source the account found keys, keep the label of a source
+a name leaves with no line, come from one label read, and never name a bot. CH-free."""
 
 from __future__ import annotations
 
@@ -457,6 +457,55 @@ async def test_a_namespace_listing_none_of_the_persons_items_suggests_a_second_a
     assert (block.documents, block.unchecked) == ([], [])
     suggested = [(s.label, s.upstream_id) for s in block.name_suggestions]
     assert suggested == [("ana-ops", "github:id:5151")]
+
+
+async def test_a_partly_keyed_source_a_name_leaves_with_no_line_still_suggests_its_label(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label of a tracker source that also reads projects is dropped because
+    its sampled issue's participant holds the id the directory found: the name given
+    leaves the source with no line, the projects name their authors by that label alone,
+    and the erasure would miss them. The label's issue is past the listing bound, so no
+    listed item puts it among the person's matched labels."""
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
+    src = dataclasses.replace(
+        _source("Work", "linear"), items=[{"type": "workspace", "include": ["issues", "projects"]}]
+    )
+    world.sources = docs.SpeakerSources(
+        ORG, (), {("eng", "Work"): "linear"}, frozenset(), served=(src,)
+    )
+    world.accounts = _listed("linear", ANA_UID)
+    world.docs = [
+        _issue(uri, (Participant(name, "", ANA_UID, store_kind="linear"),), [(name, 0, "retry")])
+        for uri, name in (("item://1", "Ana Ruiz"), ("item://2", "Ana R."))
+    ]
+    world.labels = [docs.LabelCount("source:Work", "name:ana r.", 3, "item://2")]
+    found = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    [block] = (await _preview(world, identifiers=found)).namespaces
+    assert (block.unchecked, block.documents_more) == ([], 1)
+    suggested = [(s.label, s.upstream_id) for s in block.name_suggestions]
+    assert suggested == [("Ana R.", f"linear:{ANA_UID}")]
+
+
+async def test_one_label_read_serves_the_unchecked_and_the_keyed_sources(world: World) -> None:
+    """Fails when a block reads the labels of its unchecked sources and of its keyed ones
+    apart: each read runs over every turn map of the namespace."""
+    _second_account(world, ("item://1", GH_ANA), ("item://2", GH_OPS))
+    world.counts = {"eng": {"source:Weekly": {"no_emails": 1}}}
+    world.labels.append(docs.LabelCount("source:Weekly", "name:ana r.", 1, "zoom://w"))
+    [block] = (await _preview(world)).namespaces
+    assert {"ana-ops", "ana r."} <= {s.label for s in block.name_suggestions}
+    assert [r for r in world.reads if r[0] == "S4t"] == [("S4t", "eng")]
+
+
+async def test_a_request_of_ids_alone_reads_no_label(world: World) -> None:
+    """Fails when a block reads the labels for a request with no name and no email: no
+    label can resemble the person, so the read over every turn map would find nothing."""
+    _second_account(world, ("item://1", GH_ANA), ("item://2", GH_OPS))
+    [block] = (await _preview(world, identifiers=_ids(upstream_ids=["github:id:4242"]))).namespaces
+    assert [d.source_uri for d in block.documents] == ["item://1"]
+    assert "ana-ops" not in {s.label for s in block.name_suggestions}
+    assert not [r for r in world.reads if r[0] == "S4t"]
 
 
 async def test_an_id_keys_a_namespace_that_holds_no_source_of_its_kind(world: World) -> None:

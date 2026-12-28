@@ -610,6 +610,7 @@ test.describe("phone 400, coarse pointer", () => {
     const more = await boxOf(c.getByRole("button", { name: `More actions for ${CODE_REPO}` }));
     const row = await boxOf(c.locator(".list-row"));
     expect(more.x + more.width - jb.x).toBeGreaterThan(row.width - 40);
+    expect(more.width).toBeCloseTo(44, 1);
     // Folded, the row is short, and the disclosure itself is a 44 px target.
     expect(row.height).toBeLessThan(200);
     const toggle = c.getByRole("button", { name: CODE_REPO, exact: true });
