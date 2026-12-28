@@ -896,6 +896,52 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked();
   });
 
+  // Fails when the disclosure setting shows to a caller who does not administer the place,
+  // or for a source that is not mirrored, whose `off` is no stored choice.
+  it("shows the disclosure setting to the place's administrator alone, and for a mirrored source alone", async () => {
+    const setting = () =>
+      screen.queryByRole("heading", { name: "Disclosure" }) ?? screen.queryByRole("radio", { name: /Nobody/ });
+    // The subject that assigned a source sees its Access section without administering
+    // the place.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:docs-sync",
+      managed_by: READER.subject,
+      reader: "wiki",
+      created_by: "",
+      config: {},
+      documents: [],
+      exclusions: [],
+      access: "mirrored",
+      disclosure: "declassify_role",
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="col-team"
+        name="design-docs"
+        noun="collection"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByText("Who reads", { selector: "dt" });
+    expect(setting()).toBeNull();
+    cleanup();
+    // A source that is not mirrored answers `off` when its governance could not be read.
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      disclosure: "off",
+      degraded: ["knowledge.source: governance_unread (BackendUnavailableError)"],
+    });
+    collection();
+    await screen.findByText("Who reads", { selector: "dt" });
+    expect(setting()).toBeNull();
+  });
+
   it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -2740,5 +2786,22 @@ describe("the disclosure setting across reads of the details", () => {
     // Another administrator set the choice back before the dialog read the details again.
     await nextRead();
     await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked());
+  });
+
+  // Fails when a read that could not read the setting, after one that read it, leaves the
+  // earlier read's choice selected or does not say why none is.
+  it("shows no choice once a later read could not read the setting", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(MIRRORED);
+    await open();
+    expect(screen.getByRole("radio", { name: HOLDERS })).toBeChecked();
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+      ...MIRRORED,
+      disclosure: "off",
+      degraded: ["knowledge.source: disclosure_unread (BackendUnavailableError)"],
+    });
+    await nextRead();
+    await waitFor(() => expect(screen.getByRole("radio", { name: HOLDERS })).not.toBeChecked());
+    expect(screen.getByRole("radio", { name: /Nobody/ })).not.toBeChecked();
+    expect(screen.getByText(/Loom couldn't read this source's disclosure setting/)).toBeInTheDocument();
   });
 });

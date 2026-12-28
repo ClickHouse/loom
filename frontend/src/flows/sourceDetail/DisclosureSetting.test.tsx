@@ -121,6 +121,17 @@ describe("DisclosureSetting", () => {
     expect(screen.queryByText(UNREAD_LINE)).toBeNull();
   });
 
+  // Fails when a read that could not read the setting, after one that read it and with no
+  // choice saved here, leaves the earlier read's choice selected.
+  it("shows no choice once a later read could not read the setting", () => {
+    const { rerender } = render(setting({ value: "declassify_role", unread: false }, 1));
+    expect(radio(/Holders of the declassify role/)).toBeChecked();
+    rerender(setting({ value: "off", unread: true }, 2));
+    expect(group()).toHaveAccessibleDescription(UNREAD_LINE);
+    expect(radio(/Holders of the declassify role/)).not.toBeChecked();
+    expect(radio(/Nobody/)).not.toBeChecked();
+  });
+
   // Fails when a choice saved here outlives a later read that read the setting: a change
   // another administrator made since would show as the saved choice, and picking that
   // choice would send nothing.
