@@ -499,7 +499,7 @@ with the operation and its arguments.
 ```
 
 **Counts by tag and month.** This example requires `LOOM_CH_ANALYSIS_ENABLED=true`.
-`insights.query` answers a count in SQL over the tables
+`insights.query` counts rows in the tables
 `insights.catalog` lists, held to the token's org and namespace
 ([the analysis op](../architecture/assistant.md#the-analysis-op)). Its `documents` table
 has one row for each live document, with `tags` and `dated_at`:

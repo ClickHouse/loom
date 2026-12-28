@@ -1576,12 +1576,17 @@ def _rows(
     return rows
 
 
-def _gate_args(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> argparse.Namespace:
+def _gate_args(
+    tmp_path: Path,
+    rows: list[dict[str, Any]],
+    *more: str,
+    unjudged: dict[str, str] | None = None,
+) -> argparse.Namespace:
     """`gate` of arm B against arm A, with an item of each item id the two arms judge, in
-    its row's cohort."""
+    its row's cohort, and of each `unjudged` item id, in its cohort there."""
     cohorts = {
         r["item_id"]: r.get("cohort") or "cohort-a" for r in rows if r["arm"] in ("arm-a", "arm-b")
-    }
+    } | (unjudged or {})
     items = [
         {
             "id": item,
@@ -1789,11 +1794,109 @@ def test_a_reported_cohort_past_the_failure_limit_prints_its_run_health_and_no_i
     ]
 
 
+def test_a_reported_cohort_with_an_unstable_item_prints_the_stable_interval_without_a_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 10 items in one cohort, where arm B's repeat labels of it-03 disagree.
+    rows = _rows(10)
+    for row in rows:
+        row["cohort"] = "cohort-small"
+    rows[13]["repeat_labels"] = ["CORRECT", "WRONG", "CORRECT"]
+    assert cv.gate(_gate_args(tmp_path, rows, "--by", "cohort")) == 3
+    by_cohort = capsys.readouterr().out.split("by cohort, beside")[1].splitlines()
+    assert by_cohort[1] == "cohort cohort-small: 10 items, below 30: reported, not gated"
+    assert [line for line in by_cohort if "stable items only" in line] == [
+        "    stable items only (excl. 1 unstable within-run): n=9 delta +0.00 pp  "
+        "CI [+0.00, +0.00]  discordance 0.0%"
+    ]
+    assert not any("VERDICT" in line for line in by_cohort)
+
+
+def test_the_gate_by_cohort_counts_an_item_every_compared_trial_broke_on_in_its_cohort(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 29 items of one cohort and 10 of another are judged; both arms' trials of it-50, of
+    # the first cohort, and of it-51, of a cohort no judgment names, broke before an answer.
+    # So did arm C's trials of it-52, of the first cohort, and of it-53, of a cohort of its
+    # own, which count nowhere: the gate does not compare arm C.
+    rows = _rows(39)
+    for row in rows:
+        large = int(row["item_id"].removeprefix("it-")) < 29
+        row["cohort"] = "cohort-large" if large else "cohort-small"
+    receipts = _receipts(
+        tmp_path,
+        *(
+            _trial(item, arm, 0, "", broken="loom_unreachable")
+            for item, arms in (("it-50", "ab"), ("it-51", "ab"), ("it-52", "c"), ("it-53", "c"))
+            for arm in (f"arm-{a}" for a in arms)
+        ),
+    )
+    unjudged = {
+        "it-50": "cohort-large",
+        "it-51": "cohort-gone",
+        "it-52": "cohort-large",
+        "it-53": "cohort-arm-c",
+    }
+    args = _gate_args(tmp_path, rows, *receipts, "--by", "cohort", unjudged=unjudged)
+    assert cv.gate(args) == 3
+    by_cohort = capsys.readouterr().out.split("by cohort, beside")[1].splitlines()
+    assert not any("cohort-arm-c" in line for line in by_cohort)
+    large = by_cohort.index("cohort cohort-large: 30 items, gated")
+    assert by_cohort[1:large] == [
+        "cohort cohort-gone: 1 item, below 30: reported, not gated",
+        "  run health: excluded=1 failure_limit=0.05",
+        "    A: expected=1 unfinished=0 broken=1 share=1.0000 reasons={'loom_unreachable': 1}",
+        "    B: expected=1 unfinished=0 broken=1 share=1.0000 reasons={'loom_unreachable': 1}",
+        f"    judge {fingerprint(cv.pinned_config())}  trust: withheld",
+        "  no interval: withheld — no usable paired items",
+    ]
+    assert by_cohort[large + 1 : large + 4] == [
+        "  run health: excluded=1 failure_limit=0.05",
+        "    A: expected=30 unfinished=0 broken=1 share=0.0333 reasons={'loom_unreachable': 1}",
+        "    B: expected=30 unfinished=0 broken=1 share=0.0333 reasons={'loom_unreachable': 1}",
+    ]
+    assert "cohort cohort-small: 10 items, below 30: reported, not gated" in by_cohort[large:]
+
+
+def test_the_gate_names_the_run_folder_it_cannot_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _rows(5)
+    missing = tmp_path / "missing"
+    assert cv.gate(_gate_args(tmp_path, rows, "--from-run", str(missing))) == 2
+    assert capsys.readouterr().err == f"{missing}: trials.jsonl: No such file or directory\n"
+    unlisted = _trial("it-09", "arm-b", 0, "", broken="loom_unreachable")
+    flag, run = _receipts(tmp_path, unlisted)
+    assert cv.gate(_gate_args(tmp_path, rows, flag, run)) == 2
+    assert capsys.readouterr().err == (
+        f"{run}: trial {unlisted.prompt_id}: item it-09 is not in --items\n"
+    )
+
+
 def test_the_gate_by_cohort_refuses_a_judgment_without_a_cohort(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert cv.gate(_gate_args(tmp_path, _rows(5), "--by", "cohort")) == 2
     assert "a judgment has no cohort, which --by reads" in capsys.readouterr().err
+
+
+def test_the_gate_by_cohort_refuses_a_judgment_in_another_cohort_than_its_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Both arms judged it-03 in cohort-b, which --items lists in cohort-a.
+    rows = _rows(5)
+    for row in rows:
+        row["cohort"] = "cohort-a"
+    by, pooled = _gate_args(tmp_path, rows, "--by", "cohort"), _gate_args(tmp_path, rows)
+    for row in rows[3::5]:
+        row["cohort"] = "cohort-b"
+    _jsonl(tmp_path / "judgments.jsonl", rows)
+    assert cv.gate(by) == 2
+    assert capsys.readouterr().err == (
+        f"{tmp_path / 'judgments.jsonl'}: a judgment's cohort is not its item's in --items: "
+        "item it-03 judged in cohort-b, listed in cohort-a\n"
+    )
+    assert cv.gate(pooled) == 3
 
 
 # ---------------------------------------------------------------- the suite body

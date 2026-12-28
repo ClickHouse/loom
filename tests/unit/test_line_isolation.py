@@ -6,6 +6,7 @@ compares only rows of one scope key."""
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
@@ -1037,6 +1038,11 @@ async def test_value_update_peers_everywhere_only(monkeypatch: pytest.MonkeyPatc
         return len(ids)
 
     monkeypatch.setattr(store, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
 
     def dated(mid: str, value: str, dist: float, tags: list[str]) -> dict[str, Any]:
         return _peer(mid, value, dist, tags, valid_at=datetime(2026, 9, 1), session_id="-")
@@ -1089,10 +1095,17 @@ async def test_intra_batch_pairs_one_scope(monkeypatch: pytest.MonkeyPatch) -> N
         return state
 
     write = NS(org="o", namespace="n", agent="a")
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, batch([])) == [("old", "new")]
-    state = batch(SESSION)
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
-    assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+    from contextlib import AsyncExitStack
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(bulk_set.conflicts_store, "allowlist_pairs", AsyncMock(return_value={}))
+    async with AsyncExitStack() as locks:
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, batch([]), locks) == [
+            ("old", "new")
+        ]
+        state = batch(SESSION)
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, state, locks) == []
+        assert [r["status"] for r in state.memory_rows] == ["active", "active"]
 
 
 # ---- a batch's identity duplicates and restatements

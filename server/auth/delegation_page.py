@@ -55,7 +55,17 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
-from server.auth import claims, consent, machines, oauth, org_connections, org_view, scim, tenancy
+from server.auth import (
+    claims,
+    consent,
+    machines,
+    oauth,
+    org_connections,
+    org_view,
+    scim,
+    sign_in_client,
+    tenancy,
+)
 from server.auth.attempts import client_address
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
@@ -437,9 +447,10 @@ async def delegate_password(request: Request) -> Response:
 
 
 def _person(identity: Identity, now: datetime) -> AuthInfo:
-    """The person's claims as a first-party sign-in would carry them, with no token: bound
-    as the caller, so `consent.offered` reads what the person reads themself and the
-    consent's journal records name them."""
+    """The person's claims for the page they signed in to, which mints no token: bound as
+    the caller, so `consent.offered` reads what the person reads themself and the consent's
+    journal records name them. They carry the mark of a dashboard sign-in, so the
+    restricted gate reads them as the person's own (`AuthInfo.own_sign_in`)."""
     subject, org, namespaces, roles = identity
     return AuthInfo(
         subject=subject,
@@ -448,6 +459,7 @@ def _person(identity: Identity, now: datetime) -> AuthInfo:
         roles=tuple(Role[r.upper()] for r in roles if r.upper() in Role.__members__),
         is_service_account=False,
         first_party=True,
+        sign_in_client=sign_in_client.DASHBOARD,
         issued_at=int(now.timestamp()),
     )
 

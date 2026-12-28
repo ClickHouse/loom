@@ -46,11 +46,12 @@ import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
-import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
+import { SourceRegistrationFields } from "./SourceRegistrationFields";
+import { DatabaseRefusal } from "./sourceKinds/notion";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { RecordingAttestation, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
-import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./sourceKinds/linear";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -71,6 +72,7 @@ import {
   copiesWords,
   databaseNotDataSource,
   emptyAssignmentDraft,
+  customerRequestsForm,
   emptySourceForm,
   formFollowStore,
   githubFormChange,
@@ -126,6 +128,7 @@ import {
   type PendingChange,
   type PlaceNoun,
   type RemovalAsk,
+  type SetField,
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
@@ -133,12 +136,21 @@ import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
+import type { ModalProps } from "../components/ui/Modal";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The form of a worker subject's connection, fetched when that account is chosen.
 const AssignedSourceCreate = lazy(() =>
   import("./AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceCreate })),
 );
+
+/** Why Check waits on a tracker form with customer requests: only a restricted place reads
+ *  them, and this one is not read as restricted yet. */
+export const requestsWait = (noun: PlaceNoun) =>
+  `Customer requests are read on a restricted ${noun} only: Check waits until this ${noun} is read as restricted.`;
+/** Why Check waits on such a form once reading the place failed, before the read's error. */
+export const requestsUnread = (noun: PlaceNoun) =>
+  `Customer requests are read on a restricted ${noun} only, and this ${noun} could not be read.`;
 
 interface DialogProps {
   open: boolean;
@@ -357,6 +369,13 @@ type AddSourceProps = DialogProps & {
    *  keep its private teams for each team's members. With a `destination`, the answer of the
    *  list of the place picked. */
   linearPrivateTeamMembers?: boolean;
+  /** The form the dialog opens with, in place of an empty one. */
+  seed?: SourceForm;
+  /** Opened over another dialog. */
+  layer?: ModalProps["layer"];
+  /** Opens a second Add a source with this form, for the customer requests of a tracker
+   *  source that the place picked does not read; absent where none can be opened. */
+  onRouteCustomerRequests?: (form: SourceForm) => void;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -380,6 +399,9 @@ function SourceRegistration({
   slackPrivateChannels = false,
   slackPrivateChannelMembers = false,
   linearPrivateTeamMembers = false,
+  seed,
+  layer,
+  onRouteCustomerRequests,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -393,6 +415,7 @@ function SourceRegistration({
   const previewRequest = useRef<AbortController | null>(null);
   useEffect(() => () => previewRequest.current?.abort(), []);
   const [form, setForm] = useState<SourceForm>(() => {
+    if (seed) return seed;
     const f = emptySourceForm();
     return !allowShared || (whoami?.org === org && canCallOwnConnections(whoami))
       ? { ...f, credentialMode: "connected", inputMode: "links" }
@@ -580,20 +603,31 @@ function SourceRegistration({
   // confirmed.
   const slack = form.kind === "slack";
   const followOnly = slackFollowOnly(form);
-  // Private channels: offered on a fixed place the deployment allows them on, once
-  // `namespace.get` answers it restricted; namespace access also needs the audience statement.
-  // A tracker source of teams reads customer requests on a restricted place alone.
-  const classification = useClassification(
+  // Private channels: offered on a place the deployment allows them on, the one picked or
+  // the one fixed, once `namespace.get` answers it restricted; namespace access also needs
+  // the audience statement. A tracker source of teams reads customer requests on a
+  // restricted place alone.
+  const {
+    classification,
+    error: classificationError,
+    retry: readClassification,
+  } = useClassification(
     org,
     namespace,
-    !destination && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
+    namespace !== "" && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
+    noun,
   );
   const privateOffered = slack && classification === "restricted";
   const restricted = classification === "restricted";
+  // A place read as standard drops customer requests. While the place is unread, or its
+  // read failed, they stay out of sight and Check waits: none is sent where none is shown.
+  // A failed read says why, with Retry.
+  const standard = classification === "standard";
   useEffect(() => {
-    if (!restricted && form.linearInclude.includes("customer_requests"))
+    if (standard && form.linearInclude.includes("customer_requests"))
       setForm((f) => ({ ...f, linearInclude: f.linearInclude.filter((d) => d !== "customer_requests") }));
-  }, [restricted, form.linearInclude]);
+  }, [standard, form.linearInclude]);
+  const requestsUnplaced = linearTeams(form) && form.linearInclude.includes("customer_requests") && !restricted;
   useEffect(() => {
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
@@ -635,7 +669,8 @@ function SourceRegistration({
     // An add reads every account but the connected one as a shared credential: nothing of
     // a worker subject's connection is sent as one.
     if (worker) return;
-    if (!current() || running.current || problems.length || !accountReady || !destinationReady) return;
+    if (!current() || running.current || problems.length || !accountReady || !destinationReady || requestsUnplaced)
+      return;
     if (!dryRun && (!passed || !attested || !privateOk)) return;
     running.current = true;
     setBusy(dryRun ? "check" : "add");
@@ -772,6 +807,7 @@ function SourceRegistration({
       <DialogFrame
         open={open}
         onOpenChange={onOpenChange}
+        layer={layer}
         width={560}
         title={title}
         footer={<CancelButton label="Close" />}
@@ -790,6 +826,7 @@ function SourceRegistration({
       <DialogFrame
         open={open}
         onOpenChange={onOpenChange}
+        layer={layer}
         width={560}
         title="Add a document source"
         footer={<CancelButton label="Close" />}
@@ -805,6 +842,7 @@ function SourceRegistration({
         // A pending Add or Save cannot be dismissed: its answer reports the stored source.
         if (v || (busy !== "add" && assigning !== "saving")) onOpenChange(v);
       }}
+      layer={layer}
       width={560}
       title={title}
       description={
@@ -832,7 +870,9 @@ function SourceRegistration({
                 type="secondary"
                 htmlType="button"
                 loading={busy === "check"}
-                disabled={busy !== null || problems.length > 0 || !accountReady || !destinationReady}
+                disabled={
+                  busy !== null || problems.length > 0 || !accountReady || !destinationReady || requestsUnplaced
+                }
                 onClick={() => void run(true)}
               >
                 Check
@@ -865,13 +905,14 @@ function SourceRegistration({
         repos={repos}
         restricted={restricted}
         teamMembers={linearPrivateTeamMembers}
+        onRouteCustomerRequests={onRouteCustomerRequests && (() => onRouteCustomerRequests(customerRequestsForm(form)))}
         deploymentTier={deploymentTier}
         slackPrivate={
           <SlackPrivateChannels
             form={form}
             set={set}
             namespace={namespace}
-            title={label}
+            title={destination?.title ?? label}
             classification={classification}
             members={slackPrivateChannelMembers}
           />
@@ -912,6 +953,20 @@ function SourceRegistration({
           Pick where the copies go.
         </p>
       )}
+      {requestsUnplaced &&
+        (!destination || picked !== null) &&
+        (classificationError === null ? (
+          <p className="text-xs text-text-muted" role="status">
+            {requestsWait(noun)}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
+            <p role="status">{`${requestsUnread(noun)} ${classificationError}`}</p>
+            <Button type="empty" htmlType="button" onClick={readClassification}>
+              Retry
+            </Button>
+          </div>
+        ))}
       {problems.length > 0 && problemsShown && (
         <ul
           className="text-xs text-text-muted list-disc pl-5"
@@ -1129,12 +1184,15 @@ export function SyncNowDialog({
   name,
   worker = null,
   onRequested,
+  layer,
 }: DialogProps & {
   name: string;
   /** The kind of a worker source: a worker subject syncs an assigned one, and a source
    *  worker's registration has no listing, so the server ignores `full` for it. */
   worker?: WorkerKind | null;
   onRequested: () => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: ModalProps["layer"];
 }) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1159,6 +1217,7 @@ export function SyncNowDialog({
     <DialogFrame
       open={open}
       onOpenChange={onOpenChange}
+      layer={layer}
       width={460}
       title={`Sync ${name} now`}
       // A registration's request waits for its turn in the pass and moves it ahead of no other.
@@ -1322,6 +1381,10 @@ export function RotateSourceDialog({
   );
 }
 
+/** What retiring a rolling source does: its terms keep no copy once it is removed. */
+export const ROLLING_RETIRE_DESCRIPTION =
+  "Loom stops pulling from the source, clears any credential it stored and deletes every copy it wrote for good: its terms keep no copy once it is removed. This cannot be undone.";
+
 export function RetireSourceDialog({
   open,
   onOpenChange,
@@ -1334,6 +1397,7 @@ export function RetireSourceDialog({
   documentsOnHold,
   retentionDays = 0,
   pendingChanges = [],
+  removalPurges = false,
   onRetired,
 }: DialogProps & {
   name: string;
@@ -1348,6 +1412,9 @@ export function RetireSourceDialog({
    *  as the list answers them: retiring it without its documents ends both. */
   retentionDays?: number;
   pendingChanges?: readonly PendingChange[];
+  /** A rolling source's removal deletes every copy it wrote for good, as its entry says
+   *  (`removal_purges`): its terms keep none once it is removed. */
+  removalPurges?: boolean;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -1358,7 +1425,7 @@ export function RetireSourceDialog({
   const [error, setError] = useState<string | null>(null);
   // A mirrored or worker source's copies go with it either way, restorably without
   // `forGood`; a namespace source's stay unless they are removed for good.
-  const always = access === "mirrored" || worker !== null;
+  const always = access === "mirrored" || worker !== null || removalPurges;
   const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
   // failed read says nothing of them.
@@ -1371,8 +1438,9 @@ export function RetireSourceDialog({
     },
     [open, org, namespace, name],
   );
-  const description =
-    worker === "assigned"
+  const description = removalPurges
+    ? ROLLING_RETIRE_DESCRIPTION
+    : worker === "assigned"
       ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
       : worker === "registered"
         ? "Loom stops reading this source. Its stored copies, which only its owner reads, are removed."
@@ -1425,13 +1493,14 @@ export function RetireSourceDialog({
             disabled={typed.trim() !== name}
             onClick={() => void submit()}
           >
-            Retire source
+            {removalPurges ? "Retire and delete copies" : "Retire source"}
           </Button>
         </>
       }
     >
-      {/* A worker source's copies go with it, as its kind says above. */}
-      {worker === null && (
+      {/* A worker source's copies go with it, as its kind says above, and a rolling
+          source's are deleted for good whatever the request asks. */}
+      {worker === null && !removalPurges && (
         <Checkbox label={REMOVAL_WORDS.forGood} checked={forGood} onCheckedChange={(v) => setForGood(v === true)} />
       )}
       {forGood && (
@@ -1440,8 +1509,11 @@ export function RetireSourceDialog({
           <RemovalAskFields value={asked} onChange={setAsked} disabled={busy} />
         </>
       )}
-      {/* What a restorable retirement does to the decisions; a removal for good restores nothing. */}
-      {retireDocuments && !forGood && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
+      {/* What a restorable retirement does to the decisions; a removal for good, or a rolling
+          source's purge, restores nothing. */}
+      {retireDocuments && !forGood && !removalPurges && decisions && (
+        <p className="text-sm text-text-muted">{decisions}</p>
+      )}
       {/* The documents stay: the retention that would have deleted them ends with the source. */}
       {!retireDocuments &&
         retireRetentionLines(retentionDays, pendingChanges).map((line) => (

@@ -251,7 +251,13 @@ _SHARED = frozenset(
 _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_datasets"})
 # A document's removal takes its published datasets with it.
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
-_SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
+# A source's removal takes its copies, its registry rows, its listings and, for an
+# observed source, who presented to it.
+_SOURCES = _DOCUMENT_REMOVAL | {
+    "loom.knowledge_sources",
+    "loom.knowledge_source_listings",
+    "loom.knowledge_source_presenters",
+}
 _EVERY = frozenset({ALL})
 # Each vector class's graph index table and its staging table, and its state table.
 _CLASS_GRAPHS = frozenset(
@@ -779,6 +785,17 @@ _PATHS: dict[str, PathRule] = {
             "the cluster it moved to; drops a moved row whose source a purge took meanwhile, "
             "the copies a stopped split made of rows still in place, and the centroid "
             "generations no read routes by"
+        ),
+    ),
+    # The fill and re-stamp of a derived shadow's copy (`shadow_copy`).
+    "knowledge.shadow_copy": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf"}),
+        "worker",
+        reason=(
+            "moves a derived shadow's coded-copy rows that no writer stamped into their "
+            "chunk's label set, each deleted row written first under that set; deletes "
+            "the copy rows the fill or re-stamp wrote of a chunk deleted while it ran"
         ),
     ),
     # An access mirror's sets (`mirror_access_sets`): a stored list's re-stamp and a sync
@@ -1419,8 +1436,19 @@ async def record(changes: Change | Sequence[Change], *, pg_conn: Any = None) -> 
             _WARNED[kind] = now
             # The class only: the error's text can name a host.
             log.warning("governance outbox write refused for %s: %s", kind, type(e).__name__)
+        if rows[0]["effect"] == "restrictive" and _org_moving(e):
+            # A move's fence refused the record: the change answers as one refused at its
+            # own row would. A widening record stays wrapped, since its write has landed.
+            raise
         raise GovernanceOutboxUnavailable() from e
     return [r["record_id"] for r in rows]
+
+
+def _org_moving(e: BaseException) -> bool:
+    """Whether `e` is a move fence's refusal, raw (SQLSTATE LT002) or mapped."""
+    from server.core.errors import OrgMovingError
+
+    return isinstance(e, OrgMovingError) or getattr(e, "sqlstate", None) == pg.ORG_MOVING_SQLSTATE
 
 
 def removal_change(

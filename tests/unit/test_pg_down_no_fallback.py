@@ -281,6 +281,14 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         "knowledge.vector_search_status",
         {"org": "o", "namespace": "n"},
     ),
+    # The watch keeps its findings beside each index's state, Postgres's for the document
+    # index under its authority. A caller whose restricted namespaces cannot be read is
+    # answered an empty report that says so (test_an_unread_restricted_set_answers_no_entry
+    # in test_vector_method_watch.py).
+    "knowledge.vector_search_report": (
+        "knowledge.vector_search_report",
+        {"org": "o"},
+    ),
 }
 
 # Why an op is not sent here, as measured with Postgres refusing every connection.
@@ -458,6 +466,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.composite.approve",
             "knowledge.draft_decide",
             "knowledge.links.confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",

@@ -6,6 +6,7 @@ chunk, model)`, so a keyed read names its content version first."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
@@ -132,13 +133,14 @@ def vector_row(
     content_version: int,
     chunk: int,
     model: str,
-    vector: Int8Vector,
+    values: Sequence[int],
+    scale: float,
     input_hmac: bytes,
     *,
     hidden: bool,
     hidden_passage: int,
 ) -> dict[str, Any]:
-    """The `vectors` row of a chunk version under `model`: its int8 vector, its scale and
+    """The `vectors` row of a chunk version under `model`: its int8 values, its scale and
     the digest of its embedding input as plain columns, with its chunk's `hidden` flag and
     passage."""
     return {
@@ -148,8 +150,8 @@ def vector_row(
         "content_version": content_version,
         "chunk": chunk,
         "model": model,
-        "vector": vector.values.tolist(),
-        "scale": vector.scale,
+        "vector": list(values),
+        "scale": scale,
         "input_hmac": input_hmac,
         "hidden": int(hidden),
         "hidden_passage": hidden_passage,

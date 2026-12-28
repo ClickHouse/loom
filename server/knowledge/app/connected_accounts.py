@@ -66,7 +66,7 @@ def unavailable() -> ValidationError:
 SIGN_IN_SESSION_REQUIRED = "sign_in_session_required"
 
 
-def _session_refusal(message: str) -> AuthInsufficientError:
+def session_refusal(message: str) -> AuthInsufficientError:
     """A refusal for how the caller signed in. With sign-in off nobody holds a session, and
     the refusal names the setting instead of a sign-in."""
     if not settings.auth_actually_required():
@@ -81,7 +81,7 @@ def _session_refusal(message: str) -> AuthInsufficientError:
 def no_own_session() -> AuthInsufficientError:
     """The refusal of a caller with no sign-in session of its own: a connection holds a
     credential to another service, so it is made and used only from a session Loom can end."""
-    return _session_refusal(
+    return session_refusal(
         "connected accounts need your own sign-in session, from single sign-on in the"
         " dashboard or from `loom login`: a password sign-in to the dashboard is a one-year"
         " token with no sign-in session to revoke, and a minted or service token or a token"
@@ -217,7 +217,7 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
     if auth is None or not is_primary_session(auth):
-        raise _session_refusal(
+        raise session_refusal(
             "connecting an account needs your own single sign-on session in the dashboard: a"
             " password sign-in is a one-year token with no sign-in session to revoke, a minted"
             " or service token or a token acting for another account holds none, and an MCP"

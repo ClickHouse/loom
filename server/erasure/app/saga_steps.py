@@ -36,7 +36,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.listed_names import quoted_scope
-from server.core.naming import is_mirror_name, is_reserved_name, shadow_of
+from server.core.naming import is_mirror_name, is_reserved_name, shadow_of, shadow_targets
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
@@ -63,6 +63,7 @@ from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import hold_waits as wait_store
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
@@ -482,6 +483,12 @@ async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_decision_strata_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_presenters_by_user(org: str, user_id: str) -> int:
+    """The user's presenter rows on the org's observed sources, under any spelling the
+    directory ties to the user: a source lists no item for them after it."""
+    return await ledger_steps.delete_presenters_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
@@ -995,14 +1002,21 @@ _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.Context
 async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     """Pin in user saga `row`, once, the person hashes of the user's verified emails that
     name no other account (`_verified_person_hashes`), which `personal.retire` unties
-    later in the saga: in the row's `detail`, which each checkpoint writes, and under
-    Postgres in the saga's Postgres ledger row too, which keeps the first pin and which a
-    replay after a ClickHouse restore reads. A row that pins hashes keeps them: no later
-    run reads the directory for them. Each run writes the pin to the Postgres ledger row
-    again. Raises when the directory cannot be read."""
+    later in the saga, then each hash that an erasure of the user left waiting for `loom
+    reconcile`, requested no later than this one, pins (`ledger.waiting`): the directory
+    ties those emails no longer once that erasure untied them, and this saga ends its
+    wait only when it pins every hash it pinned (`saga._end_waits`). The pin is in the
+    row's `detail`, which each checkpoint writes, and under Postgres in the saga's
+    Postgres ledger row too, which keeps the first pin and which a replay after a
+    ClickHouse restore reads. A row that pins hashes keeps them: no later run reads the
+    directory or the ledger for them. Each run writes the pin to the Postgres ledger row
+    again. Raises when the directory or the ledger cannot be read."""
     hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
+        waiting = await erasure_ledger.waiting(org, "user_id", user_id, until=row["requested_at"])
+        inherited = [h for w in waiting for h in receipts.pinned_person_hashes(w) or ()]
+        hashes = list(dict.fromkeys([*hashes, *inherited]))
         row["detail"] = receipts.pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
@@ -1964,13 +1978,17 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
     """Wait until no batch or training of the copy back-fill of a build of the previous
-    release, which may still serve beside this one, in these namespaces, or in any of the
-    org for None, can still write: a batch that read a chunk row before `chunks.supersede`
-    ended would write its copy row back after the delete, and a training that sampled it
-    would write centroids the erasure did not see. The back-fill records each one's start
-    on the namespace's `copy/documents` row first."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    if wait_s > 0:
+    release, which may still serve beside this one, and no statement of the fill or
+    re-stamp of a derived shadow's copy (`shadow_copy`), in these namespaces, or in any of
+    the org for None, can still write: a batch or statement that read a chunk row before
+    `chunks.supersede` ended would write its copy row back after the delete, and a
+    training that sampled it would write centroids the erasure did not see. The back-fill
+    records each one's start on the namespace's `copy/documents` row first, and a shadow's
+    fill on its target's row of it."""
+    targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
+    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
 
@@ -2957,6 +2975,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("grants.revoke", _step_revoke_grants_by_user),
     # The consents the user gave bots, approved or revoked: each revoked, then deleted.
     ("delegation_consents.delete", _step_delete_consents_by_user),
+    # The user's presents to observed sources: no pass lists with their account after it.
+    ("knowledge_source_presenters.delete", _step_delete_presenters_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -3157,6 +3177,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),
     ("knowledge_source_passes.delete", ledger_steps.delete_source_passes_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
+    ("knowledge_source_presenters.delete", ledger_steps.delete_presenters_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.
@@ -3186,6 +3207,9 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     # The namespace's conversation index, once the turns it copies are gone.
     ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_session),
+    # The chunks a capture stored in the derived shadow, before the evidence rows they copy,
+    # through which alone a person erasure finds them.
+    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
     ("change_requests.delete", memory_steps.delete_change_requests_by_session),

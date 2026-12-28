@@ -95,7 +95,7 @@
   "proto/acme/v1/instances.proto | uses_type | enum": 1,
   "proto/acme/v1/instances.proto | uses_type | struct": 4,
   "python/app/repository.py | calls | model": 2,
-  "python/imports/app/forms.py | calls | function": 3,
+  "python/imports/app/forms.py | calls | function": 2,
   "python/imports/app/forms.py | includes | file": 3,
   "python/imports/app/main.py | calls | class": 1,
   "python/imports/app/main.py | calls | function": 7,

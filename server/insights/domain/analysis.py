@@ -1,7 +1,7 @@
 """The analysis boundary as data: the tables and columns `insights.query` may
 read, and the ClickHouse access entities that hold a statement to them.
 
-The boundary is the database user, never a parse of the statement. The user
+Loom builds scoped reports from the catalog. As a second check, the user
 `loom_analyst` gets column grants on the allowlist below and nothing else, a
 settings profile that pins `readonly`, the caps and the overflow modes, and on
 each physical allowlisted table a row policy that admits a row only when its `org`
@@ -37,7 +37,7 @@ from server.core.sql_literal import sql_string
 # entities only when its version is at least the stored one, so during a rolling
 # upgrade build N-1 never puts back its narrower grants or its event views over
 # N's (`needs_rewrite`).
-ENTITY_VERSION = 14
+ENTITY_VERSION = 15
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -155,7 +155,17 @@ class Table:
     columns: tuple[Column, ...]
     # The rows the policy admits beside the scope, after FINAL: a row a
     # deletion or an erasure tombstoned is gone, as on every read path.
-    live: str = "1"
+    removed_at: str = ""
+
+    @property
+    def live(self) -> str:
+        return f"{self.removed_at} IS NULL" if self.removed_at else "1"
+
+    @property
+    def grants(self) -> tuple[str, ...]:
+        # The report can test liveness but never select the removal timestamp.
+        names = tuple(c.name for c in self.columns)
+        return (*names, self.removed_at) if self.removed_at else names
 
 
 def _c(name: str, type_: str, comment: str) -> Column:
@@ -304,7 +314,7 @@ TABLES: tuple[Table, ...] = (
             _c("grounding", "LowCardinality(String)", "how the fact is grounded"),
             _c("value_len", "UInt32", "the value's length in characters (not the value)"),
         ),
-        live="tombstoned_at IS NULL",
+        removed_at="tombstoned_at",
     ),
     Table(
         "memory_record_conflicts",
@@ -322,7 +332,7 @@ TABLES: tuple[Table, ...] = (
             _c("resolved_at", "Nullable(DateTime)", "when it was resolved, NULL while open"),
             _c("version", "UInt64", "the row version"),
         ),
-        live="tombstoned_at IS NULL",
+        removed_at="tombstoned_at",
     ),
     Table(
         "memory_usage_totals",
@@ -363,7 +373,7 @@ TABLES: tuple[Table, ...] = (
             _c("actor", "String", "the token subject that ingested it"),
             _c("source_class", "LowCardinality(String)", "first_party, external, imported, ..."),
         ),
-        live="superseded_at IS NULL",
+        removed_at="superseded_at",
     ),
     Table(
         ORDINARY_EVENTS_VIEW,
@@ -697,10 +707,7 @@ def entity_sql(
     )
     out += [f"REVOKE `{role}` FROM {user}" for role in sorted(roles)]
     out.extend(event_views_sql(db, names, key, event_columns))
-    out += [
-        f"GRANT SELECT({', '.join(c.name for c in t.columns)}) ON {db}.{t.name} TO {user}"
-        for t in TABLES
-    ]
+    out += [f"GRANT SELECT({', '.join(t.grants)}) ON {db}.{t.name} TO {user}" for t in TABLES]
     out.append(f"GRANT SELECT(id) ON {db}.{CANARY_TABLE} TO {user}")
     stamp = [
         *profile,
@@ -714,7 +721,7 @@ def entity_sql(
 
 def allowed_columns() -> set[tuple[str, str]]:
     """Every (table, column) the analyst may hold SELECT on."""
-    return {(t.name, c.name) for t in TABLES for c in t.columns} | {(CANARY_TABLE, "id")}
+    return {(t.name, c) for t in TABLES for c in t.grants} | {(CANARY_TABLE, "id")}
 
 
 @dataclass(frozen=True)
@@ -754,7 +761,7 @@ def structure_digest(event_columns: str) -> str:
     # Every other user's policy goes on each table the analyst has one on.
     parts = [f"others:{t}" for t in others_policy_tables()]
     parts += [f"refused:{name}" for name in REFUSED_TABLES]
-    parts += [f"{t.name}:{t.live}:{','.join(c.name for c in t.columns)}" for t in TABLES]
+    parts += [f"{t.name}:{t.live}:{','.join(t.grants)}" for t in TABLES]
     parts += [
         policy_filter(SettingNames("SQL_"), b"\0" * 32),
         CANARY_TABLE,
@@ -775,10 +782,7 @@ def _digest(db: str, profile: list[str], event_columns: str) -> str:
 
 
 def wrap_statement(sql: str, limit: int, *, ctes: Sequence[str] = ()) -> str:
-    """The caller's statement, less one trailing `;`, as a subquery, so only a
-    SELECT or WITH parses; the newline ends a trailing `--` comment before
-    the closing parenthesis. `ctes` go in a `WITH` before it, which the
-    subquery reads."""
+    """Bound a generated report, including the extra row that signals truncation."""
     body = sql.strip().removesuffix(";").rstrip()
     head = f"WITH {', '.join(ctes)}\n" if ctes else ""
     return f"{head}SELECT * FROM (\n{body}\n) LIMIT {int(limit) + 1}"

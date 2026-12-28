@@ -5,6 +5,8 @@ stays bounded — which also means an unregistered helper disappears from
 cost and latency attribution. This test makes the registry the source of
 truth: a new `llm_stage("x")`, `@staged("x")`, `stage="x"` or
 `kwargs["stage"] = "x"` literal must be added to `_KNOWN_STAGES` to ship.
+A drop stage (`record_memory_drop(stage=...)`) is no LLM stage: it goes
+in a `DROP_STAGE` constant, which the scan does not read.
 """
 
 from __future__ import annotations
@@ -150,7 +152,10 @@ def test_every_stage_literal_is_registered() -> None:
     found = stage_literals()
     assert found, "no stage literals found — the scan is broken"
     unknown = {name: files for name, files in found.items() if name not in genai._KNOWN_STAGES}
-    assert not unknown, f"stage literals not in genai._KNOWN_STAGES: {unknown}"
+    assert not unknown, (
+        f"stage literals not in genai._KNOWN_STAGES: {unknown}; a drop stage "
+        "(`record_memory_drop`) goes in a DROP_STAGE constant instead"
+    )
 
 
 # Stage names built at runtime rather than written as a literal.

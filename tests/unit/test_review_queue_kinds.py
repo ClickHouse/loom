@@ -67,6 +67,7 @@ def _proposal(row: Any, base: str = "rec-1") -> Proposal:
         proposal_id="p1",
         base_record_id=base,
         record_json=json.dumps({"outcome": "Ship on Monday", "category": "release"}),
+        source_class="derived",
         said_at=said,
         doc_namespace=NS,
         source_uri="mail://t1",

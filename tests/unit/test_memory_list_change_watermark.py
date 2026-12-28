@@ -79,6 +79,37 @@ async def test_a_stale_or_absent_known_version_gets_the_full_answer_with_the_wat
 
 
 @pytest.mark.asyncio
+async def test_a_write_stored_in_the_shadow_alone_is_counted_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled or kept write of a new key, and a disclosure in place, store a version in
+    the namespace's derived shadow and none in the namespace: a list that counts rows of
+    the shadow remembers its counts under the shadow's newest version too."""
+    from server.core import label_scope, naming
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import _handle_memory_list
+
+    shadow = naming.shadow_of("team")
+    newest = {"team": 4200, shadow: 7}
+
+    async def namespace_version(org: str, ns: str, **kw: Any) -> int:
+        return newest[ns]
+
+    async def reads_a_shadow_set(org: str, targets: Any, **kw: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("team",), shadows={shadow: (3,)})
+
+    monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+    monkeypatch.setattr(label_scope, "scope", reads_a_shadow_set)
+    listed = MemoryListInput(org="acme", namespace="team", agent="*", limit=100)
+    for _ in range(2):
+        assert (await _handle_memory_list(listed, None)).namespace_version == "4200"
+    assert _Calls.counts == 2, "the same two versions remember the counts"
+    newest[shadow] = 8
+    assert (await _handle_memory_list(listed, None)).namespace_version == "4200"
+    assert _Calls.counts == 4
+
+
+@pytest.mark.asyncio
 async def test_an_empty_namespace_never_answers_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app.query import _handle_memory_list
@@ -170,3 +201,30 @@ async def test_a_version_the_rows_were_read_under_is_the_only_one_served(
         MemoryListInput(org="acme", namespace="team", agent="*", limit=100, offset=100), None
     )
     assert out.namespace_version == ""
+
+
+@pytest.mark.asyncio
+async def test_a_kept_list_watches_the_derived_shadow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kept list's rows are all of the namespace's derived shadow, whose writes leave the
+    namespace's own version as it was, so its watermark is the shadow's."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app import kept_count
+    from server.memory.app.query import _handle_memory_list
+
+    watched: list[str] = []
+
+    async def nsv(org: str, ns: str, **kw: Any) -> int:
+        watched.append(ns)
+        return 4200
+
+    async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
+        return (3,)
+
+    monkeypatch.setattr(memory_repo, "namespace_version", nsv)
+    monkeypatch.setattr(kept_count, "kept_list_sets", kept_list_sets)
+    kept = {"org": "acme", "namespace": "team", "agent": "*", "kept_only": True}
+    out = await _handle_memory_list(MemoryListInput(**kept, limit=100), None)
+    assert out.namespace_version == "4200" and _Calls.lists == 1
+    assert watched == ["team~derived", "team~derived"]
+    same = await _handle_memory_list(MemoryListInput(**kept, known_version="4200"), None)
+    assert same.unchanged is True

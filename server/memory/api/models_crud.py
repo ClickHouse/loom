@@ -772,9 +772,9 @@ class MemorySetInput(
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
-    # `memory.set_aside:` and `live.proven:` are refused. Not in the MCP listing. A
-    # `memory.pin` that restates the live value keeps the row's trace, class and resource
-    # id where it names none.
+    # `amend:`, `decision_cascade:`, `memory.set_aside:` and `live.proven:` are refused.
+    # Not in the MCP listing. A `memory.pin` that restates the live value keeps each of
+    # the row's trace, class and resource id it does not change.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -894,8 +894,8 @@ class MemorySetInput(
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
     # Not on the wire: the write is a memory.pin (`handlers.handle_memory_pin`). One that
-    # restates the live value keeps the row's source trace, class and resource id where
-    # its request names none (`write._stored_source`).
+    # restates the live value keeps each of the row's source trace, class and resource id
+    # its request does not change (`write._stored_source`).
     _pin_op: bool = PrivateAttr(default=False)
     # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
     # memory for its session (`set_commit.as_said`); this is what the answer advises then
@@ -1552,6 +1552,12 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only the rows kept in your own scope, whoever wrote them: those of the namespace's
+    # derived shadow whose label holds your person's kept entry and that you still read, as
+    # the session-start line counts them. None for a caller that reads as no person or for
+    # an audience; 503 `label_state_unavailable` where the list would be short. Hidden from
+    # the MCP listing: the dashboard's Kept status reads with it.
+    kept_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Only deleted rows within the 14-day grace window, and rows past an expiry that deletes
     # them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a
     # row a restore would refuse, for a caller with the role a restore needs. Hidden from

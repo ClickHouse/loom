@@ -314,6 +314,24 @@ def _vectors_kept_in_chunks() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _shadow_chunks_not_copied() -> Iterator[None]:
+    """A chunk write of a derived shadow asks whether every replica of every deployment
+    runs the build that copies a shadow's chunks (`chunk_writes.shadow_copied`), reading
+    the heartbeats: a unit test has none, so here the answer is no, with no read. A test
+    of a shadow's copy rows replaces `chunk_writes.shadow_copied`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    real = chunk_writes.shadow_copied
+    chunk_writes.shadow_copied = closed  # type: ignore[assignment]
+    yield
+    chunk_writes.shadow_copied = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _copy_rows_need_a_client(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every chunk write inserts its copy rows first (`chunk_writes.insert_chunks`), on the
     store's default client. A unit test has no ClickHouse there, so here that insert is
@@ -1051,7 +1069,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
-    waiting_before = document_removals.deferred_uris
+    waiting_before = document_removals.deferred_uris, document_removals.waiting_on_hold
     erasure_before = (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1087,6 +1105,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
+        document_removals.waiting_on_hold = _empty_set  # type: ignore[assignment]
         steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         steps_held.covered_heads = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
@@ -1094,7 +1113,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     for name, read in before.items():
         setattr(legal_holds, name, read)
-    document_removals.deferred_uris = waiting_before
+    document_removals.deferred_uris, document_removals.waiting_on_hold = waiting_before
     (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1972,7 +1991,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
     one row it needs, here an empty registry that is not required, as a cell has before
     anything writes `loom.orgs`; with no router, the deployment's own directory suspends
     no org. The registry's own tests set its state themselves."""
-    from server.core import cell, org_registry
+    from server.core import cell, org_move, org_registry
 
     async def _no_row(org: str) -> org_registry.RegistryAnswer:
         return org_registry.RegistryAnswer(None, required=False)
@@ -1981,6 +2000,7 @@ def org_registry_unread(monkeypatch: pytest.MonkeyPatch) -> None:
         return {}
 
     org_registry._reset_for_tests()
+    org_move._reset_for_tests()
     # The directory copy's first read is due on any clock: a manual clock a test installs
     # as `time.monotonic` reads lower than the process clock did here.
     org_registry._local._reset_for_tests(None, read_age_s=None, due_in_s=-math.inf)

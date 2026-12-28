@@ -180,12 +180,15 @@ def note(provider: str, effect: str, reason: object = "", *, health: bool = True
 
 
 def _entry(provider: str, effect: str, reason: object) -> str:
-    """The note `degraded` lists: `<provider>: <effect>`, then the reason, bounded."""
+    """The note `degraded` lists: `<provider>: <effect>`, then the reason, bounded. An
+    error reads as the reason it names for a note (`noted_as`), else as `caller_text`
+    shows it."""
     text = str(reason) if reason is not None else ""
     if isinstance(reason, BaseException):
-        # The op's `degraded` list gets `caller_text`; provider health, which `/v1/health`
-        # shows without a token, gets the kind (`note`). The call site logs the text.
-        text = caller_text(reason)
+        # The op's `degraded` list gets the reason the error names for a note (`noted_as`),
+        # else `caller_text`; provider health, which `/v1/health` shows without a token,
+        # gets the kind (`note`). The call site logs the text.
+        text = getattr(reason, "noted_as", "") or caller_text(reason)
     text = text.replace("\n", " ").strip()[:_MAX_REASON]
     return f"{provider}: {effect}" + (f" ({text})" if text else "")
 

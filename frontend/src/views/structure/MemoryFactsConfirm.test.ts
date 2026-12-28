@@ -78,7 +78,8 @@ describe("memoryFactsConfirmed", () => {
   });
 
   // Fails if a namespace's dry run that failed short of a refusal says the change may have
-  // been saved after "Nothing was saved.", the two sentences run together by a colon.
+  // been saved after "Nothing was saved.", the two sentences run together by a colon, or
+  // offers a Retry beside the row's own Use.
   it("says a namespace's failed dry run as a read: nothing was saved", async () => {
     const lost = new TypeError("Failed to fetch");
     vi.mocked(setInherited).mockRejectedValueOnce(lost);
@@ -86,6 +87,7 @@ describe("memoryFactsConfirmed", () => {
     expect(toastErrorLine).toHaveBeenCalledWith(
       "Could not check what using caused_by changes. Nothing was saved. Lost connection to Loom.",
       lost,
+      undefined,
     );
     expect(toastError).not.toHaveBeenCalled();
     expect(confirmAction).not.toHaveBeenCalled();

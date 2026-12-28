@@ -1,12 +1,12 @@
-"""`knowledge.source.held` on a mirrored source: the held rows live in the namespace's live
-mirror, which the registry row does not name and the handler looks up, and the list, a
-release and a purge admit only the documents the caller may read now. An item of a
-document it may not read is left out with no count, and named by id it answers as an
-unknown id does; a check that cannot run refuses and writes nothing. The list retains
-one proof of the copies it lists, once every page was read, and a release or a purge
-refused naming the copy (an unconfirmed one, and a purge of a document on legal hold)
-retains the copy's proof, so each is checked again before it is sent; a release or a
-purge that goes on to write and a list that lists no copy retain none."""
+"""`knowledge.source.held` on a mirrored or observed source: the held rows live in the
+namespace's live mirror, which the registry row does not name and the handler looks up,
+and the list, a release and a purge admit only the documents the caller may read now. An
+item of a document it may not read is left out with no count, and named by id it answers
+as an unknown id does; a check that cannot run refuses and writes nothing. The list
+retains one proof of the copies it lists, once every page was read, and a release or a
+purge refused naming the copy (an unconfirmed one, and a purge of a document on legal
+hold) retains the copy's proof, so each is checked again before it is sent; a release or
+a purge that goes on to write and a list that lists no copy retain none."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from server.core.errors import LegalHoldError, NotFoundError, OverloadedError, V
 from server.knowledge.api.models_held import KnowledgeSourceHeldInput
 from server.knowledge.app import held_items as app
 from server.knowledge.app.source_access import Admitted, ReadPlan
+from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS
 from tests.unit.held_items_world import (
     HELD_AT,
     MIRROR,
@@ -29,7 +30,6 @@ from tests.unit.held_items_world import (
     URI,
     World,
     head,
-    mirrored,
     row,
     source,
 )
@@ -54,10 +54,12 @@ def _copy(mirror: str, uri: str) -> Admitted:
     return Admitted(mirror, {"namespace": mirror, "source_uri": uri}, document)
 
 
-@pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> World:
+@pytest.fixture(params=[MIRRORED_ACCESS, OBSERVED_ACCESS])
+def world(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> World:
+    """A source whose copies live in the mirror, as the registry reads it (naming no
+    mirror): every case holds for an observed source as for a mirrored one."""
     w = World().install(monkeypatch)
-    w.src = mirrored()
+    w.src = source(access=request.param)
     w.mirror = MIRROR
     w.readable = {URI}
 

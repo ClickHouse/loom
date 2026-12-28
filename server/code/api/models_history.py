@@ -28,7 +28,7 @@ from server.code.domain import pr_reviews
 from server.code.domain.index.remote import RepoReference
 from server.code.domain.index.symbol_history import PR_WINDOW
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -165,7 +165,7 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
         return _git_sha(v)
 
 
-class CodeBisectCandidatesOutput(AudienceEcho):
+class CodeBisectCandidatesOutput(AudienceEcho, PerItemEcho):
     @model_serializer(mode="wrap")
     def _drop_absent_candidate(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # fix_candidate is off the wire without a link candidate, and the

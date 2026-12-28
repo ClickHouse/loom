@@ -926,8 +926,8 @@ does not turn it on answers the route `404`, which Loom reads as `denied`. Mount
 profile with a `credential` block or `service_headers` only once every replica runs a
 build that reads it: an earlier build refuses to start on it. Add `live_ops` to Loom's
 routes file only once every Loom server runs a build that reads it: an earlier build
-refuses to load a routes file that holds the key. Before rolling a Loom server back to such a build,
-remove the key.
+refuses to load a routes file that holds the key. Before rolling a Loom server back to
+such a build, remove the key.
 
 **The grant.** It is signed by the issuer key of a read grant, for the same audience
 and at most 30 seconds. Its `grant` holds `version` (1), `request_id`, `operation`

@@ -569,8 +569,10 @@ def test_the_record_purge_reaches_every_table_that_holds_a_record() -> None:
 
     # The governance outbox's record_id names a governance record, not a kind record. A
     # lineage edge's record_ids name the decision versions it supports, and its quotes are
-    # the source document's words, not a record's fields.
-    named_only = {"governance_outbox", "decision_sources"}
+    # the source document's words, not a record's fields. A re-derivation names the version
+    # to state again and its sources, none of its text; one whose version is gone ends
+    # `purged` with nothing restated (`decision_rederive._rederive`).
+    named_only = {"governance_outbox", "decision_sources", "decision_rederivations"}
     holding = {
         f"loom.{t}"
         for t in tables()

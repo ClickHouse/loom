@@ -5,7 +5,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { useStore } from "../../lib/state";
+import { setViewParam, urlParam, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import {
   adminSettingReset,
@@ -88,8 +88,10 @@ export function DeploymentSettings() {
   const [readiness, setReadiness] = useState<MirrorReadiness | null>(null);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
-  const [query, setQuery] = useState("");
-  const [changedOnly, setChangedOnly] = useState(true);
+  // The search and Changed only ride the address (`?q=`, and `?all=1` with Changed only
+  // off), so a reload keeps both and a link to one setting opens on it, changed or not.
+  const [query, setQuery] = useState(() => urlParam("q") ?? "");
+  const [changedOnly, setChangedOnly] = useState(() => urlParam("all") !== "1");
   const [liveOnly, setLiveOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
@@ -166,9 +168,13 @@ export function DeploymentSettings() {
           }
         />
         <p className="text-sm text-text-muted max-w-2xl">
-          The value every setting has on this replica and where it came from. A live setting takes an override here that
-          every replica applies within seconds and that outlives a restart; the others change with the environment or
-          the settings file and a restart.
+          These settings apply across the deployment. Every replica picks up a live override within seconds and keeps it
+          across restarts. Other changes need an environment or settings file edit and a restart. To change one branch,
+          open its Settings tab in{" "}
+          <a className="underline" href="/repositories">
+            Repositories
+          </a>
+          .
         </p>
       </div>
 
@@ -184,6 +190,7 @@ export function DeploymentSettings() {
             value={query}
             onChange={(v) => {
               setQuery(v);
+              setViewParam("q", v || null);
               setPage(0);
             }}
             placeholder="Filter by name or description — e.g. memory_ask_, recency…"
@@ -195,6 +202,7 @@ export function DeploymentSettings() {
           checked={changedOnly}
           onCheckedChange={(x) => {
             setChangedOnly(x === true);
+            setViewParam("all", x === true ? null : "1");
             setPage(0);
           }}
         />
@@ -478,7 +486,7 @@ function SettingsTable({
               <div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="font-mono text-sm">{r.name}</span>
-                  {r.live && <Badge text="Live" state="info" size="sm" />}
+                  <Badge text={r.live ? "Live" : "Restart required"} state={r.live ? "info" : "neutral"} size="sm" />
                 </div>
                 {r.description && <div className="text-xs text-text-muted mt-0.5 max-w-xl">{r.description}</div>}
                 {(warnings[r.name]?.found ?? []).map((w) => (

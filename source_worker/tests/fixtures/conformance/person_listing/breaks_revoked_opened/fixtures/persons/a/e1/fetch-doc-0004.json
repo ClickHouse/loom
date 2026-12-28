@@ -1,0 +1,15 @@
+{
+  "name": "fetch-page",
+  "arguments": {
+    "id": "doc-0004"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "<page id=\"doc-0004\">\n<title>Budget draft</title>\n<content>\n# Budget draft\n\nNotes for budget draft.\n</content>\n</page>"
+      }
+    ],
+    "isError": false
+  }
+}

@@ -61,6 +61,7 @@ from server.identity.app.conversation_logging import (
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.api.models_conversations import (
+    CONVERSATION_REF_MAX_LENGTH,
     ConversationAppendInput,
     ConversationAppendOutput,
     ConversationCompactInput,
@@ -107,6 +108,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.session_reach import my_writer_list, session_reach, token_creators
 from server.knowledge.app.session_search import SessionQuery
+from server.knowledge.domain.conversation_sketch import sketch
 from server.knowledge.domain.conversations import (
     CLICKHOUSE_JSON_DEPTH,
     EMBEDDED_EXCERPT_CHARS,
@@ -2018,9 +2020,10 @@ async def handle_conversation_delete(
     recorded turns, thread row and embeddings and the turns kept for extraction, every
     agent's. An admin of the namespace may delete any session; anyone else only one every
     row of which they wrote (`delete_verdict`), of the turns of its namespace's derived
-    shadow those the caller reads alone (`session_writers`): another reader's turn there
-    neither refuses nor shows, and is erased with the session. A caller who wrote none of
-    it is answered as for a missing session, never with a 403 that would confirm it exists.
+    shadow those the caller reads alone, and of the evidence turns there those the caller
+    wrote alone (`session_writers`): another reader's turn there neither refuses nor shows,
+    and is erased with the session. A caller who wrote none of it is answered as for a
+    missing session, never with a 403 that would confirm it exists.
 
     Under the session's cluster lease, a saga of the session still running is answered as it
     stands, and a requester with `SESSION_SAGAS_PER_REQUESTER` unfinished session deletes is
@@ -2085,12 +2088,18 @@ async def _authorize_session_delete(org: str, namespace: str, session_id: str, m
     """Refuse the delete unless `delete_verdict` allows it: a 404 for a caller who wrote
     none of the session (or a session with no rows), a 403 that names no other writer for
     one who wrote part of it, which they already read."""
-    writers, admin = await asyncio.gather(
+    found, admin = await asyncio.gather(
         session_lexical.session_writers(org, [(namespace, session_id)]),
         authz.row_reach(org, namespace, Role.ADMIN),
     )
     mine = () if admin else await my_writer_list(org, me)
-    verdict = delete_verdict(writers.get((namespace, session_id), set()), mine, admin=bool(admin))
+    session = (namespace, session_id)
+    verdict = delete_verdict(
+        found.writers.get(session, set()),
+        mine,
+        admin=bool(admin),
+        apart=found.apart.get(session, set()),
+    )
     if verdict == "allowed":
         return
     if admin is None:  # the admin check could not be read: the refusal is the server's
@@ -2115,7 +2124,7 @@ async def deletable_sessions(
     if not sessions:
         return set()
     namespaces = sorted({namespace for namespace, _ in sessions})
-    writers, admin_flags = await asyncio.gather(
+    found, admin_flags = await asyncio.gather(
         session_lexical.session_writers(org, sorted(sessions)),
         asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in namespaces)),
     )
@@ -2123,7 +2132,12 @@ async def deletable_sessions(
     return {
         session
         for session in sessions
-        if delete_verdict(writers.get(session, set()), mine, admin=session[0] in admin_of)
+        if delete_verdict(
+            found.writers.get(session, set()),
+            mine,
+            admin=session[0] in admin_of,
+            apart=found.apart.get(session, set()),
+        )
         == "allowed"
     }
 
@@ -2146,18 +2160,86 @@ async def handle_conversation_get(
 
     if input.ref is not None:
         # The model checked the ref, so it parses.
-        [around] = await read_turns_around(
+        [result] = await read_turns_around(
             input.org,
             input.namespace,
             [parse_ref(input.ref)],
             window=input.window,
-            max_chars=input.max_chars,
+            # A sketch compares whole turns, then cuts the ones it samples.
+            max_chars=None if input.mode == "sketch" else input.max_chars,
         )
-        return around
-    if input.thread_id is None:  # the model refuses a call with neither
+        if input.mode == "sketch":
+            # Evidence refs follow write order, which can differ from observation order.
+            result.turns.sort(key=lambda turn: turn.ts)
+    elif input.thread_id is not None:
+        with sequential_reads():
+            result = await _conversation_get_reads(input, input.thread_id)
+    else:
         raise ValidationError("pass ref or thread_id")
-    with sequential_reads():
-        return await _conversation_get_reads(input, input.thread_id)
+
+    if input.mode == "sketch":
+        result.turns = await asyncio.to_thread(_sketch_turns, result.turns, input.max_chars)
+    return result
+
+
+def _sketch_turns(turns: list[_SessionTurn], max_chars: int) -> list[_SessionTurn]:
+    selected = sketch([(turn.said, turn.content) for turn in turns], max_chars)
+    out = []
+    for i, cut in selected:
+        turn = turns[i]
+        # A sample must be replayable under the existing reference contract. Do not
+        # shorten escaped ids or relax the input bound to manufacture a reference.
+        try:
+            if len(turn.ref) > CONVERSATION_REF_MAX_LENGTH:
+                raise ValueError("reference too long")
+            parse_ref(turn.ref)
+        except ValueError:
+            raise ValidationError(
+                "sketch cannot return a replayable ref; use the default read"
+            ) from None
+        if len(turn.content) > cut:
+            turn = turn.model_copy(update={"content": turn.content[:cut], "truncated": True})
+        out.append(turn)
+    return out
+
+
+async def _numbered_page(
+    org: str, namespace: str, thread_id: str, page: list[MessageRow], reach: Reach
+) -> list[_SessionTurn]:
+    """Only turns from the requested page, whole, with their session-wide search numbers."""
+    rows = await asyncio.to_thread(
+        without_high, [r for r in page if r.role in ("user", "assistant")], lambda r: r.content
+    )
+    if not rows:
+        return []
+    numbered = await session_lexical.conversation_turn_numbers(
+        org, [(namespace, thread_id, r.msg_id) for r in rows]
+    )
+    # A message id can name different text from different agents. Match the text too,
+    # and serve only the page's own rows and writer labels.
+    numbers = {(r["msg_id"], r["turn_text"]): int(r["n"]) for r in numbered}
+    labels = await _writer_labels(
+        org, {r.writer for r in rows}, reach.mine, own=reach.by_ns[namespace].own
+    )
+    turns: dict[int, _SessionTurn] = {}
+    for row in rows:
+        n = numbers.get((row.msg_id, row.content))
+        if n is None or row.role not in ("user", "assistant"):
+            continue
+        turn = _SessionTurn(
+            ref=format_ref(thread_id, n),
+            said=row.role,
+            ts=row.ts,
+            by=labels[row.writer],
+            content=row.content,
+        )
+        # Keep a stable representative among duplicate rows within this page.
+        previous = turns.get(n)
+        if previous is None or (turn.ts, turn.by) < (previous.ts, previous.by):
+            turns[n] = turn
+    # Session-wide numbers can reflect another agent's timestamp. The sketch
+    # describes this page, so order by the timestamps it actually returns.
+    return [turn for _, turn in sorted(turns.items(), key=lambda item: (item[1].ts, item[0]))]
 
 
 # The sessions a batch of refs reads at once (`read_turns_around`).
@@ -2171,13 +2253,13 @@ async def read_turns_around(
     refs: Sequence[SessionRef],
     *,
     window: int,
-    max_chars: int,
+    max_chars: int | None,
     needles: Sequence[str] = (),
 ) -> list[ConversationGetOutput]:
     """For each of `refs`, in order, the live turns `window` either side of its turn,
-    numbered as search numbers them, each cut to `max_chars`: its head, or with `needles`
-    the characters centred on the first of them it holds, as a search hit's excerpt
-    (`session_refs.excerpt`). A session is read in the first namespace that holds it, the
+    numbered as search numbers them, each cut to `max_chars` (None: whole): its head, or
+    with `needles` the characters centred on the first of them it holds, as a search hit's
+    excerpt (`session_refs.excerpt`). A session is read in the first namespace that holds it, the
     addressed one and then the caller's others in fan-out order (where a search hit can
     come from), under the caller's reach in that namespace. A missing session, a turn
     outside the reach and a held-back turn answer alike, so a turn the caller may not read
@@ -2296,12 +2378,13 @@ def _turn_text(row: Mapping[str, Any]) -> str:
 
 
 def _session_turn(
-    session_id: str, row: Mapping[str, Any], *, by: str, cut: int, needles: Sequence[str]
+    session_id: str, row: Mapping[str, Any], *, by: str, cut: int | None, needles: Sequence[str]
 ) -> _SessionTurn:
     """A window row as the answer lists it: its ref, who wrote it as a search hit labels
-    it (`by`), and its text cut to `cut` characters, centred on the first of `needles` it
-    holds when there are any."""
+    it (`by`), and its text cut to `cut` characters (None: whole), centred on the first of
+    `needles` it holds when there are any."""
     text = str(row["turn_text"])
+    cut = len(text) if cut is None else cut
     return _SessionTurn(
         ref=format_ref(session_id, int(row["n"])),
         said=row["said"],
@@ -2397,7 +2480,8 @@ async def _conversation_get_reads(
     messages: list[_ConversationEntry] = []
     next_cursor: str | None = None
     writer = agent or ""
-    if input.include_messages:
+    turns: list[_SessionTurn] = []
+    if input.include_messages or input.mode == "sketch":
         # list_thread has no offset arg, so pull (offset + limit) and slice.
         # `order="desc"` counts the page from the newest turn, so offset 0
         # is the thread's tail and the messages come back newest first.
@@ -2417,7 +2501,10 @@ async def _conversation_get_reads(
             next_cursor = _encode_cursor(page[-1].ts, page[-1].msg_id)
         if page and not writer:
             writer = max(page, key=lambda r: r.ts).agent
-        messages = await _thread_entries(input.org, input.namespace, page, reach)
+        if input.mode == "sketch":
+            turns = await _numbered_page(input.org, input.namespace, thread_id, page, reach)
+        else:
+            messages = await _thread_entries(input.org, input.namespace, page, reach)
 
     return ConversationGetOutput(
         found=True,
@@ -2432,6 +2519,7 @@ async def _conversation_get_reads(
         updated_at=thread_row.get("updated_at"),
         msg_count=msg_count,
         messages=messages,
+        turns=turns,
         next_cursor=next_cursor,
         deletable=bool(
             await deletable_sessions(input.org, {(input.namespace, thread_id)}, reach.mine)

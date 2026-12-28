@@ -140,3 +140,30 @@ def test_a_copy_row_takes_the_access_set_its_document_is_given() -> None:
     sets = {("acme", mirror, "doc://a"): 42}
     assert [r["set_id"] for r in vector_copy.copy_rows(rows, sets=sets)] == [42, 0]
     assert [r["set_id"] for r in vector_copy.copy_rows(rows)] == [0, 0]
+
+
+def test_a_shadows_copy_row_takes_its_chunks_label_set() -> None:
+    """A derived shadow's row carries its own chunk's label set, so a reader's sets are
+    key ranges of the copy; a plain namespace's labelled row stays in set 0."""
+    rows = [
+        _chunk(0, namespace="docs~derived", label_set_id=9),
+        _chunk(1, namespace="docs~derived", label_set_id=11),
+        _chunk(2, label_set_id=9),
+    ]
+    assert [r["set_id"] for r in vector_copy.copy_rows(rows)] == [9, 11, 0]
+
+
+def test_the_shadow_gate_names_its_migration() -> None:
+    """A shadow's fill, and a search that reads a filled shadow's copy, wait for the fleet
+    at this constant: an older build writes a shadow's chunks with no copy row."""
+    [migration] = (ROOT / "schemas/migrations").glob(f"{vector_copy.SHADOW_COPY_MIGRATION}_*.sql")
+    assert migration.name.endswith("_shadow_chunks_in_copy.sql")
+    assert "SHADOW_COPY_MIGRATION" in migration.read_text(encoding="utf-8")
+
+
+def test_a_shadow_keeps_its_chunks_vectors_and_its_state_is_its_targets() -> None:
+    """Every write copies a shadow's chunks, but the copy holds them all only once its
+    fill ran, so its chunks keep their vectors and it keeps no copy row of its own."""
+    assert not vector_copy.complete("docs~derived")
+    assert not vector_copy.drops_vector("docs~derived")
+    assert vector_copy.complete("docs") and vector_copy.drops_vector("docs")

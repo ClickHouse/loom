@@ -117,7 +117,9 @@ def zoom(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def download(token: str, url: str, *, max_bytes: int) -> str:
         return _vtt(started)
 
-    monkeypatch.setattr(source_ops, "credential_of", lambda src: '{"account_id": "a"}')
+    monkeypatch.setattr(
+        source_ops, "credential_of", lambda src, *, warn=True: '{"account_id": "a"}'
+    )
     monkeypatch.setattr(recording, "zoom_token", token)
     monkeypatch.setattr(recording, "zoom_instances", instances)
     monkeypatch.setattr(recording, "zoom_recording", found)

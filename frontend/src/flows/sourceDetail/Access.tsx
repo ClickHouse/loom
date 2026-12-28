@@ -46,6 +46,10 @@ import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 import { TierSetting } from "./TierSetting";
 
+// The note an inspect answers when it could not read a mirrored source's controls: its
+// `disclosure` is then `off`, whatever the source stores.
+const DISCLOSURE_UNREAD = "knowledge.source: disclosure_unread";
+
 /** A served source's retention, read-only: what keeps or deletes its copies, an assigned
  *  source's first-run window, the deletions that wait, what removals did to the decisions
  *  mined from them, and the way to change it. */
@@ -81,19 +85,21 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
  * Slack source has, then how its documents were retired when the server answers it. A
  * namespace admin sets who may publish rows drawn from a mirrored source's items
- * (`DisclosureSetting`). Where the source keeps an exclusion list, an excluded document is
- * let back in through `letInButton`. The place's administrator, and a platform
- * administrator, ask there why a person can or cannot read an item (`ExplainAccess`). The
- * place's administrator sets there the age past which a per-item source's copies are
- * rechecked with the source before they are shown (`RecheckAge`), and the source's
- * environment tier with the override a namespace admin recorded, whose reason the server
- * shows them alone (`TierSetting`).
+ * (`DisclosureSetting`), shown with no choice when the server could not read the one
+ * stored. Where the source keeps an exclusion list, an excluded document is let back in
+ * through `letInButton`. The place's administrator, and a platform administrator, ask
+ * there why a person can or cannot read an item (`ExplainAccess`). The place's
+ * administrator sets there the age past which a per-item source's copies are rechecked
+ * with the source before they are shown (`RecheckAge`), and the source's environment tier
+ * with the override a namespace admin recorded, whose reason the server shows them alone
+ * (`TierSetting`).
  */
 export function Access({
   org,
   namespace,
   caller,
   detail,
+  readNumber,
   exclusions,
   rule,
   holdFacts,
@@ -105,11 +111,15 @@ export function Access({
   onOpenOptout,
   onRecheckSaved,
   onTierSaved,
+  onDisclosureSaved,
 }: {
   org: string;
   namespace: string;
   caller: SourceCaller;
   detail: KnowledgeSourceDetail;
+  /** The number of the read of the details that answered `detail`: the disclosure setting
+   *  gives a choice saved there up to a later one. */
+  readNumber: number;
   /** The source's exclusion list; undefined where it keeps none (a mirrored source, a
    *  source worker's registration) or the server answers none. */
   exclusions: KnowledgeSourceExclusion[] | undefined;
@@ -128,6 +138,8 @@ export function Access({
   onRecheckSaved: (seconds: number) => void;
   /** The server stored a new tier. */
   onTierSaved: () => void;
+  /** The server stored a disclosure choice. */
+  onDisclosureSaved: () => void;
 }) {
   const navigate = useStore((s) => s.navigate);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
@@ -245,7 +257,15 @@ export function Access({
       )}
       {/* A namespace admin's: who may publish rows drawn from a mirrored source's items. */}
       {caller.admin && detail.access === "mirrored" && detail.disclosure !== undefined && (
-        <DisclosureSetting org={org} namespace={namespace} name={detail.name} value={detail.disclosure} />
+        <DisclosureSetting
+          org={org}
+          namespace={namespace}
+          name={detail.name}
+          value={detail.disclosure}
+          unread={(detail.degraded ?? []).some((note) => note.startsWith(DISCLOSURE_UNREAD))}
+          readNumber={readNumber}
+          onSaved={onDisclosureSaved}
+        />
       )}
       {exclusions && (
         <section>

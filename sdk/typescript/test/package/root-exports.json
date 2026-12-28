@@ -44,6 +44,7 @@
   "OPS",
   "OP_BY_NAME",
   "OlderReplicaError",
+  "OrgMoving",
   "PER_ITEM_WARNING",
   "PUSH_CONTRACT",
   "PUSH_PROFILE_DIGEST",

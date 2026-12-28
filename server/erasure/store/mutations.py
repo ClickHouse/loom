@@ -14,11 +14,11 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.core.ch import class_timeout_s, statement_timeout, write_limit_s
+from server.core.ch import class_timeout_s, mutate_org, statement_timeout, write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -265,6 +265,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "item's address and revision, and a label's spans and dates, never its text; a "
         "privacy removal deletes them by item namespace and address"
     ),
+    "loom.decision_mining": (
+        "the mining worker's state of a document: no document a hold keeps, it names an "
+        "address, a revision, where its mining stands and decision keys to compare, never "
+        "its text; the worker deletes the row of a document it reads as removed"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None
@@ -456,16 +461,18 @@ async def run_mutation(
 async def submit_mutation(
     table: str,
     *,
+    orgs: Collection[str] | None,
     mutation: str,
     where: str,
     params: dict[str, Any],
     tag: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
-    waited for: the caller looks for it by tag at its next pass
-    (`find_pending_mutation`, `latest_mutation`)."""
-    await (ch or _default_client()).execute(
+    """`ALTER TABLE {table} {mutation} WHERE {where}` of the rows of `orgs` (None: any
+    org) carrying `tag`, submitted through `mutate_org` and not waited for: the caller looks
+    for it by tag at its next pass (`find_pending_mutation`, `latest_mutation`)."""
+    await mutate_org(
+        orgs,
         f"""
         ALTER TABLE {table}
         {mutation}
@@ -474,6 +481,7 @@ async def submit_mutation(
         SETTINGS mutations_sync = 0
         """,
         params={**params, _MUTATION_TAG_PARAM: tag},
+        client=ch or _default_client(),
     )
 
 

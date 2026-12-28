@@ -195,6 +195,7 @@ def test_a_url_in_a_setting_loom_never_calls_lists_nothing(
 # Settings whose name says they hold a URL that no checked sender calls.
 _NOT_CALLED = {
     "cors_origins": "browser origins",
+    "knowledge_mine_decisions_default_origins": "the kinds of source decisions are mined from",
     "dashboard_redirect_url": "where a browser is redirected",
     "public_base_url": "Loom's own address",
     "oauth_issuer": "Loom's own issuer",

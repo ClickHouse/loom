@@ -1,0 +1,5 @@
+{
+  "word": "person_listing",
+  "outcome": "failed",
+  "reason": "soundness:listed_exposed"
+}

@@ -26,6 +26,7 @@ from server.memory.domain.extracted_facts import judge_verdict, judged_confidenc
 from server.memory.domain.sensitivity import reads_high
 from server.memory.store import learnings as learnings_repo
 from server.memory.store import pg_learnings
+from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,18 @@ async def file_assistant_rules(state: WorkflowState, facts: list[dict[str, Any]]
     this session as its supporter. Returns how many rules wrote a row (a new
     candidate or supporter; a session restating a rule it already backs writes
     none); a rule whose queue write fails is reported in `state.errors` and written
-    nowhere."""
+    nowhere. A capture with no agent to file under (`state.rule_agent`) files none. One
+    that per-item reads attribute (`state.attributed`) files none either and notes
+    `learning_candidates: projection_skipped`: a candidate has no label or user to keep
+    the items' text from the admins who review it, and a promoted rule reaches every user
+    of the bot."""
+    if not state.rule_agent:
+        return 0
+    if state.attributed:
+        degradations.partial(
+            "learning_candidates", "projection_skipped", "capture stored apart for its label"
+        )
+        return 0
     filed = 0
     for fact in facts:
         key = str(fact.get("key") or "").strip()
@@ -55,7 +67,7 @@ async def file_assistant_rules(state: WorkflowState, facts: list[dict[str, Any]]
 async def _file_one(state: WorkflowState, key: str, fact: dict[str, Any]) -> bool:
     value = str(fact.get("value") or "").strip()
     agent = state.rule_agent
-    if not key or not value or not agent:
+    if not key or not value:
         return False
     # A rule that reads as high is never filed: promoted, it would reach
     # every user of the bot.

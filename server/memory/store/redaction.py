@@ -118,7 +118,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import label_scope, pg
-from server.core.ch import sequential_reads
+from server.core.ch import mutate_org, sequential_reads
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
@@ -155,9 +155,11 @@ _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
 # part's next merge).
 _EMBEDDINGS_PURGE = "DELETE FROM loom.memory_embeddings"
 _PURGE_ACTOR = "process:memory-redact"
-_CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
+# Public for the scrubs built elsewhere: `run_scrubs` follows a Scrub whose delete is this
+# one with a purge request for the chunk index.
+CHUNKS_PURGE = "DELETE FROM loom.memory_chunks"
 # The index whose copies a delete leaves behind, by the delete.
-_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, _CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
+_PURGED = {_EMBEDDINGS_PURGE: MEMORY_INDEX, CHUNKS_PURGE: MEMORY_CHUNK_INDEX}
 # A kind's record is deleted whole, as the version's other derived rows are: the
 # redacted version row is the marker that a version existed.
 _RECORDS_PURGE = "DELETE FROM loom.memory_records"
@@ -255,7 +257,8 @@ async def run_scrubs(
         n = int((row or {}).get("n") or 0)
         counts[s.table] = counts.get(s.table, 0) + n
         if apply and n:
-            await ch.execute(s.update_sql(), params=s.params)
+            orgs = [s.params["org"]] if "org" in s.params else None
+            await mutate_org(orgs, s.update_sql(), params=s.params, client=ch)
             if (spec := _PURGED.get(s.update)) is not None:
                 await index_state.request_purge(
                     spec, s.params["org"], s.params["ns"], actor=_PURGE_ACTOR, ch=ch
@@ -309,11 +312,13 @@ async def delete_code_answers_quoting(
 ) -> None:
     """Every cached code.ask answer whose memory excerpts held any of `keys`: one
     lightweight delete, which the asking request does not wait on."""
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         "DELETE FROM loom.code_answers "
         "WHERE org = {org:String} AND hasAny(memory_keys, {keys:Array(String)}) "
         "SETTINGS lightweight_deletes_sync = 0",
         params={"org": org, "keys": keys},
+        client=ch or _default_client(),
     )
 
 
@@ -405,9 +410,11 @@ async def redact_versions(
         "rb": reason_blob,
     }
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
-        await ch.execute(
+        await mutate_org(
+            [org],
             f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
             params=params,
+            client=ch,
         )
     return copies
 
@@ -792,7 +799,7 @@ async def key_derivative_scrubs(
         ),
         Scrub(
             "loom.memory_chunks",
-            _CHUNKS_PURGE,
+            CHUNKS_PURGE,
             "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
             "AND user_id = {u:String} AND parent_memory_key = {k:String} "
             f"AND {stale_chunk}",
@@ -944,6 +951,7 @@ async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> lis
 
 
 __all__ = [
+    "CHUNKS_PURGE",
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",

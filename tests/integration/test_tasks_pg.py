@@ -715,17 +715,19 @@ async def test_the_erasure_step_leaves_no_residue(
         readers = ["alice@example.com", "sub:agent-alice"]
         await pg_tasks.create(w, {**question("", "agent-alice"), **kept, "readers": readers})
         await pg_tasks.create(w, question("human:alice@example.com", "bob@example.com", kind="fix"))
+        # No question: only its kept line names alice, so the step clears it and it stays.
+        await pg_tasks.create(w, {**question("", "bob@example.com", kind="fix"), **kept})
     namespace = await steps_pg.pg_residue(ORG, "namespace", ["team"])
     user = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
-    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 14)
+    assert (namespace["pg:loom.tasks"], user["pg:loom.tasks"]) == (40, 15)
 
     assert await steps_pg.delete_pg_tasks_by_namespace(ORG, "team") == 40
-    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 14
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice@example.com"]) == 15
     assert (await steps_pg.pg_residue(ORG, "namespace", ["team"]))["pg:loom.tasks"] == 0
     after = await steps_pg.pg_residue(ORG, "user_id", "alice", spellings=["alice@example.com"])
     assert after["pg:loom.tasks"] == 0
     left = await pg.fetchval("SELECT count(*) FROM loom.tasks WHERE org = $1", ORG)
-    assert left == 8  # the other namespace's tasks, bob's reminder and question, the fix
+    assert left == 9  # the other namespace's tasks, bob's reminder and question, the fixes
     gone = await pg.fetchval(
         "SELECT count(*) FROM loom.task_counts WHERE org = $1 AND namespace = 'team'", ORG
     )

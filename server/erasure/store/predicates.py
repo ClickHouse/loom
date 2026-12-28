@@ -23,7 +23,15 @@ from typing import Any
 from server.core.naming import SHADOW_SUFFIX
 from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
-from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
+from server.erasure.domain.scopes import (
+    ERASED,
+    MEMORY_ACTS,
+    PERSON_COLUMNS,
+    SESSION_NAMESPACE_COLUMNS,
+    SESSION_SHADOW_ONLY_TABLES,
+    SESSION_SHADOW_TABLES,
+    session_columns,
+)
 from server.knowledge.domain.addresses import key, person_address
 from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
@@ -32,6 +40,7 @@ from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM_INCOMPLETE, PARENT
+from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import (
     ACTOR_SUBJECT,
     HUMAN_PREFIX,
@@ -50,23 +59,25 @@ MIRROR_NS_EQ = "mirror = {ns:String}"
 MIRROR_NS_IN = "mirror IN {ns:Array(String)}"
 
 
-def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
-    """One session's rows of a table that names the session in one of `columns`
-    (`scopes.session_columns`), in the namespace `namespace_column` names
-    (`scopes.SESSION_NAMESPACE_COLUMNS`)."""
+def table_session_pred(table: str) -> str:
+    """One session's rows of `table`: those that name the session in one of the columns
+    `scopes.session_columns` names, in the namespace `scopes.SESSION_NAMESPACE_COLUMNS`
+    names, in its derived shadow too for a table of `scopes.SESSION_SHADOW_TABLES`, and
+    in the shadow alone for one of `scopes.SESSION_SHADOW_ONLY_TABLES`, a capture's
+    raw-turn chunks there: a long value's chunks carry its key's session and source."""
+    columns = session_columns(table)
     named = " OR ".join(f"{column} = {{sid:String}}" for column in columns)
     match = named if len(columns) == 1 else f"({named})"
-    return f"{namespace_column} = {{ns:String}} AND {match}"
+    ns_column = SESSION_NAMESPACE_COLUMNS.get(table, "namespace")
+    shadow = f"concat({{ns:String}}, '{SHADOW_SUFFIX}')"
+    if table in SESSION_SHADOW_TABLES:
+        where = f"{ns_column} IN ({{ns:String}}, {shadow})"
+    elif table in SESSION_SHADOW_ONLY_TABLES:
+        where = f"{ns_column} = {shadow} AND startsWith(source_url, '{CAPTURE_SOURCE}')"
+    else:
+        where = f"{ns_column} = {{ns:String}}"
+    return f"{where} AND {match}"
 
-
-# One session's rows of a conversation table: its thread's in its namespace and in that
-# namespace's derived shadow, which holds the thread's turns drawn from per-item reads and
-# their vectors and saved states.
-SESSION_THREAD = (
-    "namespace IN ({ns:String}, concat({ns:String}, '"
-    + SHADOW_SUFFIX
-    + "')) AND thread_id = {sid:String}"
-)
 
 # One session's turns in a conversation graph table or its staging table: an index row of
 # a turn holds no session column, and its key leads with the turn's thread id, the
@@ -829,6 +840,12 @@ STRATA_PERSON = (
     "(has({spellings:Array(String)}, lowerUTF8(labeller))"
     " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
     f" OR {names_user('actor')})"
+)
+# A presenter row of the user (`loom.knowledge_source_presenters`): the person who
+# presented, as their login handle, which `user_id` repeats.
+PRESENTER_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(person))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
 )
 # What a census counts of them: the rows stamped up to the second the erasure was recorded
 # in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.

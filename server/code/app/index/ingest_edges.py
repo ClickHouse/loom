@@ -24,6 +24,7 @@ from server.code.app.index.ingest_parse import (
 )
 from server.code.app.index.ingest_resolve import (
     _barrel_targets_of,
+    _cached_sibling,
     _git_blob_paths,
     _git_text,
     _go_module_index,
@@ -112,14 +113,15 @@ async def _py_lane_context(
     # (`sqlalchemy.sql .expression`), so every resolved Python include's text, not only
     # the packages'
     inits = [p for p in pf.includes if p.endswith(".py")][:_MAX_PY_INIT_TEXTS]
-    texts = {p: t for p in inits if (t := await _package_json_text(repo, org, ns, p))}
+    modules = {p: await _cached_sibling(repo, org, ns, p) for p in inits}
     roots = await _py_roots_for(repo, org, ns, pf, live)
     bases = await _py_class_bases(repo, org, ns, pf, name_table or {})
     return {
         **(lane_context or {}),
         "present": live,
         "py_present": live,
-        "py_init_texts": texts,
+        "py_init_texts": {p: m.text for p, m in modules.items() if m.text},
+        "py_inexact": {p for p, m in modules.items() if not m.exact},
         "py_roots": roots,
         "py_class_bases": bases,
     }

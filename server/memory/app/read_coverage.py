@@ -6,18 +6,28 @@ from __future__ import annotations
 
 from server.auth import reach
 from server.core.read_envelope import Coverage, LegCoverage, audience_marked, present_coverage
+from server.knowledge.app.coverage_tally import Tally
 
 
-def present_read_coverage(hits: int, *, empty: bool | None = None) -> Coverage:
+def present_read_coverage(
+    hits: int, *, empty: bool | None = None, tally: Tally | None = None, lost: bool = False
+) -> Coverage:
     """The coverage of a read of the present that served `hits` rows (`empty`: the answer
     holds nothing, by default when `hits` is 0), in the summary view: its one `memory`
     leg, read partly when the request's audience cut a namespace it would have read, and
     the namespaces the request withheld for their default label (`reach.withheld_counts`).
-    A row the caller cannot read is counted nowhere."""
+    A read for an audience that counted what the audience cost it into `tally` (the record
+    reads) adds its counts, and its leg reads partly instead when part of that went
+    uncounted or the audience cost it rows no count covers (`lost`). A row the caller
+    cannot read is counted nowhere."""
     leg = LegCoverage(leg="memory", state="searched", hits=hits)
+    if tally is None:
+        cut, withheld = reach.audience_cut(), reach.withheld_counts()
+    else:
+        cut, withheld = lost or tally.audience_uncounted, tally.counts() | reach.withheld_counts()
     return present_coverage(
-        [audience_marked(leg, reach.audience_cut())],
-        withheld=reach.withheld_counts(),
+        [audience_marked(leg, cut)],
+        withheld=withheld,
         empty=hits == 0 if empty is None else empty,
         view="summary",
         narrowed=reach.narrowed(),

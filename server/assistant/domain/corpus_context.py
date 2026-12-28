@@ -67,9 +67,11 @@ _CATALOGUE_FRAME: Final = len(CATALOGUE_HEADING) + len(fence_data(_CATALOGUE_LAB
 _GUIDE_SUBHEADING: Final = "\n### {}\n"
 # A guide's fence, within the guides' bound.
 _GUIDE_FENCE: Final = len(fence(GUIDE_LABEL, "", _NO_NONCE))
-# The least guide bound that reads the guides: the heading, a namespace whose name is one
-# character, a fence, the cut note and a character. A smaller one, 0 among them, leaves
-# the guides out.
+# The least guide bound that reads the guides: it holds the heading and, under a namespace
+# whose name is one character, a whole guide of `len(GUIDE_CUT) + 1` characters in its
+# fence. A longer guide, which needs its whole text or `_GUIDE_FLOOR` characters and the
+# cut note (`_Guide.least`), is left out and counted there. A smaller bound, 0 among them,
+# leaves the guides out.
 GUIDE_MIN_CHARS: Final = (
     len(GUIDE_HEADING)
     + len(_GUIDE_SUBHEADING.format(quoted_name("x")))

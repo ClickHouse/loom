@@ -4492,18 +4492,23 @@ def _kept_needles(spellings: Sequence[str]) -> list[str]:
     return [f'"kept_person": {json.dumps(s)}' for s in spellings]
 
 
-async def _count_kept_tasks(conn: Any, org: str, spellings: Sequence[str]) -> int:
-    """The tasks that hold a line kept for one of the user's `spellings`, updated up to the
-    second the erasure was recorded in (`predicates.TASK_KEPT_LINE_UP_TO`), and the events
-    kept for one of them that the outbox has not sent yet."""
+async def _count_kept_tasks(
+    conn: Any, org: str, spellings: Sequence[str], besides: Sequence[UUID]
+) -> int:
+    """The tasks but `besides` that hold a line kept for one of the user's `spellings`,
+    updated up to the second the erasure was recorded in
+    (`predicates.TASK_KEPT_LINE_UP_TO`), and the events kept for one of them that the outbox
+    has not sent yet."""
     from server.erasure.store import mutations
 
     names = [s for s in spellings if not pg.unstorable(s)]
     tasks = await conn.fetchval(
-        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3",
+        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3 "
+        "AND task_id <> ALL($4::uuid[])",
         org,
         names,
         mutations.recorded() + timedelta(seconds=1),
+        list(besides),
     )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
     return int(tasks or 0) + int(unsent or 0)
@@ -5311,6 +5316,23 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.cell_readers": (
         "each process's last read of the cell state and the org change it had applied; "
         "no tenant data; swept a day after the process stops reading."
+    ),
+    "loom.cell_move_dirty": (
+        "an org move's marks of rows to copy again: a table name and the row's primary-key "
+        "values (which can name a user id and a memory key), no content; a move deletes "
+        "its marks as it copies them and at its end."
+    ),
+    "loom.cell_move_claimed": (
+        "the marks an org move's pass took from loom.cell_move_dirty, as there; deleted once "
+        "the pass's copy commits and at the move's end."
+    ),
+    "loom.cell_move_objects": (
+        "the bucket object keys an org move copied, by unit: names, no content; deleted at "
+        "the move's end."
+    ),
+    "loom.cell_move_units": (
+        "each unit an org move copied: its table, namespace, bounds, fingerprint and parts "
+        "(counts and hashes), no content; deleted at the move's end."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
     "loom.cache_generations": (
@@ -6235,7 +6257,8 @@ async def _scope_tasks(
         # kept line does (`_count_kept_tasks`).
         before = mutations.recorded() + timedelta(seconds=1)
         blanks = sum(r["updated_at"] < before for r in answered)
-        kept = await _count_kept_tasks(conn, org, spellings)
+        # A question kept for them is one of `named`, which the step deletes whole.
+        kept = await _count_kept_tasks(conn, org, spellings, named)
         return {"pg:loom.tasks": len(named) + blanks + kept}
     tasks = await conn.fetchval(
         "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",

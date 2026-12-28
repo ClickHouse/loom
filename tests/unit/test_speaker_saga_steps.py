@@ -761,26 +761,6 @@ async def test_quoting_decisions_in_reach_are_recorded_before_they_are_purged(
     assert there.key in world.stored_keys
 
 
-async def test_the_decisions_step_asks_for_no_class(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the step's read of the decisions it judges asks `find_decisions` for
-    their class (`with_class`): a record read the step judges nothing by."""
-    asked: list[dict[str, Any]] = []
-    stub = speaker_decisions.find_decisions
-
-    async def find_decisions(*a: Any, **kw: Any) -> Any:
-        asked.append(kw)
-        return await stub(*a, **kw)
-
-    monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
-    world.add(_planning())
-    world.quoting[PLANNING] = [sw.decision("k1", PLANNING)]
-    run = _run(world, selection=_selected(PLANNING))
-    assert await speaker_saga.step_decisions(run) == 1
-    assert asked and not any("with_class" in kw for kw in asked)
-
-
 async def test_an_org_admins_erasure_reaches_every_namespace(world: World) -> None:
     world.add(_planning())
     there = sw.decision("k2", PLANNING, ns="repo")

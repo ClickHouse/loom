@@ -2,7 +2,7 @@
 the caller's reach, and the tables or parameters the analyst statement reads them from.
 
 The checks run before anything is read: the number of sets, then whether the statement
-reads every set it names and names every set it reads (`domain.doc_sets.referenced_sets`),
+reads every set it names and names every set it reads (`report.sets`),
 then each set's own fields (`doc_set_resolve.check`). The sets are then resolved at once
 by the service user, each within its cap, its share of the request's bytes and the
 resolve timeout (`doc_set_resolve.resolve`), and travel with the statement in the form
@@ -22,6 +22,7 @@ from server.core.read_envelope import Coverage
 from server.insights.api.models_analysis import DocSetCut, DocSetReport, InsightsQueryInput
 from server.insights.domain import doc_sets as domain
 from server.insights.domain.doc_sets import DocSetForm
+from server.insights.domain.report import Report
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
 from server.knowledge.app import doc_set_resolve
@@ -45,19 +46,14 @@ class Sets:
     coverage: Coverage
 
 
-def checked(input: InsightsQueryInput) -> dict[str, DocSetSpec]:
-    """The sets `input` names, by name, once its statement and its sets match: at most
-    `insights_doc_sets_max` of them, every `docs_<name>` the statement reads after FROM
-    or JOIN named, then every set named read so. {} without sets, and then nothing is
-    checked: a statement that reads an unknown `docs_x` gets ClickHouse's refusal."""
+def checked(input: InsightsQueryInput, report: Report) -> dict[str, DocSetSpec]:
+    """Require an exact match, including when no definitions were supplied."""
     specs = input.doc_sets or {}
     if len(specs) > (most := settings.insights_doc_sets_max):
         raise LimitExceededError(
             field="doc_sets", setting="insights_doc_sets_max", limit=most, sent=len(specs)
         )
-    if not specs:
-        return {}
-    used = domain.referenced_sets(input.sql)
+    used = set(report.sets)
     for name in sorted(used - specs.keys()):
         raise DocSetRefusedError(
             f"the statement reads docs_{name}, but doc_sets names no set {name!r}: add it to "
@@ -117,14 +113,14 @@ async def resolve(
         encode=encode,
         timeout_s=float(settings.insights_doc_set_resolve_timeout_s),
     )
+    slots = domain.slots(specs)
     reports = [_report(name, out, form) for name, out in resolved.sets.items()]
+    tables = {slots[name]: out for name, out in resolved.sets.items()}
     if form == "parameter":
-        params = {
-            domain.table(name): list(out.rows.values()) for name, out in resolved.sets.items()
-        }
-        ctes = tuple(domain.param_cte(name) for name in resolved.sets)
+        params = {domain.table(name): list(out.rows.values()) for name, out in tables.items()}
+        ctes = tuple(domain.param_cte(name) for name in tables)
         return Sets(reports, ctes, params, None, resolved.coverage())
-    return Sets(reports, (), None, _external_tables(resolved.sets), resolved.coverage())
+    return Sets(reports, (), None, _external_tables(tables), resolved.coverage())
 
 
 def _report(name: str, out: doc_set_resolve.Collected, form: DocSetForm) -> DocSetReport:

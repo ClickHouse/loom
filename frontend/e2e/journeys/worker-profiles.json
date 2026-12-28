@@ -1,0 +1,54 @@
+{
+  "op": "knowledge.source.worker_profiles",
+  "answer": {
+    "status": "ok",
+    "profiles": [
+      {
+        "worker_id": "0b7c3f9e-2d4a-4c1b-9a8e-5f6d7c8b9a01",
+        "profile_digest": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "provisioned_modes": ["live", "snapshot"],
+        "approved_modes": ["live"],
+        "provisioned_team_access": false,
+        "approved_team_access": false,
+        "enrollment_configured": true,
+        "approval_active": true,
+        "approval_generation": "1",
+        "spec": {
+          "api_version": "2024-06",
+          "transport": "http",
+          "ceiling": "cache",
+          "data_sets": [
+            {
+              "name": "documents",
+              "declared_words": ["listing"],
+              "ceiling": "cache"
+            }
+          ]
+        }
+      },
+      {
+        "worker_id": "0b7c3f9e-2d4a-4c1b-9a8e-5f6d7c8b9a01",
+        "profile_digest": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "provisioned_modes": ["live", "snapshot"],
+        "approved_modes": ["live"],
+        "provisioned_team_access": false,
+        "approved_team_access": false,
+        "enrollment_configured": true,
+        "approval_active": true,
+        "approval_generation": "1",
+        "spec": {
+          "api_version": "2024-06",
+          "transport": "http",
+          "ceiling": "cache",
+          "data_sets": [
+            {
+              "name": "documents",
+              "declared_words": ["listing"],
+              "ceiling": "cache"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

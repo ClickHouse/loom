@@ -52,7 +52,7 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         seen["starting"].append(list(ids))
         return {"id-chat"}
 
-    monkeypatch.setattr(mining_view.mining_spend, "today", spent)
+    monkeypatch.setattr(mining_view.mining_spend, "for_day", spent)
     monkeypatch.setattr(decision_mining, "backfilling", backfilling)
     monkeypatch.setattr(settings, "knowledge_source_mining_daily_budget_usd", 25.0)
     monkeypatch.setattr(settings, "knowledge_mining_quiet_period_seconds", 21_600)
@@ -114,7 +114,7 @@ def test_a_failed_spend_or_discovery_read_leaves_its_figures_at_zero_and_is_note
         raise OSError("connection refused")
 
     if failing == "spent":
-        monkeypatch.setattr(mining_view.mining_spend, "today", refused)
+        monkeypatch.setattr(mining_view.mining_spend, "for_day", refused)
     else:
         monkeypatch.setattr(decision_mining, "backfilling", refused)
     with degradations.scoped() as notes:

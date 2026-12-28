@@ -169,7 +169,7 @@ describe("AssistantChat", () => {
     answers.push(
       refusal(429, {
         code: "RATE_LIMITED",
-        message: "the assistant's share of 'team''s daily model cost cap is spent",
+        message: "the assistant's share of the daily model cost cap of 'team' is spent",
         retry_after_s: 3600,
       }),
     );
@@ -177,7 +177,7 @@ describe("AssistantChat", () => {
     await ask("Who owns billing?");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "Over a limit for now: the assistant's share of 'team''s daily model cost cap is spent. Try again in 3600 s.",
+      "Over a limit for now: the assistant's share of the daily model cost cap of 'team' is spent. Try again in 3600 s.",
     );
     expect(screen.getByLabelText("Question")).toHaveValue("Who owns billing?");
 

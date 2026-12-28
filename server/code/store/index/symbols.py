@@ -1433,7 +1433,7 @@ class SymbolsMixin(CodeRepoBase):
 
     async def symbol_paths_by_ids(self, org: str, ns: str, symbol_ids: list[str]) -> set[str]:
         """Every live path defining any of `symbol_ids` — the files a
-        commit's calls reach. One column where
+        commit's risk refresh reaches. One column where
         `symbols_by_ids` reads them all: `symbol_id` is the sort key's last
         column, so the IN is a scan of the namespace's rows, and the bytes
         are the columns read (signature, doc_comment, decl_paths ... on

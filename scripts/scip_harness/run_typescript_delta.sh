@@ -278,8 +278,10 @@ JSONEOF
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
   # without a skip record for the member whose rows the worker then retired.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" --tree "$WORK/tree.json" \
-    "${known_args[@]}" -- "${targets[@]}" >"$WORK/plan" || exit $?
+  # The options come first: argparse in some Python 3.12 releases reads the targets as
+  # empty at the checkout when an option stands between the two, and then refuses them.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan --tree "$WORK/tree.json" \
+    "${known_args[@]}" -- "$CHECKOUT" "${targets[@]}" >"$WORK/plan" || exit $?
   while IFS= read -r -d '' kind; do
     case "$kind" in
       config)

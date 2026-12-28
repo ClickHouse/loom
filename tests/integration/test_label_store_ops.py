@@ -54,6 +54,8 @@ DEPENDENTS = {
     "loom.memory": (("loom.memory_embeddings", True),),
     "loom.documents": (("loom.chunks", False),),
 }
+# The head tables whose retired row keeps a tombstone under its name.
+TOMBSTONED = frozenset({"loom.memory", "loom.working_memory"})
 
 
 async def _run_read_r1(w: World, run: str) -> dict[str, str]:
@@ -88,12 +90,18 @@ async def _item_sets(w: World, label_sets: Sequence[int]) -> set[int]:
     return {int(r["item_set_id"]) for r in rows}
 
 
+def _live(table: str) -> str:
+    """The condition that leaves out a tombstone of `table`: a block a write moves into
+    the shadow leaves one under the target."""
+    return " AND tombstoned_at IS NULL" if table in TOMBSTONED else ""
+
+
 async def _heads(w: World, table: str, column: str, value: str) -> list[tuple[str, list[str]]]:
-    """The namespace and label (without incarnations) of each stored row of `table` whose
-    `column` is `value`."""
+    """The namespace and label (without incarnations) of each live stored row of `table`
+    whose `column` is `value`."""
     rows = await w.store.query_all(
         f"SELECT namespace, input_namespaces FROM {table} FINAL"
-        f" WHERE org = {{org:String}} AND {column} = {{v:String}}"
+        f" WHERE org = {{org:String}} AND {column} = {{v:String}}{_live(table)}"
         " SETTINGS select_sequential_consistency = 1",
         {"org": w.org, "v": value},
     )
@@ -107,15 +115,23 @@ def _names(entries: Sequence[str]) -> list[str]:
 async def _label_sets(
     w: World, table: str, column: str, value: str, *, final: bool = True
 ) -> list[int]:
-    """The label set of each stored row of `table` whose `column` is `value`, read with
-    FINAL when `final`."""
+    """The label set of each live stored row of `table` whose `column` is `value`, read
+    with FINAL when `final`."""
     rows = await w.store.query_all(
         f"SELECT label_set_id FROM {table}{' FINAL' if final else ''}"
-        f" WHERE org = {{org:String}} AND {column} = {{v:String}}"
+        f" WHERE org = {{org:String}} AND {column} = {{v:String}}{_live(table)}"
         " SETTINGS select_sequential_consistency = 1",
         {"org": w.org, "v": value},
     )
     return [int(r["label_set_id"]) for r in rows]
+
+
+async def _before(w: World, case: StoreCase) -> None:
+    """The calls `case` builds on, made before the run's read and declared as content from
+    outside Loom, so they store what x is served: x does not read `r1`, and reads a block
+    its run's read labelled as missing, where a replace finds nothing to revise."""
+    for op, body in case.before:
+        await w.ok(w.x, op, {"namespace": NS, **body, "labels": []})
 
 
 async def _served(w: World, token: str, case: StoreCase) -> bool:
@@ -135,9 +151,8 @@ async def test_a_bots_write_after_a_restricted_read_is_stored_labelled(
     op: str,
 ) -> None:
     w, case = world, STORE_CASES[op]
+    await _before(w, case)
     sent = await _run_read_r1(w, f"store-{op.replace('.', '-')}")
-    for before, body in case.before:
-        await w.ok(w.x, before, {"namespace": NS, **body}, **sent)
     reply = await w.ok(w.x, op, {"namespace": NS, **case.body}, **sent)
     answer = case.answer(reply)
     assert (answer["label_checked"], answer["input_namespaces"]) == (True, [R1]), reply
@@ -167,12 +182,11 @@ async def test_a_bots_write_after_an_item_read_carries_the_item(
     op: str,
 ) -> None:
     w, case = world, STORE_CASES[op]
+    await _before(w, case)
     sent, item = await _run_read_item(w, f"item-{op.replace('.', '-')}")
-    for before, body in case.before:
-        await w.ok(w.x, before, {"namespace": NS, **body}, **sent)
     reply = await w.ok(w.x, op, {"namespace": NS, **case.body}, **sent)
     answer = case.answer(reply)
-    held = answer["withheld"]
+    held = case.stored(reply)["withheld"]
     assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), reply
     assert answer["input_namespaces"] == [R1]
     assert await _heads(w, case.table, case.column, case.value) == [(SHADOW, [R1])]
@@ -218,10 +232,11 @@ async def test_an_entry_its_label_refuses_is_refused_alone(
         w.x, "memory.bulk_set", {"namespace": NS, "agent": AGENT, "entries": entries}
     )
     got = [(r["memory_key"], r["version"] > 0, r["conflict_verdict"]) for r in reply["written"]]
+    # The stored entry is checked against the rows close to it and finds none: `clear`.
     assert got == [
         ("wide", False, "label_too_wide"),
         ("unknown", False, "derivation_unknown"),
-        ("kept", True, ""),
+        ("kept", True, "clear"),
     ], reply
     assert await _heads(w, "loom.memory", "memory_key", "wide") == []
     assert await _heads(w, "loom.memory", "memory_key", "kept") == [(NS, [])]
@@ -237,7 +252,8 @@ async def test_an_unreadable_run_record_refuses_the_whole_call(
         raise run_reads.RunReadsUnavailable("down")
 
     sent = await _run_read_r1(w, "store-unreadable")
-    monkeypatch.setattr(run_reads, "reads_of", unreadable)
+    # The read of a run's record that every label read makes (`marked_reads` through it).
+    monkeypatch.setattr(run_reads, "label_reads", unreadable)
     entries = [{"memory_key": "first", "value": TEXT}, {"memory_key": "second", "value": TEXT}]
     r = await w.op(
         w.x, "memory.bulk_set", {"namespace": NS, "agent": AGENT, "entries": entries}, **sent
@@ -248,6 +264,7 @@ async def test_an_unreadable_run_record_refuses_the_whole_call(
 
 async def test_an_import_answers_how_many_entries_labels_it_applied(
     world: World,  # noqa: F811
+    mint_test_token: Any,
 ) -> None:
     w = world
     declared, external, undeclared = "Seen in r1.", "Seen outside Loom.", "Seen somewhere."
@@ -276,5 +293,12 @@ async def test_an_import_answers_how_many_entries_labels_it_applied(
     assert [(r["outcome"], r["reason"]) for r in dry["results"]] == outcomes, dry
     assert out["results"][0]["input_namespaces"] == [R1]
     assert await _heads(w, "loom.memory", "memory_key", import_key(declared)) == [(SHADOW, [R1])]
+    # A re-run skips an entry against the version its writer is served. x does not read
+    # `r1`, so x is not served the first entry's version and writes it again, under the
+    # same label; a token of x's that reads `r1` skips both.
     again = await w.ok(w.x, "memory.import", body)
-    assert [r["outcome"] for r in again["results"][:2]] == ["skipped", "skipped"], again
+    assert [r["outcome"] for r in again["results"][:2]] == ["written", "skipped"], again
+    assert await _heads(w, "loom.memory", "memory_key", import_key(declared)) == [(SHADOW, [R1])]
+    reader = mint_test_token(org=w.org, namespaces=[NS, R1], roles=["writer"], subject=X.subject)
+    served_both = await w.ok(reader, "memory.import", body)
+    assert [r["outcome"] for r in served_both["results"][:2]] == ["skipped", "skipped"]

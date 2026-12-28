@@ -70,6 +70,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     source_id_tag,
 )
+from server.knowledge.store import revocation_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
@@ -1101,6 +1102,8 @@ def registry(setup, monkeypatch, tmp_path):
         monkeypatch.setattr(source_ops, name, check)
     monkeypatch.setattr(source_store, "_default_client", lambda: ch)
     monkeypatch.setattr(ledger, "_default_client", lambda: ch)
+    # A removed source's purge entry, read when its documents keep its name.
+    monkeypatch.setattr(revocation_queue, "_default_client", lambda: ch)
     return ch
 
 

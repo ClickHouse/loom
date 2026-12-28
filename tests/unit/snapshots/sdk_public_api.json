@@ -1630,6 +1630,10 @@
               "body",
               "options"
             ],
+            "source_presenter_set": [
+              "body",
+              "options"
+            ],
             "source_push_configure": [
               "body",
               "options"
@@ -3677,6 +3681,7 @@
           "ref",
           "window",
           "max_chars",
+          "mode",
           "include_messages",
           "limit",
           "offset",
@@ -4950,6 +4955,7 @@
           "messages",
           "extra_tags",
           "max_tokens",
+          "extract_profile",
           "user_id",
           "session_id",
           "run_id",
@@ -5075,6 +5081,7 @@
               "agent_id",
               "valid_at",
               "valid_to",
+              "ttl_seconds",
               "namespace",
               "if_record_version",
               "derived_from_run",
@@ -5938,6 +5945,7 @@
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "OrgMoving",
     "PUSH_CONTRACT",
     "PUSH_PROFILE_DIGEST",
     "PUSH_READER",

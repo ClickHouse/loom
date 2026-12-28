@@ -1244,7 +1244,8 @@ async def handle_working_memory_compact(
 ) -> WorkingMemoryCompactOutput:
     """Archive a slice of the block via `context.offload` and replace it with a
     deterministic pointer bookmark under the block's lease, under `label` with the head's
-    label added. `label`'s set is already stored (`_label`)."""
+    label added. Before the lease the op refuses a `label` that holds an entry, items or a
+    removal (`_refuse_labelled_compaction`), so it stores no label set."""
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.summary)
         if input.summary

@@ -277,12 +277,21 @@ class _Scope(NamedTuple):
 def _scope(tree: ast.Module) -> _Scope:
     guards = {"TYPE_CHECKING"}
     redirected: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.alias) and node.name == "TYPE_CHECKING" and node.asname:
-            guards.add(node.asname)
+    # Imports and global declarations are statements. Visit nested
+    # suites, including handlers and match cases, without walking expressions.
+    pending: list[ast.stmt | ast.ExceptHandler | ast.match_case] = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                if alias.name == "TYPE_CHECKING" and alias.asname:
+                    guards.add(alias.asname)
         elif isinstance(node, ast.Global):
             # Even a nested class body can replace an imported name.
             redirected.update(node.names)
+        else:
+            for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+                pending.extend(getattr(node, field, ()))
     return _Scope(frozenset(guards), frozenset(redirected))
 
 
@@ -574,6 +583,8 @@ def constructors(
     sources: Mapping[str, str],
     trees: dict[str, ast.Module],
     candidates: list[tuple[_Construction, list[_Declaration]]],
+    *,
+    allow_property: bool = False,
 ) -> Iterator[Constructor]:
     """Check a call's owners, import and declaration spans while the trees are available."""
     paths = {d.path for (owner, link), _ in candidates for d in (owner, link.target)}
@@ -592,9 +603,17 @@ def constructors(
         owner, link = site
         target = link.target
         tree = trees[owner.path]
-        member = _member(tree, owner, link.caller, bindings=bindings)
         here, there = bindings(tree), bindings(trees[target.path])
         origin, destination = scope(tree), scope(trees[target.path])
+        member = _member(
+            tree,
+            owner,
+            link.caller,
+            bindings=bindings,
+            allow_property=allow_property
+            and not here["property"]
+            and "property" not in origin.redirected,
+        )
         if (
             not member
             or not origin.redirected.isdisjoint((owner.name, target.name, link.caller.name))

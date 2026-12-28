@@ -14,6 +14,10 @@ _SHARED_NATIVE = f"credential_mode = 'shared' AND NOT {WORKER_HISTORY}"
 # credentials, namespace access and no worker marker. Postgres reads the same text.
 SERVED_ROW = f"access = '{NAMESPACE_ACCESS}' AND {_SHARED_NATIVE}"
 
+# Matches a source assigned to a worker subject that every reader of its namespace is
+# shown. Postgres reads the same text.
+SERVED_WORKER_ROW = f"access = '{NAMESPACE_ACCESS}' AND credential_mode = 'worker'"
+
 # `SERVED_ROW`, or a shared Slack source whose copies sit in its namespace's mirror: what
 # the notice-waiting reads cover. Postgres reads the same text.
 SERVED_OR_MIRRORED_SLACK_ROW = (

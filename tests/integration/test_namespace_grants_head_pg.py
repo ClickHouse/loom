@@ -89,6 +89,7 @@ def _grant(**over: Any) -> dict[str, Any]:
         "pending_since": AT,
         "expires_at": None,
         "reason": "",
+        "field_classes": [],
         "version": 1,
         **over,
     }

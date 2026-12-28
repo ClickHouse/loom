@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
 
+import httpx
 import pytest
 
 from scripts.gates import mixed_version
@@ -2925,6 +2927,110 @@ def test_a_build_reads_no_dotenv_file(tmp_path, monkeypatch) -> None:
     if "LOOM_ENV_FILE" in env:
         monkeypatch.setenv("LOOM_ENV_FILE", env["LOOM_ENV_FILE"])
     assert env_file_path() is None
+
+
+def test_the_receiver_keeps_the_path_and_body_of_each_post() -> None:
+    with mixed_version.receiver() as (url, took):
+        assert httpx.post(f"{url}/N", json={"type": "memory.written"}).status_code == 204
+    assert took == [("/N", {"type": "memory.written"})]
+
+
+_SOURCE_COLUMNS = "505_webhook_source_events.sql"
+_SOURCE_REFUSED: tuple[int, dict[str, object]] = (
+    503,
+    {"code": "OVERLOADED", "retry_after_s": 30, "reason": "rollout_incomplete"},
+)
+_SECRET_REF = "LOOM_WEBHOOK_SECRET_ORG__GATE"
+
+
+@pytest.mark.parametrize(
+    ("carried", "source", "posts", "failures"),
+    [
+        pytest.param((), _SOURCE_REFUSED, ("/N-1", "/N"), 0, id="refused-then-posted"),
+        pytest.param((), (200, {}), ("/N-1", "/N"), 2, id="stored-beside-n-1"),
+        pytest.param(
+            (), (503, {**_SOURCE_REFUSED[1], "reason": "busy"}), ("/N-1", "/N"), 1, id="busy"
+        ),
+        pytest.param((), _SOURCE_REFUSED, ("/N",), 1, id="one-webhook-posted"),
+        pytest.param((), _SOURCE_REFUSED, (), 1, id="nothing-posted"),
+        pytest.param((_SOURCE_COLUMNS,), _SOURCE_REFUSED, (), 0, id="base-carries-the-columns"),
+    ],
+)
+def test_n_registers_the_source_event_only_once_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    source: tuple[int, dict[str, object]],
+    posts: tuple[str, ...],
+    failures: int,
+) -> None:
+    """Fails when N stores a webhook naming `source.state_changed` beside a replica of a
+    base build without the outbox's source columns, when its refusal is not 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, or when N-1's delivery
+    worker, restarted alone with the webhooks' secret, posts a write N served to fewer
+    than both memory webhooks within SETTLE_S. N-1 restarts without its workers after.
+    Beside a base build that carries the columns, only the memory webhooks register."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    took: list[tuple[str, dict[str, object]]] = []
+    stored: list[str] = []
+    written: list[str] = []
+    steps: list[str] = []
+
+    @contextlib.contextmanager
+    def receiver() -> Iterator[tuple[str, list[tuple[str, dict[str, object]]]]]:
+        yield "http://gate", took
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (op, body["secret_ref"]) == ("webhook.register", _SECRET_REF)
+        steps.append(f"{build} {str(body['url']).removeprefix('http://gate')}")
+        status, detail = source if body["events"] == ["source.state_changed"] else (200, {})
+        if status == 200:
+            stored.append(str(body["url"]))
+        return status, detail
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        steps.append(f"{build} {op}")
+        if op == "memory.set":
+            written.append(str(body["memory_key"]))
+        return {"webhooks": [{"url": url} for url in stored]}
+
+    def restart() -> None:
+        steps.append(f"restart {base.workers}")
+        if base.workers == "auto":
+            assert base.extra_env == {_SECRET_REF: "gate-signing-secret"}
+            took.extend(
+                (path, {"type": "memory.written", "memory_key": written[0]}) for path in posts
+            )
+
+    base = SimpleNamespace(tree=tmp_path, workers="off", extra_env={}, restart=restart)
+    monkeypatch.setattr(mixed_version, "receiver", receiver)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base, "N": SimpleNamespace()}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.source_events_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == ["N-1 /N-1", "N /N"]
+        return
+    assert steps == [
+        "N /source",
+        "N webhook.list",
+        "N-1 /N-1",
+        "N /N",
+        "N memory.set",
+        "restart auto",
+        "restart off",
+    ]
+    assert (base.workers, base.extra_env) == ("off", {})
+    assert clock.t <= mixed_version.SETTLE_S + 2
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:
@@ -6477,7 +6583,7 @@ class _MethodBuild:
         *,
         carries: bool,
         clusters: bool,
-        lag: float | None = 0.0,
+        lag: float | None = None,
         blocks: bool = True,
         stray: bool = False,
     ) -> None:
@@ -6525,31 +6631,47 @@ class _MethodBuild:
 _N_1_CLUSTERS: Final = "N-1 searches a namespace whose stored method is ivf through its clusters"
 _N_1_SCAN: Final = "N-1 searches a namespace whose stored method is ivf by the scan"
 _N_CLUSTERS: Final = "N searches a namespace whose stored method is ivf through its clusters"
-_N_1_AFTER: Final = "N-1 searches by the scan after N's brute_force set"
+_N_AFTER: Final = "N searches through the clusters until its brute_force set is checked"
+_N_1_AFTER: Final = "N-1 searches as before N's brute_force set until the set is checked"
 
 
 @pytest.mark.parametrize(
     ("base", "head", "failures"),
     [
-        # Both builds serve `ivf`: clusters before the set, the scan once N-1's cache ages.
-        pytest.param({"carries": True, "clusters": True, "lag": 30.0}, {}, [], id="both-ivf"),
+        # Both builds serve `ivf`: clusters before the set, and after it until it is checked.
+        pytest.param({"carries": True, "clusters": True}, {}, [], id="both-ivf"),
         pytest.param(
             {"carries": False, "clusters": False, "blocks": False}, {}, [], id="base-scans"
         ),
         pytest.param({"carries": False, "clusters": False}, {}, [], id="base-blocks-scans"),
         pytest.param(
-            {"carries": True, "clusters": False}, {}, [_N_1_CLUSTERS], id="base-scans-ivf"
-        ),
-        pytest.param({"carries": False, "clusters": True}, {}, [_N_1_SCAN], id="base-ivf-unserved"),
-        pytest.param(
-            {"carries": True, "clusters": True}, {"clusters": False}, [_N_CLUSTERS], id="n-scans"
-        ),
-        pytest.param(
-            {"carries": True, "clusters": True}, {"stray": True}, [_N_CLUSTERS], id="n-other-rows"
+            {"carries": True, "clusters": False},
+            {},
+            [_N_1_CLUSTERS, _N_1_AFTER],
+            id="base-scans-ivf",
         ),
         pytest.param(
-            {"carries": True, "clusters": True, "lag": None}, {}, [_N_1_AFTER], id="base-stays"
+            {"carries": False, "clusters": True},
+            {},
+            [_N_1_SCAN, _N_1_AFTER],
+            id="base-ivf-unserved",
         ),
+        pytest.param(
+            {"carries": True, "clusters": True},
+            {"clusters": False},
+            [_N_CLUSTERS, _N_AFTER],
+            id="n-scans",
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True},
+            {"stray": True},
+            [_N_CLUSTERS, _N_AFTER],
+            id="n-other-rows",
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True, "lag": 30.0}, {}, [_N_1_AFTER], id="base-moves"
+        ),
+        pytest.param({"carries": True, "clusters": True}, {"lag": 30.0}, [_N_AFTER], id="n-moves"),
     ],
 )
 def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
@@ -6562,8 +6684,8 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     """Fails when a build whose tree carries the migration that lets a write store chunk
     vectors in the copy alone searches a stored `ivf` namespace other than through its
     clusters, when an earlier build does not scan it, when either ranks other rows than a
-    brute force search, or when N-1 still reads the clusters one state cache period after
-    N's `brute_force` set. N-1 is searched again until its cache ages out."""
+    brute force search, or when either leaves the clusters for N's `brute_force` set, which
+    no worker has checked, once the state cache has aged out."""
     from server.core.vectors.index.domain import STATE_CACHE_SECONDS
 
     clock = ManualClock()
@@ -6582,11 +6704,8 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
     scenario.vector_methods_across()
     assert scenario.failures == failures
-    # The poll sleeps 2 s after a deadline check that passed.
-    assert clock.t <= STATE_CACHE_SECONDS + 5 + 2
-    if base.get("lag"):
-        # N-1 is searched again until it names the scan, and no more.
-        assert old.searched_at[-1] == sets[0] + base["lag"]
+    # Each is asked once the state it read before the set has aged out of its cache.
+    assert min(old.searched_at[-1], new.searched_at[-1]) > sets[0] + STATE_CACHE_SECONDS
 
 
 _TOOLS = [{"name": "loom_memory_get"}]

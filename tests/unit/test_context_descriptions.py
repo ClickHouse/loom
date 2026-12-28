@@ -272,7 +272,7 @@ def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
 @pytest.mark.parametrize(("toolset", "kind"), [("context", "read op"), ("core+context", "op")])
 def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str, monkeypatch) -> None:
     """Within its first 280 characters the text routes counts of documents matching text
-    to `insights.query` document sets, which that op takes, and facet breakdowns to
+    and facet breakdowns to
     `knowledge.query`, says issues and releases are read with the typed tools and names
     the help call, naming no tracker op. Every op it names is a read the listing routes.
     It names no memory example and no namespace, its example is a call its op takes, and
@@ -285,18 +285,18 @@ def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str, m
     assert text.startswith(f"Run a Loom {kind} by its dotted name.")
     head = text[:COMPACT_DESCRIPTION_MAX_CHARS]
     for named in (
-        "insights.query",
-        "doc_sets",
+        "Count text matches",
+        "facet values",
         "knowledge.query",
         "loom_search",
         "loom_fetch",
         '"op": "help"',
     ):
         assert named in head, named
-    assert "doc_sets" in OPERATIONS_BY_NAME["insights.query"].input_model.model_fields
+    assert "insights.query" not in text
     assert "tracker." not in text
     ops = {m for m in re.findall(mcp_op.OP_MENTION, text) if m in OPERATIONS_BY_NAME}
-    assert ops == {"insights.query", "knowledge.query", "knowledge.catalog"}
+    assert ops == {"knowledge.query", "knowledge.catalog"}
     for name in ops:
         op = OPERATIONS_BY_NAME[name]
         assert op.read_only and mcp_op.reachable(op, toolset), name

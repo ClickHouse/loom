@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_conflicts, file_keyed_records, file_result_uses
+from loom import file_conflicts, file_flow_roles, file_keyed_records, file_result_uses
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
 from loom.file_tail import TailIndex, tail_request
@@ -141,7 +141,7 @@ class Handoff(NamedTuple):
     target: _Span
     retained: bytes = b""
     conflicts: tuple[bytes, ...] = ()
-    use: file_result_uses.Use | file_keyed_records.Records | None = None
+    use: file_result_uses.Evidence | None = None
 
 
 def _body(
@@ -181,12 +181,17 @@ def _inspect(
         part = pending.pop()
         if isinstance(part, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return frozenset(), set()
-        pending.extend(ast.iter_child_nodes(part))
         if isinstance(part, ast.Name):
             code.append(part.id)
-        elif isinstance(part, ast.Attribute):
+            continue
+        if isinstance(part, ast.Attribute):
             code.append(part.attr)
-        elif isinstance(part, ast.Call) and isinstance(part.func, (ast.Attribute, ast.Name)):
+            pending.append(part.value)
+            continue
+        if isinstance(part, ast.Constant) or not part._fields:
+            continue
+        pending.extend(ast.iter_child_nodes(part))
+        if isinstance(part, ast.Call) and isinstance(part.func, (ast.Attribute, ast.Name)):
             code.append("request call")
             calls.add(part.func.attr if isinstance(part.func, ast.Attribute) else part.func.id)
         elif isinstance(part, ast.If) and _rejects_multiple(part):
@@ -320,6 +325,13 @@ def pair_paths(query: str, links: tuple[Handoff, ...], terms: _Terms) -> tuple[s
         }
         return _locations(query, choices.pop()) if len(choices) == 1 else ()
     if links and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_flow_roles.Request):
+            choices = {
+                (e.target.path, e.caller.path)
+                for e in links
+                if isinstance(e.use, file_flow_roles.Use) and flow.matches(e.use)
+            }
+            return _locations(query, choices.pop()) if len(choices) == 1 else ()
         if isinstance(flow, file_keyed_records.Request):
             pairs = {
                 (e.target.path, e.caller.path)

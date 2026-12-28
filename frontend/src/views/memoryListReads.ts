@@ -95,6 +95,7 @@ function listRequest(filter: ListFilter, showDeleted: boolean) {
     pinnedOnly: filter.status === "pinned" && !showDeleted,
     conflictedOnly: filter.status === "conflicted" && !showDeleted,
     undecidedOnly: filter.status === "undecided" && !showDeleted,
+    keptOnly: filter.status === "kept" && !showDeleted,
     instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
     applies: showDeleted ? undefined : APPLIES[filter.status],
     fields: showDeleted ? WITH_RESTORE_FIELDS : LIVE_LIST_FIELDS,
@@ -684,7 +685,7 @@ export function useMemoryListRead({
   // the server matched the tags as the page does. Otherwise the rows on screen are the count.
   const [serverMatches, setServerMatches] = useState<number | null>(null);
   // The status filter was answered by the server over the whole namespace (Pinned,
-  // Conflicted or Undecided), not kept among the newest rows read.
+  // Conflicted, Undecided or Kept for you), not kept among the newest rows read.
   const [statusServed, setStatusServed] = useState(false);
   const [newRows, setNewRows] = useState<Set<string>>(new Set());
   const knownRows = useRef<Set<string>>(new Set());
@@ -828,6 +829,7 @@ export function useMemoryListRead({
               (filter.status === "pinned" && !ignored.includes("pinned_only")) ||
               (filter.status === "conflicted" && !ignored.includes("conflicted_only")) ||
               (filter.status === "undecided" && !ignored.includes("undecided_only")) ||
+              (filter.status === "kept" && !ignored.includes("kept_only")) ||
               (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state")) ||
               (APPLIES[filter.status] !== undefined && !ignored.includes("applies"));
             setStatusServed(served);
