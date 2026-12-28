@@ -223,6 +223,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "drop_committed",
             "excluded_sql",
             "follow_newest",  # a head moved onto ClickHouse's row: a write
+            "head_metadata",  # a head row's metadata decoded, no statement
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
             "holds_hidden_sql",  # a term over the hidden-text columns, no statement
@@ -653,6 +654,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
     "knowledge.app.speaker_documents.unpublished_heads": "erasure",
+    # A publish's pin refusal reads the labels of addresses its pins just resolved through
+    # `document_reads.document_heads`, which applied the bound, and answers only whether
+    # one is a rolling source's copy.
+    "knowledge.app.suite_pins._refuse_rolling": "count",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
     # namespace's speaker suppression and attribution opt-out list to the maps: a
     # recording or Drive source's copies are never withheld.
@@ -726,6 +731,10 @@ TABLE_MODULES: dict[str, str] = {
     # The statement that counts each namespace's live chunk rows of a model: the copy
     # back-fill's list of namespaces and `loom doctor`'s vector copy line.
     "server/core/vectors/index/domain.py": "count",
+    # The parts of a fill of the coded copy from the chunk rows, which the upgrade's
+    # back-fill and a derived shadow's fill run: the walk's next range and its count, and
+    # the rows a statement copies, a withheld copy's too.
+    "server/core/vectors/index/copy_fill.py": "retirement and sync, count",
     "server/core/vectors/placeholders.py": "text",
     # The label reach step's prose names the table whose rows of a taken version go last;
     # it holds no statement, and reads and deletes documents through `steps_labels` and the

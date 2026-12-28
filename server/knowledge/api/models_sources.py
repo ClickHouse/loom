@@ -50,6 +50,7 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_presenters import KnowledgeSourcePresentable
 from server.knowledge.api.models_source_progress import (
     LAST_GOOD_DESCRIPTION,
     PROGRESS_DESCRIPTION,
@@ -66,6 +67,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.facets import FIELD_PATTERN as FACET_FIELD_PATTERN
 from server.knowledge.domain.facets import VALUE_CHARS_MAX as FACET_VALUE_CHARS_MAX
+from server.knowledge.domain.kinds.gdrive import REFERENCE_MAX_CHARS
 from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
@@ -78,6 +80,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
+from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
@@ -389,7 +392,8 @@ _SECRET_ALLOW_PATTERNS = (
 _DISCLOSURE = (
     "Whether a row drawn from the source's items may be published to readers an item's "
     "list leaves out: declassify_role (by a person who holds the declassify role on the "
-    "collection and is on every item's list) or off."
+    "collection and is on every item's list) or off. A mirrored source also answers off "
+    "when its controls could not be read (`degraded` names disclosure_unread)."
 )
 # A source read's counts of an assigned source's access lists, answered only to a namespace
 # admin and dropped when None, and what each says.
@@ -1841,6 +1845,49 @@ class KnowledgeSourceHeldPartition(BaseModel):
     )
 
 
+class KnowledgeSourceRevalidation(BaseModel):
+    """Where a source's revalidation stands: the pass at the end of each sync turn that
+    reads again, oldest-checked first, the copies its kind's listing cannot vouch for."""
+
+    rotation_started_at: str = Field(
+        default="",
+        description="When the walk over every copy in progress started, ISO UTC; empty "
+        "while none is in progress.",
+    )
+    previous_rotation_ended_at: str = Field(
+        default="",
+        description="When the last walk over every copy ended, ISO UTC; empty before the "
+        "first one ends.",
+    )
+    last_pass: LastPass = Field(
+        default="",
+        description="How the last pass ended: complete, partial (stopped early; a pass "
+        "stopped while reading copies again retires none) or error; empty before the first.",
+    )
+    last_checked: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream answered for in the last pass: read again, "
+        "answered missing or moved. A copy the revalidator skipped is not counted.",
+    )
+    last_retired: int = Field(
+        default=0,
+        ge=0,
+        description="The copies it retired because the upstream answered them missing.",
+    )
+    last_moved: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream moved whose old address it retired.",
+    )
+    last_held: int = Field(
+        default=0,
+        ge=0,
+        description="The copies, missing or moved, whose retirement it deferred until the "
+        "legal holds allow it; they stay live.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1854,7 +1901,9 @@ class KnowledgeSourceSync(BaseModel):
     last_synced_at: str = ""
     # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
     # credential_revoked (a Slack token refused as revoked for a day: see
-    # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
+    # `revoked_purge_at`; a Drive source's shared credential refused by its token endpoint
+    # on two passes far enough apart, whose copies a rolling source then purges: see
+    # `revocation`), upstream_budget_unavailable (the budget store did not answer,
     # so nothing was sent; the next pass retries), dependency_hold (a dependency did not
     # answer, so the pass stopped and charged no item: see `dependency_hold`),
     # credential_unavailable (the deployment's sealing root is not available; the next
@@ -2039,13 +2088,15 @@ class KnowledgeSourceSync(BaseModel):
     )
     revoked_since: str = Field(
         default="",
-        description="Slack only: since when every sync pass found the source's token "
-        "revoked, ISO UTC; the status reads credential_revoked once that is a day ago. "
+        description="Slack and a Drive source's shared credential: since when every sync "
+        "pass found the source's token revoked, ISO UTC; the status reads "
+        "credential_revoked once that is a day ago (Slack), or ten minutes ago or a quarter "
+        "of LOOM_ROLLING_REVOCATION_PURGE_S when less (Drive). "
         "Empty while the token is not refused as revoked, and after a rotation.",
     )
     revoked_purge_at: str = Field(
         default="",
-        description="With `revoked_since`: when the source's copies are deleted for good "
+        description="Slack, with `revoked_since`: when the source's copies are deleted for good "
         "unless the token is rotated first, `revoked_since` plus "
         "LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS, ISO UTC. Empty otherwise.",
     )
@@ -2535,6 +2586,11 @@ class KnowledgeSourceSync(BaseModel):
         description="The channel, project or repository past the source's freshness bound "
         "longest, a Linear project by its id; empty when none is.",
     )
+    revalidated: KnowledgeSourceRevalidation | None = Field(
+        default=None,
+        description="For a source whose kind reads its copies again one at a time: where "
+        "that stands. Null until its first revalidation pass, and for a mirrored source.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_unfurl(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2551,7 +2607,10 @@ class KnowledgeSourceAccessRule(BaseModel):
     # the place whom the provider's permissions, as the last complete listing read them,
     # admit, while that listing is current; `owner_only`: at most the source's owner;
     # `current_team_access`: a source worker's live source, read by its owner and by each
-    # member who links their own account, through that account; `unavailable`: nobody,
+    # member who links their own account, through that account; `presenters_listed`: an
+    # observed source, at most a reader of the place who presents their own connected
+    # account to it and whose own complete listing, within the bound, held the copy;
+    # `unavailable`: nobody,
     # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
     # client reads a code it does not know as `not_stated`.
     reader_policy: str
@@ -2710,14 +2769,16 @@ class KnowledgeSourceTableContract(BaseModel):
 # (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
 # are being removed), `expiring` (the copies stay until two times pass, which the answer
 # carries) or `none` (nothing is stored for the source); `withheld_after_acl_bound` for
-# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); '' for
-# any other call (a namespace source's pause, a resume of a native source).
+# the pause of a mirrored source Loom syncs itself (shared, connected or crawl); `purging`
+# for the removal of a rolling source, whose copies are deleted for good; '' for any other
+# call (a namespace source's pause, a resume of a native source).
 _COPIES = (
     "What the call does to the source's stored copies: a worker source's `kept`, "
     "`retiring`, `expiring` or `none`; `withheld_after_acl_bound` for the pause of a "
     "mirrored source Loom syncs itself (shared, connected or crawl), whose copies are "
-    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; '' "
-    "for any other call."
+    "withheld once its last listing is older than knowledge_source_acl_stale_seconds; "
+    "`purging` for the removal of a rolling source, whose copies the removal queued for "
+    "deletion for good; '' for any other call."
 )
 
 
@@ -2780,6 +2841,19 @@ class KnowledgeSourcePrivateAccess(ClosedModel):
     )
 
 
+class KnowledgeSourceTermsAttestation(ClosedModel):
+    """The content owner's written permission to keep a Drive source's derived copies with
+    no window, as an org admin records it."""
+
+    reference: str = Field(
+        ...,
+        max_length=REFERENCE_MAX_CHARS,
+        description="Where the written permission is kept (a contract or document "
+        f"reference), at most {REFERENCE_MAX_CHARS} characters; '' withdraws the "
+        "attestation. Recorded in the audit log, never returned.",
+    )
+
+
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
@@ -2806,13 +2880,24 @@ class KnowledgeSourceKindOptions(ClosedModel):
         description="gdrive only: the rolling window in days, 2 to 30: each copy derived from "
         "a file is fetched and derived again before it is this old. The maximum of 365 applies "
         "only to a source holding a terms attestation; without one, a window past 30 is refused "
-        "(BAD_CONFIG). Default 28; null keeps the stored value on update.",
+        "(BAD_CONFIG). Default 28; null keeps the stored value on update. Answered null for a "
+        "source holding a terms attestation that sets no window, which keeps its copies with "
+        "none.",
     )
     rolling_rederive: bool | None = Field(
         default=None,
         description="gdrive only: whether a copy is fetched and derived again before its "
         "rolling_days window ends; false (strict) derives none again, so a copy changes "
-        "only when its file does. Default true; null keeps the stored value on update.",
+        "only when its file does. Default true; null keeps the stored value on update. "
+        "Answered null, as rolling_days is, for a source that keeps no window.",
+    )
+    terms_attestation: KnowledgeSourceTermsAttestation | None = Field(
+        default=None,
+        description="gdrive, shared credential, update only: an org admin who administers "
+        "the namespace records the content owner's written permission, which lifts this "
+        "source's 30-day limit on keeping derived copies (rolling_days then goes up to "
+        "365, and unset keeps them with no window); refused over MCP (a person gives it). "
+        "Always null in an answer: see terms_attested_at.",
     )
     private_channels: KnowledgeSourcePrivateAccess | None = Field(
         default=None,
@@ -2889,6 +2974,15 @@ _KIND_OPTIONS = (
 _AUTHOR_TAG_TYPES = (
     "The document item types (metadata `source_item_type`, '' for a kind's plain "
     "documents) the stored `author_tags` choice covers; None when `kind_options` is."
+)
+_TERMS_ATTESTED_AT = (
+    "When an org admin recorded the content owner's written permission for the source "
+    "(kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown "
+    "the items."
+)
+_REMOVAL_PURGES = (
+    "Whether removing the source deletes every copy it wrote for good, whatever "
+    "delete_documents says: a rolling source's terms keep no copy once it is removed."
 )
 
 
@@ -3254,6 +3348,8 @@ class KnowledgeSourceEntry(BaseModel):
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
+    terms_attested_at: str = Field(default="", description=_TERMS_ATTESTED_AT)
+    removal_purges: bool = Field(default=False, description=_REMOVAL_PURGES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -3415,6 +3511,13 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
         "unresolvable counted apart. Namespace admins only; for other callers no entry "
         "carries it and `applied` names the field.",
     )
+    presentable: bool = Field(
+        default=False,
+        description="Answer `presentable` instead of `sources`: the observed sources on "
+        "every collection you read, each with your presenter state, which you may present "
+        "your own connected account to (knowledge.source.presenter_set); `namespace` need "
+        "only be one you read. Default false.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -3437,8 +3540,18 @@ class KnowledgeSourceCopyCounts(BaseModel):
 
 
 class KnowledgeSourceListOutput(AudienceEcho):
-    # The namespace's active sources, by name.
+    # The namespace's active sources, by name; none with `presentable`.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    presentable: list[KnowledgeSourcePresentable] | None = Field(
+        default=None,
+        description="With `presentable`: the observed sources on the collections you read, "
+        "by namespace and name, each with your presenter state; null otherwise.",
+    )
+    presenter_notice: str | None = Field(
+        default=None,
+        description="With `presentable`: the notice a person reads before presenting, whose "
+        "version each entry's `notice_version` names; null otherwise.",
+    )
     # Request fields this answer did not apply, each with why.
     applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
@@ -3506,7 +3619,8 @@ _ITEMS_DESCRIPTION = (
     f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
     f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
-    f"without case, and pulls (default false: true also writes its pull requests, which "
+    f"without case, a bot's login with or without its [bot] suffix, and pulls (default "
+    f"false: true also writes its pull requests, which "
     f"the installation's pull_requests read permission must cover)}}: an issue with an "
     f"ignored label or author is not written, and an ignored commenter's comments are "
     f"left out; an added item replaces the held item of its repository, so send the whole "
@@ -3773,14 +3887,16 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
             "Use shared credentials, your connected account, or approved Workspace delegation."
         ),
     )
-    access: Literal["namespace", "mirrored"] | None = Field(
+    access: Literal["namespace", "mirrored", "observed"] | None = Field(
         None,
         description="Who reads the copies, fixed at add: `namespace`, every reader of the "
-        "namespace, or `mirrored`, each copy only the readers its upstream permission list "
-        "admits (with a shared credential, gdrive only). Left out: `namespace`, but "
-        "`mirrored` for a connected or crawl source or one whose kind options keep copies "
-        "for members (private channels or teams with member access, a participants "
-        "audience), which refuse `namespace`.",
+        "namespace; `mirrored`, each copy only the readers its upstream permission list "
+        "admits (with a shared credential, gdrive only); or `observed`, each copy only the "
+        "presenters whose own connected account's complete listing held it (with a shared "
+        "credential, on a kind whose conformance run proves person_listing). Left out: "
+        "`namespace`, but `mirrored` for a connected or crawl source or one whose kind "
+        "options keep copies for members (private channels or teams with member access, a "
+        "participants audience), which refuse `namespace`.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export
@@ -5061,6 +5177,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
+    terms_attested_at: str = Field(default="", description=_TERMS_ATTESTED_AT)
+    removal_purges: bool = Field(default=False, description=_REMOVAL_PURGES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -5391,7 +5509,12 @@ class KnowledgeSourceRemoveInput(BaseModel):
     removed only by the subject that assigned it or by a platform admin
     (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace administrator included).
     Its copies always go: the call retires them for up to 20 seconds, answers how many are
-    still live in `documents_pending`, and the retirement worker retires the rest."""
+    still live in `documents_pending`, and the retirement worker retires the rest.
+    Removing a rolling Drive source (`removal_purges` on its entry) deletes every copy it
+    wrote for good whatever `delete_documents` says, as its terms keep no copy once it is
+    removed: the call queues their purge, answered `copies: purging`, and the governance
+    worker finishes it within LOOM_ROLLING_REVOCATION_PURGE_S, filing its receipt
+    (`knowledge.source.copies_purged`) in the namespace's audit log."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

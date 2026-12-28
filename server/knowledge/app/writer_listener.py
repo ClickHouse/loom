@@ -7,9 +7,10 @@ the next `content_writer_ports - 1`) and names `<pod ip>:<port>` in each writer 
 takes. A request carries the listener's own secret (`content_writer_secret`), which only
 the server pods hold, never a caller's or the extractor's token; one without it is
 refused. A forward's (org, namespace) are the sending process's caller's, from its token.
-The holder refuses a forward for a bucket it does not hold, and answers a failure it did
-not expect as a server error, which the sender reads as an outcome it cannot know. The
-sending side is `writer_client`.
+The holder refuses a forward for a bucket it does not hold, and a body it cannot read
+with 400, before its writer runs; it answers a failure it did not expect as a server error,
+which the sender reads as an outcome it cannot know. Forwards carry writes and the vectors
+the embedder returned. The sending side is `writer_client`.
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ import hmac
 import logging
 import socket
 import uuid
-from collections.abc import Generator
-from typing import Final
+from collections.abc import Awaitable, Callable, Generator
+from typing import Any, Final
 
 import uvicorn
 from starlette.applications import Starlette
@@ -33,8 +34,18 @@ from starlette.routing import Route
 from server.core import ch, pg
 from server.core.errors import LoomServerError
 from server.knowledge.app import content_writer
-from server.knowledge.app.writer_client import HAND_OVER_PATH, NOT_HOLDER, WRITE_PATH
-from server.knowledge.domain.content_batch import entry_from_wire
+from server.knowledge.app.writer_client import (
+    HAND_OVER_PATH,
+    NOT_HOLDER,
+    VECTORS_PATH,
+    WRITE_PATH,
+)
+from server.knowledge.domain.content_batch import (
+    Embedded,
+    Entry,
+    entry_from_wire,
+    vector_from_wire,
+)
 from server.knowledge.store import batch_logs
 from server.settings import settings
 
@@ -51,26 +62,63 @@ def _refused(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"detail": {"code": code, "message": message}}, status_code=status)
 
 
-async def _write(request: Request) -> JSONResponse:
+# What the codecs raise for a body they cannot read.
+_MALFORMED: Final = (KeyError, TypeError, ValueError)
+
+
+async def _held[T](
+    request: Request,
+    parse: Callable[[dict[str, Any]], T],
+    answer: Callable[[str, str, int, T], Awaitable[dict[str, Any]]],
+) -> JSONResponse:
+    """A forward to a bucket this process holds: its body read by `parse`, whole, before
+    the writer runs, so a malformed one answers 400 having written nothing, and a failure
+    of the writer's own is never taken for one; then answered by `answer`, from the
+    bucket's (org, namespace, bucket) and what `parse` read."""
     if not _authorized(request):
         return _refused(401, "AUTH_INVALID", "the writer listener's secret is required")
     try:
         body = await request.json()
         org, namespace, bucket = str(body["org"]), str(body["namespace"]), int(body["bucket"])
-        if not content_writer.operation_holds(org, namespace, bucket) and (
-            content_writer.held_bucket(org, namespace, bucket) is None
-        ):
-            return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
-        entries = [entry_from_wire(v) for v in body["entries"]]
-        found = await content_writer.write(org, namespace, bucket, entries, sync=bool(body["sync"]))
+        parsed = parse(body)
+    except _MALFORMED as e:
+        return _refused(400, "BAD_REQUEST", f"the forward's body is malformed: {type(e).__name__}")
+    if not content_writer.operation_holds(org, namespace, bucket) and (
+        content_writer.held_bucket(org, namespace, bucket) is None
+    ):
+        return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
+    try:
+        return JSONResponse(await answer(org, namespace, bucket, parsed))
     except LoomServerError as e:
         return JSONResponse({"detail": e.to_detail()}, status_code=e.status_code)
     except content_writer.NotHolder:
         return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
     except Exception as e:  # noqa: BLE001 — the sender reads this answer as an outcome unknown
-        log.warning("the writer listener could not write a forward: %s", type(e).__name__)
+        log.warning("the writer listener could not answer a forward: %s", type(e).__name__)
         return _refused(500, "INTERNAL_ERROR", "the namespace's writer failed")
-    return JSONResponse({"results": [None if r is None else r.value for r in found]})
+
+
+async def _write(request: Request) -> JSONResponse:
+    def parse(body: dict[str, Any]) -> tuple[list[Entry], bool]:
+        return [entry_from_wire(v) for v in body["entries"]], bool(body["sync"])
+
+    async def written(
+        org: str, namespace: str, bucket: int, parsed: tuple[list[Entry], bool]
+    ) -> dict[str, Any]:
+        entries, sync = parsed
+        found = await content_writer.write(org, namespace, bucket, entries, sync=sync)
+        return {"results": [None if r is None else r.value for r in found]}
+
+    return await _held(request, parse, written)
+
+
+async def _vectors(request: Request) -> JSONResponse:
+    async def landed(
+        org: str, namespace: str, bucket: int, vectors: list[Embedded]
+    ) -> dict[str, Any]:
+        return {"landed": await content_writer.take_vectors(org, namespace, bucket, vectors)}
+
+    return await _held(request, lambda body: [vector_from_wire(v) for v in body["vectors"]], landed)
 
 
 async def _hand_over(request: Request) -> JSONResponse:
@@ -87,6 +135,7 @@ def listener_app() -> Starlette:
     return Starlette(
         routes=[
             Route(WRITE_PATH, _write, methods=["POST"]),
+            Route(VECTORS_PATH, _vectors, methods=["POST"]),
             Route(HAND_OVER_PATH, _hand_over, methods=["POST"]),
         ]
     )

@@ -115,15 +115,16 @@ does not count corrections.
 A capture counts user corrections only when all of these hold. When one does not, it
 makes no corrections call, reads no served heads, and writes no row:
 
-| Switch                                                                       | Off means                      |
-| ---------------------------------------------------------------------------- | ------------------------------ |
-| The capture sends `count_user_corrections: true` (a coding plugin's capture) | not counted                    |
-| The capture is a coding plugin's session capture (a `source:` tag)           | not counted                    |
-| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` (default `true`, a model reads them)  | not counted anywhere           |
-| An LLM runs (`LOOM_LLM_PROVIDER` is not `none`, or Models & keys sets one)   | not counted anywhere           |
-| `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` (default `true`, live)                | not counted anywhere           |
-| The namespace's `user_corrections` is not `false` (`namespace.register`)     | not counted in that namespace  |
-| Every live replica runs the migration that adds the table                    | not counted until rollout ends |
+| Switch                                                                                            | Off means                                                                                                      |
+| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| The capture sends `count_user_corrections: true` (a coding plugin's capture)                      | not counted                                                                                                    |
+| The capture is a coding plugin's session capture (a `source:` tag)                                | not counted                                                                                                    |
+| `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` (default `true`, a model reads them)                       | not counted anywhere                                                                                           |
+| An LLM runs (`LOOM_LLM_PROVIDER` is not `none`, or Models & keys sets one)                        | not counted anywhere                                                                                           |
+| `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` (default `true`, live)                                     | not counted anywhere                                                                                           |
+| The namespace's `user_corrections` is not `false` (`namespace.register`)                          | not counted in that namespace                                                                                  |
+| The capture draws on no restricted item ([extraction](extraction.md#drawn-from-restricted-items)) | not counted for that capture; with every switch above on, `user_corrections: projection_skipped` in `degraded` |
+| Every live replica runs the migration that adds the table                                         | not counted until rollout ends                                                                                 |
 
 A namespace admin turns counting off for a namespace with
 `namespace.register(user_corrections=false)`; `namespace.get` and `namespace.list` show the

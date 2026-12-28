@@ -1624,9 +1624,11 @@ by default, at most 100), why its rows wait (`reason`), the operation and role t
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
 floor. On the assistant connection `truncated` is also set when rows of the kind were
-dropped to fit the tool result bound, and an answer that lists rows carries each kind it
-lists no row of as its counts, without `reason`, `settle_op`, `settle_role` and
-`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+dropped to fit the tool result bound, an answer that lists rows carries each kind it lists
+no row of as its counts, without `reason`, `settle_op`, `settle_role` and `listing_role`,
+and an answer that lists no rows leaves each null count out of every kind and, where it is
+over the bound, carries kinds as their counts until it fits, the kinds with nothing
+waiting first ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
 item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
@@ -3129,8 +3131,10 @@ The guide reaches agents without being asked for:
   each namespace's writers wrote its guide and that a guide cannot change the answer's
   tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
   default; 0 leaves them out), each cut to an equal share of what the shorter ones left
-  when they do not all fit. When the bound cannot hold 200 characters of each, the last
-  guides are left out and a line counts them. A save shows in answers within a minute
+  when they do not all fit. When the bound cannot hold each guide's name, fence and 200
+  characters of its text with the cut note (the whole text of a shorter one), the last
+  guides are left out and a line counts them, from about 25 long guides at the default.
+  A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call

@@ -154,10 +154,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    writes `worker:structured-profile`); other workers with no auth context write an empty
    actor.
    `source_class` is set by the server (`memory/domain/provenance.py`), and the body may
-   only request a downgrade. A `memory.pin` that restates the live value keeps, for each
-   of the row's source trace, class and resource id its request does not name, what the
-   version it is served holds (`_stored_source`): the trace as a new version of the row
-   carries it (`delete_marks.carried_trace`), and the class as stored.
+   only request a downgrade. A `memory.pin` that restates the live value, as it was
+   written or as a read serves it (`_restating_pin`), keeps each of the trace, the class
+   and the resource id its request does not change, as the version it is served holds
+   them (`_stored_source`): the trace as a new version of the row carries it
+   (`delete_marks.carried_trace`), and the class as stored. A trace or a resource id sent
+   back as that version holds it is kept, not named: a caller that pins a row it read
+   sends both back. Reinforce restates a belief; it is not evidence of a new origin. A
+   class the request names, or another trace, decides the class as on any write. The pin
+   keeps the version's `grounding` and `evidence` (`_stored_support`) when it names no
+   other trace and no other resource id; a pin that names one sets neither, and any other
+   revision resets them. For the rest of the write a value sent as a read serves it is a
+   changed value: a `read_only` lock refuses it, the reinforcement count restarts, and
+   the tags and `evidence_class` are the request's.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -4511,8 +4520,9 @@ both tables (`server/memory/app/webhook_boot.py`).
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
   downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
-  live value and names no class keeps the class the row stores. One write path sets an
-  actor that is not the caller's: a worker subject's upload inside a proved turn on an
+  live value and names no class and no other trace keeps the class the row stores:
+  Reinforce restates a belief; it is not evidence of a new origin. One write path sets
+  an actor that is not the caller's: a worker subject's upload inside a proved turn on an
   assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:

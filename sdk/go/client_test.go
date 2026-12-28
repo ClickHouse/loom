@@ -175,7 +175,9 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 	srv, _ := fakeServer(t, 200, `{"results":[
 		{"memory_key":"d1","memory_type":"decision","content_excerpt":"Ship on Tuesday.","similarity":0.8,"version":1,
 		 "origin":"meeting","confirmation":{"state":"unconfirmed","by":[]},
-		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}]},
+		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}],
+		 "decision_maker":"Ada","decision_maker_basis":"stated","owner":"Grace","owner_basis":"field",
+		 "due":"2030-01-02","due_basis":"reviewed"},
 		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6},
 		{"memory_key":"d2","memory_type":"decision","content_excerpt":"Use Postgres.","similarity":0.5,"version":1,
 		 "origin":"recorded","confirmation":{"state":"confirmed","by":[]},"check_flags":[]}
@@ -196,7 +198,14 @@ func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T)
 	if d.CheckFlags == nil || len(*d.CheckFlags) != 1 || (*d.CheckFlags)[0].Text != "Tuesday" {
 		t.Errorf("check flags = %+v", d.CheckFlags)
 	}
+	people := [6]string{d.DecisionMaker, d.DecisionMakerBasis, d.Owner, d.OwnerBasis, d.Due, d.DueBasis}
+	if people != [6]string{"Ada", "stated", "Grace", "field", "2030-01-02", "reviewed"} {
+		t.Errorf("people = %q", people)
+	}
 	f := out.Results[1]
+	if f.DecisionMaker != "" || f.Owner != "" || f.Due != "" {
+		t.Errorf("a row that is no decision names no people: %+v", f)
+	}
 	if f.Origin != "" || f.Confirmation != nil || f.CheckFlags != nil {
 		t.Errorf("a row that is no decision carries no trust fields: %+v", f)
 	}

@@ -2,8 +2,8 @@
 
 The turns are session search's evidence leg (`server.knowledge.app.evidence_recall`): BM25
 over the kept turns with the evidence corpus's word statistics, inside the caller's session
-reach and the namespace's retention window, each turn once however many extraction windows
-kept it."""
+reach, the request's read scope and the namespace's retention window, each turn once
+however many extraction windows kept it."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from server.core.cursors import decode_cursor, encode_cursor
 from server.core.errors import AuthInsufficientError
 from server.core.ifc import copied_class
 from server.core.naming import named
+from server.identity.app.request_scope import request_scope
 from server.knowledge.app.evidence_recall import recall_page
 from server.knowledge.app.session_reach import session_reach
 from server.memory.api.models_temporal import MemoryRecallInput, MemoryRecallOutput, _RecallTurn
@@ -85,6 +86,9 @@ async def handle_memory_recall(
             org=input.org,
             namespace=input.namespace,
             reach=reach,
+            # The scope the request bound, where it is narrower than `scoped`: under an
+            # audience the rows of no one user, in an ask's recall the ask's own session.
+            scope=request_scope(),
             tokens=tokens,
             match=input.match,
             since=input.since,

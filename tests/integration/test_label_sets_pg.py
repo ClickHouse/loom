@@ -35,7 +35,7 @@ from server.erasure.domain.scopes import unfinished
 from server.erasure.store import steps_pg
 from server.memory.app import label_state_boot, labels, run_reads
 from server.memory.domain.labels import Claims, LabelSet, principal_of
-from server.memory.store import label_sets_pg, pg_memory, reads, run_reads_pg
+from server.memory.store import declassify, label_sets_pg, pg_memory, reads, run_reads_pg
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
@@ -390,9 +390,12 @@ ITEM_ROWS = [
 
 
 class _ItemSets:
-    """The ClickHouse read of the item sets a page's label sets carry, from ITEM_ROWS."""
+    """The ClickHouse reads of a boot copy: the item sets a page's label sets carry, from
+    ITEM_ROWS, and the ones the disclosures name, none here."""
 
     async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        if sql == declassify._DISCLOSED_SETS_SQL:
+            return []
         return [r for r in ITEM_ROWS if (r["org"], r["item_set_id"]) in params["sets"]]
 
 

@@ -119,6 +119,12 @@ KEPT_SIDES_MIGRATION: Final = 477
 # turn drawn from per-item reads is stored with its items only once every live build runs
 # it.
 TURN_PER_ITEM_MIGRATION: Final = 499
+# The first build that erases the turns a capture stores with its facts in its target's
+# derived shadow (schemas/migrations/507_capture_turns_apart_gate.sql, no statement): its
+# session erasure counts and deletes their evidence rows there, and its person erasure
+# deletes those a fact it erases links. A capture drawn from per-item reads stores its
+# turns there only once every live build runs it, and none of them before.
+CAPTURE_TURNS_MIGRATION: Final = 507
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -2452,17 +2458,25 @@ _OWN_CORRECTIONS = (
     "a person's corrections of their own sessions, recorded by the session capture: one "
     "line each of what was wrong and what to do instead, the turn they typed, and the key "
     "and hash of a memory the session was served; an offer is served to its author alone, "
-    "at every include_per_item value and after the author leaves an item's list, as the "
-    "capture records no item it drew on and stores its own rows for every reader, and an "
-    "event to its author and the namespace's admins"
+    "at every include_per_item value and after the author leaves an item's list, as only a "
+    "capture no per-item read attributes records them, and it stores its own rows for "
+    "every reader, and an event to its author and the namespace's admins"
+)
+_CAPTURE_TURNS = (
+    "the turns a capture stores, beside the facts it stores: a capture that per-item reads "
+    "attribute stores them in the target's derived shadow only beside a fact it stores "
+    "there, under the user that fact is stored under, where a read serves them only through "
+    "the links of a memory it serves; a read that serves a session's turns reads the "
+    "namespace alone, the check of who may delete a session counts one only for its writer "
+    "and an admin, and an erasure or the chunk repair finds them by session or id"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
     "values, tables), written with the document and read through it"
 )
 _SOURCE_STATE = (
-    "a source's sync state (listings, statistics, members, uploads, pushes), written by its "
-    "sync from the upstream"
+    "a source's sync state (listings, statistics, members, presenters, uploads, pushes), "
+    "written by its sync from the upstream or by a person's present"
 )
 _CONFIG = (
     "the registry and configuration of namespaces, sources, grants, rules, live "
@@ -2558,6 +2572,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         "loom.memory_chunk_vectors": _INDEX_COPY,
         "loom.memory_chunk_vectors_staging": _INDEX_COPY,
+        "loom.content_batch_logs": (
+            "a content writer's batches, read only by a writer that takes a bucket, to close "
+            "the epoch before its own: no reply carries one, and its rows are served only from "
+            "the shard, through heads that carry their label sets"
+        ),
         "loom.memory_ivf": _CLUSTERED_COPY,
         "loom.memory_chunk_ivf": _CLUSTERED_COPY,
         "loom.vector_centroids": (
@@ -2710,7 +2729,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_categories",
                 "loom.memory_change_requests",
                 "loom.memory_doc_stats",
-                "loom.memory_evidence",
                 "loom.memory_record_conflicts",
                 "loom.memory_reinforcement",
                 "loom.memory_spelling_freq",
@@ -2724,6 +2742,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _PIPELINE,
         ),
         "loom.memory_user_corrections": _OWN_CORRECTIONS,
+        "loom.memory_evidence": _CAPTURE_TURNS,
         **dict.fromkeys(
             (
                 "loom.blob_uploads",
@@ -2747,6 +2766,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_kept_items",
                 "loom.knowledge_source_listings",
                 "loom.knowledge_source_passes",
+                "loom.knowledge_source_presenters",
                 "loom.knowledge_source_push",
                 "loom.knowledge_source_stats",
                 "loom.knowledge_source_unread",

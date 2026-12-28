@@ -1048,6 +1048,27 @@ change unseen, so it is decided with a token that reads the whole namespace. The
 reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
 every row shows the usual view.
 
+If A names B and you cannot find B in the queue, check the remaining pages.
+B may already be settled. Under Postgres a recent write can also reach the queue
+one memory at a time. Even the count can agree with the shorter list.
+A token limited to one person can list that person's conflicts. Suggestions
+and decisions require a token with namespace access. For advice through HTTP
+or the command line, call `conflicts.propose_revision` with the `memory_id`.
+This operation is unavailable over MCP. It reads the committed versions on
+Postgres and changes nothing.
+It skips sensitive values that require a read by key. To check the queue again,
+start `conflicts.list` on the first page with `fresh=true`. A fresh read still
+shows only published rows. Check that both memories name each other before
+treating them as a pair.
+
+To compare just A and B, pass B's `memory_id` as `peer_id`. Only memories
+that still flag each other can drive a suggestion. A previous peer can still
+appear in `memories` for context. When `suggestions` is empty, read `note`
+or choose **Suggest a decision** in Conflicts to see why. If a pin or a value
+changed, use **Refresh conflicts** before deciding. A memory can become
+unavailable to you even when the conflict is still open. Check the history
+before acting on the whole memory. That can affect other pairs.
+
 Open either memory key on a conflict to inspect the memory under its writer, user and session.
 **Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
 the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
@@ -1063,6 +1084,11 @@ each other. A pair the resolver would not retire itself (the peer's statement is
 both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
 retirement between them) answers `failed`, as a pinned, high-sensitivity or locked pair does;
 a pair that changed or was settled meanwhile answers `stale`.
+
+Use `content_sha256` from the two rows in `conflicts.list` for `memory_sha256`
+and `peer_sha256`. The memory inspector can display a number such as `30.0` as
+`30`. Its hash describes that representation. The queue checks the values
+shown for comparison.
 
 ### Automatic retirements
 

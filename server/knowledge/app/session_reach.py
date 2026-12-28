@@ -1,5 +1,6 @@
 """The caller's session reach in the namespaces of one read (`server.knowledge.domain.
-session_reach`), and the writer list it compares `writer` with.
+session_reach`), and the writer list it compares `writer` with. A read for an audience
+that narrows it (`server.auth.reach.narrowed`) reaches nobody's own sessions.
 
 Read on every call and never cached across requests, so a changed switch or owner applies
 on the next call; only the registry read behind a person's writer list is cached, for the
@@ -12,7 +13,9 @@ import asyncio
 import logging
 import time
 from collections.abc import Collection
+from typing import Any
 
+from server.auth import reach as auth_reach
 from server.auth.context import current_auth
 from server.auth.own_namespace import caller_owns
 from server.auth.service_accounts import (
@@ -32,8 +35,12 @@ log = logging.getLogger(__name__)
 
 
 async def session_reach(org: str, namespaces: list[str]) -> Reach:
-    """The caller's reach in each of `namespaces`. A directory that cannot be read refuses
-    the read (503): reach decides who sees whose turns, so it never guesses."""
+    """The request's reach in each of `namespaces`: the caller's own, or, under an audience
+    that narrows the read (`server.auth.reach.narrowed`), a reach with no writer and no own
+    namespace. Whose sessions an audience's members read is not looked up, so a read for
+    one takes turns only from a namespace that records conversations, where every reader
+    reads every session, inside its retention window. A directory that cannot be read
+    refuses the read (503): reach decides who sees whose turns, so it never guesses."""
     try:
         rows = await conversation_repo.session_reach_rows(org, namespaces)
     except pg.PostgresUnavailableError:
@@ -41,14 +48,7 @@ async def session_reach(org: str, namespaces: list[str]) -> Reach:
     except Exception as e:  # every read failure refuses: reach is a security read, never a guess
         log.warning("session reach read failed: %s", type(e).__name__)
         raise BackendUnavailableError("the namespace directory could not be read") from e
-    auth = current_auth()
-    me = session_owner()
-    owners = {str(r["namespace"]): str(r["owner_email"] or "") for r in rows}
-    owned_flags, mine = await asyncio.gather(
-        asyncio.gather(*(caller_owns(org, ns, owners.get(ns, ""), auth) for ns in namespaces)),
-        my_writer_list(org, me),
-    )
-    owned = {ns for ns, own in zip(namespaces, owned_flags, strict=True) if own}
+    me, mine, owned = await _own_sessions(org, namespaces, rows)
     return reach_from_rows(
         rows,
         namespaces,
@@ -58,6 +58,24 @@ async def session_reach(org: str, namespaces: list[str]) -> Reach:
         now_s=int(time.time()),
         deployment_days=max(0, settings.retention_conversations_days),
     )
+
+
+async def _own_sessions(
+    org: str, namespaces: list[str], rows: list[dict[str, Any]]
+) -> tuple[str, tuple[str, ...], set[str]]:
+    """Whose sessions the request reads as the caller's own: its `session_owner()`, its
+    writer list, and those of `namespaces` that are its own by their directory `rows`.
+    Nobody's under an audience that narrows the read: no owner, no writer, no namespace."""
+    if auth_reach.narrowed():
+        return "", (), set()
+    auth = current_auth()
+    me = session_owner()
+    owners = {str(r["namespace"]): str(r["owner_email"] or "") for r in rows}
+    owned_flags, mine = await asyncio.gather(
+        asyncio.gather(*(caller_owns(org, ns, owners.get(ns, ""), auth) for ns in namespaces)),
+        my_writer_list(org, me),
+    )
+    return me, mine, {ns for ns, own in zip(namespaces, owned_flags, strict=True) if own}
 
 
 async def my_writer_list(org: str, me: str) -> tuple[str, ...]:

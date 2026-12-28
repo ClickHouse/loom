@@ -587,14 +587,17 @@ or names an item `--items` lacks.
 
 `gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
 few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
-cohort of each trial that broke before an answer, so an item whose every trial broke in
-both arms counts in its cohort as in the pooled gate. A cohort of 30 items or more
-(`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
-reported: it prints the block's run health and intervals, the judge-calibrated one and the
-one over stable items included, and no verdict. Only the pooled verdict sets the exit
-code. A judgments line without a cohort refuses, and so does one whose cohort is not its
-item's in `--items`, as an items file other than the judged one can hold: that item would
-count in two cohorts.
+cohort of each trial of either compared arm that broke before an answer, so an item whose
+every trial broke in both arms counts in its cohort as in the pooled gate. A cohort of 30
+items or more (`min_units` in `bench/goal_report.py`) prints its own verdict block. A
+smaller one is reported: it prints the block's run health and intervals, the
+judge-calibrated one and the one over stable items included, and no verdict. Only the
+pooled verdict sets the exit code. `--by` reads an item's cohort both from its judgments
+and from `--items`, so the two must agree: a judgments line without a cohort refuses, and
+so does one whose cohort differs from its item's in `--items`, as when `--items` is not
+the file that was judged. With `--from-run`, such an item would otherwise count in two
+cohorts: its judgments in theirs, its trials that broke before an answer in the one
+`--items` names.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
 folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
@@ -1992,19 +1995,41 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
-To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
-shell command that restarts one replica and exits 0 once it answers again, with
-`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
-`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
-the 10 minutes after it in the `restart` row. A command still running after those 10
-minutes is stopped, with every process it started, and withholds the row. A restart
-whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
-operator's: the harness only runs it.
+#### Restart hook
+
+`--restart-command` takes the same form in the load mix and in the
+[class run](#documents-class-run): a shell command, written by the operator, that
+restarts one ClickHouse replica and exits 0 once it answers again. Each `{replica}` in
+it is replaced by the replica's name, shell-quoted, and the result runs through a shell.
+The harness only runs it, and stops a hook still running past its time with every
+process it started. The class run's hook must also drop the host's page cache, or its
+cold rows measure warm reads ([what it must do](./results.md#class-run)):
+`docker restart` alone keeps the page cache and returns before ClickHouse answers. On a
+host whose ClickHouse containers are named after the replicas, a script run as root,
+passed as `--restart-command './restart-replica.sh {replica}'`, does both:
+
+```sh
+#!/bin/sh
+# restart-replica.sh <container>: restart a ClickHouse container with a cold page cache.
+set -e
+docker stop "$1"
+sync
+echo 3 > /proc/sys/vm/drop_caches
+docker start "$1"
+until docker exec "$1" clickhouse-client -q 'SELECT 1' >/dev/null 2>&1; do sleep 1; done
+```
+
+To measure searches while a ClickHouse replica restarts, pass `--restart-command` and
+`--restart-replica`, the replica it restarts. The run starts it once, `--restart-at`
+seconds into the schedule (1,500 by default), and judges the searches of the 10 minutes
+after it in the `restart` row. A command still running after those 10 minutes is
+stopped, with every process it started, and withholds the row. A restart whose 10
+minutes end past `--sustain-s` refuses the setup.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
     --tokens tokens.json --spend-cap-usd 150 \
-    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+    --restart-command './restart-replica.sh {replica}' --restart-replica clickhouse-2
 ```
 
 ### Documents scale ladder
@@ -2067,17 +2092,39 @@ Point it at a ClickHouse the run may load, and at a server from source that read
 ClickHouse, with auth on, the corpus's embedding model and background workers on
 (`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: a leg that sets a
 scope's method waits until the scope serves it and its graph or clusters are built, and
-the scoped leg reads the threshold report. The run first searches a documents scope it
-loaded through the server, and refuses a server that returns no hit (exit 2). A leg is
-withheld at once when the worker that builds the class's graphs and clusters is off or
-stalled. `--tokens` is the load mix's tokens file
-([documents load mix](#documents-load-mix)); its `admin` token is a platform admin's,
-which the settings ops need. `--leg` runs one leg, and may be repeated; the legs
-`thresholds`, `metadata-filter`, `concurrency`, `scoped` and `stored-bytes` run beside
-the load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
+the scoped leg reads the threshold report. The `knowledge_vector_index` worker that
+builds a documents graph also warms it again after a restart. The run first searches a
+documents scope it loaded through the server, and refuses a server that returns no hit
+(exit 2). A leg is withheld at once when the worker that builds the class's graphs and
+clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
+`--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
+its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
+leg, and may be repeated; the legs `thresholds`, `metadata-filter`, `concurrency`,
+`scoped`, `stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the
+load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
 scope's namespace stays for the next run, so a second run of the same class loads
 nothing. The report is written as each row is judged, to
 `bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
+
+The `cold` leg restarts ClickHouse replicas through an operator's
+[restart hook](#restart-hook), run once for each replica
+([what it must do](./results.md#class-run)): `--restart-command` with `{replica}` in it,
+and `--replicas` naming the bench deployment's replicas, comma-separated; a command
+without `{replica}`, or either flag without the other, refuses the setup (exit 2).
+`--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
+`--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
+`--steady-docs-per-hour` after its hour of back-fill, then erases its namespace. The legs
+read `system.query_log` and `system.part_log` on every replica of the server's
+`LOOM_CH_CLUSTER`, which the bench's ClickHouse must know for a deployment of more than
+one replica:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission --leg lexical --leg literal --leg cold \
+    --leg backfill --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb>
+```
 
 The run prints its plan, each setting with the value in force, the measured one and
 whether it is live or taken at a restart, and changes nothing. To store the plan, run

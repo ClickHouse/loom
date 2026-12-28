@@ -93,6 +93,32 @@ def test_a_tier_override_reason_is_refused_over_mcp_and_a_tier_alone_is_not() ->
     assert asyncio.run(mcp_call._person_field_refusal(1, op, alone, {}, "req-1")) is None
 
 
+def test_a_terms_attestation_is_refused_over_mcp_and_a_window_alone_is_not() -> None:
+    """Fails when an agent can record or withdraw the content owner's permission, which
+    lifts a Drive source's limit on keeping copies, or when the refusal names neither the
+    dashboard control nor the command an org admin runs; a window sent alone reaches the
+    handler."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    for reference in ("contract 12", ""):
+        given = op.input_model(
+            org=ORG,
+            namespace=NS,
+            name="drive",
+            kind_options={"terms_attestation": {"reference": reference}},
+        )
+
+        refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
+
+        assert refused is not None
+        shown = refused["result"]["structuredContent"]
+        assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["terms_attestation"])
+        assert shown["instead"] == mcp_op._PERSON_FIELD_INSTEAD["terms_attestation"]
+        assert "Record terms attestation" in shown["instead"]
+        assert "--terms-attestation <reference>" in shown["instead"]
+    alone = op.input_model(org=ORG, namespace=NS, name="drive", kind_options={"rolling_days": 20})
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, alone, {}, "req-1")) is None
+
+
 _INSTEAD_TEXTS = {
     **mcp_op._PERSON_FIELD_INSTEAD,
     **{f"{op}.{field}": text for (op, field), text in mcp_op._OP_FIELD_INSTEAD.items()},

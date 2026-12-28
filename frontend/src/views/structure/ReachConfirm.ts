@@ -8,7 +8,7 @@ import {
   scopeWords,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { type ToastOpts, toastErrorLine } from "../../components/Toast";
+import { type Retry, toastErrorLine } from "../../components/Toast";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
 import { humanizeError } from "../../lib/errorWords";
 import { refusedAsTheChange } from "../../lib/ontologyRefusals";
@@ -73,9 +73,6 @@ export class ReachUnread extends Error {
     super(docsText("ui.structure.reach_failed_named", { name }), { cause });
   }
 }
-
-/** A failure toast's Retry, and what gives the focus back when the toast leaves otherwise. */
-export type Retry = Pick<ToastOpts, "action" | "onLeave">;
 
 /** The toast of a dry run that failed short of a refusal: `said` names what could not be
  *  checked and says nothing was saved, and the failure follows worded as a read, since a

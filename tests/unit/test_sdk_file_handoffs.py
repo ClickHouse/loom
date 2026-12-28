@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import FileCatalog, from_files
+from loom.file_handoffs import _inspect
 
 _REV = "a" * 40
 _FILES = ("lib/outgoing.py", "lib/packing.py")
@@ -46,6 +47,7 @@ def _catalog(
                 )
                 if isinstance(node, ast.ClassDef):
                     owner = decls[-1]["qualified_name"]
+                    assert isinstance(owner, str)
                     for method in node.body:
                         if isinstance(method, ast.FunctionDef):
                             decls.append(
@@ -770,3 +772,15 @@ def test_a_local_type_must_exclude_the_string_input(kind, expected):
     )
     right = _NAMED[_FILES[1]] + kind + "\n"
     _check(_NAMED | {_FILES[0]: left, _FILES[1]: right}, _DUPLICATE, expected, links=_NAMED_LINKS)
+
+
+def test_a_chained_receiver_can_contain_a_call_or_another_scope() -> None:
+    for receiver in ("locate(request)", "(lambda: locate(request))()"):
+        fn = ast.parse(f"def send(request): return {receiver}.outbox.deliver(4)").body[0]
+        assert isinstance(fn, ast.FunctionDef)
+        terms, calls = _inspect(fn, lambda text: iter(text.encode().split()))
+        if receiver.startswith("locate"):
+            assert terms == {b"locate", b"request", b"outbox", b"deliver", b"call"}
+            assert calls == {"locate", "deliver"}
+        else:
+            assert not terms and not calls

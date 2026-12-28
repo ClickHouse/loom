@@ -250,6 +250,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.locate",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
+            "knowledge.vector_search_report",
         ),
         _READS,
     ),

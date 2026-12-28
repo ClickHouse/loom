@@ -78,6 +78,7 @@ HANDLER_ASKS: frozenset[str] = frozenset(
         "decision.review",
         "erasure.status",
         "extraction_policy.get",
+        "knowledge.source.presenter_set",
         "memory.apply_everywhere",
         "memory.copy_to",
         "memory.cross_promote",

@@ -373,6 +373,29 @@ async def test_an_attributed_capture_sent_inline_does_not_ask_the_queue(
     assert asked == []
 
 
+@pytest.mark.asyncio
+async def test_a_label_set_the_turns_cannot_store_first_is_retryable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an attributed call whose label set cannot be stored before its turns
+    answers `retryable: false`, as a 5xx of this op that follows a write does, or stores a
+    turn first: its chunks would carry a label no read of the shadow serves, and a
+    session's last window, which has no cursor to roll back, would not be sent again."""
+
+    async def pending(*_: Any, **__: Any) -> None:
+        raise DerivationPendingError("label state unread")
+
+    async def every_build(_migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(X.labels, "record_write", pending)
+    monkeypatch.setattr(X.instances, "fleet_at_cached", every_build)
+    with pytest.raises(DerivationPendingError) as e:
+        await X._turns(_inp(session_id="s1"), _attribution(True, "p1"))
+    body = _answered(e.value)
+    assert (e.value.status_code, body["retryable"]) == (503, True)
+
+
 class _RunRecords:
     """A run record store holding the run `r1` of the bot's family and no read: it notes
     each statement as its kind and the keys it reads."""

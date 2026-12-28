@@ -134,7 +134,9 @@ _SQL_READ = (
     "Run a report SELECT over one catalog table or docs_<name>, with AND between "
     "WHERE comparisons and selected names or AS aliases in GROUP BY and ORDER BY; "
     "compare doc_sets with SELECT (SELECT count() FROM docs_a), "
-    "(SELECT count() FROM docs_b); each report is scoped"
+    "(SELECT count() FROM docs_b); count each document of docs_all once, under the first "
+    "set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', 'other') AS c, "
+    "count() AS n FROM docs_all GROUP BY c; each report is scoped"
 )
 _SQL_CITED = (
     "show the statement its result returns, comment lines included, else the SQL as sent, "

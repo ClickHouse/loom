@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import base64
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core import ch, ch_params
 from server.knowledge.domain.content_batch import StoredHead, stored_head
@@ -77,10 +77,12 @@ _HEADS = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND doc_key IN {doc_keys:Array(FixedString(16))}"
 )
-# The bucket's highest epoch, 0 for none.
-_LAST_EPOCH = (
-    "/* content:writer_epoch */ SELECT max(epoch) AS epoch, count() AS n FROM writer_epochs "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND writer_bucket = {bucket:UInt16}"
+# The bucket's highest epoch and the highest of every bucket of the namespace on the shard,
+# each 0 for none.
+_EPOCHS = (
+    "/* content:writer_epoch */ SELECT maxIf(epoch, writer_bucket = {bucket:UInt16}) AS own, "
+    "max(epoch) AS top FROM writer_epochs "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 )
 # Of the versions given, those with any head row, each with its newest head version.
 _VERSIONS_HELD = (
@@ -114,10 +116,20 @@ async def heads_of(
     return found
 
 
-async def last_epoch(c: ch.ContentShardClient, org_id: int, ns_id: int, bucket: int) -> int:
-    """The bucket's highest epoch, 0 when none was taken."""
-    rows = await c.query_all(_LAST_EPOCH, {"org_id": org_id, "ns_id": ns_id, "bucket": bucket})
-    return int(rows[0]["epoch"]) if rows and int(rows[0]["n"]) else 0
+class Epochs(NamedTuple):
+    """A bucket's highest epoch, and the highest of every bucket of its namespace on the
+    shard: 0 for none."""
+
+    own: int
+    top: int
+
+
+async def epochs(c: ch.ContentShardClient, org_id: int, ns_id: int, bucket: int) -> Epochs:
+    """The bucket's highest epoch and its namespace's on the shard, in one statement. A
+    namespace's buckets on one shard share their documents across a change of bucket count,
+    so a new holder starts above `top`."""
+    rows = await c.query_all(_EPOCHS, {"org_id": org_id, "ns_id": ns_id, "bucket": bucket})
+    return Epochs(int(rows[0]["own"]), int(rows[0]["top"])) if rows else Epochs(0, 0)
 
 
 async def versions_held(

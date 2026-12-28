@@ -212,7 +212,10 @@ check before an add of one name shares one budget. A store that does not answer 
 `Unavailable`, and every later draw of the scope raises it too with no store call, so a
 flapping store lets nothing through unmetered; a turn that met it ends
 `upstream_budget_unavailable`, charges no file a pass for it, and is not listed by the
-failing sources read. An unchanged header limit is reported at most once a minute per
+failing sources read. Two steps after a turn's own work, the revalidation pass and the
+question of a source's upstream tenant, each draw in a scope of their own on the same
+budget: an outage they meet ends that step and leaves the turn as it ended. An unchanged
+header limit is reported at most once a minute per
 process. `tests/integration/test_upstream_draw_fleet.py` runs processes that take this
 path on each store: together they draw the declared rate and never pass it, a
 `Retry-After` answered to one of them stops them all until it ends, and a store that is

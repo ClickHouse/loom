@@ -658,19 +658,35 @@ NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 
 # The chunk rows whose vectors the coded copy (`loom.chunk_ivf`) is to hold: the rows
 # whose write carried a vector, though the row may store it empty, that no erasure
-# stamped, a retired version's too, of every namespace but a derived shadow (which the
-# copy never holds, `vector_copy.holds`). The daily count of the copies reads their
-# namespaces (`COPY_NAMESPACES`), and the upgrade's fill copies the same ones
+# stamped, a retired version's too, of every namespace, a derived shadow's too. The daily
+# count of the copies reads their namespaces (`COPY_NAMESPACES`) and fills each listed
+# shadow's copy (`shadow_copy.fill`), and the upgrade's fill copies the same ones
 # (`prechecks.copy_backfill_complete`), so the condition is one constant.
-COPY_ROWS_SQL: Final = (
-    f"embedding_dim > 0 AND doc_superseded_at IS NULL AND NOT {naming.shadow_name_sql()}"
-)
+COPY_ROWS_SQL: Final = "embedding_dim > 0 AND doc_superseded_at IS NULL"
 # The namespaces whose chunk rows of the model bound as `{model:String}` the copy is to
 # hold (`COPY_ROWS_SQL`), each with its rows. It reads narrow columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     f"WHERE embedding_model = {{model:String}} AND {COPY_ROWS_SQL} GROUP BY org, namespace"
 )
+
+
+def copy_set_id(namespace: str, *, label_set_id: int = 0) -> int:
+    """The set id a coded copy row of `namespace` carries where it is given no access set,
+    the column after the model in the copy's sort key, so a reader's sets are key ranges
+    of it: in a derived shadow its chunk's `label_set_id`, the label set a reader is let
+    in by; 0 in any other namespace, whose reads take set 0 alone. An access mirror's row
+    takes its document's access set (`mirror_access_sets.copy_sets`), else 0 until a sync
+    turn's audit stamps it."""
+    return int(label_set_id) if naming.is_shadow(namespace) else 0
+
+
+def copy_set_id_sql(namespace: str, *, label: str, other: str) -> str:
+    """`copy_set_id` as a ClickHouse expression over the namespace expression
+    `namespace`: `label`, the row's label set, in a derived shadow; `other` in any other
+    namespace, the statement's own rule for a mirror's set or 0."""
+    return f"if({naming.shadow_name_sql(namespace)}, {label}, {other})"
+
 
 # A pending window that closes this little after a request's `due_by` counts as no
 # later: two hosts' clocks never write a row a call.

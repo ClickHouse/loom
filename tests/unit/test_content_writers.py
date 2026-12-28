@@ -2,7 +2,8 @@
 head version, step 1's and step 2's refusals, the batch's order and rows, the lease's
 waits, renewal and re-check, the closing of a batch that did not land, unanswered sends,
 the batch log's insert and service check, the placement guard, forwarding and handover
-through the writer listener, and the forwarding codec.
+through the writer listener, the forwarding codec, the vectors the embedder returns and a
+change of a namespace's bucket count.
 tests/integration/test_content_writers_pg.py runs the writer on Postgres and ClickHouse."""
 
 from __future__ import annotations
@@ -24,12 +25,12 @@ from server import boot
 from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import Resolution, ShardRange
-from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.core.errors import BackendUnavailableError, ErasureRunningError, LoomServerError
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_postings as cp
-from server.knowledge.domain.access_groups import namespace_group
+from server.knowledge.domain.access_groups import Group, index_range, namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, SourceKey, doc_address
 from server.knowledge.domain.legal_holds import (
@@ -40,6 +41,7 @@ from server.knowledge.domain.legal_holds import (
 )
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import batch_logs, shard_writes, source_keys
+from server.observability import metrics
 from server.settings import settings
 from tests.unit.claims_fake import FakeLeaseRows
 
@@ -347,6 +349,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
 
     async def insert(_c: Any, table: str, rows: Any, token: str = "") -> None:
         assert rmt_carry.sent_under_lease()
+        if not rows:
+            return  # as shard_writes.insert: no rows, no statement
         if f.fail == table:
             f.fail = None
             raise RuntimeError(f"{table} insert failed")
@@ -684,6 +688,43 @@ async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record
     assert released == [b.name] and b.key not in cw._writers.buckets
 
 
+async def _unreadable(*_a: Any) -> ch.ContentShardClient:
+    raise BackendUnavailableError("the shard cannot be read")
+
+
+@pytest.mark.parametrize("by", ["release", "hand_over"])
+async def test_a_release_that_cannot_read_its_unanswered_sends_raises_and_stops_the_renewals(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    renewed: list[str] = []
+    let_go: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        renewed.extend(h.name for h in held)
+        return {h.name for h in held}
+
+    async def let_row_go(lease: leases.RowLease, *_a: Any) -> int:
+        let_go.append(lease.name)
+        return 41
+
+    monkeypatch.setattr(cw, "_shard", _unreadable)
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(leases, "release_writer_row", let_row_go)
+    monkeypatch.setattr(leases, "hand_over_writer_row", let_row_go)
+    b = _bucket()
+    b.unanswered = cw._Unanswered(["q1"], time.monotonic())
+    with pytest.raises(BackendUnavailableError):
+        if by == "release":
+            await cw.release(b)
+        else:
+            await cw.hand_over(b.name, "next", uuid.uuid4(), HOLDER_ADDRESS)
+    # Neither released nor handed over, the row expires unrenewed: its next take waits the
+    # TTL plus the send bound, past any send still running.
+    await cw.renew_once()
+    assert let_go == [] and renewed == []
+    assert b.key not in cw._writers.buckets and cw.held_bucket(*b.key) is None
+
+
 async def test_a_failed_head_insert_answers_outcome_unknown_and_a_failed_close_writer_starting(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -794,8 +835,8 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(fakes: _Fakes, lan
         assert [(h["content_version"], h["state"], h["head_version"]) for h in withdrawn] == [
             (200, "withdrawn", cb.head_version(5, 0))
         ]
-    # The mark first, then the withdrawn heads.
-    assert _tables(fakes) == ["pass_marks", "heads", "log"]
+    # The mark first, then the withdrawn heads: a batch that landed has none to send.
+    assert _tables(fakes) == ["pass_marks", *([] if landed else ["heads"]), "log"]
     [closing] = _logs(fakes)
     assert (closing.kind, closing.head_version, closing.prev_landed) == ("closing", at, landed)
     assert cb.rows_of(closing.payload).get("heads", []) == cb.rows_of(
@@ -1162,10 +1203,19 @@ async def test_a_writer_starts_only_on_a_log_that_outlives_a_server(
 
 
 def _through(
-    monkeypatch: pytest.MonkeyPatch, app: Any = None, *, handler: Callable[..., Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    app: Any = None,
+    *,
+    handler: Callable[..., Any] | None = None,
+    served: bool = False,
 ) -> None:
-    """The writer client's requests sent to `app` in process, or answered by `handler`."""
-    transport = httpx.ASGITransport(app=app) if handler is None else httpx.MockTransport(handler)
+    """The writer client's requests sent to `app` in process, or answered by `handler`.
+    `served`: an error `app` raises reaches the client as the server answers it, a 500."""
+    transport = (
+        httpx.ASGITransport(app=app, raise_app_exceptions=not served)
+        if handler is None
+        else httpx.MockTransport(handler)
+    )
     monkeypatch.setattr(
         writer_client.httpx,
         "AsyncClient",
@@ -1320,6 +1370,24 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
     assert released == [lease.name] and operation.operations == {}
 
 
+async def test_a_handover_whose_release_fails_answers_none_and_the_holder_lets_the_row_expire(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    monkeypatch.setattr(cw, "_shard", _unreadable)
+    holder = cw._Writers(pod_address=HOLDER_ADDRESS)
+    operation = cw._writers
+    cw._writers = holder
+    b = _bucket()
+    b.unanswered = cw._Unanswered(["q1"], time.monotonic())
+    cw._writers = operation
+    _through(monkeypatch, _as_holder(holder), served=True)
+    lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)
+    # No token: the operation waits the row out (`take_for_operation`).
+    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, operation.pod_address) is None
+    assert holder.buckets == {} and b.stopping
+
+
 async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1411,4 +1479,669 @@ def test_a_holders_answer_is_raised_as_its_error() -> None:
     not_held = writer_client.error(409, {"code": "NOT_HOLDER"})
     assert isinstance(not_held, writer_client.NotHeld) and isinstance(not_held, cw.WriterStarting)
     moved = writer_client.error(503, {"reason": "namespace_moved", "retry_after_s": 1})
-    assert type(moved) is BackendUnavailableError and moved.extra["reason"] == "namespace_moved"
+    assert isinstance(moved, writer_client.NamespaceMoved)
+    assert moved.extra["reason"] == "namespace_moved" and moved.extra["retry_after_s"] == 1
+    # A body the holder could not read wrote nothing, and the same body fails again.
+    unread = writer_client.error(400, {"code": "BAD_REQUEST", "message": "malformed: KeyError"})
+    assert not isinstance(unread, BackendUnavailableError)
+    assert (unread.status_code, unread.code, unread.message) == (
+        500,
+        "INTERNAL_ERROR",
+        "malformed: KeyError",
+    )
+    assert "retry_after_s" not in unread.extra and unread.headers() is None
+
+
+# -- returned vectors ------------------------------------------------------------------------
+
+# A content model of three dimensions, the width of `_vector`'s values, and the namespace
+# under it, with one writer bucket and with two.
+MODEL = "prefix:3:m"
+VECTORS = Directory(**{**DIRECTORY.__dict__, "models": (MODEL,)})
+VECTORS_TWO = Directory(**{**TWO.__dict__, "models": (MODEL,)})
+
+
+def _vector(version: int, *, uri: str = URI, model: str = MODEL, chunk: int = 0) -> cb.Embedded:
+    return cb.Embedded(
+        doc_key=doc_address(uri),
+        content_version=version,
+        chunk=chunk,
+        model=model,
+        values=(1, -2, 127),
+        scale=0.5,
+        input_hmac=b"\x07" * 32,
+        hidden=True,
+        hidden_passage=9,
+    )
+
+
+def _two_buckets() -> list[str]:
+    """Two documents of a namespace of two buckets: one of bucket 0, then one of bucket 1."""
+    uris = [f"doc://{i}" for i in range(64)]
+    return [
+        next(u for u in uris if content_directory.doc_bucket(doc_address(u), 2) == bucket)
+        for bucket in (0, 1)
+    ]
+
+
+def test_a_vector_lands_only_while_its_versions_head_is_live_and_its_batch_ends_it_not() -> None:
+    heads = [
+        _head(100, cb.head_version(1, 2)),
+        _head(90, cb.head_version(1, 2), "superseded"),
+        _head(5, cb.head_version(1, 1), "erased", uri="doc://b"),
+    ]
+    vectors = [_vector(100), _vector(90), _vector(5, uri="doc://b"), _vector(1, uri="doc://c")]
+    assert cb.landing(vectors, heads, [MODEL]) == [True, False, False, False]
+    ending = [{"doc_key": KEY, "content_version": 100, "state": "superseded"}]
+    assert cb.landing(vectors, heads, [MODEL], ending) == [False, False, False, False]
+    assert cb.landing(vectors, heads, [MODEL], [{**ending[0], "state": "live"}])[0]
+    # A model a switch retired is no longer the namespace's: its vector is dropped.
+    retired = _vector(100, model="prefix:3:old")
+    assert cb.landing([retired, _vector(100)], heads, [MODEL]) == [False, True]
+
+
+def test_a_returned_vector_keeps_every_value_on_the_wire() -> None:
+    v = _vector(100)
+    assert cb.vector_from_wire(cb.vector_to_wire(v)) == v
+
+
+def test_a_vector_its_model_cannot_hold_is_refused_where_it_is_made() -> None:
+    good = cb.vector_to_wire(_vector(100))
+    bad: list[dict[str, Any]] = [
+        {"values": (1, -2, 128)},  # past int8
+        {"values": (1, -129, 0)},
+        {"values": (1, 2)},  # not the model's width
+        {"model": "m"},  # not a content model's label
+        {"scale": float("nan")},
+        {"scale": -0.5},
+    ]
+    for change in bad:
+        with pytest.raises(ValueError):
+            cb.Embedded(**{**_vector(100).__dict__, **change})
+    # The wire's codec makes one the same way.
+    with pytest.raises(ValueError):
+        cb.vector_from_wire({"d": {**good["d"], "values": [1, 2, 300]}})
+    edge = cb.Embedded(**{**_vector(100).__dict__, "values": (-128, 0, 127), "scale": 0.0})
+    assert edge.values == (-128, 0, 127)
+
+
+async def test_returned_vectors_land_before_the_heads_with_their_version_in_the_log(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    timed: list[float] = []
+    monkeypatch.setattr(metrics, "record_content_vector_lag", timed.append)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    results, landed = await cw._batch(b, [_write("doc://b")], [_vector(100), _vector(90)])
+    assert results == [None] and landed == [True, False]
+    order = _tables(fakes)
+    assert order.index("vectors") < order.index("heads")
+    [row] = _inserted(fakes)["vectors"]
+    assert (row["doc_key"], row["content_version"], row["model"]) == (KEY, 100, MODEL)
+    assert (row["vector"], row["scale"], row["hidden"], row["hidden_passage"]) == (
+        [1, -2, 127],
+        0.5,
+        1,
+        9,
+    )
+    assert row["input_hmac"] == b"\x07" * 32
+    assert "ins_time" not in row and (row["org_id"], row["ns_id"]) == (7, NS_ID)
+    [log] = _logs(fakes)
+    logged = cb.rows_of(log.payload)["vectors"]
+    assert [(r["doc_key"], r["content_version"]) for r in logged] == [(KEY, 100)]
+    assert len(timed) == 1
+
+
+async def test_a_vector_of_a_version_its_own_batch_erases_is_dropped(fakes: _Fakes) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    erase = Entry(URI, Op.ERASE, content_version=100, erasure=True)
+    results, landed = await cw._batch(b, [erase], [_vector(100)])
+    assert results == [None] and landed == [False]
+    assert "vectors" not in _tables(fakes)
+    assert [h["state"] for h in _inserted(fakes)["heads"]] == ["erased"]
+
+
+async def test_a_batch_of_vectors_alone_writes_no_head_and_rechecks_its_lease(
+    fakes: _Fakes,
+) -> None:
+    b = _bucket(VECTORS)
+    # No live head: nothing is written, not even a log.
+    assert await cw._batch(b, [], [_vector(100)]) == ([], [False])
+    assert _tables(fakes) == [] and b.batch == 0
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    fakes.renewed = False
+    with pytest.raises(cw.OutcomeUnknown):
+        await cw._batch(b, [], [_vector(100)])
+    assert _tables(fakes) == ["log", "vectors"]
+    assert [n for n, _ in fakes.calls][-1] == "recheck"
+
+
+async def test_a_take_counts_a_last_batch_of_vectors_alone_as_landed(fakes: _Fakes) -> None:
+    """Its vectors were of live versions: there is no head to withdraw."""
+    b = _bucket(VECTORS)
+    fakes.newest = batch_logs.Log(
+        7,
+        NS_ID,
+        0,
+        cb.head_version(1, 4),
+        batch_logs.BATCH,
+        True,
+        cb.payload({"vectors": [{"doc_key": KEY, "content_version": 100}]}),
+        datetime.now(UTC),
+    )
+    await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    [closing] = _logs(fakes)
+    assert (closing.kind, closing.head_version, closing.prev_landed) == (
+        "closing",
+        cb.head_version(1, 4),
+        True,
+    )
+    assert "versions_held" not in [n for n, _ in fakes.calls]
+
+
+async def test_returned_vectors_ride_the_buckets_next_batch_with_its_queued_writes(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    queued = cw.write("acme", "team", 0, [_write("doc://b")], sync=False)
+    returned = cw.take_vectors("acme", "team", 0, [_vector(100), _vector(1)])
+    assert await asyncio.gather(queued, returned) == [[None], [True, False]]
+    assert len(_logs(fakes)) == 1 and b.batch == 1
+    assert not b.vectors and not b.queue
+
+
+async def test_a_caller_that_gives_up_leaves_its_batchs_other_callers_their_answers(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    write = cw.write("acme", "team", 0, [_write("doc://b")], sync=False)
+    gone = [
+        asyncio.create_task(write),
+        asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100)])),
+    ]
+    returned = asyncio.create_task(cw.take_vectors("acme", "team", 0, [_vector(100, chunk=1)]))
+    await asyncio.sleep(0.01)
+    for task in gone:
+        task.cancel()  # an op timeout: its futures are done before the batch answers
+    assert await asyncio.wait_for(returned, 1) == [True]
+    assert b.flusher is not None and b.flusher.exception() is None
+    # What the callers that gave up sent was in the batch: it landed all the same.
+    assert len(_inserted(fakes)["heads"]) == 1 and b.batch == 1
+    assert sorted(r["chunk"] for r in _inserted(fakes)["vectors"]) == [0, 1]
+
+
+async def test_a_change_to_a_document_of_another_bucket_is_refused(fakes: _Fakes) -> None:
+    b = _bucket(VECTORS_TWO, 0)
+    own, other = _two_buckets()
+    for call in (
+        cw.write("acme", "team", 0, [_write(other)]),
+        cw.take_vectors("acme", "team", 0, [_vector(1, uri=other)]),
+    ):
+        with pytest.raises(writer_client.NamespaceMoved) as e:
+            await call
+        assert e.value.extra["reason"] == "namespace_moved"
+    assert _tables(fakes) == [] and b.batch == 0
+    assert await cw.write("acme", "team", 0, [_write(own)]) == [None]
+
+
+async def test_a_take_refuses_a_bucket_past_the_count_before_it_takes_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sender that read two buckets before a change to one names bucket 1: had the take
+    held it, a later change back to two would leave bucket 1 refusing every write."""
+    sent = _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    for call in (
+        cw.write("acme", "team", 1, [_write()]),
+        cw.take_vectors("acme", "team", 1, [_vector(1)]),
+    ):
+        with pytest.raises(writer_client.NamespaceMoved) as e:
+            await call
+        assert e.value.extra["retry_after_s"] == 1
+    assert sent == [] and cw._writers.buckets == {}
+
+
+@pytest.mark.parametrize("released", [True, False])
+@pytest.mark.parametrize(
+    "second_read",
+    [DIRECTORY, ErasureRunningError("dropping"), ConnectionResetError()],
+    ids=["count_changed", "drop_started", "failover"],
+)
+async def test_a_take_whose_read_while_holding_the_row_refuses_or_fails_lets_it_go(
+    monkeypatch: pytest.MonkeyPatch, released: bool, second_read: Directory | Exception
+) -> None:
+    """Once a take holds the row it reads the directory again. That read finds another count
+    when a change from two buckets to one committed and handed bucket 1's row back since the
+    take's first read, or it fails, as a drop that started or a Postgres failover leaves it.
+    The take lets the row go, then refuses or raises the read's error, so no holder keeps
+    bucket 1 under the old count. A row taken from a holder that stopped unheard is left to
+    expire, keeping the next take's wait."""
+    found = (
+        leases.WriterRow("", uuid.uuid4(), None, True)
+        if released
+        else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
+    )
+    sent = _rows(monkeypatch, found)
+    reads = iter([TWO, second_read])
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        read = next(reads)
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    async def release(lease: leases.RowLease) -> bool:
+        sent.append(f"release:{lease.name}")
+        return True
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(leases, "release_writer_row", release)
+    refused = isinstance(second_read, Directory)
+    with pytest.raises(writer_client.NamespaceMoved if refused else type(second_read)) as e:
+        await cw.take("acme", "team", 1)
+    if refused:
+        assert e.value.extra["reason"] == "namespace_moved"
+    else:
+        assert e.value is second_read
+    let_go = [f"release:{cw.lease_name(7, NS_ID, 1)}"] if released else []
+    assert sent == ["state", "take:10.0.0.1:7001", *let_go]
+    assert cw._writers.buckets == {}
+
+
+async def test_a_take_keeps_the_directory_row_it_read_while_holding_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _rows(monkeypatch, leases.WriterRow("", uuid.uuid4(), None, True))
+    newer = Directory(**{**TWO.__dict__, "models": ("m", "n")})
+    reads = iter([TWO, newer])
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        return next(reads)
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    b = await cw.take("acme", "team", 1)
+    assert b.entry is newer and cw._writers.buckets[b.key] is b
+
+
+async def test_submit_times_a_synchronous_write_and_routes_vectors_by_bucket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timed: list[str] = []
+    sent: list[tuple[str, int, int]] = []
+    held = {0: _bucket(VECTORS_TWO, 0)}
+
+    async def ready(_o: str, _n: str, bucket: int, _keys: Any) -> cw.Bucket:
+        if bucket not in held:
+            raise cw.NotHolder("x", HOLDER_ADDRESS)
+        return held[bucket]
+
+    async def write_on(b: cw.Bucket, part: Any, *, sync: bool) -> list[Any]:
+        sent.append(("write", b.bucket, len(part)))
+        return [None] * len(part)
+
+    async def forward(address: str, _o: str, _n: str, bucket: int, part: Any, **_k: Any) -> Any:
+        sent.append((address, bucket, len(part)))
+        return [None] * len(part)
+
+    async def vectors_on(b: cw.Bucket, part: Any) -> list[bool]:
+        sent.append(("vectors", b.bucket, len(part)))
+        return [True] * len(part)
+
+    async def forward_vectors(address: str, _o: str, _n: str, bucket: int, part: Any) -> Any:
+        sent.append((address, bucket, len(part)))
+        return [False] * len(part)
+
+    monkeypatch.setattr(metrics, "record_content_sync_write", lambda _s, o: timed.append(o))
+    monkeypatch.setattr(cw, "_ready", ready)
+    monkeypatch.setattr(cw, "_write_on", write_on)
+    monkeypatch.setattr(cw, "_vectors_on", vectors_on)
+    monkeypatch.setattr(writer_client, "forward", forward)
+    monkeypatch.setattr(writer_client, "forward_vectors", forward_vectors)
+    zero, one = _two_buckets()
+    await cw.submit(VECTORS_TWO, [_write(zero), _write(one)], sync=False)
+    assert timed == []
+    await cw.submit(VECTORS_TWO, [_write(zero)])
+    assert timed == ["answered"]
+    uris = [f"doc://{i}" for i in range(64)]
+    vectors = [_vector(1, uri=u) for u in uris]
+    landed = await cw.submit_vectors(VECTORS_TWO, vectors)
+    buckets = [content_directory.doc_bucket(v.doc_key, 2) for v in vectors]
+    assert landed == [b == 0 for b in buckets]
+    assert (HOLDER_ADDRESS, 1, buckets.count(1)) in sent
+    assert ("vectors", 0, buckets.count(0)) in sent
+    # A write that raises is timed too.
+    held.clear()
+    monkeypatch.setattr(writer_client, "forward", _refuse_forward)
+    with pytest.raises(cw.WriterStarting):
+        await cw.submit(VECTORS_TWO, [_write(zero)])
+    assert timed == ["answered", "error"]
+
+
+async def _refuse_forward(*_a: Any, **_k: Any) -> Any:
+    raise cw.WriterStarting(5)
+
+
+async def test_submit_sends_every_buckets_part_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each part waits for both to have started: one bucket at a time would time out."""
+    started: list[int] = []
+    both = asyncio.Event()
+    held = {0: _bucket(VECTORS_TWO, 0), 1: _bucket(VECTORS_TWO, 1)}
+
+    async def ready(_o: str, _n: str, bucket: int, _keys: Any) -> cw.Bucket:
+        return held[bucket]
+
+    async def part(b: cw.Bucket, n: int, answer: Any) -> list[Any]:
+        started.append(b.bucket)
+        if len(started) % 2 == 0:
+            both.set()
+        await asyncio.wait_for(both.wait(), 1)
+        return [answer] * n
+
+    async def write_on(b: cw.Bucket, found: Any, *, sync: bool) -> list[Any]:
+        return await part(b, len(found), None)
+
+    async def vectors_on(b: cw.Bucket, found: Any) -> list[bool]:
+        return await part(b, len(found), b.bucket == 0)
+
+    monkeypatch.setattr(cw, "_ready", ready)
+    monkeypatch.setattr(cw, "_write_on", write_on)
+    monkeypatch.setattr(cw, "_vectors_on", vectors_on)
+    zero, one = _two_buckets()
+    for sync in (False, True):
+        both.clear()
+        found = await cw.submit(VECTORS_TWO, [_write(one), _write(zero)], sync=sync)
+        assert found == [None, None]
+    both.clear()
+    vectors = [_vector(1, uri=one), _vector(1, uri=zero)]
+    assert await cw.submit_vectors(VECTORS_TWO, vectors) == [False, True]
+    assert sorted(started) == [0, 0, 0, 1, 1, 1]
+
+
+async def test_a_forwarded_vector_lands_through_the_holders_listener(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    holder = cw._Writers(pod_address=HOLDER_ADDRESS)
+    sender = cw._writers
+    cw._writers = holder
+    b = _bucket(VECTORS)
+    cw._writers = sender
+
+    async def taken_elsewhere(_org: str, _ns: str, _bucket: int) -> cw.Bucket:
+        raise cw.NotHolder(b.name, HOLDER_ADDRESS)
+
+    monkeypatch.setattr(cw, "take", taken_elsewhere)
+    _through(monkeypatch, _as_holder(holder))
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    assert await cw.submit_vectors(VECTORS, [_vector(100), _vector(90)]) == [True, False]
+    [row] = _inserted(fakes)["vectors"]
+    assert (row["content_version"], row["vector"], row["scale"]) == (100, [1, -2, 127], 0.5)
+    assert (row["input_hmac"], row["hidden"], row["hidden_passage"]) == (b"\x07" * 32, 1, 9)
+    assert b.batch == 1 and not b.vectors and sender.buckets == {}
+
+
+async def test_the_listener_refuses_vectors_without_its_secret_or_bucket_or_a_readable_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    transport = httpx.ASGITransport(app=writer_listener.listener_app())
+    body = {"org": "acme", "namespace": "team", "bucket": 0, "vectors": []}
+    path = writer_client.VECTORS_PATH
+    ok = {"authorization": "Bearer s3cret"}
+    wide = {**cb.vector_to_wire(_vector(100))["d"], "values": [1, 2, 300]}
+    malformed: list[dict[str, Any]] = [
+        {"content": b"not json"},
+        {"json": {"org": "acme", "namespace": "team", "bucket": 0}},
+        {"json": {**body, "vectors": [{"d": wide}]}},
+    ]
+    async with httpx.AsyncClient(transport=transport, base_url="http://writer") as client:
+        wrong = {"authorization": "Bearer extractor-token"}
+        assert (await client.post(path, json=body, headers=wrong)).status_code == 401
+        answer = await client.post(path, json=body, headers=ok)
+        assert answer.status_code == 409
+        assert answer.json()["detail"]["code"] == writer_client.NOT_HOLDER
+        _bucket(VECTORS)
+        for sent in malformed:
+            answer = await client.post(path, headers=ok, **sent)
+            assert answer.status_code == 400
+            assert answer.json()["detail"]["code"] == "BAD_REQUEST"
+    # The sender raises the refusal as a server error that names no retry: nothing was
+    # written, and the same body fails again.
+    refusal = {"detail": {"code": "BAD_REQUEST", "message": "the forward's body is malformed"}}
+    _through(monkeypatch, handler=lambda _r: httpx.Response(400, json=refusal))
+    with pytest.raises(LoomServerError) as e:
+        await writer_client.forward_vectors(HOLDER_ADDRESS, "acme", "team", 0, [_vector(1)])
+    assert not isinstance(e.value, BackendUnavailableError)
+    assert e.value.status_code == 500 and "retry_after_s" not in e.value.extra
+
+
+# -- epochs and a change of bucket count -----------------------------------------------------
+
+
+async def test_a_new_epoch_starts_above_every_bucket_of_its_namespace_and_closes_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inserted: list[Any] = []
+    closed: list[int] = []
+    found = [shard_writes.Epochs(own=3, top=9), shard_writes.Epochs(own=0, top=4)]
+
+    async def epochs(_c: Any, _o: int, _n: int, _b: int) -> shard_writes.Epochs:
+        return found.pop(0)
+
+    async def insert(_c: Any, table: str, rows: Any, token: str = "") -> None:
+        assert rmt_carry.sent_under_lease()
+        inserted.append((table, [r["epoch"] for r in rows]))
+
+    async def close_epoch(b: cw.Bucket, _shard: Any) -> None:
+        closed.append(b.epoch)
+
+    monkeypatch.setattr(shard_writes, "epochs", epochs)
+    monkeypatch.setattr(shard_writes, "insert", insert)
+    monkeypatch.setattr(cw, "close_epoch", close_epoch)
+    b = _bucket()
+    await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
+    assert (b.epoch, b.batch, inserted, closed) == (10, 0, [("writer_epochs", [10])], [10])
+    # A bucket with no epoch of its own has nothing to close.
+    await cw._open_epoch(b, "shard")  # type: ignore[arg-type]
+    assert b.epoch == 5 and closed == [10]
+
+
+async def test_a_head_change_names_the_writers_bucket_when_it_moves_the_group(
+    fakes: _Fakes,
+) -> None:
+    """After a change of bucket count, bucket 1 writes a head of a version bucket 0 wrote:
+    a new group's index is bucket 1's, and the head names bucket 1; the same group keeps
+    the version's bucket, whose index its rows carry."""
+    _, one = _two_buckets()
+    fakes.heads = [_head(100, cb.head_version(1, 1), uri=one)]
+    b = _bucket(TWO, 1)
+    narrowed = cb.Entry(
+        one,
+        Op.METADATA,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        group=Group(b"\x01" * 16, DIRECT, '{"users":["a"]}'),
+    )
+    assert await cw.run(b, [narrowed]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["writer_bucket"], head["access_group"]) == (1, b"\x01" * 16)
+    assert "pass_marks" in _tables(fakes)
+    [group] = _inserted(fakes)["access_groups"]
+    assert group["bucket"] == 1
+    fakes.calls.clear()
+    same = cb.Entry(
+        one,
+        Op.METADATA,
+        over=Read(100, cb.head_version(2, 1)),
+        content_version=100,
+        group=GROUP,
+        head={"title": "t"},
+    )
+    fakes.heads = [_head(100, cb.head_version(2, 1), uri=one)]
+    assert await cw.run(b, [same]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert head["writer_bucket"] == 0 and "pass_marks" not in _tables(fakes)
+
+
+async def test_a_restore_that_indexes_again_names_the_writers_bucket(fakes: _Fakes) -> None:
+    """After a change of bucket count, bucket 1 restores a version bucket 0 wrote: its
+    postings carry bucket 1's group index, and so its head names bucket 1."""
+    _, one = _two_buckets()
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted", uri=one)]
+    b = _bucket(TWO, 1)
+    restore = Entry(
+        one,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(_segment(),),
+        contexts=("",),
+        group=GROUP,
+    )
+    assert await cw.run(b, [restore]) == [None]
+    [head] = _inserted(fakes)["heads"]
+    assert (head["state"], head["writer_bucket"], head["access_group"]) == ("live", 1, GROUP.id)
+    postings = _inserted(fakes)["postings"]
+    assert postings and {p["group_index"] for p in postings} <= set(index_range(1))
+
+
+def test_a_bucket_change_keeps_every_document_on_its_shard() -> None:
+    def entry(shards: tuple[ShardRange, ...], count: int, state: str = "active") -> Directory:
+        return Directory(
+            **{**DIRECTORY.__dict__, "shards": shards, "writer_buckets": count, "state": state}
+        )
+
+    change = content_directory.bucket_change
+    assert change(entry((ShardRange(0, 0, 1),), 1), 4) == (ShardRange(0, 3, 1),)
+    spread = entry((ShardRange(0, 7, 1), ShardRange(8, 15, 2)), 16)
+    assert change(spread, 32) == (ShardRange(0, 15, 1), ShardRange(16, 31, 2))
+    assert change(spread, 8) == (ShardRange(0, 3, 1), ShardRange(4, 7, 2))
+    for count in (32, 8):
+        after = Directory(
+            **{**spread.__dict__, "shards": change(spread, count), "writer_buckets": count}
+        )
+        for i in range(256):
+            key = doc_address(f"doc://{i}")
+            assert after.shard_of(key) == spread.shard_of(key)
+    refused = [
+        (entry((ShardRange(0, 0, 1), ShardRange(1, 2, 2)), 3), 2),  # a range edge moves
+        (entry((ShardRange(0, 0, 1),), 1), 17),  # past 16 on one shard
+        (entry((ShardRange(0, 0, 1),), 1, "moving"), 2),
+        (spread, 16),  # its own count: no change
+    ]
+    for found, count in refused:
+        with pytest.raises(content_directory.ShardRefused):
+            change(found, count)
+
+
+async def test_a_bucket_change_stops_every_writer_then_writes_the_count_then_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps: list[tuple[str, Any]] = []
+    fail = False
+    unanswered: int | None = None
+    # Each take waits for both to have started: one take at a time would time out.
+    both = asyncio.Event()
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        return TWO
+
+    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+        steps.append(("take", bucket))
+        if len([s for s in steps if s[0] == "take"]) % 2 == 0:
+            both.set()
+        await asyncio.wait_for(both.wait(), 1)
+        if bucket == unanswered:
+            raise cw.WriterStarting(30)
+        return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
+
+    async def open_epoch(b: cw.Bucket, _shard: Any) -> None:
+        steps.append(("close", b.bucket))
+
+    async def shard(_b: Any) -> Any:
+        return "shard"
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[str]:
+        yield "w"
+
+    async def set_writer_buckets(_w: str, found: Directory, count: int) -> Directory:
+        steps.append(("count", count))
+        if fail:
+            raise content_directory.ShardRefused("changed")
+        return Directory(**{**found.__dict__, "writer_buckets": count})
+
+    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
+        steps.append(("release", bucket))
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(cw, "_open_epoch", open_epoch)
+    monkeypatch.setattr(cw, "_shard", shard)
+    monkeypatch.setattr(cw.content_directory, "writing", writing)
+    monkeypatch.setattr(cw.content_directory, "set_writer_buckets", set_writer_buckets)
+    monkeypatch.setattr(cw, "hand_back", hand_back)
+    new = await cw.change_buckets("acme", "team", 4)
+    assert new.writer_buckets == 4
+    # Every take starts before any ends, so the namespace waits for its slowest take alone.
+    assert steps[:5] == [("take", 0), ("take", 1), ("close", 0), ("close", 1), ("count", 4)]
+    assert sorted(steps[5:]) == [("release", 0), ("release", 1)]
+    steps.clear()
+    both.clear()
+    fail = True
+    with pytest.raises(content_directory.ShardRefused):
+        await cw.change_buckets("acme", "team", 4)
+    assert sorted(steps[-2:]) == [("release", 0), ("release", 1)]
+    steps.clear()
+    with pytest.raises(content_directory.ShardRefused):
+        await cw.change_buckets("acme", "team", 17)
+    assert steps == []
+    # A holder that does not answer: the lease taken is handed back, and nothing changes.
+    fail, unanswered = False, 1
+    both.clear()
+    with pytest.raises(cw.WriterStarting):
+        await cw.change_buckets("acme", "team", 4)
+    assert steps == [("take", 0), ("take", 1), ("release", 0)]
+
+
+async def test_a_bucket_changes_close_that_fails_unanswered_ends_before_any_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A close whose insert failed with its send unanswered, as a cut connection leaves it,
+    waits until that send can no longer run before the lease is handed back."""
+    steps: list[str] = []
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        return DIRECTORY
+
+    async def take_for_operation(_org: str, _ns: str, bucket: int) -> leases.RowLease:
+        return leases.RowLease(cw.lease_name(7, NS_ID, bucket), ttl_s=30)
+
+    async def open_epoch(b: cw.Bucket, _shard: Any) -> None:
+        b.unanswered = cw._Unanswered(["q1"], time.monotonic())
+        raise ConnectionResetError
+
+    async def sends_over(b: cw.Bucket) -> None:
+        steps.append(f"over:{b.unanswered is not None}")
+        b.unanswered = None
+
+    async def shard(_b: Any) -> Any:
+        return "shard"
+
+    async def hand_back(_org: str, _ns: str, bucket: int) -> None:
+        steps.append(f"release:{bucket}")
+
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    monkeypatch.setattr(cw, "take_for_operation", take_for_operation)
+    monkeypatch.setattr(cw, "_open_epoch", open_epoch)
+    monkeypatch.setattr(cw, "_sends_over", sends_over)
+    monkeypatch.setattr(cw, "_shard", shard)
+    monkeypatch.setattr(cw, "hand_back", hand_back)
+    with pytest.raises(ConnectionResetError):
+        await cw.change_buckets("acme", "team", 2)
+    assert steps == ["over:True", "release:0"]

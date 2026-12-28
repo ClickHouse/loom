@@ -124,6 +124,7 @@ class _Driver:
 
     def __init__(self) -> None:
         self.settings: list[dict[str, Any]] = []
+        self.stream_settings: list[dict[str, Any]] = []  # of each stream opened
         self.running = 0
         self.most = 0
         self.gate: asyncio.Event | None = None
@@ -150,6 +151,18 @@ class _Driver:
 
     async def close(self) -> None:
         pass
+
+    async def raw_stream(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        self.stream_settings.append(dict(settings or {}))
+        return _Stream()
+
+
+class _Stream:
+    async def __aenter__(self) -> _Stream:
+        return self
+
+    async def __aexit__(self, *_a: Any) -> None:
+        return None
 
 
 @pytest.fixture
@@ -427,6 +440,27 @@ async def test_each_statement_takes_a_permit_and_carries_the_pin(
     # Read-only: ClickHouse stops a statement its search cut.
     assert [s["readonly"] for s in driver.settings] == [2, 2, 2]
     assert table.sent == ["claim"]
+
+
+async def test_a_streamed_read_of_a_search_takes_no_permit_pin_or_claim(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream stays open while the rows it yields are checked, so it counts on no scan
+    slot: the request's one permit stays free for the reads that check them."""
+    monkeypatch.setattr(settings, "memory_search_slot_statements", 1)
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 2)
+    table.seed("org-a", 2, 0)
+    client, driver = _client()
+    with scan_slots.counting("org-a"):
+        async with client.raw_stream("SELECT 1"):
+            assert table.sent == []
+            await asyncio.wait_for(client.query_all("SELECT 1"), 1)
+        (stream,) = driver.stream_settings
+        assert "max_threads" not in stream
+        assert not str(stream.get("log_comment", "")).endswith(scan_slots.MARK)
+        (pooled,) = driver.settings
+        assert pooled["max_threads"] == 2
+        assert table.sent == ["claim"]
 
 
 async def test_a_counted_statement_ends_its_log_comment_with_the_mark(table: _Table) -> None:

@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_flow_roles, file_keyed_records
+from loom import file_flow_roles, file_keyed_records, file_stream_sizes
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
@@ -568,6 +568,33 @@ class ResultIndex:
         if row.qualified == row.path[:-3].replace("/", ".") + "::" + parent + node.name:
             self._functions[row] = node, owner, tree
 
+    def _measures(
+        self,
+        helper: ast.FunctionDef,
+        target: ast.Module,
+        tree: ast.Module,
+        owner: str,
+        method: str,
+        module: str,
+    ) -> bool:
+        # The class body can redirect the method or mangle the import.
+        if method in self._scope(tree).redirected or any(
+            map(file_keyed_records.private, (method, module, helper.name))
+        ):
+            return False
+        # Either file can replace shared dependencies through an alias.
+        replaced = {attr for scope in (target, tree) for _, attr in self._replacements(scope)}
+        if not replaced.isdisjoint((owner, method, module, helper.name)):
+            return False
+        return file_stream_sizes.producer(
+            helper,
+            target,
+            self._bindings(target),
+            self._scope(target).redirected,
+            self._bindings(helper),
+            replaced,
+        )
+
     def use(self, link: Link) -> Evidence | None:
         caller = self._functions.get(link.caller)
         target = self._functions.get(link.target)
@@ -650,6 +677,9 @@ class ResultIndex:
                     self._scope(tree).redirected,
                     self._bindings(fn),
                     self._frame(fn),
+                    measures=lambda: self._measures(
+                        target[0], target[2], tree, cls.name, fn.name, module
+                    ),
                     builtin_len=not self._bindings(target[2])["len"]
                     and "len" not in self._scope(target[2]).redirected,
                 )

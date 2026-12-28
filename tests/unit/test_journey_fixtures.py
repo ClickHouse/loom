@@ -30,7 +30,7 @@ REFUSALS = [p for p in FIXTURES if "refusal" in json.loads(p.read_text())]
 # The fields every coded error body holds, besides those a refusal's reason carries.
 CODED_FIELDS = frozenset({"code", "message", "reason", "category", "retryable", "next_step"})
 # The model of each field a journeys refusal carries for its reason.
-CARRIED: dict[str, Any] = {"findings": list[CardLintFinding]}
+CARRIED: dict[str, Any] = {"findings": list[CardLintFinding], "field": str, "case_id": str}
 
 
 @functools.cache
