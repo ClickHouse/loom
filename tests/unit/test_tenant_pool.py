@@ -606,12 +606,13 @@ class _OneChunk:
 
 
 class _Bucket:
-    """A bucket client. `get_object` counts its calls and answers a body of one chunk after
-    `get_s` seconds on its bucket thread; `list_objects_v2` blocks its bucket thread until
-    `answer` is set."""
+    """A bucket client. `get_object` counts its calls and answers a body of one chunk once
+    `served` is set, as it is unless a case clears it; `list_objects_v2` blocks its bucket
+    thread until `answer` is set."""
 
     def __init__(self) -> None:
-        self.get_s = 0.0
+        self.served = threading.Event()  # a case clears it to hold the gets
+        self.served.set()
         self.answer = threading.Event()
         self.lock = threading.Lock()
         self.gets = self.getting = self.peak = self.listing = 0
@@ -621,7 +622,7 @@ class _Bucket:
             self.gets += 1
             self.getting += 1
             self.peak = max(self.peak, self.getting)
-        time.sleep(self.get_s)
+        self.served.wait(10)
         with self.lock:
             self.getting -= 1
         return {"Body": _OneChunk()}
@@ -780,9 +781,14 @@ async def test_nine_bucket_reads_of_one_org_run_under_its_share(
     reserve, or when a read that waits for one of its org's own to end is refused."""
     monkeypatch.setattr(tenant_pool, "serving", lambda: True)
     monkeypatch.setattr(settings, "tenant_pool_reserve", share)
-    monkeypatch.setattr(settings, "ch_pool_wait_ms", 500)
-    bucket.get_s = 0.03
-    assert await asyncio.gather(*(_bucket_read("org-a") for _ in range(9))) == [b"x"] * 9
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 5000)
+    bucket.served.clear()
+    reads = [asyncio.create_task(_bucket_read("org-a")) for _ in range(9)]
+    await _until(lambda: bucket.getting >= at_once)
+    await asyncio.sleep(0.05)  # one more, were it let through, would have started
+    assert bucket.getting == at_once
+    bucket.served.set()
+    assert await asyncio.wait_for(asyncio.gather(*reads), 5) == [b"x"] * 9
     assert bucket.peak == at_once
 
 
