@@ -52,9 +52,14 @@ import { isCollectionName } from "../../lib/namespace";
 import { administered } from "./administered";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
+import { DecisionMiningSpendPanel } from "./DecisionMiningSpend";
+import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
+
+// Its own chunk, so the Health chunk stays within its budget.
+const HealthIndexMethods = lazy(() => import("./HealthIndexMethods"));
 
 // The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
@@ -229,9 +234,15 @@ function parseWorkersStatus(d: unknown): { rows: WorkerRow[]; store: WorkersStor
 const HealthSources = lazy(() => import("./HealthSources").then((m) => ({ default: m.HealthSources })));
 
 // Health answers two questions, one tab each: is Loom working right now, and is what it
-// stores any good; a third lists the state of every source an admin runs. One name per tab,
-// for its trigger and the document title.
-const HEALTH_TABS = { working: "Is it working", good: "Is it good", sources: "Sources" } as const;
+// stores any good; a third lists the state of every source an admin runs, and an org admin
+// also gets the vector scopes past their method's threshold. One name per tab, for its
+// trigger and the document title.
+const HEALTH_TABS = {
+  working: "Is it working",
+  good: "Is it good",
+  sources: "Sources",
+  indexmethods: "Index methods",
+} as const;
 type HealthTab = keyof typeof HEALTH_TABS;
 const TAB_IDS = Object.keys(HEALTH_TABS) as HealthTab[];
 
@@ -241,6 +252,8 @@ const SECTION_TAB = {
   workers: "working",
   projections: "working",
   repairs: "working",
+  mining_spend: "working",
+  rederive_spend: "working",
   extraction: "good",
   opmix: "good",
   namespace: "good",
@@ -260,15 +273,16 @@ export function Health() {
   const identity = useIdentity();
   // Each operator section follows the gate of the endpoint it reads: the workers are
   // /v1/admin/workers.status (PLATFORM_ADMIN); the operation mix (ops.health) and the
-  // projection failures are ORG_ADMIN. A section for the org or the platform is hidden from
-  // a role that cannot read it.
+  // projection failures are ORG_ADMIN, and so is the decision mining spend, an org-wide
+  // cost.summary. A section for the org or the platform is hidden from a role that cannot
+  // read it.
   const whoami = useStore((s) => s.whoami);
   const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOrg = hasOrgAdminClaim(whoami);
   // Sources lists every source of the org for an org or platform admin, and those of the
   // namespaces they administer for a namespace admin; it is hidden from anyone else.
   const mine = useStore((s) => s.myNamespaces);
-  const seesSources = seesOrg || seesWorkers || administered(whoami, mine).length > 0;
+  const seesSources = seesOrg || seesWorkers || administered(whoami, mine, identity.org).length > 0;
   // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
   // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
   // for every role: a role that cannot read or repair sees the section with what it needs,
@@ -287,8 +301,10 @@ export function Health() {
   useEffect(() => {
     if (urlParam("tab") !== null && asked(urlParam("tab")).tab === null) setViewParam("tab", null);
   }, []);
-  // A tab the role does not see opens the home tab.
-  const open = at.tab === "sources" && !seesSources ? home : (at.tab ?? home);
+  // A tab the role does not see opens the home tab. The index methods are ORG_ADMIN's
+  // (knowledge.vector_search_report), as the operation mix.
+  const hidden = (at.tab === "sources" && !seesSources) || (at.tab === "indexmethods" && !seesOrg);
+  const open = hidden ? home : (at.tab ?? home);
   const selectTab = (tab: HealthTab) => {
     setAt({ tab, section: null });
     setViewParam("tab", tab === home ? null : tab);
@@ -318,6 +334,11 @@ export function Health() {
               {HEALTH_TABS.sources}
             </TabTrigger>
           )}
+          {seesOrg && (
+            <TabTrigger value="indexmethods" icon="table">
+              {HEALTH_TABS.indexmethods}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="working">
           <div className="space-y-8">
@@ -339,6 +360,26 @@ export function Health() {
                 arrived={arrived("projections")}
               >
                 <ProjectionFailuresPanel />
+              </Section>
+            )}
+            {seesOrg && (
+              <Section
+                id="mining_spend"
+                title="Decision mining spend"
+                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget in the source's Decision mining section, or narrow what it mines from the command line. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
+                arrived={arrived("mining_spend")}
+              >
+                <DecisionMiningSpendPanel />
+              </Section>
+            )}
+            {seesOrg && (
+              <Section
+                id="rederive_spend"
+                title="Re-derivation after removals"
+                about="What re-deriving decisions from their remaining sources cost after a privacy removal, by source and removal, over the last 7 days in UTC. It is an erasure step, so it runs whatever a source's mining budget says."
+                arrived={arrived("rederive_spend")}
+              >
+                <DecisionRederiveSpendPanel />
               </Section>
             )}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />
@@ -367,7 +408,7 @@ export function Health() {
             <Section
               id="namespace"
               title="This namespace's memory"
-              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use and its recent extractions. Many silent memories or a rising correction rate mean what it stores needs review."
+              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use, its recent extractions and, for an admin, the latest report of its decision sample. Many silent memories or a rising correction rate mean what it stores needs review."
               arrived={arrived("namespace")}
             >
               {namespaceReason ? (
@@ -383,6 +424,24 @@ export function Health() {
           <Tabs.Content value="sources">
             <Suspense fallback={<TableSkeleton label="Loading the sources" />}>
               <HealthSources />
+            </Suspense>
+          </Tabs.Content>
+        )}
+        {seesOrg && (
+          <Tabs.Content value="indexmethods">
+            <p className="m-0 mb-3 text-sm text-text-muted">
+              The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
+              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
+              admin of a namespace sets a recommended method for its documents on the Vector search tab of its settings,
+              where brute force sets the class's scan, and for any class and scope with{" "}
+              <code>
+                loom knowledge vector-search set &lt;method&gt; --namespace &lt;ns&gt; --class &lt;class&gt; [--scope
+                &lt;scope&gt;] --apply
+              </code>
+              . Every other scope follows its stored method or its class's default.
+            </p>
+            <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
+              <HealthIndexMethods />
             </Suspense>
           </Tabs.Content>
         )}

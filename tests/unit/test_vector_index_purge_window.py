@@ -16,6 +16,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_index import MEMORY_INDEX
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -46,11 +47,13 @@ def held(monkeypatch: pytest.MonkeyPatch) -> list[IndexState]:
     async def has_method(spec: Any, org: str, ns: str) -> bool:
         return True
 
-    async def build_state(spec: Any, org: str, ns: str, *, ch: Any = None) -> IndexState:
-        return states[-1]
+    async def namespace_units(
+        spec: Any, org: str, ns: str, *, ch: Any = None
+    ) -> dict[str, IndexState]:
+        return {"": states[-1]}
 
     monkeypatch.setattr(index_state, "_has_method", has_method)
-    monkeypatch.setattr(index_state, "build_state", build_state)
+    monkeypatch.setattr(index_state, "namespace_units", namespace_units)
     return states
 
 
@@ -232,17 +235,51 @@ async def test_an_unreadable_state_asks_for_the_rebuild_now(
     async def has_method(spec: Any, org: str, ns: str) -> bool:
         return True
 
-    async def unreadable(*a: Any, **k: Any) -> IndexState:
+    async def unreadable(*a: Any, **k: Any) -> dict[str, IndexState]:
         raise RuntimeError("state unreadable")
 
     monkeypatch.setattr(index_state, "_has_method", has_method)
-    monkeypatch.setattr(index_state, "build_state", unreadable)
+    monkeypatch.setattr(index_state, "namespace_units", unreadable)
     ch = RecordingCH()
     due_by = None if due_by_h is None else utc_now() + timedelta(hours=due_by_h)
     await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", due_by=due_by, ch=ch)
     assert _writes(ch) == []
     (write,) = _purges(ch)
     assert write.sql == index_state.sql(DOCUMENT_INDEX).write_purge
+
+
+async def test_a_memory_request_is_absorbed_only_by_a_purge_of_every_indexed_scope(
+    held: list[IndexState], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory index's purge rows are the namespace's, and each scope is a build unit
+    with a start of its own: a pending `purge` answers the request only when it is newer
+    than the start of every scope that reads a `method` row, and no namespace-wide unit,
+    which the memory index has none of, is read."""
+    pending, built = _state(purge_ms=HOUR_MS), _state()
+    units: dict[str, IndexState] = {}
+
+    async def namespace_units(spec: Any, org: str, ns: str, **_: Any) -> dict[str, IndexState]:
+        assert spec is MEMORY_INDEX
+        return units
+
+    monkeypatch.setattr(index_state, "namespace_units", namespace_units)
+
+    async def writes() -> int:
+        ch = RecordingCH()
+        await index_state.request_purge_within(MEMORY_INDEX, ORG, NS, actor="w", ch=ch)
+        return len(_writes(ch))
+
+    units.update(
+        private=pending._replace(method=vi.HNSW, scope="private"),
+        shared=built._replace(method=vi.HNSW, scope="shared"),
+    )
+    assert await writes() == 1  # the shared scope's build started after the purge
+    units["shared"] = _state(started_ms=2 * HOUR_MS, purge_ms=HOUR_MS)._replace(
+        method=vi.HNSW, scope="shared"
+    )
+    assert await writes() == 0
+    units["shared"] = built._replace(scope="shared")  # no method: no index takes rows
+    assert await writes() == 0
 
 
 async def test_an_index_turned_off_or_without_a_method_writes_nothing(

@@ -394,6 +394,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     result = SimpleNamespace(model_dump=lambda: payload)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=SearchInput(org="o", namespace="team", query="q"),
         arguments={"query": "q"},
         rl_ns="team",

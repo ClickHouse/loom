@@ -25,112 +25,19 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
-from server.core import label_scope
 from server.operations.base import Operation, Role
 from server.operations.content import content_fields, unclassified
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.workers import registry
 from server.workers.derivation_census import DERIVATION_CENSUS
 from tests.integration.label_store_cases import INGEST_CASES, STORE_CASES
-from tests.unit._insert_sites import UNRESOLVED, server_sites, sites
-
-CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
-
-# (file, function) of each insert into a content table -> what labels or carries its rows:
-# `op:<name>` for one op's write, `worker:<name>` for one worker's, `carry:<why>` for a
-# rewrite or copy whose rows keep the label columns of the rows they replace, and
-# `store:<why>` for the one insert of a table that ops and workers reach, whose rows
-# take the label columns their caller computed. A statement at module level is listed
-# under the name it is assigned to.
-SITES: dict[tuple[str, str], str] = {
-    ("server/identity/store/skills.py", "insert_rows"): (
-        "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
-        "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
-        "its columns"
-    ),
-    ("server/knowledge/store/chunks.py", "insert_chunks"): (
-        "store:the chunks of a document write, each with its document row's label set"
-    ),
-    ("server/knowledge/store/chunks.py", "copy_revision"): (
-        "carry:a move or a revision copy inserts a document's chunks again, columns kept"
-    ),
-    ("server/knowledge/store/chunks.py", "copy_revisions"): (
-        "carry:a tag rewrite copies chunks to their document's new version, columns kept"
-    ),
-    ("server/knowledge/store/conversations.py", "append"): "op:conversation.append",
-    ("server/knowledge/store/vector_copy.py", "_INSERT"): (
-        "carry:the copy rows of chunk rows, written from those rows with their label columns"
-    ),
-    ("server/knowledge/store/vector_copy.py", "insert_copy_rows"): (
-        "store:the copy rows of a chunk batch, each with its chunk row's label columns"
-    ),
-    ("server/knowledge/store/conversations.py", "insert_embedding"): (
-        "store:the vector row of a stored turn, with the turn's label columns"
-    ),
-    ("server/knowledge/store/conversations.py", "_embedding_versions"): (
-        "carry:a turn's vector rows again, with the turn's label columns"
-    ),
-    ("server/knowledge/store/conversations.py", "_reconcile_sql"): (
-        "carry:the vector rows a turn lacks, built from the turn's row and its columns"
-    ),
-    ("server/knowledge/store/documents.py", "publish"): (
-        "store:the document rows of every knowledge write: knowledge.upsert and "
-        "knowledge.bulk_add label theirs, the ingest ops declare theirs, the others are "
-        "listed in UNLABELLED"
-    ),
-    ("server/knowledge/store/reports.py", "insert_version"): "op:knowledge.reports.update",
-    ("server/memory/app/reembed.py", "_rewrite_page"): (
-        "carry:a re-embed rewrites a turn's vector rows with every other column, label "
-        "columns included"
-    ),
-    ("server/workers/pg_publish_jobs.py", "insert"): (
-        "carry:publishes the record rows a request committed to the Postgres authority, with "
-        "the label columns it stored"
-    ),
-    ("server/memory/app/consolidate.py", "_vector"): (
-        "carry:the vector row of a merged summary, with the summary row's label, the union "
-        "of the merged rows' labels"
-    ),
-    ("server/memory/app/records.py", "restamp_records"): (
-        "carry:a record's fields rewritten in place, with the record's label columns"
-    ),
-    ("server/memory/app/records.py", "_write_in_clickhouse"): "op:memory.record.write",
-    ("server/memory/app/records.py", "write_closed_record"): "op:memory.record.write",
-    ("server/memory/app/working_memory.py", "_insert"): "op:working_memory.set",
-    ("server/memory/store/inserts.py", "insert_memory_versions"): (
-        "store:the memory rows of every memory write, each with the label its op computed "
-        "or carried"
-    ),
-    ("server/memory/store/inserts.py", "insert_embedding_rows"): (
-        "store:the vector rows of stored memories, each with its memory row's label set"
-    ),
-    ("server/memory/store/pg_shared.py", "insert_vectors"): (
-        "carry:the shared tier's vector rows of a promoted memory, with its row's columns"
-    ),
-    ("server/memory/store/shared.py", "insert_shared_embedding"): (
-        "carry:the shared tier's vector row of a promoted memory, with its row's columns"
-    ),
-    ("server/memory/store/pg_working_memory.py", "_LOCK"): (
-        "store:a placeholder row that locks a new block's key, holding no content"
-    ),
-    ("server/memory/store/pg_working_memory.py", "_PUT"): (
-        "store:a block's row under the authority, with the label its op computed"
-    ),
-    ("server/memory/store/pg_working_memory.py", "_COPY"): (
-        "carry:the boot copy of every block, label columns included"
-    ),
-    ("server/memory/store/record_rewrites.py", "_RESTAMP"): (
-        "carry:a record rewritten in place, with its label columns"
-    ),
-    ("server/memory/store/records.py", "_COPY_ACTIVE_RECORDS"): (
-        "carry:active records copied with every column, label columns included"
-    ),
-    ("server/memory/store/refusals.py", "insert_content_rows"): (
-        "store:the raw chunks of a memory write, with the memory row's label set"
-    ),
-    ("server/memory/store/session_briefs.py", "insert"): "op:session.brief_save",
-    ("server/memory/store/session_briefs.py", "insert_committed"): "op:session.brief_save",
-}
+from tests.unit._insert_sites import (
+    CONTENT_SITES,
+    CONTENT_TABLES,
+    UNRESOLVED,
+    server_sites,
+    sites,
+)
 
 # The reasons several ops share below.
 _READS = "reads and answers; stores no row of a labelled table"
@@ -160,6 +67,10 @@ _COMPOSITE = (
 NOT_STORING: dict[str, str] = {
     "admin.users": _READS,
     "assistant.ask": "answers from reads and stores no row of a labelled table",
+    "assistant.feedback.close": (
+        "stores the closed copy of a viewer's label on an answer in loom.answer_feedback, "
+        "which the table census lists unlabelled"
+    ),
     "assistant.feedback.list": _READS,
     "assistant.feedback.submit": (
         "stores a viewer's label and note on an answer in loom.answer_feedback, which the "
@@ -183,10 +94,12 @@ NOT_STORING: dict[str, str] = {
     ),
     "code.reindex": _CODE,
     "code.repo.add": _CODE,
+    "code.repo.add_branch": _CODE,
     "code.repo.remove": "erases a repository's index and copies, keeping no new text",
     "code.repo.remove_all": "erases every repository's index and copies, keeping no new text",
     "code.repo.set_access": _CODE,
     "code.repo.set_documents": _CODE,
+    "code.repo.update": _CODE,
     "code.repo_group.delete": _CODE,
     "code.repo_group.set": _CODE,
     "code.scip_ingest": _CODE,
@@ -197,6 +110,11 @@ NOT_STORING: dict[str, str] = {
     "collection.settings_set": "stores a collection's settings in the namespace registry",
     "conflicts.allowlist_remove": "removes a pair from loom.conflict_allowlist",
     "conflicts.resolve": "allows a pair or tombstones the losing side with its row's columns",
+    "content.screen_terms.list": _READS,
+    "content.screen_terms.set": (
+        "stores an org's outbound screen terms and detector actions in "
+        "loom.content_screen_terms, no labelled table"
+    ),
     "context.offload": "stores a blob in loom.context_blobs, an unlabelled table",
     "conversation.create": (
         "opens a thread in loom.conversation_threads, a derived table whose row carries only "
@@ -314,6 +232,10 @@ NOT_STORING: dict[str, str] = {
     "knowledge.source.worker_resources": _READS,
     "knowledge.source.worker_unlink": _WORKER_SETUP,
     "knowledge.suites.add_draft": _SUITE,
+    "knowledge.suites.decision_label": (
+        "stores a decision sample's claims, labels and adjudications (spans, pointers and "
+        "dates) in loom.decision_strata, which the table census lists unlabelled"
+    ),
     "knowledge.suites.decision_sample": (
         "stores a decision sample's rule and item references in loom.decision_strata, which "
         "the table census lists unlabelled"
@@ -323,6 +245,7 @@ NOT_STORING: dict[str, str] = {
     "knowledge.suites.publish": "stores a regression suite, an unlabelled table",
     "knowledge.suites.submit_results": _SUITE,
     "knowledge.synthesize": "answers a synthesis of documents it reads; stores none",
+    "knowledge.vector_search_report": _READS,
     "knowledge.vector_search_set": "stores a namespace's vector search method",
     "live.catalogue.confirm": (
         "confirms a held catalogue partition in the catalogue's state row and an audit row; "
@@ -344,6 +267,10 @@ NOT_STORING: dict[str, str] = {
     "memory.lock": _REWRITES,
     "memory.outcome": "counts an outcome; a quarantine rewrites the row with its columns",
     "memory.outcome_run": "counts a run's outcomes in loom.memory_usage_events",
+    "memory.publish_request": (
+        "records the kept memory's id, label set, hash and proposed destination "
+        "in loom.publication_requests without copying the text"
+    ),
     "memory.redact": "scrubs text out of stored versions in place; adds no text",
     "memory.reindex": "embeds stored rows again; each vector row takes its row's label set",
     "memory.restore": "writes a version back with every column it had, label columns included",
@@ -358,6 +285,9 @@ NOT_STORING: dict[str, str] = {
     "memory_schema.approve": _SCHEMA,
     "memory_schema.propose": _SCHEMA,
     "memory_schema.register": _SCHEMA,
+    "namespace.apply_ontology": (
+        "stores an ontology file's terms and its applied version, no labelled table"
+    ),
     "namespace.confirm_ontology": "confirms an ontology's code references, no labelled table",
     "namespace.guide_set": "stores the namespace guide, an unlabelled table",
     "namespace.list": _READS,
@@ -376,13 +306,24 @@ NOT_STORING: dict[str, str] = {
         "runs failed projections of stored rows again; what they write takes each row's "
         "label columns"
     ),
+    "org.apply_ontology": (
+        "stores an ontology file's terms in the org layer and its applied version, no "
+        "labelled table"
+    ),
     "org.domain.add": _ORG,
     "org.domain.remove": _ORG,
     "org.domain.verify": _ORG,
+    "org.export_ontology": _READS,
     "org.issuers.delete": _ORG,
     "org.issuers.set": _ORG,
     "org.list": _READS,
+    "org.list_ontology": _READS,
     "org.model_calls": _READS,
+    "org.plan_ontology": _READS,
+    "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
+    "org.set_inherited_ontology": (
+        "stores the org layer's choices over seed terms in loom.namespace_ontology"
+    ),
     "org.set_model_calls": _ORG,
     "org.sso.set": _ORG,
     "org.update": _ORG,
@@ -392,7 +333,7 @@ NOT_STORING: dict[str, str] = {
     "policy.set": "stores a history policy in loom.namespace_policies",
     "procedure.record_run": "records a procedure's run in loom.procedure_runs, unlabelled",
     "profile_schema.set": "stores a profile schema, no labelled table",
-    "question.ask": "stores a question as a task in loom.tasks, an unlabelled table",
+    "question.ask": "stores a question as a task in loom.tasks, under the line of its reads",
     "run.begin": "opens a run in the run tables, which hold no labelled row",
     "run.complete": "closes a run in the run tables",
     "run.grade": (
@@ -432,20 +373,32 @@ NOT_STORING: dict[str, str] = {
     ),
 }
 
+# Ops that store a conversation turn (`Operation.stores_turns`) with the per-item outcome of
+# the reads that attribute it alone (`labels.turn_label`) and no namespace entry: a turn no
+# item attributes is stored in the thread's namespace, one drawn from per-item reads in its
+# derived shadow.
+TURNS: dict[str, str] = {
+    "conversation.append": "stores a turn",
+    "conversation.import": "stores imported turns",
+    "conversation.save_message": "stores a turn the transcript does not hold",
+}
 # Ops that store content in a labelled table with no label computed from the writer's
 # reads yet: each row is stored in the namespace itself. Shrinks as each one is labelled.
 # The copies, the forks and the move take no content field and write a row read from
 # another namespace, so the content check does not find them: they are listed here by name.
 UNLABELLED: dict[str, str] = {
-    "conversation.append": "stores a turn in the thread's namespace",
-    "conversation.import": "stores imported turns in the thread's namespace",
-    "conversation.save_message": "stores a turn in the thread's namespace",
-    "decision.outcome": "rewrites a decision with the outcome it sends, under its row's label",
+    "decision.outcome": (
+        "rewrites a decision with the outcome it sends, under its row's label; an outcome "
+        "per-item reads attribute is refused"
+    ),
     "decision.record": (
         "stores a decision's scenario, reasoning and alternatives as a record and a memory "
-        "in the namespace"
+        "in the namespace; a decision per-item reads attribute is refused"
     ),
-    "decision.review": "rewrites a decision's fields from a person's correction",
+    "decision.review": (
+        "rewrites a decision's fields from a person's correction; a correction, note or "
+        "reject reason per-item reads attribute is refused"
+    ),
     "experiment.record": "stores an experiment's record and memory in the namespace",
     "hypothesis.record": "stores a hypothesis's record and memory in the namespace",
     "knowledge.add": "stores a document in the namespace; knowledge.upsert labels it",
@@ -458,7 +411,10 @@ UNLABELLED: dict[str, str] = {
     "knowledge.update_metadata": "rewrites a document's title and tags in place",
     "learnings.review": "stores an accepted learning as a memory in the namespace",
     "memory.amend": "rewrites a memory in place under its row's label",
-    "memory.append_batch": "appends memories in the namespace",
+    "memory.append_batch": (
+        "appends memories in the namespace; a batch per-item reads attribute is stored whole "
+        "in its derived shadow, labelled with their items or kept in its person's own scope"
+    ),
     "memory.change_request_decide": (
         "an accept revises the memory with the asked text as the person, as "
         "memory.update_by_id revises it in the namespace"
@@ -470,14 +426,17 @@ UNLABELLED: dict[str, str] = {
         "writes each decided proposal again with every column of its row; a reject stores "
         "the reason it sends, under its row's label"
     ),
-    "memory.record.write": "stores a record in the namespace",
     "memory.set_aside": "rewrites a row with the set-aside note it sends, under its row's label",
-    "memory.set_from_messages": "stores extracted memories in the namespace",
+    "memory.set_from_messages": (
+        "stores extracted memories in the namespace; one per-item reads attribute is "
+        "labelled with their items or kept in its person's own scope"
+    ),
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (
-        "restores a snapshot's memories with the labels they were stored with, a labelled "
-        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+        "restores a snapshot's memories with the labels of the stored versions or seals "
+        "they match, a labelled row in the namespace's derived shadow; a row neither "
+        "verifies takes only the per-item labels of the restorer's reads"
     ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"
@@ -488,7 +447,10 @@ UNLABELLED: dict[str, str] = {
     "profile.append": "stores a profile section as a memory in the namespace",
     "profile.replace": "stores a profile section as a memory in the namespace",
     "profile.set": "stores a profile section as a memory in the namespace",
-    "question.answer": "stores the answer's decision record in the namespace",
+    "question.answer": (
+        "stores the answer's decision record in the namespace; an answer that carries items "
+        "stays on its question's line instead"
+    ),
     "requirement.record": "stores a requirement's record and memory in the namespace",
     "session.brief_save": "stores a session brief in the namespace",
     "skill.decide": "rewrites a skill with the decision note it sends, under its row's label",
@@ -496,6 +458,21 @@ UNLABELLED: dict[str, str] = {
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
     "skill.save": "stores a skill in the namespace",
+    "working_memory.compact": (
+        "refuses labelled blocks and labelled writes before offloading to unlabelled "
+        "loom.context_blobs"
+    ),
+}
+
+# Ops that compute their write's label from the writer's reads and declarations, as an op
+# that stores content does but without per-item reads, and store the row in the namespace
+# itself, never in its derived shadow: the row carries the label's removals, and a label
+# that names a namespace or a person, or text per-item reads attribute, is refused.
+IN_NAMESPACE: dict[str, str] = {
+    "memory.record.write": (
+        "stores a record with its label's removals; refuses a label that names a namespace "
+        "or a person, and record text per-item reads attribute"
+    ),
 }
 
 # Ops that take no content but store rows built from rows they read in a content table:
@@ -582,9 +559,9 @@ def _census_gaps(workers: Collection[str], census: Mapping[str, tuple[str, str]]
 
 def test_every_insert_into_a_content_table_is_listed() -> None:
     found = _server_sites()
-    assert _unlisted(found, SITES) == []
-    assert sorted(set(SITES) - found) == [], "a listed site no longer inserts"
-    for where, why in SITES.items():
+    assert _unlisted(found, CONTENT_SITES) == []
+    assert sorted(set(CONTENT_SITES) - found) == [], "a listed site no longer inserts"
+    for where, why in CONTENT_SITES.items():
         kind, _, rest = why.partition(":")
         assert kind in {"op", "worker", "carry", "store"} and rest.strip(), where
 
@@ -597,7 +574,7 @@ def test_an_unlisted_insert_fails_with_its_file_and_function() -> None:
         "SQL = f'INSERT INTO {TABLE} (org) VALUES (1)'\n"
     )
     found, _ = sites(source, "server/memory/app/new_write.py", CONTENT_TABLES)
-    assert _unlisted(found, SITES) == [
+    assert _unlisted(found, CONTENT_SITES) == [
         "server/memory/app/new_write.py: SQL inserts into a content table",
         "server/memory/app/new_write.py: handle_new_write inserts into a content table",
     ]
@@ -616,22 +593,26 @@ def test_an_insert_whose_table_is_not_named_is_listed_with_its_tables() -> None:
 
 
 def test_each_listed_op_site_names_a_marked_or_unlabelled_op() -> None:
-    for where, why in SITES.items():
+    for where, why in CONTENT_SITES.items():
         kind, _, name = why.partition(":")
         if kind == "op":
             assert name in OPERATIONS_BY_NAME, where
-            assert _marked(name) or name in UNLABELLED, f"{where}: {name}"
+            assert _marked(name) or name in {**UNLABELLED, **IN_NAMESPACE, **TURNS}, (
+                f"{where}: {name}"
+            )
         elif kind == "worker":
             assert DERIVATION_CENSUS[name][0] != "no_content", where
 
 
 def test_every_op_that_takes_content_is_marked_or_listed() -> None:
-    listed = {**NOT_STORING, **UNLABELLED, **DERIVES}
+    listed = {**NOT_STORING, **UNLABELLED, **IN_NAMESPACE, **DERIVES, **TURNS}
     missing = _unaccounted(ALL_OPERATIONS, listed)
     assert missing == [], "mark stores_content or ingest, or list the op with its reason"
     assert all(why for why in listed.values())
-    assert len(listed) == len(NOT_STORING) + len(UNLABELLED) + len(DERIVES), "listed twice"
+    registries = (NOT_STORING, UNLABELLED, IN_NAMESPACE, DERIVES, TURNS)
+    assert len(listed) == sum(map(len, registries)), "listed twice"
     assert not [n for n in listed if n not in OPERATIONS_BY_NAME or _marked(n)]
+    assert set(TURNS) == {op.name for op in ALL_OPERATIONS if op.stores_turns}
 
 
 def test_an_unlisted_op_with_text_under_an_unregistered_name_fails() -> None:

@@ -351,24 +351,29 @@ def test_an_ops_read_that_missed_the_cache_marks_its_replica_cold(
     finished or ClickHouse cancelled it at its time limit; the worker's reads and a read
     that never ran do not."""
     sql = warm._MISSES.replace("system.query_log", "loom.query_log")
-    params = {"s": 160, "table": "loom.chunk_vectors", "kind": kind, "tag": tag, "misses": misses}
+    tables = ["loom.chunk_vectors", "loom.chunk_vectors_2"]
+    params = {"s": 160, "tables": tables, "kind": kind, "tag": tag, "misses": misses}
 
     rows = clickhouse_local.run([_QUERY_LOG, _LOGGED], sql, params)
 
     assert bool(rows) is cold
 
 
-async def test_the_misses_are_read_for_the_physical_table_and_a_failure_marks_none() -> None:
+async def test_the_misses_are_read_for_the_physical_tables_and_a_failure_marks_none() -> None:
+    """One read for every graph table of the index: a miss on any of them is the
+    replica's."""
     ch = _CH([{"replica": "ch-2"}])
+    tables = ["loom.chunk_vectors", "loom.chunk_vectors_2"]
 
-    assert await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch) == {"ch-2"}  # type: ignore[arg-type]
+    assert await warm.evicted_replicas(tables, seconds=160, ch=ch) == {"ch-2"}  # type: ignore[arg-type]
     sql, params, sent = ch.calls[0]
-    assert params == {"s": 160, "table": "loom.chunk_vectors", "cluster": "default"}
+    assert params == {"s": 160, "tables": tables, "cluster": "default"}
+    assert "hasAny(tables, {tables:Array(String)})" in sql
     assert "NOT startsWith(log_comment, 'worker.')" in sql
     assert "skip_unavailable_shards = 1" in sql and sent == {"max_execution_time": 5}
 
     ch.errors = [RuntimeError("Code: 60. UNKNOWN_TABLE")]
-    assert await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch) == frozenset()  # type: ignore[arg-type]
+    assert await warm.evicted_replicas(tables, seconds=160, ch=ch) == frozenset()  # type: ignore[arg-type]
 
 
 async def test_the_searches_of_each_namespace_are_read_once_for_the_cold_orgs() -> None:

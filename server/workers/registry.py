@@ -544,6 +544,23 @@ _WORKERS: tuple[_Worker, ...] = (
     # Always on: recounts the label removal summary, an estimate no read is decided by.
     # A pass with no entry due a count is one statement an org.
     _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
+    # Always on under the ClickHouse authority: lands the captures the inbox still holds.
+    _Worker(
+        "capture_sweep",
+        "server.memory.workers.capture_sweep",
+        None,
+        "capture_sweep_interval_seconds",
+        runs_under="clickhouse",
+    ),
+    # Always on under the Postgres authority: the one walk over the record heads that sends
+    # again each one its projection shows with other label columns than its writer's row.
+    # Once the walk has passed, a pass reads nothing.
+    _Worker(
+        "record_relabel", "server.memory.workers.record_relabel", None, 60, runs_under="postgres"
+    ),
+    # Always on: finds the per-item label sets whose items left Loom, for the worklist. A
+    # pass with nothing to check reads the orgs (two statements) and nothing else.
+    _Worker("label_item_upkeep", "server.memory.workers.label_item_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -982,6 +999,20 @@ _WORKERS: tuple[_Worker, ...] = (
         # source's lease; the leader alone otherwise (`leader.runs_shards`)
         sharded=True,
     ),
+    # Mines decisions from the documents of every source that mines: one scan of each
+    # org's mining homes a pass, then each source's ripe documents newest said first,
+    # under the source's own lease. A document's model reads get as long as the sync pass
+    # gave them. Every workers pod runs it under the Postgres authority, the sources'
+    # leases splitting the work; the leader alone otherwise.
+    _Worker(
+        "decision_mining",
+        "server.knowledge.workers.decision_mining",
+        "knowledge_source_sync_enabled",
+        120,
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+        sharded=True,
+        needs_llm=True,
+    ),
     # Gives the transcripts an older build wrote their turn maps: Zoom by one re-fetch while
     # the store has them, Drive Meet exports from their stored text. Writes turn maps only.
     _Worker(
@@ -1005,7 +1036,7 @@ _WORKERS: tuple[_Worker, ...] = (
     # Records whether each source-asserted link's target resolves: the links written since
     # its last visit of a namespace, a backfill on the first, and the unresolved rows again
     # once they age; a link to a scheme its source declares unresolvable is never looked up.
-    # Idle until every replica runs the check table's migration.
+    # Idle until every replica runs the migration of the check rows' label columns.
     _Worker("link_target_check", "server.knowledge.workers.link_target_check", None, 300),
     # Asks Zoom about the stored transcripts of a recording source whose store check runs
     # or which follows the store; spends the store's quota for an org. A pass that left
@@ -1079,6 +1110,21 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
+    # Recounts the term counts of each content namespace marked after a retried or lost
+    # count write, from the postings of its live versions (Postgres authority: content
+    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
+    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
+    # time in a namespace's first walk is followed by the next after the behind interval.
+    _Worker(
+        "content_recount",
+        "server.knowledge.workers.content_recount",
+        None,
+        "knowledge_content_recount_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        behind_interval="knowledge_content_recount_behind_interval_seconds",
+        max_pass_setting="knowledge_content_recount_pass_seconds",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
@@ -1117,11 +1163,23 @@ _WORKERS: tuple[_Worker, ...] = (
         300,
         behind_interval="decision_cascade_behind_interval_seconds",
     ),
+    # States again each decision version a privacy removal stripped while another source
+    # still supports it, from its remaining sources' quotes, and purges each one not stated
+    # again 24 hours after the removal. An erasure step: no mining switch or budget stops
+    # it, the notice and the namespace's cost cap do. It runs with no model too, since its
+    # purge at the deadline needs none: each try then fails as the provider's.
+    _Worker(
+        "decision_rederive",
+        "server.memory.workers.decision_rederive",
+        None,
+        60,
+        max_pass_live="max_pass_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`, then clusters and checks the coded copy of each whose method is
-    # `ivf`, then counts every namespace's copy once a day, then splits the oversized
-    # clusters of each clustered copy and assigns its rows of no cluster, counting each
-    # hourly.
+    # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
+    # rows of no cluster, counting each hourly, then counts every namespace's copy once a
+    # day.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",
@@ -1143,6 +1201,17 @@ _WORKERS: tuple[_Worker, ...] = (
         300,
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Judges every vector scope against its method's threshold and writes the scopes
+    # past the report share, or whose graph is not helping, for the threshold report;
+    # one process at a time, under its lease. It changes no method.
+    _Worker(
+        "knowledge_vector_method_watch",
+        "server.knowledge.workers.vector_method_watch",
+        None,
+        300,
+        # inside the work share of its lease
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Completes each namespace's postings, checks them hourly and removes the postings
     # of chunks that are gone; one read when no namespace holds a document chunk. A pass
     # that stopped at its budget with postings left to write is followed by the next one
@@ -1156,14 +1225,60 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Builds, verifies and drops the memory vector index of each namespace whose
-    # method is `hnsw`; one read of the state table when there is none.
+    # Builds, verifies and drops the memory vector index of each memory scope whose own
+    # method, or with none the namespace's, is `hnsw`, and the memory chunk index of each
+    # namespace with such a scope; two reads of the state table, one for each index, when
+    # there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Builds, verifies and drops the index of each vector class with a shared graph
+    # table, one worker per class, for each namespace whose method for the class is
+    # `hnsw`; one read of the class's state table when there is none. The work a pass
+    # starts stays inside its budget, as the memory index's.
+    _Worker(
+        "code_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_code_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "conversations_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_conversations_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "entities_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_entities_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "tracker_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_tracker_pass",
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    _Worker(
+        "other_vector_index",
+        "server.memory.workers.class_vector_index",
+        None,
+        60,
+        pass_attr="run_other_pass",
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
@@ -1329,6 +1444,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
         60,
     ),
+    _Worker("live_promotion", "server.live.workers.promotion", "live_promotion_enabled", 3600),
 )
 
 
@@ -1558,7 +1674,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "purges documents removed for privacy, at their owner's instruction"
     ),
     "chunk_vector_clear": (
-        "empties chunk vectors every namespace's copy already holds; removes no row"
+        "empties the chunk vectors of every namespace but an access mirror and a derived"
+        " shadow; removes no row"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
@@ -1598,6 +1715,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.app.ingest_jobs.offered",
     ),
+    "content_recount": _picks(
+        "server.knowledge.app.content_recount.recount",
+        "server.knowledge.app.content_recount._marked",
+    ),
     "projection_repair": _picks(
         (
             "server.memory.app.projection_failures.scan_active_projection_failures",
@@ -1635,19 +1756,36 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "knowledge_vector_method_watch": _picks("server.knowledge.workers.vector_method_watch._pass"),
     "decision_cascade": _picks(
         (
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
             "server.memory.store.decision_reviews.reviewed_orgs",
+            "server.memory.store.records.next_maker_org",
         ),
         (
             "server.memory.app.decision_cascade.sweep_namespace",
             "server.memory.app.decision_review.review_records_leg",
+            "server.memory.app.decision_backfill.maker_leg",
         ),
+    ),
+    "decision_rederive": _picks(
+        (
+            "server.memory.store.decision_rederivations.due",
+            "server.memory.store.decision_rederivations.late",
+        ),
+        "server.memory.app.decision_rederive.run_pass",
     ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
+    ),
+    "record_relabel": _picks(
+        "server.memory.app.records_boot.relabel_page",
+        (
+            "server.memory.app.records_boot.relabel_page",
+            "server.memory.app.records_boot.next_round",
+        ),
     ),
     "label_upkeep": _picks(
         ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
@@ -1655,6 +1793,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.workers.label_upkeep._pass",
             "server.memory.workers.label_upkeep.backlog_pass",
         ),
+    ),
+    "label_item_upkeep": _picks(
+        "server.memory.store.label_item_upkeep.orgs",
+        "server.memory.workers.label_item_upkeep._pass",
     ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,
@@ -1690,6 +1832,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.workers.conversation_embed_repair.run_pass",
         "server.knowledge.workers.conversation_embed_repair._takes",
     ),
+    "capture_sweep": _picks("server.memory.workers.capture_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
         "server.knowledge.workers.conversation_titler.run_pass",
@@ -1786,6 +1929,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "decision_mining": _picks("server.knowledge.app.decision_mining.run_pass"),
     # Its other legs delete by age or at the writer's request; the catalogue and advice
     # legs write.
     "knowledge_source_governance": _picks(
@@ -1825,6 +1969,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "code_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "conversations_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "entities_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "tracker_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "other_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",
@@ -1869,6 +2018,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
         ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
     ),
+    "live_promotion": _picks("server.live.workers.promotion.run_pass"),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
@@ -1905,6 +2055,10 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.erasure.store.key_retirement._SKIP_HELD": (
+        "re-wraps the rows of `content_keys.RETIRED_KEY_TABLES` of an org its retirement "
+        "claimed, skipping a row a delete holds"
+    ),
     "server.erasure.store.key_retirement._heap_page": (
         "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
     ),
@@ -1927,8 +2081,8 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
-    "server.memory.store.run_reads_pg.sweep_expired": (
-        "deletes runs' read records past their expiry"
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
+        "deletes runs' read records and item entries past their expiry"
     ),
     "server.memory.store.summary_sources._OPEN_DELIVERY": (
         "deletes a namespace's digest deliveries past their lease as a send opens its own"
@@ -2019,6 +2173,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.erasure.store.key_retirement.heap_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.key_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.rewrap_held": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.table_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held_rows": _KEY_RETIRE,
     "server.erasure.store.key_retirement.finish": _KEY_RETIRE,
     # Called by `key_tables.rewrite`, its own module, after the rewrite's dedicated session.
     "server.erasure.store.key_tables._record": (),
@@ -2061,7 +2217,7 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
-    "server.memory.store.run_reads_pg.sweep_expired": (
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.knowledge.store.pg_conversation_states.delete_older": (
@@ -2137,5 +2293,24 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.pg_mirrors._CLAIM": (
         "no leader write: the mirror sender of whichever serving process holds its table's "
         "lease claims, under a SKIP LOCKED claim and its token"
+    ),
+    "server.memory.store.records_copy.republish": (
+        "(a) `loom reconcile` sends it too; (b) the keys' record locks, under which it sends "
+        "only a head no write replaced since its read"
+    ),
+    "server.core.mode_steps.advance": (
+        "a deposed pass's cursor sets the record relabel back at most: the pages read again "
+        "send only a head whose projection row still differs from its writer's row or its "
+        "stored label"
+    ),
+    "server.core.mode_steps.mark_passed": (
+        "only a pass that read every head and then finds no beat below the record labels "
+        "after the walk started writes it; the beat stays, so a pass after a restart deletes "
+        "the row instead"
+    ),
+    "server.core.mode_steps.forget": (
+        "(a) `loom reconcile` sends it too; a deposed pass's delete starts the record relabel "
+        "again at most, and a deposed cursor written after it is deleted again, since the "
+        "beat that called for the delete stays"
     ),
 }

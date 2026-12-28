@@ -1,18 +1,31 @@
 """Sweep ranking arms against a relied-on set and ship the paired bound.
 
 `bench/relied_on_set.py` writes (query, gold_keys) pairs labelled by use.
-This runs every arm — a JSON dict of `memory.search` field overrides, the
-same shape `retrieval_recall.py --param` takes —
-over the same questions, scores each question per arm (reciprocal rank and
-hit@k of the best-ranked gold key, `retrieval_recall.score_one`), and reports the
-PAIRED bootstrap delta of every arm against the first one (`bench/bootstrap`):
-the 2.5th percentile of the mean delta is the number a
-default moves on, not the point estimate.
+This runs every arm — a JSON dict of field overrides of the request `--op`
+sends (`memory.search` by default, `search.query` or `knowledge.search`), the
+same shape `retrieval_recall.py --param` takes — over the same questions, scores
+each question per arm (reciprocal rank and hit@k of the best-ranked gold key,
+`retrieval_recall.score_one`), and reports the PAIRED bootstrap delta of every
+arm against the first one (`bench/bootstrap`): the 2.5th percentile of the mean
+delta is the number a default moves on, not the point estimate.
 
     python bench/relied_on_sweep.py \\
         --dataset bench/datasets/relied_on/<org>__<namespace>.json \\
         --base-url $LOOM_BASE_URL --token $TOK --top-k 10 \\
         --arms '[{}, {"reinforcement_weight": 0}, {"personalization": "none"}]'
+
+`--op knowledge.search` sweeps a document set (`relied_on_set.py --kind
+document`), whose gold keys are source URIs: a hit's key is its document's
+`source_uri`, each document once at its first hit. The citation prior's sweep:
+
+    python bench/relied_on_sweep.py --op knowledge.search \\
+        --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \\
+        --top-k 10 --arms '[{}, {"citation_prior": 0.05}, {"citation_prior": 0.2}]'
+
+A document set's gold was credited by the run that asked each question, and the
+citation prior counts that credit. On such a set every arm's comparison is made
+again on the questions whose gold a run that did not ask them credited too,
+scored against that gold alone (`credited_elsewhere` in the report).
 
 Questions from the same trace agent (or the same `cluster` field, when the
 dataset carries one) are resampled together so correlated questions do not
@@ -40,7 +53,8 @@ gated; kinds are never merged to reach it.
 `--compare-runs BASE.json TREAT.json` gates two saved `--out` reports of one
 dataset without a server: the baseline arm of each, paired by question. Two
 reports pair when their `questions_sha256`, the digest of each question's query,
-gold keys and kind, match. A server setting changes between runs, not within
+gold keys and kind, match and they read one `--top-k`, `--op` and
+`--namespace-scope`. A server setting changes between runs, not within
 one, so a setting's default moves on this: one sweep before the change, one
 after.
 """
@@ -59,6 +73,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench._gate import (
+    GateResult,
     add_gate_arguments,
     gate_from_args,
     identical_share,
@@ -72,6 +87,10 @@ from server.core.hashing import sha256_value
 PROPENSITY_FLOOR = 0.05  # clip so one rarely-examined rank cannot dominate a question
 # The questions a kind needs for its own comparison to be gated.
 MIN_KIND_N = 30
+# What two saved reports must share to pair: their questions, and the flags each sweep
+# read them with.
+READ_WITH = ("top_k", "op", "namespace_scope")
+PAIRED_BY = ("questions_sha256", *READ_WITH)
 
 
 @dataclass
@@ -244,6 +263,79 @@ def hit_labels(scores: ArmScores, k: int) -> dict[str, list[str]]:
     return {str(i): ["CORRECT" if r.found_by(k) else "WRONG"] for i, r in enumerate(scores.rows)}
 
 
+# A document question's gold keys that a run which did not ask it credited too
+# (`relied_on_set.py --kind document`).
+ELSEWHERE = "gold_credited_elsewhere"
+
+
+def credited_elsewhere_ids(questions: Sequence[dict[str, Any]]) -> list[str] | None:
+    """The ids of the questions whose gold a run that did not ask them credited too; None
+    for a set whose questions carry no `ELSEWHERE` key, which is not a document set."""
+    if not any(ELSEWHERE in q for q in questions):
+        return None
+    return [str(i) for i, q in enumerate(questions) if q.get(ELSEWHERE)]
+
+
+def elsewhere_labels(
+    scores: ArmScores, questions: list[dict[str, Any]], k: int
+) -> dict[str, list[str]]:
+    """hit@k as `hit_labels` gives it, on the questions whose gold a run that did not ask
+    them credited too, each scored against that gold alone (substring match, as
+    `score_one`). The citation prior counts the asking run's own credit of its gold, so
+    on the other questions a lift can be that label read back."""
+    out: dict[str, list[str]] = {}
+    for i, (row, q) in enumerate(zip(scores.rows, questions, strict=True)):
+        if gold := q.get(ELSEWHERE):
+            hit = any(g in key for key in row.keys_within(k) for g in gold)
+            out[str(i)] = ["CORRECT" if hit else "WRONG"]
+    return out
+
+
+# The ops a sweep searches with: those `retrieval_recall.score_one` scores, and
+# knowledge.search, whose hits are keyed by their document's `source_uri`.
+SWEPT_OPS = (*OPS, "knowledge.search")
+
+
+def document_keys(resp: dict[str, Any]) -> dict[str, Any]:
+    """A `knowledge.search` answer as `score_one` reads it: each hit keyed by its
+    document's `source_uri`, each document once at its first hit, in order."""
+    seen: set[str] = set()
+    hits = []
+    for hit in resp.get("results") or []:
+        uri = str(hit.get("source_uri") or "")
+        if uri and uri not in seen:
+            seen.add(uri)
+            hits.append({**hit, "memory_key": uri})
+    return {**resp, "results": hits}
+
+
+def search_body(
+    op: str,
+    dataset: dict[str, Any],
+    query: str,
+    arm: dict[str, Any],
+    *,
+    top_k: int,
+    namespace_scope: str,
+    credit: bool = False,
+) -> dict[str, Any]:
+    """The request of one question under `arm`. A memory read reads every agent and,
+    unless `credit`, credits no recall (an evaluation read: search.query has no such
+    field, and a read of it that names no consumer credits nothing,
+    server/memory/app/recall_credit.py); a document search sends neither. The arm's
+    fields win."""
+    body: dict[str, Any] = {
+        "org": dataset["org"],
+        "namespace": dataset["namespace"],
+        "query": query,
+        "top_k": top_k,
+        "namespace_scope": namespace_scope,
+    }
+    if op != "knowledge.search":
+        body.update({"agent": "*", **measurement_fields(op, credit=credit)})
+    return {**body, **arm}
+
+
 def _search(
     client: Any, base_url: str, token: str, body: dict[str, Any], op: str = "memory.search"
 ) -> dict[str, Any]:
@@ -276,22 +368,21 @@ def run_arm(
 ) -> ArmScores:
     rows: list[Row] = []
     for n, q in enumerate(dataset["questions"], start=1):
-        body = {
-            "org": dataset["org"],
-            "namespace": dataset["namespace"],
-            "agent": "*",
-            "query": q["query"],
-            "top_k": top_k,
-            "namespace_scope": namespace_scope,
-            # An evaluation read credits no recall unless --credit. search.query has no
-            # such field; a read of it that names no consumer credits nothing
-            # (server/memory/app/recall_credit.py).
-            **measurement_fields(op, credit=credit),
-            **arm,
-        }
+        body = search_body(
+            op,
+            dataset,
+            q["query"],
+            arm,
+            top_k=top_k,
+            namespace_scope=namespace_scope,
+            credit=credit,
+        )
         try:
             resp = _search(client, base_url, token, body, op)
-            row = score_one(resp, list(q["gold_keys"]), op)
+            if op == "knowledge.search":
+                row = score_one(document_keys(resp), list(q["gold_keys"]))
+            else:
+                row = score_one(resp, list(q["gold_keys"]), op)
         except Exception as e:  # noqa: BLE001 — a failed question is a row, not a crash
             row = Row(query="", gold_keys=list(q["gold_keys"]))
             row.error = str(e)[:120]
@@ -322,13 +413,15 @@ def questions_digest(questions: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
-    """An arm's rows as a report saved them: what `compare` reads, and the kind."""
+    """An arm's rows as a report saved them: what `compare` reads, the kind, and the
+    returned keys with their ranks, which a report of the comparison saves again."""
     return [
         Row(
             query=str(r["query"]),
             gold_keys=[],
             hit_rank=r["hit_rank"],
             returned=list(r["returned"]),
+            ranks=list(r["ranks"]),
             error=str(r["error"]),
             kind=str(r["kind"]),
         )
@@ -338,15 +431,28 @@ def _saved_rows(arm: Mapping[str, Any]) -> list[Row]:
 
 def load_runs(base_path: str, treat_path: str) -> tuple[dict[str, Any], list[ArmScores]]:
     """Two saved `--out` reports as a pair of arms: the baseline arm of each, named by its
-    file. Returns the first report. ValueError when the runs answered other questions (a
-    query, gold key set or kind, or their order, by `questions_sha256`) or read another
-    `--top-k`: rows pair by position, and a saved row keeps no gold key."""
+    file. Returns the first report. ValueError when a report records no `PAIRED_BY` key
+    or keeps a baseline row with no `ranks`, when the runs answered other questions (a
+    query, gold key set or kind, or their order, by `questions_sha256`), or when they read
+    another `--top-k`, `--op` or `--namespace-scope`: rows pair by position, and a saved
+    row keeps no gold key."""
     reports = [json.loads(Path(path).read_text()) for path in (base_path, treat_path)]
+    for path, report in zip((base_path, treat_path), reports, strict=True):
+        missing = [key for key in PAIRED_BY if key not in report]
+        if not missing and any("ranks" not in row for row in report["arms"][0]["rows"]):
+            missing.append("ranks in its rows")
+        if missing:
+            raise ValueError(
+                f"{path} records no {', '.join(missing)}: sweep again with this checkout's "
+                "--out to save a report that pairs"
+            )
     base, treat = reports
     if base["questions_sha256"] != treat["questions_sha256"]:
         raise ValueError("runs answered different questions; compare runs of one dataset")
-    if base["top_k"] != treat["top_k"]:
-        raise ValueError(f"runs read --top-k {base['top_k']} and {treat['top_k']}; use one")
+    for key in READ_WITH:
+        if base[key] != treat[key]:
+            flag = "--" + key.replace("_", "-")
+            raise ValueError(f"runs read {flag} {base[key]} and {treat[key]}; use one")
     return base, [
         ArmScores({"run": path}, _saved_rows(r["arms"][0]))
         for path, r in zip((base_path, treat_path), reports, strict=True)
@@ -373,9 +479,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--op",
         default="memory.search",
-        choices=OPS,
+        choices=SWEPT_OPS,
         help="the op each arm calls; search.query keys its hits by memory_key or source_uri "
-        "and ranks them within their section",
+        "and ranks them within their section, and knowledge.search keys each document by its "
+        "source_uri at its first hit",
     )
     p.add_argument(
         "--arms",
@@ -414,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
             dataset=saved["dataset"],
             questions_sha256=saved["questions_sha256"],
             k=int(saved["top_k"]),
+            op=saved["op"],
+            namespace_scope=saved["namespace_scope"],
             clusters=saved.get("clusters"),
         )
 
@@ -432,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
         print(e, file=sys.stderr)
         return 2
     clusters = cluster_keys(qs)
+    elsewhere = credited_elsewhere_ids(qs)
     shapes = dataset.get("_label_shapes") or []
     propensity: dict[str, float] = dict(dataset.get("_propensity_by_rank") or {})
     print(
@@ -444,6 +554,8 @@ def main(argv: list[str] | None = None) -> int:
             "  NOTE: every label came from ONE retrieval shape; an arm that reproduces that "
             "shape's ordering is favoured by construction (see the dataset _caveat)."
         )
+    if elsewhere is not None:
+        print(f"  gold credited elsewhere: {len(elsewhere)} of {len(qs)} questions")
     if propensity:
         lo = min(propensity.items(), key=lambda kv: int(kv[0]))
         hi = max(propensity.items(), key=lambda kv: int(kv[0]))
@@ -493,6 +605,8 @@ def main(argv: list[str] | None = None) -> int:
         dataset=args.dataset,
         questions_sha256=questions_digest(qs),
         k=args.top_k,
+        op=args.op,
+        namespace_scope=args.namespace_scope,
         clusters=clusters,
         questions=qs,
         propensity=propensity,
@@ -520,6 +634,8 @@ def gate_report(
     dataset: str,
     questions_sha256: str,
     k: int,
+    op: str,
+    namespace_scope: str,
     clusters: list[str] | None,
     questions: list[dict[str, Any]] | None = None,
     propensity: dict[str, float] | None = None,
@@ -529,14 +645,21 @@ def gate_report(
     overall and per query kind, the `--out` report, and the `--min-lb` gate on the last
     arm. Returns the exit code."""
     n = len(scored[0].rows)
+    # A document set's questions whose gold a run that did not ask them credited too.
+    asked = questions or []
+    elsewhere = credited_elsewhere_ids(asked)
     report: dict[str, Any] = {
         "dataset": dataset,
         "questions_sha256": questions_sha256,
         "top_k": k,
+        "op": op,
+        "namespace_scope": namespace_scope,
         "n": n,
         "clusters": clusters,
         "arms": [],
     }
+    if elsewhere is not None:
+        report["credited_elsewhere_share"] = round(len(elsewhere) / n, 4)
     base = scored[0]
     cl = {str(i): c for i, c in enumerate(clusters)} if clusters else None
     # Gate verdict on hit@k (a 0/1 label per question), each arm against the
@@ -555,13 +678,30 @@ def gate_report(
         )
         for s in scored[1:]
     ]
+    # The same comparisons on a document set's questions whose gold was credited elsewhere.
+    held = [
+        gate_from_args(
+            args,
+            elsewhere_labels(base, asked, k),
+            elsewhere_labels(s, asked, k),
+            judge=None,
+            clusters=cl,
+            seed=args.seed,
+            expected=elsewhere,
+            broken_a={i: "request_error" for i in elsewhere if base.rows[int(i)].error},
+            broken_b={i: "request_error" for i in elsewhere if s.rows[int(i)].error},
+        )
+        if elsewhere is not None
+        else None
+        for s in scored[1:]
+    ]
 
     def score_line(s: ArmScores, over: str) -> str:
         return f"MRR {s.mrr:.3f}  hit@{k} {s.recall_at(k):.3f}  over {len(s.answered)} {over}"
 
     last_lb = None
     last_kinds: dict[str, dict[str, BootResult] | int] = {}
-    for position, (s, g) in enumerate(zip(scored, [None, *gates], strict=True)):
+    for position, (s, g, h) in enumerate(zip(scored, [None, *gates], [None, *held], strict=True)):
         # The scores an arm shows: the baseline's over the requests it
         # answered, another arm's over the questions the gate paired. A
         # withheld pair shows none, and the baseline none when every pair is.
@@ -585,6 +725,7 @@ def gate_report(
                 "hit_rank": r.hit_rank,
                 "rr": round(r.rr, 4),
                 "returned": r.returned,
+                "ranks": r.ranks,
                 "error": r.error,
             }
             for r in s.rows
@@ -634,6 +775,14 @@ def gate_report(
                     entry["kinds"][kind]["vs_baseline"] = _boot_record(kr)
                     for metric, br in kr.items():
                         print(f"  {kind} {metric:<8} {br.line(scale=1.0, digits=3)}")
+        if h is not None:
+            entry["credited_elsewhere"] = h.as_dict()
+            print(f"  on the {len(elsewhere or ())} question(s) whose gold was credited elsewhere:")
+            for line in printed_lines(h, args):
+                print("    " + line)
+            if isinstance(h, GateResult) and not getattr(args, "gate", False):
+                interval = f"95% CI [{h.lb_pp:+.2f}, {h.ub_pp:+.2f}]"
+                print(f"    hit@{k} delta {h.delta_pp:+.2f} pp  {interval}  n={h.n}")
         if identical_rates:
             entry["identical_over_repeats"] = identical_rates[position]
         report["arms"].append(entry)

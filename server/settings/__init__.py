@@ -118,6 +118,11 @@ KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
 # (`server.insights.app.setting_notices`).
 AUDIT_READS_REQUIRED_SETTING = "audit_reads_required"
 
+# The deployment defaults of the collection limits on per-item content
+# (`server.core.per_item_scope.LIMIT_NAMES`); a value narrower than `any` waits for the
+# fleet (`server.insights.app.setting_gates`).
+PER_ITEM_DEFAULT_SETTINGS = ("knowledge_recall_per_item_default", "knowledge_bulk_per_item_default")
+
 # The cap on a mirrored source's permission bound, which the refusal of a larger bound and
 # `loom doctor`'s count of the sources read at the cap name.
 PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
@@ -174,10 +179,15 @@ VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
 VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
 VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
 VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+VECTOR_ORG_PARTS_SETTING = "vector_index_parts_per_org_max"
 
 # The chunks from which a namespace's documents graph pays off, which a dry run's
 # `below_min_size` warning names (`server.knowledge.domain.vector_method_reference`).
 VECTOR_MIN_CHUNKS_SETTING = "knowledge_vector_index_min_chunks"
+
+# The share of a scope's searches a graph does not serve past which it reads as not
+# helping, which a dry run's `rarely_served` warning names.
+VECTOR_NOT_HELPING_SETTING = "vector_method_not_helping_share"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -379,6 +389,10 @@ class Settings(
         analyst user, `LOOM_CH_READER_USER`). chDB runs every statement as its one user:
         it ignores a login and refuses `EXECUTE AS`."""
         return self.storage != "chdb"
+
+    def analysis_runs(self) -> bool:
+        """SQL requires operator opt-in and a separate ClickHouse user per statement."""
+        return self.ch_analysis_enabled and self.ch_users_per_statement()
 
     def provider_of(self, model: str) -> str:
         """The provider a job's `model` runs on (`server.core.llm_provider.provider_of`)."""
@@ -626,7 +640,9 @@ __all__ = [
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
     "VECTOR_MIN_CHUNKS_SETTING",
+    "VECTOR_NOT_HELPING_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_PARTS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",

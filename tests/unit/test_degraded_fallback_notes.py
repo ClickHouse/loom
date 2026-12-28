@@ -352,7 +352,7 @@ async def _rerank_pool(mp: pytest.MonkeyPatch) -> Any:
         return None
 
     out = _dupcheck_output(verdict="none")
-    mp.setattr(dupcheck.tsource, "tracker_source", lambda *_a: None)
+    mp.setattr(dupcheck.tsource, "tracker_source", lambda *_a: SimpleNamespace(reads_loom=_none))
     mp.setattr(dupcheck, "candidates", _none)
     mp.setattr(dupcheck, "_rerank_pool", _boom)
     mp.setattr(dupcheck, "_draft_text", lambda *_a: ("t", "b"))

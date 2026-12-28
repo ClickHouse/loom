@@ -242,6 +242,22 @@ def wanted_paths(from_path: str, specs: list[str], lang: str) -> list[str]:
     return list(out)
 
 
+def java_binding_path(path: str) -> str:
+    """One Java include to recheck when a same-stem JVM source changes.
+
+    A Java call can rely on a unique file only if every import candidate maps
+    back to this same include, including the other source languages.
+    """
+    if not path.endswith(EXTENSIONS["java"]):
+        return ""
+    parts = path.rpartition(".")[0].split("/")
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i] in LANG_DIRS:
+            parts[i] = "java"
+            break
+    return "/".join(parts) + ".java"
+
+
 def resolve_imports(from_path: str, specs: list[str], present: set[str], lang: str) -> list[str]:
     """The indexed files the imports name: per specifier, the first of its candidates
     `present` holds, unless that is the importing file itself or a Scala package object
@@ -523,6 +539,7 @@ __all__ = [
     "candidates",
     "import_specs",
     "is_platform",
+    "java_binding_path",
     "resolve_imports",
     "roots",
     "source_root",

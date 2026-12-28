@@ -175,7 +175,7 @@ def test_if_match_probe_does_not_disclose_another_users_hash(store) -> None:
         value="x",
         if_match_sha256="0" * 64,
     )
-    w = SimpleNamespace(input=inp, existing=None)
+    w = SimpleNamespace(input=inp, existing=None, asked=None)
     with pytest.raises(HTTPException) as exc:
         _run_as(_pinned("U"), lambda: _set_check_if_match(w))
     assert exc.value.status_code == 409
@@ -194,7 +194,8 @@ def test_absence_precondition_refuses_a_live_row_without_probing_another_user(
 
     async def checked(input):
         read = await write._set_fetch_existing(input, None)
-        await write._set_check_if_match(SimpleNamespace(input=input, existing=read.pair.served))
+        served = read.pair.served
+        await write._set_check_if_match(SimpleNamespace(input=input, existing=served, asked=None))
 
     monkeypatch.setattr(write, "_memory_set_phases", checked)
     present = MemorySetInput(

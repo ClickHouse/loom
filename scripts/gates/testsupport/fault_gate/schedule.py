@@ -19,8 +19,6 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from scripts.gates.testsupport.fault_gate import cases as content_cases
-
 PROFILES = ("postgres", "clickhouse", "lite", "content")
 # The gate's cases: the faults, the invariants (I4 on content shards alone) and the
 # two-store reconciliation.
@@ -39,10 +37,11 @@ LEASE_TTL_S = 24
 LANE_TTL_S = 10.0
 # How long F3 waits for a publication insert to be held before the run fails.
 HELD_S = 120.0
-# Under ClickHouse alone `memory.set` answers a new key before its search document is
-# stored, and a kill or an outage can lose the step that stores it. The embedding worker's
-# orphan scan takes such a row once it is ORPHAN_GRACE_S old, longer than F2 holds an
-# insert (60 s), on a pass at most ORPHAN_SCAN_S after the last (its idle interval).
+# Under ClickHouse alone `memory.set` answers before its search document is stored, and a
+# kill or an outage can lose the step that stores it. The embedding worker takes such a row
+# (by its orphan scan, or by filling a revision's stub once its hold ends) once it is
+# ORPHAN_GRACE_S old, longer than F2 holds an insert (60 s), on a pass at most ORPHAN_SCAN_S
+# after the last (its idle interval).
 ORPHAN_GRACE_S = 90
 ORPHAN_SCAN_S = 30
 # The oracle's checks in each profile: R compares Postgres with every replica, or under
@@ -322,6 +321,9 @@ def _content(_: int) -> tuple[Phase, ...]:
     """The registered content cases on the Postgres deployment with content shards, whose
     containers setup starts too, then the leakage file against the shards the cases left.
     The gate's own faults run in the postgres profile, and none reaches a shard."""
+    # Here, not at the top: cases.py builds its phases from this module's Phase and Step.
+    from scripts.gates.testsupport.fault_gate import cases as content_cases
+
     return (
         Phase("setup", 22),
         Phase("preload", 8, (Step("preload"), Step("workload_start"))),

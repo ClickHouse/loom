@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
 from server.memory.domain import decision_people as dp
 from server.memory.domain.decision_people import People, PersonRef
-from server.memory.domain.decision_schema import SCHEMA_FIELDS
+from server.memory.domain.decision_schema import SCHEMA_FIELDS, SCHEMA_NAME
 
 WRITER = "planner"
 
@@ -24,6 +25,110 @@ def test_the_extractor_as_decision_maker_reads_as_no_one() -> None:
     record = {"decision_maker": dp.MINING_PROCESS, "decision_maker_basis": "stated"}
     people = dp.read_people(record, writer_agent=dp.MINING_PROCESS)
     assert (people.decision_maker, people.decision_maker_basis) == (None, None)
+
+
+def test_only_the_extractor_as_maker_is_emptied_with_its_basis_and_ref() -> None:
+    held = {
+        "outcome": "Weekly releases",
+        "decision_maker": dp.MINING_PROCESS,
+        "decision_maker_basis": "self",
+        "decision_maker_ref": '{"name":"loom-decisions"}',
+    }
+    assert dp.without_extractor(held) == {
+        "outcome": "Weekly releases",
+        "decision_maker": "",
+        "decision_maker_basis": None,
+        "decision_maker_ref": None,
+    }
+    # A record an older build wrote holds no basis or ref key, and gains none.
+    older = {"outcome": "Weekly releases", "decision_maker": f" {dp.MINING_PROCESS} "}
+    assert dp.without_extractor(older) == {"outcome": "Weekly releases", "decision_maker": ""}
+    for maker in ("planner", "", "Dana Reyes", None):
+        assert dp.without_extractor({"decision_maker": maker}) is None
+    assert dp.without_extractor({"outcome": "Weekly releases"}) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "ref", "emptied"),
+    [
+        (dp.MINING_PROCESS, '{"name":"Dana Reyes"}', False),
+        ("Dana Reyes", json.dumps({"name": dp.MINING_PROCESS}), True),
+        (dp.MINING_PROCESS, "not json", True),
+    ],
+    ids=["ref-names-a-person", "ref-names-the-extractor", "unreadable-ref"],
+)
+def test_the_maker_is_emptied_by_the_name_read_people_serves(
+    text: str, ref: str, emptied: bool
+) -> None:
+    """Fails when the record reads and the decision reads disagree on a maker whose stored
+    name and ref differ: the ref's name wins in both, else the stored name."""
+    record = {"decision_maker": text, "decision_maker_ref": ref}
+    served = dp.read_people(record, writer_agent=WRITER).decision_maker
+    assert (served is None) is emptied
+    assert (dp.without_extractor(record) is not None) is emptied
+
+
+def test_a_record_read_serves_the_extractor_as_maker_empty_as_the_backfill_stores_it() -> None:
+    """Fails when a record read serves a decision that names the extractor as its maker
+    otherwise than the maker backfill stores it, or touches any other record."""
+    record = {"outcome": "Weekly releases", "decision_maker": dp.MINING_PROCESS}
+    states = {"outcome": "value", "decision_maker": "value", "decision_maker_basis": "unknown"}
+    served, field_states = dp.served_record(SCHEMA_NAME, record, states)
+    assert served == dp.without_extractor(record)
+    assert field_states == {
+        "outcome": "value",
+        "decision_maker": "absent",
+        "decision_maker_basis": "unknown",
+    }
+    assert record["decision_maker"] == dp.MINING_PROCESS  # the stored record is not changed
+    assert dp.served_record("incident", record, states) == (record, states)
+    named = {"decision_maker": "Dana Reyes"}
+    assert dp.served_record(SCHEMA_NAME, named, {"decision_maker": "value"}) == (
+        named,
+        {"decision_maker": "value"},
+    )
+
+
+def _conflict(
+    field: str, prior: object, incoming: object, *, fold: str = "1", schema: str = SCHEMA_NAME
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        schema_name=schema,
+        field_name=field,
+        prior_value=prior,
+        incoming_value=incoming,
+        prior_record_id=f"prior-{fold}",
+        incoming_record_id=f"incoming-{fold}",
+    )
+
+
+def test_a_conflict_read_leaves_out_the_maker_rows_of_a_fold_naming_the_extractor() -> None:
+    """Fails when a conflict read serves the extractor as a decision's maker, or the basis
+    or ref beside it, on either side of a fold, or leaves out any other row: as served, the
+    extractor's record holds no maker, and an empty field disagrees with nothing."""
+    extractor, dana, sam = (json.dumps({"name": n}) for n in (dp.MINING_PROCESS, "Dana", "Sam"))
+    mined = [
+        _conflict("decision_maker", dp.MINING_PROCESS, "Dana"),
+        _conflict("decision_maker_basis", "self", "stated"),
+        _conflict("decision_maker_ref", extractor, dana),
+        _conflict("outcome", "Monthly releases", "Weekly releases"),
+    ]
+    by_ref = [  # the stored names agree; the prior ref names the extractor
+        _conflict("decision_maker_basis", "self", "stated", fold="2"),
+        _conflict("decision_maker_ref", extractor, dana, fold="2"),
+    ]
+    sent = [_conflict("decision_maker", "Dana", dp.MINING_PROCESS, fold="3")]
+    people = [
+        _conflict("decision_maker", "Dana", "Sam", fold="4"),
+        _conflict("decision_maker_basis", "asserted", "stated", fold="4"),
+    ]
+    ref_wins = [  # the prior ref names a person, which the reads serve over the name
+        _conflict("decision_maker", dp.MINING_PROCESS, "Sam", fold="5"),
+        _conflict("decision_maker_ref", dana, sam, fold="5"),
+    ]
+    other = [_conflict("decision_maker", dp.MINING_PROCESS, "Dana", fold="6", schema="incident")]
+    served = dp.served_conflicts([*mined, *by_ref, *sent, *people, *ref_wins, *other])
+    assert served == [mined[3], *people, *ref_wins, *other]
 
 
 def test_the_writing_agent_with_no_stored_basis_reads_self() -> None:

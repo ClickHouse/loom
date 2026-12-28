@@ -25,6 +25,7 @@ import { nameFamilies } from "../lib/nameFamilies";
 import { isSystemKind } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { isNamespaceAdmin } from "../lib/role";
+import { roleOnNamespace } from "../lib/namespaceRole";
 import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
@@ -581,7 +582,8 @@ function inviteReason(
   const row = known.find((r) => r.namespace === namespace);
   if (!row && read.loading) return ROLE_LOADING;
   if (!row && read.unread) return unreadLine(false, namespace);
-  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace, row?.token_role);
+  const held = roleOnNamespace(whoami, known, namespace);
+  return manageLine(whoami, holdsDirectRow(known, namespace), row?.kind === "code", namespace, held);
 }
 
 /** The folded group a row belongs in, from the server's `kind`; a collection is set apart

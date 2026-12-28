@@ -38,15 +38,23 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
     "server.insights.app.compliance_sections": (_NONE, "each client's ORIGIN, a host a pack names"),
     "server.knowledge.app.archive_leg": (_NONE, "the turn's error classes; its judge's turn"),
+    "server.knowledge.app.boilerplate": (
+        _NONE,
+        "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
+        "upstream",
+    ),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
+    "server.knowledge.app.connections": (_NONE, "source_covering's sync-state keys and kinds"),
     "server.knowledge.app.crawl_authority": (_UNDER, "source_sync._sync_turn, the op's scope"),
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
+    "server.knowledge.app.decision_mining": (_NONE, "_notices: a sync state read"),
     "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
+    "server.knowledge.app.github_boards": (_UNDER, "source_sync_github's board step: the turn's"),
     "server.knowledge.app.ingest_run": (
         _NONE,
         "dependency_checks.down with no source to probe; _vendor's errors",
@@ -55,9 +63,11 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
+    "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),
+    "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
     "server.knowledge.app.person_directory": (
         _OPENS,
-        "member_names: live_scope on the workspace's drawer",
+        "member_names: live_scope on the workspace's drawer; lookup: on each credential's",
     ),
     "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
@@ -67,6 +77,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
+    "server.knowledge.app.source_covering": (_UNDER, "the sync turn's; sources' add and rotate"),
     "server.knowledge.app.source_draw": (
         _NONE,
         "each kind's METHOD_CLASSES and recording.credential_key, which send nothing",
@@ -96,7 +107,6 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.turn_backfill": (_OPENS, "run_backfill: sync_scope per source"),
     "server.knowledge.app.worklist": (_NONE, "a notice's digest: namespace title, controls row"),
     "server.live.app.broker": (_OPENS, "_attempt: budget_scope around a leg's runner"),
-    "server.memory.app.decision_extract": (_NONE, "copy_mining_hold: a sync state read"),
     "server.tracker.app.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
 }
 

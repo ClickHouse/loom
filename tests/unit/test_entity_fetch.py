@@ -723,6 +723,28 @@ async def test_the_joined_records_read_masked_under_a_hidden_key_column(
     assert masked.counted == [("customer_id", "fetch", 1)]
 
 
+async def test_a_record_whose_catalogue_columns_cannot_be_read_is_refused(
+    masked: Masked, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record whose namespace hides a name from the reader is served, whole
+    or masked, while the columns its catalogue fills it from cannot be read: the read
+    refuses with 503 `field_classes_unavailable`."""
+
+    async def unread(*_: Any) -> Any:
+        raise OSError("the catalogue declaration could not be read")
+
+    monkeypatch.setattr(catalogues, "record_columns", unread)
+
+    with pytest.raises(field_masking.FieldClassesUnavailable) as refused:
+        await _get()
+
+    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
+        503,
+        "field_classes_unavailable",
+    )
+    assert masked.counted == []
+
+
 async def test_a_reader_with_every_class_reads_the_record_whole(
     masked: Masked, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

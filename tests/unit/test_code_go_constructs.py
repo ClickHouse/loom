@@ -376,3 +376,54 @@ def test_lane_modules_stay_outside_the_extractor_stamp() -> None:
         "go_receivers.py" in NON_EXTRACTOR_MODULES and "go_implementors.py" in NON_EXTRACTOR_MODULES
     )
     assert lang_go.__name__ == "server.code.domain.extract.lang_go"
+
+
+@pytest.mark.parametrize(
+    "header,tag",
+    [
+        (b"// +build linux\n\n", "linux"),
+        (b"\t//+build linux,amd64 darwin\r\n\r\n", "linux && amd64 || darwin"),
+        (b"// +build linux darwin\n// +build arm64\n\n", "(linux || darwin) && (arm64)"),
+        (b"// +build android\n\n// Package store\n", "android"),
+        (b"// +build windows\n\n// +build misplaced\n", "windows"),
+        (b"  //go:build arm64\n\n", "arm64"),
+        (b"\xef\xbb\xbf//go:build !windows\n", "!windows"),
+        (b"//go:build (arm64 || amd64) && linux\n// +build linux\n\n", "(arm64 || amd64) && linux"),
+        (b"/* license */\n\t//go:build linux\n", "linux"),
+        (b"// license\n" * 250 + b"//go:build linux\n", "linux"),
+        (b"/*\n//go:build linux\n*/\n", ""),
+        (b"/* license */ //go:build linux\n", ""),
+        (b"// +build linux\n", ""),
+        (b"// +buildx darwin\n\n", ""),
+        (b"// go:build linux\n\n", ""),
+        (b"//go:builder windows\n\n", ""),
+    ],
+)
+def test_go_build_header_distinguishes_platform_methods(header: bytes, tag: str) -> None:
+    from server.code.domain.index.overlay_merge import build_constrained
+
+    body = b"package store\ntype Page struct{}\nfunc (Page) Flush() {}\n"
+    word = "store.store::Page::Flush"
+    plain = _sym(parse_go("store/plain.go", body), word)
+    pf = parse_go("store/other.go", header + body)
+    method = _sym(pf, word)
+    assert method.signature == ("() [go:build " + tag + "]" if tag else "()")
+    assert (method.id != plain.id) == bool(tag)
+    assert build_constrained(pf.path, [{"signature": method.signature}]) == bool(tag)
+
+
+def test_go_build_text_after_package_is_ordinary_source() -> None:
+    source = b"package local\n//go:build linux\nfunc A() {}\nconst markup = \x60\n//go:build windows\n\x60\n"
+    assert all("[go:build" not in s.signature for s in parse_go("a.go", source).symbols)
+
+
+def test_long_go_build_expression_cannot_multiply_into_every_signature() -> None:
+    prefix = b"//go:build " + b"amd64 || " * 500
+
+    def method(arch: bytes):
+        pf = parse_go("store/other.go", prefix + arch + b"\n\npackage store\nfunc Flush() {}\n")
+        return _sym(pf, "store.store::Flush")
+
+    one, two = method(b"linux"), method(b"windows")
+    assert one.id != two.id
+    assert "[go:build " in one.signature and len(one.signature) < 2100

@@ -62,11 +62,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.core.ch_statement_text import (  # noqa: E402
-    _DIGEST_LITERALS,
-    _DIGEST_WS,
-    statement_digest,
-)
+from server.core.ch_statement_text import masked_statement, statement_digest  # noqa: E402
 
 SHAPES_PATH = Path(__file__).with_name("shapes.txt")
 HEAD_CHARS = 200
@@ -157,7 +153,8 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing, but the grant map's read answers its
+    one row: no grants)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
         self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
@@ -165,9 +162,10 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = [] if self._rows is None else self._rows(sql, params)
+        if not rows and "groupArray((namespace, rank, classes))" in sql:
+            rows = [{"grants": [], "expires_at": None}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,
@@ -421,8 +419,7 @@ def shape_of(sql: str) -> str:
 
 
 def masked_head(sql: str) -> str:
-    flat = _DIGEST_WS.sub(" ", str(sql or "")).strip()
-    return _DIGEST_LITERALS.sub("?", flat)[:HEAD_CHARS].rstrip()
+    return masked_statement(sql)[:HEAD_CHARS].rstrip()
 
 
 def collect(runs: Sequence[CaseRun]) -> dict[str, Shape]:

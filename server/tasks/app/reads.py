@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import time
 
+from server.auth import namespace_labels
 from server.code.app.call_identity import own_actor_spellings
 from server.knowledge.app.readable import readable_subset
 from server.tasks.api.models_task import (
@@ -21,6 +23,7 @@ from server.tasks.api.models_task import (
     TaskUpdatesInput,
     TaskUpdatesOutput,
 )
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
     _caller_subject,
@@ -38,13 +41,15 @@ from server.tasks.domain import cursors as task_cursors
 from server.tasks.domain.reminders import REMINDER_KIND
 from server.tasks.store import questions as questions_store
 from server.tasks.store import repo as repo
+from server.tasks.store.rows import CHECKED_COLUMNS, LINE_COLUMNS
 
 
 async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
     task = await repo.fetch_task(input.org, input.task_id)
     if task is None or not await _readable(task):
         return TaskGetOutput(found=False, task=None)
-    return TaskGetOutput(found=True, task=_payload(task))
+    admitted = await per_item.admitted_answers(input.org, (task,))
+    return TaskGetOutput(found=True, task=_payload(task, admitted))
 
 
 async def handle_task_list(input: TaskListInput) -> TaskListOutput:
@@ -53,37 +58,46 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
         subject = _caller_subject()
         if not subject:
             return TaskListOutput(tasks=[], truncated=False)
-        rows = await repo.list_tasks(
+        rows = await per_item.listed(
             input.org,
-            from_subject=subject,
-            statuses=list(input.statuses) or None,
-            kinds=input.kinds or None,
-            # A reminder has no poster side, whatever the token's subject is.
-            exclude_kinds=sorted({REMINDER_KIND, *(_hidden_kinds() or ())}),
-            limit=input.limit + 1,
-            fields=input.fields or None,
-            newest_first=input.newest_first,
-            for_me=me,
+            lambda left: repo.list_tasks(
+                input.org,
+                from_subject=subject,
+                statuses=list(input.statuses) or None,
+                kinds=input.kinds or None,
+                # A reminder has no poster side, whatever the token's subject is.
+                exclude_kinds=sorted({REMINDER_KIND, *(_hidden_kinds() or ())}),
+                limit=input.limit + 1,
+                fields=input.fields or None,
+                newest_first=input.newest_first,
+                for_me=me,
+                left_out=left,
+            ),
         )
     else:
         if not input.inbox:
             raise _invalid("name an inbox or set posted_by_me")
         await _load_readable_inbox(input.org, input.inbox)
-        rows = await repo.list_tasks(
+        rows = await per_item.listed(
             input.org,
-            inbox=input.inbox,
-            statuses=list(input.statuses) or None,
-            kinds=input.kinds or None,
-            exclude_kinds=_hidden_kinds(),
-            posted_by=input.posted_by,
-            owner=input.owner,
-            limit=input.limit + 1,
-            fields=input.fields or None,
-            newest_first=input.newest_first,
-            for_me=me,
+            lambda left: repo.list_tasks(
+                input.org,
+                inbox=input.inbox,
+                statuses=list(input.statuses) or None,
+                kinds=input.kinds or None,
+                exclude_kinds=_hidden_kinds(),
+                posted_by=input.posted_by,
+                owner=input.owner,
+                limit=input.limit + 1,
+                fields=input.fields or None,
+                newest_first=input.newest_first,
+                for_me=me,
+                left_out=left,
+            ),
         )
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
+    admitted = await per_item.admitted_answers(input.org, rows)
     out = []
     for r in rows:
         if input.fields:
@@ -91,12 +105,21 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             for k in ("brief", "outcome"):
                 if k in d:
                     d[k] = _loads(d[k], {})
+            # The line's text as the caller reads it; its columns are the server's own.
+            reason, outcome = per_item.task_text(r, d.get("outcome"), admitted)
+            if "reason" in d:
+                d["reason"] = reason
+            if "outcome" in d:
+                d["outcome"] = outcome
+            for k in CHECKED_COLUMNS:
+                if k not in input.fields or k in LINE_COLUMNS:
+                    d.pop(k, None)
             d["task_id"] = str(d.get("task_id", ""))
             out.append(d)
         else:
             # As it is: the transport makes the JSON-mode dump of the answer, and cuts a
             # brief or an outcome its encoder cannot write.
-            out.append(_payload(r).model_dump())
+            out.append(_payload(r, admitted).model_dump())
     return TaskListOutput(tasks=out, truncated=truncated)
 
 
@@ -106,9 +129,9 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
     me = await own_actor_spellings(input.org)
     if input.inbox:
         await _load_readable_inbox(input.org, input.inbox)
-        rows = await repo.inbox_counts(input.org, inbox=input.inbox, me=me)
+        rows = await per_item.counts(input.org, inbox=input.inbox, me=me)
     else:
-        rows = await repo.inbox_counts(input.org, namespace=input.namespace, me=me)
+        rows = await per_item.counts(input.org, namespace=input.namespace, me=me)
     questions: list[QuestionCount] = []
     read: list[str] = []
     if input.question_namespaces:
@@ -116,6 +139,10 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
         # it asked about; an unreadable name is left out, never refused.
         subset = await readable_subset(input.org, input.namespace, input.question_namespaces)
         read = subset if input.namespace in input.question_namespaces else subset[1:]
+        left = await per_item.sets_left_out(
+            input.org, lambda: questions_store.question_line_sets(input.org, read)
+        )
+        counted = await questions_store.question_counts(input.org, read, me, left=left)
         questions = [
             QuestionCount(
                 namespace=str(r["namespace"]),
@@ -124,7 +151,7 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
                 n=int(r["n"]),
                 oldest=r.get("oldest"),
             )
-            for r in await questions_store.question_counts(input.org, read, me)
+            for r in counted
         ]
     return TaskCountsOutput(
         counts=[
@@ -156,6 +183,7 @@ async def handle_task_history(input: TaskHistoryInput) -> TaskHistoryOutput:
         inbox=str(task["inbox"]),
         since_seq=input.since_seq,
         limit=input.limit + 1,
+        keep=functools.partial(per_item.served, input.org),
     )
     return TaskHistoryOutput(
         found=True,
@@ -178,26 +206,33 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
     started = time.monotonic()
     deadline = started + input.wait_seconds
     warning_scope = _warning_read_filters()
-    # No store holds a seq past `SEQ_MAX`, so the read takes a cursor past it as it: no
-    # event is after either.
-    since_seq = min(input.since_seq, SEQ_MAX)
+    # Past the events the caller is not served too, so a wake never reads them again.
+    cursor = input.since_seq
     while True:
-        rows = await repo.events_since(
+        # Each pass checks the items' lists anew, not on what an earlier pass found.
+        namespace_labels.renew_items_memo()
+        rows, read_to = await repo.events_since(
             input.org,
-            since_seq=since_seq,
+            # No store holds a seq past `SEQ_MAX`, so the read takes a cursor past it as it:
+            # no event is after either.
+            since_seq=min(cursor, SEQ_MAX),
             lag_s=task_cursors.LAG_SECONDS,
             inbox=input.inbox,
             from_subject=subject,
             warning_scope=warning_scope,
             limit=input.limit,
+            keep=functools.partial(per_item.events_served, input.org),
         )
+        # A read that moved past only such events reads on at once: it may have stopped
+        # at its pages (`repo.EVENT_PAGES_MAX`) with served events still ahead.
+        passed, cursor = read_to > cursor, max(cursor, read_to)
         remaining = deadline - time.monotonic()
         if rows or remaining <= 0:
             break
-        await task_wakeups.wait(key, remaining)
-    next_seq = int(rows[-1]["seq"]) if rows else input.since_seq
+        if not passed:
+            await task_wakeups.wait(key, remaining)
     return TaskUpdatesOutput(
         events=[_event_payload(r) for r in rows],
-        next_seq=next_seq,
+        next_seq=cursor,
         waited_ms=int((time.monotonic() - started) * 1000),
     )

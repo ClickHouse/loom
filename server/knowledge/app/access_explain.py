@@ -41,7 +41,7 @@ from server.knowledge.api.models_access_explain import (
     KnowledgeAccessExplainInput,
     KnowledgeAccessExplainOutput,
 )
-from server.knowledge.app import copy_freshness, source_access
+from server.knowledge.app import copy_freshness, mirror_readiness, source_access
 from server.knowledge.domain import access_list, group_cap
 from server.knowledge.domain.access_explain import (
     ACCESS_CODES,
@@ -185,14 +185,12 @@ def _stopped(row: dict[str, Any]) -> bool:
     """Whether every read leaves out the copies of the source `row` names whatever their
     lists say: any mirrored source's while sign-in is off, since no read then serves a
     mirrored copy (`source_access._reads_mirrors`), and a connected or crawl source's
-    while mirrored sources are off, since the owner's standing and the crawl's shape that
-    a read checks (`source_access._eligible_sources`) need the setting on."""
+    while this replica serves no per-item path (`mirror_readiness.serving_now`), since the
+    owner's standing and the crawl's shape that a read checks
+    (`source_access._eligible_sources`) need it to."""
     if not settings.auth_actually_required():
         return True
-    return (
-        row["credential_mode"] in ("connected", "crawl")
-        and not settings.knowledge_mirrored_sources_enabled
-    )
+    return row["credential_mode"] in ("connected", "crawl") and not mirror_readiness.serving_now()
 
 
 async def _copies(org: str, namespace: str, item: str, *, every_source: bool) -> list[_Copy]:
@@ -272,7 +270,7 @@ async def _admitted(
     restricted = not collection and await directory().is_restricted(org, namespace)
     if restricted and not settings.restricted_serve:
         return None
-    if await _granted(org, namespace, person.subject, direct=restricted):
+    if await _granted(org, namespace, person, direct=restricted):
         return "namespace_grant"
     if not person.named or org in ORG_FREE:
         return None
@@ -286,14 +284,21 @@ async def _admitted(
     return None if repository else "org_admin"
 
 
-async def _granted(org: str, namespace: str, subject: str, *, direct: bool) -> bool:
-    """Whether `namespace` is `subject`'s own personal collection, or a grant gives them
-    viewer on it: with `direct`, one held under their own spellings alone. A grant read
-    that fails is noted (`fail_closed`), never read as none."""
+async def _granted(org: str, namespace: str, person: _Person, *, direct: bool) -> bool:
+    """Whether `namespace` is the person's own personal collection, or a grant gives them
+    viewer on it: with `direct`, one held under their own spellings alone. A person with a
+    verified email is an account, whose grants are read as an account's
+    (`authz.account_grant_role`), whatever its handle; any other principal is read by its
+    name, the public principal by its own rows. A grant read that fails is noted
+    (`fail_closed`), never read as none."""
+    subject = person.subject
     if principal_id(subject, USER) and namespace == personal_name(org, subject):
         return True
-    read = authz.grant_role_for if direct else authz.subject_grant_role
-    role = await read(org, namespace, subject)
+    if person.reader.emails:
+        role = await authz.account_grant_role(org, namespace, subject, direct=direct)
+    else:
+        read = authz.grant_role_for if direct else authz.subject_grant_role
+        role = await read(org, namespace, subject)
     return role is not None and role >= Role.VIEWER
 
 

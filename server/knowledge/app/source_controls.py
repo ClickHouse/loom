@@ -91,6 +91,7 @@ from server.knowledge.domain.source_controls import (
     decode_controls,
     defaults,
     digest_sorted,
+    disclosure_of,
     kind_not_ready,
     live_buckets,
     merge,
@@ -127,9 +128,9 @@ CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _MOVED = "This source's retention changed meanwhile. Review it and save again."
-_WINDOW_UNREADABLE = (
+_CONTROLS_UNREADABLE = (
     "Loom couldn't read this source's controls: save its retention again, on or off, then "
-    "set its first-run window."
+    "make this change."
 )
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
 _CHECK_REQUIRED = "Loom needs a finished Zoom check first."
@@ -554,6 +555,8 @@ class GovernanceView:
     # source, whose entry keeps its own (a Slack source's, from its channels' read).
     backfill_days: int | None = None
     unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
+    disclosure: str = "declassify_role"  # `off` when unreadable: no disclosure is offered
+    mining_json: str = ""  # the mining options as stored, raw; '' when unreadable
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set; `backfill_days` only when a window is
@@ -579,6 +582,7 @@ class GovernanceView:
             "secret_allow_pattern_count": self.secret_allow_pattern_count,
             "exclude_authors": self.exclude_authors,
             "bot_threads": self.bot_threads,
+            "disclosure": self.disclosure,
         }
 
 
@@ -751,6 +755,8 @@ def _view(
         ),
         backfill_days=controls.backfill_days,
         unfurl_json=controls.unfurl_json,
+        disclosure="off" if controls_unreadable else controls.disclosure,
+        mining_json=controls.mining_json,
     )
 
 
@@ -761,6 +767,19 @@ def _bot_threads_view(rule: BotThreads) -> dict[str, Any]:
         "keep_channels": list(rule.keep_channels),
         "keep_authors": list(rule.keep_authors),
     }
+
+
+async def disclosures(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource]
+) -> dict[str, str]:
+    """The disclosure option each mirrored source stores (`disclosure_of`). A mirrored
+    source is the one `knowledge.source.update` sets the option on, and it takes no
+    governance view. One statement, whatever the count, and none with no mirrored source."""
+    mirrored = [s for s in sources if s.access == domain.MIRRORED_ACCESS]
+    if not mirrored:
+        return {}
+    rows = await store.read_controls(org, namespace, [s.name for s in mirrored])
+    return {s.name: disclosure_of(rows.get(s.name), s.source_id) for s in mirrored}
 
 
 async def is_admin(org: str, namespace: str) -> bool:
@@ -891,8 +910,9 @@ async def _checked(
 ) -> tuple[KnowledgeSource, SourceState]:
     """The source a save names and its state, read outside the sources lease, once every
     refusal that needs no plan has passed: a source that takes no retention, fields it
-    does not take, unreadable changes, a window alone over a controls row that does not
-    decode, and a fleet behind for a write."""
+    does not take, unreadable changes, a save over a controls row that does not decode
+    that would keep fields it does not send (`_keeps_unsent`), and a fleet behind for a
+    write."""
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
     require_retention_governable(src)
@@ -909,10 +929,10 @@ async def _checked(
     state = await read_state(src)
     if not state.changes_readable:
         raise _change_unreadable(state)
-    if state.stored is None and _window_alone(input):
+    if state.stored is None and _keeps_unsent(input):
         # The defaults it would be saved beside would undo the retention, scope and
         # secret policy the row holds.
-        raise PreconditionFailedError(_WINDOW_UNREADABLE, reason=RETENTION_UNREADABLE)
+        raise PreconditionFailedError(_CONTROLS_UNREADABLE, reason=RETENTION_UNREADABLE)
     if not input.dry_run:
         await require_controls_fleet(src.kind, input.retention_days or 0, assigned=assigned)
     return src, state
@@ -945,14 +965,12 @@ def _window_sent(input: KnowledgeSourceSetRetentionInput) -> bool:
     return input.backfill_days is not None or input.backfill_all
 
 
-def _window_alone(input: KnowledgeSourceSetRetentionInput) -> bool:
-    """Whether a save sends the first-run window and no retention field."""
-    return (
-        _window_sent(input)
-        and input.retention_days is None
-        and not input.retention_scope
-        and input.follow_store is None
-    )
+def _keeps_unsent(input: KnowledgeSourceSetRetentionInput) -> bool:
+    """Whether a save sends no `retention_days`, the one field whose save rewrites the
+    whole controls row by design: it keeps every field it does not send as stored. A
+    `follow_store` save is one, since it goes in a save of its own (`_refuse_follow`): it
+    writes the row it read with the switch turned."""
+    return input.retention_days is None
 
 
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
@@ -1130,12 +1148,9 @@ async def _follow_on(
     after = replace(before, follow_store=True)
     current = await store_check.read_check(src)
     shown = store_check.view(current, utc_now())
-    unreadable = state.stored is None
     if shown.state != "done":
         if input.dry_run:
-            return await _answer(
-                src, before, changed=False, unreadable=unreadable, store_check=shown
-            )
+            return await _answer(src, before, changed=False, store_check=shown)
         raise _check_required(shown)
     held = await _held(src)
     now = utc_now()
@@ -1144,14 +1159,7 @@ async def _follow_on(
     if input.dry_run:
         would = await would_delete_answer(plan, as_of, held, with_hash=True)
         would.store_check = shown
-        return await _answer(
-            src,
-            before,
-            changed=False,
-            unreadable=unreadable,
-            would_delete=would,
-            store_check=shown,
-        )
+        return await _answer(src, before, changed=False, would_delete=would, store_check=shown)
     deletes = bool(plan.items)
     if deletes:
         await _confirmed(src, input, plan, as_of, held)
@@ -1172,8 +1180,6 @@ async def _follow_on(
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
         elif not moved:
-            if state.stored is None:  # rewrite an unreadable row with the values in force
-                await write_controls(src, before, actor=writer_actor(), raw_scope="")
             change = await _open_change_row(
                 src,
                 plan.items,
@@ -1241,7 +1247,7 @@ async def _follow_off(
     before = stored.controls
     after = replace(before, follow_store=False)
     if input.dry_run:
-        return await _answer(src, before, changed=False, unreadable=state.stored is None)
+        return await _answer(src, before, changed=False)
     ids = [follow_change_id(src.source_id), *_applied_check_ids(state)]
     async with source_ops.sources_lease(input.org, input.namespace):  # re-read, compare, write
         with sequential_reads():

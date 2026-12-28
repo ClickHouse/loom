@@ -50,7 +50,7 @@ from server.knowledge.app import (
     source_sync_recording,
 )
 from server.knowledge.app import sources as app
-from server.knowledge.domain import access_list, recording_scope
+from server.knowledge.domain import access_list, mining, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.kinds import recording as recording_kind
@@ -131,7 +131,7 @@ def test_an_attendees_source_is_mirrored_governed_and_never_mined_or_served() ->
     src = _attendees_source()
     assert domain.recording_mirrored(src) and domain.mirror_synced(src)
     assert domain.governed(src)
-    assert not domain.served(src) and not domain.mines(src)
+    assert not domain.served(src) and not mining.served_mines(src)
     # An older build reads no scope, so it never writes this source's meetings at all.
     assert domain.id_list_config(src) is None
     plain = _scoped()

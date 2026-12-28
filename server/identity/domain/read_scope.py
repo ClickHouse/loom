@@ -457,6 +457,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_pr_decisions": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
+    "code.repo.update": _CODE_INDEX,
     "code.repo_group.delete": _CODE_INDEX,
     "code.repo_group.list": _CODE_INDEX,
     "code.repo_group.set": _CODE_INDEX,
@@ -475,6 +476,11 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.trace": _CODE_INDEX,
     "code.verify": _CODE_INDEX,
     "code.verify_citations": _CODE_INDEX,
+    # Apart from `knowledge.`: a draft's memory citations read memory rows.
+    "knowledge.citations.check": (
+        "namespace documents, and a draft's memory citations read through memory.get under "
+        "the caller's read scope, so a narrowed token reads only its own user's rows"
+    ),
     # The groups below are planes with no path to memory rows.
     "tracker.": "tracker records: issues and their sources, no user's memory",
     "knowledge.": "namespace documents: access is the namespace's; the user column is authorship",
@@ -588,6 +594,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "working_memory.set": "a write",
     "working_memory.append": "a write",
     "working_memory.replace": "a write",
+    "working_memory.compact": "a write",
     "working_memory.delete": "a write",
     "profile.set": "a write",
     "profile.append": "a write",
@@ -687,10 +694,17 @@ def honours_read_scope(op_name: str) -> bool:
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
 
 
+_RECORDS_FOR_AUDIENCE = (
+    "records written for no one user, under the label scope of what both the caller and "
+    "the audience read; what that cut is counted (server.memory.app.records)"
+)
 # Ops a read for an audience may call though a token pinned to one user may not
-# (`honours_read_scope`: their rows carry no user to narrow by), with the reason.
+# (`honours_read_scope`: their rows carry no user to narrow by, or, as records, are keyed
+# without one), with the reason.
 AUDIENCE_SCOPED_OPS: dict[str, str] = {
     "live.query": "each call reads only what the audience reads (server.live.app.reach)",
+    "memory.record.history": _RECORDS_FOR_AUDIENCE,
+    "memory.record.query": _RECORDS_FOR_AUDIENCE,
 }
 
 

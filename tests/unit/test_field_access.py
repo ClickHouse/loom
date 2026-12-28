@@ -5,22 +5,35 @@ reads."""
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from server.auth import authz, field_access, gateway, reach, sharing
+from server.auth import (
+    authz,
+    delegation,
+    fail_closed,
+    field_access,
+    gateway,
+    reach,
+    service_accounts,
+    sharing,
+)
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache
-from server.core.field_classes import EVERY, Held
+from server.core.field_classes import EVERY, Declaration, Held, OrgClasses
 from server.core.principals import bot_of
-from server.operations.base import Role
+from server.knowledge.app import field_masking
+from server.operations.base import Role, grant_rank, rank_role
 from server.settings import settings
 from tests.unit.audience_forms import FORMS, gate_reach
 from tests.unit.principals import acting_as, principal
 
 ORG, NS = "acme", "support"
+# The tree's two reads the `world` fixture stands in for.
+_ROW_REACH, _SUBJECT_GRANT_ROLE = authz.row_reach, authz.subject_grant_role
 # A person reading for themselves: the audience is the person the request reads as.
 PERSON = reach.Reach(
     org=ORG, person="u1", audience=reach.Audience("user", name="u1", sent="user:u1")
@@ -498,3 +511,277 @@ async def test_an_admins_narrowed_read_refuses_when_a_grant_cannot_be_read(
         pytest.raises(ConnectionError),
     ):
         await field_access.held(ORG, NS)
+
+
+# ── A role that cannot be read ───────────────────────────────────────────────
+
+
+def _roles_read(world: _World, monkeypatch: pytest.MonkeyPatch, *, gate: bool = False) -> set[str]:
+    """Bind the tree's `subject_grant_role` back, and with `gate` its `row_reach` too, over
+    stand-ins one read down: a subject's role is its grant's rank in the world, its
+    spellings are the subject alone and its creator is the world's. The role statement
+    fails for each subject the returned set names."""
+    unread: set[str] = set()
+
+    async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        if unread.intersection(spellings):
+            raise ConnectionError("down")
+        held = world.grants.get(spellings[0], {})
+        return rank_role(held.get(namespace, (0, frozenset()))[0])
+
+    async def gate_spellings(org: str, subject: str, grants: grant_cache.GrantMap) -> list[str]:
+        return [subject]
+
+    async def inheriting_creator(org: str, subject: str) -> str | None:
+        return world.creators.get(subject)
+
+    if gate:
+        monkeypatch.setattr(authz, "row_reach", _ROW_REACH)
+    monkeypatch.setattr(authz, "subject_grant_role", _SUBJECT_GRANT_ROLE)
+    monkeypatch.setattr(authz, "read_grant_role", read_grant_role)
+    monkeypatch.setattr(authz, "gate_spellings", gate_spellings)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", inheriting_creator)
+    return unread
+
+
+def _account_under_an_admin(world: _World, account: str = "sa:ci", caller: str = "u1") -> None:
+    """`account` holds a viewer grant of its own that lists `contact`, and inherits from
+    `u2`, an admin by grants; `caller`'s grant lists `contact` and `customer_id`."""
+    world.grant(caller, "contact", "customer_id")
+    world.grant(account, "contact")
+    world.grant("u2", rank=grant_rank("admin"))
+    world.creators[account] = "u2"
+
+
+@pytest.mark.parametrize(
+    ("auth", "reach_bound"),
+    [
+        (_carried("u1", "sa:ci"), True),
+        (_carried("u1", "sa:ci"), False),
+        (principal("viewer", subject="u1", act="sa:ci"), True),
+    ],
+    ids=["carried", "carried-no-reach", "delegation"],
+)
+async def test_a_read_through_an_account_whose_own_grant_cannot_be_read_shows_what_its_grant_lists(
+    world: _World, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, reach_bound: bool
+) -> None:
+    """On a namespace that is no collection, a read that runs through a service account
+    whose own grant could not be read (a trusted caller, with a reach bound or none, or the
+    bot of a delegation) shows the classes the caller reads and the account's grant lists,
+    for a member and for an admin."""
+    _account_under_an_admin(world)
+    _roles_read(world, monkeypatch).add("sa:ci")
+    world.bound = reach.for_token(auth, ORG) if reach_bound else None
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        world.admin = True
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_an_agent_of_a_bot_whose_own_grant_cannot_be_read_reads_what_the_bots_grant_lists(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a namespace that is no collection, the token of an agent of a bot shows the
+    classes the agent reads and the bot's own grant lists, whether or not the role of that
+    grant could be read, for a member and for an admin."""
+    _account_under_an_admin(world, account="sa:helper", caller="sa:helper:triage")
+    unread = _roles_read(world, monkeypatch)
+    auth = principal("viewer", subject="sa:helper:triage")
+    world.bound = reach.for_token(auth, ORG)
+    assert world.bound.bot == "helper"  # the reach names the agent's bot
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        unread.add("sa:helper")
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        world.admin = True
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_a_read_for_an_account_whose_own_grant_cannot_be_read_shows_what_its_grant_lists(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a namespace that is no collection, a read narrowed to a person audience that names
+    a service account shows the classes the caller reads and the account's own grant lists,
+    whether or not the role of that grant could be read, for a member and for an admin."""
+    _account_under_an_admin(world)
+    unread = _roles_read(world, monkeypatch)
+    world.bound = reach.Reach(
+        ORG, person="u1", audience=reach.Audience("user", "sa:ci", "user:sa:ci")
+    )
+    assert world.bound.narrowed
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        unread.add("sa:ci")
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        world.admin = True
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_the_token_of_an_account_whose_own_grant_cannot_be_read_reads_what_its_grant_lists(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token of a service account whose claim does not decide the gate's admin check
+    reads the classes its own grant lists, whether or not that grant's role could be read."""
+    _account_under_an_admin(world)
+    unread = _roles_read(world, monkeypatch, gate=True)
+    with acting_as(principal("viewer", org=ORG, namespaces=("b",), subject="sa:ci")):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        unread.add("sa:ci")
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_a_party_whose_role_cannot_be_read_is_no_admin(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a namespace that is no collection, an admin's read for a person who is an admin by
+    grants shows every class when that person's role is read, and the classes the person's
+    grant lists when it could not be, without refusing."""
+    world.admin = True
+    world.grant("u2", "contact", rank=grant_rank("admin"))
+    unread = _roles_read(world, monkeypatch)
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        assert await field_access.held(ORG, NS) == EVERY
+        unread.add("u2")
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+def _account_row_unread(world: _World, monkeypatch: pytest.MonkeyPatch, account: str) -> None:
+    """The account row of `account` cannot be read: the read of the creator it inherits
+    from notes the failure and answers None, at the gate and for its classes."""
+
+    async def inheriting_creator(org: str, subject: str) -> str | None:
+        if subject != account:
+            return world.creators.get(subject)
+        fail_closed.note_unreadable()
+        return None
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", inheriting_creator)
+    monkeypatch.setattr(field_access, "inheriting_creator", inheriting_creator)
+
+
+def _request_of(
+    kind: str, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> tuple[AuthInfo, Callable[[], None]]:
+    """A request of `kind` that reads every class of `NS` through an admin by a grant that
+    lists `contact`, and the call that makes the read the kind names fail with a note."""
+
+    def admin(subject: str) -> None:
+        world.grant(subject, "contact", rank=grant_rank("admin"))
+
+    def own(subject: str) -> AuthInfo:
+        # A token whose claim does not decide the gate's admin check.
+        return principal(
+            "viewer",
+            org=ORG,
+            namespaces=("b",),
+            subject=subject,
+            service_account=subject.startswith("sa:"),
+        )
+
+    if kind in ("person", "own-grant"):
+        subject = "u1" if kind == "person" else "sa:ci"
+        admin(subject)
+        unread = _roles_read(world, monkeypatch, gate=True)
+        return own(subject), lambda: unread.add(subject)
+    if kind in ("inherits", "inherits-own-grant-unread"):
+        admin("u2")
+        world.creators["sa:ci"] = "u2"
+        unread = _roles_read(world, monkeypatch, gate=True)
+        if kind == "inherits":
+            return own("sa:ci"), lambda: _account_row_unread(world, monkeypatch, "sa:ci")
+        return own("sa:ci"), lambda: unread.add("sa:ci")
+    if kind == "delegated":
+
+        async def active(org: str, creator: str) -> bool:
+            return True
+
+        async def provisioned(auth: Any, org: str | None) -> None:
+            return None
+
+        admin("jdoe")
+        unread = _roles_read(world, monkeypatch, gate=True)
+        monkeypatch.setattr(delegation, "creator_account_active", active)
+        monkeypatch.setattr(authz, "_check_provisioning", provisioned)
+        auth = principal("admin", org=ORG, namespaces=(NS,), subject="sa:bot", creator="jdoe")
+        return auth, lambda: unread.add("jdoe")
+    # The gate admits the caller as admin; the read runs through or for another party.
+    world.admin = True
+    unread = _roles_read(world, monkeypatch)
+    if kind == "bot":
+        admin("sa:helper")
+        auth = principal("viewer", subject="sa:helper:triage")
+        world.bound = reach.for_token(auth, ORG)
+        return auth, lambda: unread.add("sa:helper")
+    if kind == "trusted-caller":
+        admin("gateway")
+        return _carried("u1", "gateway"), lambda: unread.add("gateway")
+    assert kind == "person-audience"
+    admin("u2")
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    return principal("viewer", subject="u1", service_account=False), lambda: unread.add("u2")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "person",
+        "own-grant",
+        "inherits",
+        "inherits-own-grant-unread",
+        "delegated",
+        "bot",
+        "trusted-caller",
+        "person-audience",
+    ],
+)
+async def test_a_read_that_refuses_answers_unavailable_whichever_partys_role_could_not_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Each kind of request reads every class of the namespace through an admin by a grant
+    that lists `contact`, so a read that refuses a hidden class is served. Where the read
+    the kind names could not be, the request reads the classes the grant maps list, the
+    read that refuses answers 503 `field_classes_unavailable`, and the failed read is no
+    note of the request's."""
+
+    async def org_classes(org: str) -> OrgClasses:
+        return OrgClasses.build(
+            [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+        )
+
+    monkeypatch.setattr(field_masking, "org_classes", org_classes)
+    auth, fail = _request_of(kind, world, monkeypatch)
+    listed = frozenset() if kind == "inherits" else frozenset({"contact"})
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == EVERY
+        await field_masking.refuse_hidden(ORG, [NS], "knowledge.inspect")
+        fail()
+        with pytest.raises(field_masking.FieldClassesUnavailable):
+            await field_masking.refuse_hidden(ORG, [NS], "knowledge.inspect")
+        assert not fail_closed.unreadable()
+        assert await field_access.held(ORG, NS) == Held(False, listed)
+
+
+async def test_a_party_whose_role_cannot_be_read_on_a_collection_refuses_the_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a collection a party's role is read from the tree, the groups and the grant maps
+    (`sharing.granted_role`): an admin's read for a person whose role there could not be
+    read raises, so the read refuses."""
+    asked: list[str] = []
+
+    async def down(org: str, subject: str, namespace: str) -> Role | None:
+        asked.append(subject)
+        raise ConnectionError("down")
+
+    world.admin = True
+    _roles_read(world, monkeypatch)
+    monkeypatch.setattr(sharing, "is_collection", lambda ns: True)
+    monkeypatch.setattr(sharing, "granted_role", down)
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    with (
+        acting_as(principal("viewer", subject="u1", service_account=False)),
+        pytest.raises(ConnectionError),
+    ):
+        await field_access.held(ORG, "col-x")
+    assert asked == ["u2"]

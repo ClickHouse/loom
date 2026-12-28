@@ -12,8 +12,11 @@ user's label sets are those that hold a person entry of the user under any of th
 spellings (`saga_steps.folded_spellings`); a removal entry names a namespace, never a
 person, and an item set names items, so the user scope holds neither. A person entry is
 plain (`user:<subject>`), in a bot's form (`user:<subject>/<bot>`), the form a bot's write
-made for that one person carries, or kept (`user:<subject>#kept`). The user predicate is
-the census's too (`server/erasure/store/census.py`), so the two never drift.
+made for that one person carries, or kept (`user:<subject>#kept`). The kept form of a
+subject spelled like a writer identity (`bot:<family>`, `tok:<jti>`, `ses:<sid>`) is that
+writer identity's entry, never a person's (`label_scope.is_writer_entry`), so a user
+erasure leaves it. The user predicate is the census's too
+(`server/erasure/store/census.py`), so the two never drift.
 
 An erasure of a label namespace reaches the rows of other namespaces labelled with it or
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
@@ -28,6 +31,12 @@ chunks and postings (`delete_version_chunks`), their vector copies (`version_cop
 rows of the revisions only they hold (`taken_revisions`), and last their rows of
 `loom.documents` (`delete_version_documents`), with the originals only they name
 (`taken_originals`).
+
+A publication request (`loom.publication_requests`) names the shadow of the row it asks
+about, its person and the people it asks: it goes with the shadow's namespace, and with any
+of the people it names, through the same steps. The record of a shadow's label sets whose
+items left Loom (`loom.label_items_gone`) holds ids alone and goes with the shadow's
+namespace.
 """
 
 from __future__ import annotations
@@ -44,6 +53,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import MIRROR_NS_EQ, NS_EQ
+from server.erasure.store.steps_held import vector_rows_sql
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.vector_copy import CopyRows
@@ -52,13 +62,25 @@ LABEL_SETS: Final = "loom.label_sets"
 LABEL_REMOVALS: Final = "loom.label_removals"
 LABEL_ITEM_SETS: Final = "loom.label_item_sets"
 LABEL_SETTINGS: Final = "loom.namespace_label_settings"
+PUBLICATION_REQUESTS: Final = "loom.publication_requests"
+LABEL_ITEMS_GONE: Final = "loom.label_items_gone"
+# A publication request naming one of the user's lower-cased spellings as a holder, or as
+# its person: one statement per column, each through its own index (`holders_bloom`, the
+# org's rows for the requester), since a skip index prunes no OR across columns.
+REQUEST_HOLDER: Final = "hasAny(holders, {spellings:Array(String)})"
+REQUEST_REQUESTER: Final = "requester IN {spellings:Array(String)}"
+REQUEST_USER_BRANCHES: Final = (REQUEST_HOLDER, REQUEST_REQUESTER)
+REQUEST_USER: Final = f"({REQUEST_HOLDER} OR {REQUEST_REQUESTER})"
 # A label set that holds a person entry, plain, kept or in a bot's form, whose person
 # (`label_scope.person_of`: `<P>` of `user:<P>`, `user:<P>#kept` and `user:<P>/<bot>`,
 # lower-cased, without the `#0` an older build's write appends) is one of the user's
-# lower-cased spellings.
+# lower-cased spellings; a kept entry whose person is spelled like a writer identity is
+# that writer identity's, never a person's.
 LABEL_SET_USER: Final = (
     "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
-    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1]),"
+    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1])"
+    " AND NOT (endsWith(lowerUTF8(e), '#kept')"
+    f" AND match(substring(lowerUTF8(e), 6), '{label_scope.WRITER_IDENTITY_PATTERN}')),"
     " input_namespaces)"
 )
 
@@ -66,12 +88,15 @@ LABEL_SET_USER: Final = (
 async def delete_label_state_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """The namespaces' removal entries, their label sets, then the items of their
-    mirrors. The rows deleted."""
+    """The namespaces' removal entries, their label sets, the publication requests of
+    their shadows' rows and the record of their shadows' sets whose items left, then the
+    items of their mirrors. The rows deleted."""
     n = 0
     for table, where in (
         (LABEL_REMOVALS, NS_EQ),
         (LABEL_SETS, NS_EQ),
+        (PUBLICATION_REQUESTS, NS_EQ),
+        (LABEL_ITEMS_GONE, NS_EQ),
         (LABEL_ITEM_SETS, MIRROR_NS_EQ),
     ):
         n += await delete_scoped(table, org=org, scope_where=where, params={"ns": namespace}, ch=ch)
@@ -82,11 +107,15 @@ async def delete_label_sets_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The label sets that hold a person entry of any of `spellings` (the user's), in every
-    shadow of the org. The rows deleted."""
+    shadow of the org, then the publication requests naming any of them. The rows
+    deleted."""
     params = {"spellings": sorted({s.lower() for s in spellings})}
-    return await delete_scoped(
-        LABEL_SETS, org=org, scope_where=LABEL_SET_USER, params=params, ch=ch
-    )
+    n = await delete_scoped(LABEL_SETS, org=org, scope_where=LABEL_SET_USER, params=params, ch=ch)
+    for where in REQUEST_USER_BRANCHES:
+        n += await delete_scoped(
+            PUBLICATION_REQUESTS, org=org, scope_where=where, params=params, ch=ch
+        )
+    return n
 
 
 async def delete_label_settings_by_namespace(
@@ -430,16 +459,17 @@ def _version_pairs(versions: Mapping[str, Sequence[int]]) -> list[tuple[str, int
 async def versions_with_vectors(
     org: str, namespace: str, versions: Mapping[str, Sequence[int]], *, ch: _CHClient | None = None
 ) -> bool:
-    """Whether a chunk of one of the documents' `versions` has a vector copy, which the
-    document index's rebuild drops once its chunks are gone."""
+    """Whether a chunk of one of the documents' `versions` has a vector copy in a graph
+    table, whichever one the namespace's index was placed in, which the document index's
+    rebuild drops once its chunks are gone."""
     client = ch or _default_client()
+    where = f"org = {{org:String}} AND {NS_EQ} AND (source_uri, doc_version) IN {_PAIRS}"
     for part in chunks(_version_pairs(versions)):
         rows = await client.query_all(
-            "SELECT count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            f"AND {NS_EQ} AND (source_uri, doc_version) IN {_PAIRS}",
+            f"SELECT 1 FROM ({vector_rows_sql('source_uri', where)}) LIMIT 1",
             {"org": org, "ns": namespace, "pairs": list(part)},
         )
-        if rows and int(rows[0]["n"]):
+        if rows:
             return True
     return False
 

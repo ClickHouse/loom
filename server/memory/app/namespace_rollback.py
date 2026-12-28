@@ -1,6 +1,13 @@
 """The memory side of namespace.rollback: the version-history reads the plan is made from,
 and the writes that apply it (reinstated heads re-emitted through the version-row builder,
-removed keys tombstoned, one stub embedding row per touched key for the embedding worker)."""
+removed keys tombstoned, one stub embedding row per touched key for the embedding worker).
+
+A rollback plans and applies the namespace and its derived shadow alike (`names`), each
+by its own history: a reinstated version is re-emitted with every column it carried, its
+label's entries, items and a person's kept entry included, so it is read by exactly the
+readers it was, and nothing of the caller's reads is added to it. An answer names a key of
+the shadow, or its hash, only where the caller's label scope admits its rows (`readable`):
+the row's label decides who reads it, not the caller's role on the namespace."""
 
 from __future__ import annotations
 
@@ -8,13 +15,13 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import server.memory.store as store
-from server.core import label_scope, pg
+from server.core import label_scope, naming, pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
@@ -22,6 +29,7 @@ from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
+from server.memory.domain.expire_reasons import is_sweep_tombstone
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
@@ -34,28 +42,39 @@ log = logging.getLogger(__name__)
 _INSERT_BATCH = 500
 
 
+def names(namespace: str) -> tuple[str, str]:
+    """The names a rollback of `namespace` plans and applies: the namespace, then its
+    derived shadow."""
+    return namespace, naming.shadow_of(namespace)
+
+
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
-    """Under Postgres, until ClickHouse holds every memory row the namespace committed,
-    and with `documents` every search document too (503 PROJECTION_BEHIND past the
-    wait): a write answers at its commit, the plan reads ClickHouse's history, and a
-    reinstated stub takes its resolver mark from the vector row it replaces
-    (`store.conflict_marks`)."""
+    """Under Postgres, until ClickHouse holds every memory row the namespace and its
+    derived shadow committed, and with `documents` every search document too (503
+    PROJECTION_BEHIND past the wait): a write answers at its commit, the plan reads
+    ClickHouse's history, and a reinstated stub takes its resolver mark from the vector row
+    it replaces (`store.conflict_marks`)."""
     from server.memory.app.search import pg_validation
 
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
-    await pg_validation.admit(org, [namespace], owed=owed)
+    await pg_validation.admit(org, list(names(namespace)), owed=owed)
 
 
 async def earliest_version(
     org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
 ) -> int:
-    """Oldest version stamp the history retains for the namespace; 0 when none.
-    `retention_days` and `now` are those of `change_rows`: a version past the window is
-    not read."""
+    """Oldest version stamp the history retains for the namespace or its derived shadow;
+    0 when neither holds one. `retention_days` and `now` are those of `change_rows`: a
+    version past the window is not read."""
+    found = []
     with _history_reads():
-        return await store.earliest_version_in_namespace(
-            org, namespace, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
-        )
+        for name in names(namespace):
+            found.append(
+                await store.earliest_version_in_namespace(
+                    org, name, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
+                )
+            )
+    return min((v for v in found if v), default=0)
 
 
 def _history_reads() -> contextlib.AbstractContextManager[None]:
@@ -112,7 +131,8 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
     if not plan.reinstate:
         return []
     try:
-        cover = await suite_holds.required_cover(org, namespace, ch=ch)
+        # A derived shadow's rows are its namespace's, which its suites cover.
+        cover = await suite_holds.required_cover(org, naming.target_of(namespace), ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread suite must refuse the plan, not pass it
         log.warning("required-suite read failed for %s/%s: %s", org, namespace, error_summary(e))
         raise BackendUnavailableError(suite_gate.SUITES_UNREAD) from None
@@ -132,6 +152,40 @@ async def held_by_suite(org: str, namespace: str, plan: svc.RollbackPlan, *, ch:
             ch=ch,
         )
     return held
+
+
+async def readable(
+    org: str, shadow: str, actions: Sequence[svc.RollbackAction], *, ch: Any
+) -> list[svc.RollbackAction]:
+    """Those of `actions`, moves of the derived shadow `shadow`, whose rows the caller's
+    label scope admits: a removed key's head, and a reinstated key's head and the version
+    it goes back to. A key erased since the plan is not one of them."""
+    if not actions:
+        return []
+    scope = await label_scope.scope(org, [naming.target_of(shadow)])
+    reinstated = [a for a in actions if a.action == "reinstate"]
+    removed = [identity(org, shadow, a) for a in actions if a.action != "reinstate"]
+    read: set[store.IdentityKey] = set()
+    if reinstated:
+        pairs = await _reinstated(org, shadow, reinstated, ch=ch)
+        read |= {store.identity_key(h) for h, head in pairs if _admitted(scope, h, head)}
+    if removed:
+        heads = await store.memory_rows_by_identity_keys(
+            removed, ch=ch, sequential=True, include_tombstoned=True
+        )
+        read |= {k for k, head in heads.items() if _admitted(scope, head)}
+    return [a for a in actions if identity(org, shadow, a) in read]
+
+
+def _admitted(scope: label_scope.LabelScope, *rows: store.MemoryRow | None) -> bool:
+    """Whether `scope` admits each of `rows`, none of them missing."""
+    return all(r is not None and label_scope.admits(r, scope) for r in rows)
+
+
+def identity(org: str, namespace: str, a: svc.RollbackAction) -> store.IdentityKey:
+    """The identity key of the row a move of `namespace` writes, as `Held.identity` names
+    it."""
+    return org, namespace, a.agent, a.user_id, a.session_id, a.memory_key
 
 
 def _reinstate_row(
@@ -156,40 +210,82 @@ def _reinstate_row(
     )
 
 
-async def _refuse_before_writes(
+@dataclass(frozen=True, slots=True)
+class Checked:
+    """What `refuse_before_writes` answered: the policy it captured
+    (`blacklist_guard.capture_policy`), which the apply pass commits under, the request's
+    regex work before the check (`spent`), which charged every reinstated row, and the
+    identities of the derived shadow's rows the caller's label scope leaves out (`unread`),
+    which a refusal counts and does not name."""
+
+    policy: Mapping[tuple[str, str], int]
+    spent: int
+    unread: frozenset[tuple[str, ...]] = frozenset()
+
+
+async def _refuse_swept(batch: Sequence[_Planned], checked: Checked) -> None:
+    """Check again the rows a rollback writes over a head a blacklist sweep deleted: the
+    sweep's pattern can be newer than the check before the first write, or than the patterns
+    this process holds. The regex work goes back to before that check, which charged these
+    rows already, and a row that check found unread is counted, not named, as it was."""
+    from server.memory.app import blacklist_guard
+
+    if swept := [p.row for p in batch if is_sweep_tombstone(p.head)]:
+        blacklist_guard.read_again()
+        blacklist_guard.rewind_regex_work(checked.spent)
+        refused = blacklist_guard.Blacklisted(RefusedRows(unread=checked.unread))
+        await blacklist_guard.enforce_rows(swept, policy=checked.policy, refused=refused)
+        refused.refuse()
+
+
+async def refuse_before_writes(
     org: str,
-    namespace: str,
-    plan: svc.RollbackPlan,
+    plans: Sequence[tuple[str, svc.RollbackPlan]],
     *,
     applied_at: datetime,
     ch: Any,
-) -> dict[tuple[str, str], int]:
-    """Check every slice of the reinstated rows before any write, retaining only one
-    slice's full rows and the identities of the refused ones, and refuse the rollback when a
-    blacklist entry or a forget refuses one. Returns the policy it captured
-    (`blacklist_guard.capture_policy`), which the apply pass commits under while it reads
-    current heads afresh."""
+) -> Checked:
+    """Check every slice of the rows `plans` reinstate, each plan by its name, before any
+    write, retaining only one slice's full rows and the identities of the refused ones and
+    of the derived shadow's rows the caller's label scope leaves out, and refuse the
+    rollback when a blacklist entry or a forget refuses one: a refused row of the shadow
+    the caller may not read is counted and not named (`RefusedRows.unread`). Returns the
+    policy it captured, which the apply pass commits under while it reads current heads
+    afresh, with the regex work before the check and those unread identities (`Checked`)."""
     from server.memory.app import blacklist_guard
 
-    policy = await blacklist_guard.capture_policy(org) if plan.reinstate else {}
-    blacklisted, forgotten = blacklist_guard.Blacklisted(), RefusedRows()
-    for start in range(0, len(plan.reinstate), _INSERT_BATCH):
-        # The rows the apply writes, so the refusal ledger reads what its fence reads, in
-        # the plan's order, which the refusal lists them in.
-        rows = [
-            _reinstate_row(historical, head, applied_at)
-            for historical, head in await _reinstated_in_plan_order(
+    spent = blacklist_guard.regex_work_spent()
+    reinstating = any(plan.reinstate for _, plan in plans)
+    policy = await blacklist_guard.capture_policy(org) if reinstating else {}
+    # The identities a refusal counts and does not name, which both refusals read.
+    unread: set[tuple[str, ...]] = set()
+    blacklisted = blacklist_guard.Blacklisted(RefusedRows(unread=unread))
+    forgotten = RefusedRows(unread=unread)
+    for namespace, plan in plans:
+        scope = (
+            await label_scope.scope(org, [naming.target_of(namespace)])
+            if naming.is_shadow(namespace) and plan.reinstate
+            else None
+        )
+        for start in range(0, len(plan.reinstate), _INSERT_BATCH):
+            pairs = await _reinstated_in_plan_order(
                 org, namespace, plan.reinstate[start : start + _INSERT_BATCH], ch=ch
             )
-        ]
-        await blacklist_guard.enforce_rows(rows, policy=policy, refused=blacklisted)
-        _, gone = await refusals.without_forgotten(ch, rows, rows)
-        for row in gone:
-            forgotten.add(row)
+            if scope is not None:
+                unread |= {
+                    store.identity_key(h) for h, head in pairs if not _admitted(scope, h, head)
+                }
+            # The rows the apply writes, so the refusal ledger reads what its fence reads,
+            # in the plan's order, which the refusal lists them in.
+            rows = [_reinstate_row(historical, head, applied_at) for historical, head in pairs]
+            await blacklist_guard.enforce_rows(rows, policy=policy, refused=blacklisted)
+            _, gone = await refusals.without_forgotten(ch, rows, rows)
+            for row in gone:
+                forgotten.add(row)
     blacklisted.refuse()
     if forgotten.total:
         raise forgotten.forgotten()
-    return policy
+    return Checked(policy, spent, frozenset(unread))
 
 
 async def apply_rollback(
@@ -200,19 +296,22 @@ async def apply_rollback(
     applied_at: datetime,
     ch: Any,
     applied: Applied,
+    checked: Checked,
 ) -> None:
     """Re-insert reinstated heads and tombstone removed ones, a batch at a time over the
     heads read just before it (`_write`), with a stub embedding row per touched key for the
     worker to drain. A row that is not embedded ('high', or a non-searchable type) gets no
     stub: its excerpt would carry the value into search. Counts in `applied` what landed,
     batch by batch: a key erased since the plan is not reinstated, one deleted since is not
-    removed again, and one protected since stays (`protection_gate.rejudged`)."""
+    removed again but is reinstated, unless the deletion refuses the text, and one protected
+    since stays (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
+    answered for a check of this plan beside the others of one rollback, so a refusal comes
+    before any of them writes."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
     from server.memory.domain.trust import attests
 
-    policy = await _refuse_before_writes(org, namespace, plan, applied_at=applied_at, ch=ch)
     embedder = get_embedder()
     # Empty: the insert gives it the width its coded column takes.
     stub_vector: list[float] = []
@@ -272,11 +371,8 @@ async def apply_rollback(
         served in place of a protected memory its key holds under the other name (`apart`)."""
         leaves = await protection_gate.skipper(org, namespace, "text", ch=ch)
         batch: list[_Planned] = []
-        found = [
-            (h, head)
-            for h, head in await _reinstated(org, namespace, part, ch=ch)
-            if head is not None  # erased since the plan: a rollback never brings it back
-        ]
+        # Without the keys erased since the plan: a rollback never brings one back.
+        found = await _reinstated_in_plan_order(org, namespace, part, ch=ch)
         reinstated = [
             (h, head)
             for h, head in found
@@ -308,7 +404,8 @@ async def apply_rollback(
             )
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
-        await _write(batch, ch=ch, landed=applied.add_reinstated, policy=policy)
+        await _refuse_swept(batch, checked)
+        await _write(batch, ch=ch, landed=applied.add_reinstated, policy=checked.policy)
         applied.reinstate_protected += len(found) - len(reinstated)
 
     async def remove(part: list[svc.RollbackAction]) -> None:
@@ -316,9 +413,7 @@ async def apply_rollback(
         leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
         # Their live heads now, read current as the reinstated ones are; one gone is left.
         heads = await store.memory_rows_by_identity_keys(
-            [(org, namespace, a.agent, a.user_id, a.session_id, a.memory_key) for a in part],
-            ch=ch,
-            sequential=True,
+            [identity(org, namespace, a) for a in part], ch=ch, sequential=True
         )
         batch: list[_Planned] = []
         for head in heads.values():
@@ -481,10 +576,10 @@ async def _reinstated(
 async def _reinstated_in_plan_order(
     org: str, namespace: str, actions: list[svc.RollbackAction], *, ch: Any
 ) -> list[tuple[store.MemoryRow, store.MemoryRow]]:
-    """`_reinstated` for an answer that lists rows: the historical rows whose key has a
-    head now, each with that head, in the order of `actions`. The version read answers
-    in its own order. A key erased since the plan has no head, and the apply leaves it
-    too."""
+    """`_reinstated` as the checks and the apply read it: the historical rows whose key has
+    a head now, each with that head, in the order of `actions`, which a refusal lists its
+    rows in. The version read answers in its own order. A key erased since the plan has no
+    head."""
     place = {(a.agent, a.user_id, a.session_id, a.memory_key): i for i, a in enumerate(actions)}
     found = [
         (h, head)

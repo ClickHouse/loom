@@ -51,6 +51,9 @@ class ItemFacts:
     # The newest turn map's recording files: more than 1 for a meeting stopped and
     # started, 1 for one recording, 0 for chat, a Meet export or no map.
     recording_files: int
+    # The person keys of the newest turn map's participants; for matching a caller, never
+    # served.
+    participant_keys: frozenset[str] = frozenset()
 
 
 def _metadata(head: dict[str, Any]) -> dict[str, Any]:
@@ -73,6 +76,7 @@ def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemF
         recording_link=str(turn.get("recording_link") or ""),
         participant_emails=frozenset(str(e).lower() for e in turn.get("participant_emails") or ()),
         recording_files=int(turn.get("recording_files") or 0),
+        participant_keys=frozenset(str(k) for k in turn.get("person_keys") or ()),
     )
 
 
@@ -127,14 +131,19 @@ async def turn_texts(
 
 
 async def document_origins(
-    org: str, namespace: str, uris: Sequence[str]
+    org: str, namespace: str, uris: Sequence[str], *, widened: bool
 ) -> dict[str, tuple[str, str, datetime | None]]:
     """uri -> (origin, item type, item time) of every head among `uris`, a deleted one
     included: the read the lineage worker's edge backfill makes, so a decision reads the
-    same origin before and after its edge is written."""
+    same origin before and after its edge is written (`origin_of`, with `widened` as the
+    edge writers read it)."""
     heads = await document_state.head_facts(org, namespace, uris)
     return {
-        uri: (origin_of(h.metadata), item_type_of(h.metadata), item_time_of(h.metadata))
+        uri: (
+            origin_of(h.metadata, widened=widened),
+            item_type_of(h.metadata),
+            item_time_of(h.metadata),
+        )
         for uri, h in heads.items()
     }
 

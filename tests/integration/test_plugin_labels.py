@@ -39,6 +39,10 @@ import pytest
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, ch_client_from_env, ch_target, unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
 NOTES, RESTRICTED, LABELLED = "notes", "restricted", "labelled"
@@ -78,26 +82,30 @@ def world(control_plane_url: str) -> dict[str, str]:
     ch_target()  # skips without LOOM_CH_HOST
     if not auth_on_sync(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
-    health = httpx.get(f"{control_plane_url}/health", timeout=30.0, trust_env=False).json()
-    if health.get("storage_authority") == "postgres":
+    health = httpx.get(f"{control_plane_url}/v1/health", timeout=30.0, trust_env=False)
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] == "postgres":
         pytest.skip("the stored note is read from ClickHouse")
     url, org, tag = control_plane_url, unique_org("plugin-labels"), uuid.uuid4().hex[:6]
     person, teammate = f"maya-{tag}", f"sam-{tag}"
+    # The admin owns each namespace it registers: an owner is the caller or a person of
+    # the org.
+    owner = "ci-admin"
     admin = mint_token(
-        subject="ci-admin",
+        subject=owner,
         org=org,
         namespaces=["*"],
         roles=["org_admin", "admin", "writer"],
         ttl_seconds=900,
     )
     for namespace in (NOTES, RESTRICTED, LABELLED):
-        register = {"org": org, "namespace": namespace, "owner_email": "owner@example.com"}
+        register = {"org": org, "namespace": namespace, "owner_email": owner}
         _ok(url, admin, "namespace.register", register)
     turned = _ok(
         url,
         admin,
         "namespace.register",
-        {"org": org, "namespace": LABELLED, "owner_email": "owner@example.com", SETTING: True},
+        {"org": org, "namespace": LABELLED, "owner_email": owner, SETTING: True},
     )
     assert turned[SETTING] is True, turned
     held = (
@@ -249,7 +257,7 @@ def test_claude_codes_note_cites_the_connections_run_and_is_labelled_with_what_i
         assert json.loads(sent["body"])["derived_from_run"] == run
         assert sent["status"] == 200, sent.get("answer")
     note = json.loads(notes[-1]["body"])
-    assert _stored(note) == [(f"{NOTES}~derived", [RESTRICTED], run)]
+    assert _stored(note) == [(f"{NOTES}~derived", [f"{RESTRICTED}#0"], run)]
     # Served to the person, who reads `restricted`, and withheld from the teammate, who does not.
     block = _block(note)
     assert _ok(world["url"], world["token"], "working_memory.get", block)["found"] is True

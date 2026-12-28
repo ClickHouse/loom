@@ -75,8 +75,17 @@ namespaces than its admin chose.
 `namespace.get` and each `collection.list` entry serve the list. A caller who does not
 administer the namespace is served only the members it reaches, and so is an admin under
 an audience that narrows the request, so the setting never names a namespace its reader,
-or the audience, cannot read. `namespace.get` also serves the deployment's
-`assistant_max_namespaces`, so a client bounds a choice before it sends one.
+or the audience, cannot read. Only a caller served the whole set is served the
+attribution opt-out list too, so a client that edits the set can tell it holds every
+member. `namespace.get` also serves the deployment's `assistant_max_namespaces`, so a
+client bounds a choice before it sends one.
+
+The setting also decides where mined decisions are linked. Two namespaces whose default
+sets list each other are each other's decision link scopes: mining one compares a new
+decision with the other's mined decisions in a placement call, and a match writes a
+`restates` or `revises` link between the two decisions, owned by the one said later, so
+in either namespace. A namespace named by one side alone is no link scope
+([lineage links](decision-lineage.md#lineage-links)).
 
 ## Choosing the set
 
@@ -137,18 +146,19 @@ An answer under an audience offers the model only the tools and inputs that audi
 gate serves. An op whose answer holds content and cannot keep it inside the audience's
 read scope (`insights.query`, `namespace.summary` and `facts.traverse` among them) is
 refused under an audience, so the answer neither offers it nor reads it for the host's
-context. Nor does a tool whose answer holds content offer `user_id`: the gate serves no
-one user's rows under an audience, so such a call naming it is refused before it is sent
-(`server.assistant.app.tools.Tools`).
+context, and its instructions do not name it
+(`server.assistant.domain.instructions.for_tools`). Nor does a tool whose answer holds
+content offer `user_id`: the gate serves no one user's rows under an audience, so such a
+call naming it is refused before it is sent (`server.assistant.app.tools.Tools`).
 
 ## Tools over the set
 
-| Op                                 | Reads                                                                                                                         |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.get`, `insights.query`  | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted |
-| `knowledge.search`, `search.query` | The whole set in one call, sent as `namespaces`, home first, whatever the call sent                                           |
-| `live.query`                       | The approved operations of any namespace of the set, each call naming its own as the first part of its `op`                   |
-| Every other op                     | The home namespace                                                                                                            |
+| Op                                 | Reads                                                                                                                                    |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.get`, `insights.query`  | Any namespace of the set, named by `namespace` (offered as an enum when the set has more than one), the home one when omitted            |
+| `knowledge.search`, `search.query` | The whole set in one call, sent as `namespaces`, home first, whatever the call sent                                                      |
+| `live.query`                       | The approved operations and live sources of any namespace of the set, each call naming its own as the first part of its `op` or `source` |
+| Every other op                     | The home namespace                                                                                                                       |
 
 `knowledge.search` and `search.query` are the assistant connection's searches that read
 several namespaces in one call (`ASSISTANT_SET_SEARCH_OPS`), so each search reads the
@@ -164,7 +174,9 @@ what the answer may read. A document source or a repository document set in any
 namespace of the set puts the answer in corpus mode, and the catalogue in its prompt
 names each source's namespace when they span more than one. The process keeps a
 catalogue per set and per reader, audience included, so two sets or two audiences never
-share one (`server.assistant.app.catalogue.read`).
+share one (`server.assistant.app.catalogue.read`). The guide of every namespace of the
+set follows the catalogue in the answer's system block, the home namespace's first
+([corpus context](assistant.md#corpus-context)).
 
 A call naming a namespace outside what its op reads, or a `live.query` call whose
 operation belongs to a namespace outside the set, is refused before it is sent,
@@ -233,7 +245,8 @@ alone to a host that asked for an audience. Rules 879 and 883 of
 - `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `read_echo`).
 - `server/assistant/app/tools.py` (`Tools`, `Tools.allowed`, `Tools.forced`) and
   `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`, `ASSISTANT_SET_SEARCH_OPS`).
-- `server/assistant/app/agent.py` (`_mode`): the catalogue read over the set;
+- `server/assistant/app/agent.py` (`_mode`, `_guides`): the catalogue and guide reads
+  over the set;
   `server/assistant/app/ledger_facts.py`: the ledger row's counts.
 - `server/assistant/app/routes.py` (`ask_options`, `_reach`, `_Row`): the chat route's `loom`
   object, and the reach its ledger row records.

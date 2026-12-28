@@ -43,7 +43,7 @@ from tests.unit.test_sync_now_qualify import _ask
 
 CANARY = ["qualify_canary"]
 # The real retirement, which the `probe` fixture replaces with a record of its calls.
-_RETIRE_URIS = turns._retire_uris
+_RETIRE_URIS = turns.retire_uris
 _PERMISSIONS = source_contract.WORDS.index("document_permissions")
 
 
@@ -70,7 +70,7 @@ def probe(monkeypatch: pytest.MonkeyPatch) -> _Probe:
         return 0
 
     monkeypatch.setattr(turns.leak_probe, "probe", run)
-    monkeypatch.setattr(turns, "_retire_uris", retire)
+    monkeypatch.setattr(turns, "retire_uris", retire)
     return fake
 
 
@@ -475,13 +475,13 @@ def test_a_probe_retirement_that_fails_leaves_the_last_commit_standing(
             raise OSError("copies unreadable")
         return 0
 
-    retire = turns._retire_uris
-    monkeypatch.setattr(turns, "_retire_uris", unreadable)
+    retire = turns.retire_uris
+    monkeypatch.setattr(turns, "retire_uris", unreadable)
     done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
     assert done.qualification == "stored" and _permissions(world) == ("proven", "")
     assert world.leases == {}
     # The commit's write keeps the copy named: the next claim retires it and drops it.
-    monkeypatch.setattr(turns, "_retire_uris", retire)
+    monkeypatch.setattr(turns, "retire_uris", retire)
     world.tick(ops.INTERVAL)
     assert ops._claim().status == "claimed"
     assert probe.retired == [[copy_uri(world.rows[src.name], canary.document_id)]]
@@ -526,7 +526,7 @@ def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
     meet it first and no other source of the worker would start a turn. The last commit
     stands with the copy named, the claim skips that source alone and names it blocked,
     and the claim after the holds let the delete through retires the copy."""
-    monkeypatch.setattr(turns, "_retire_uris", _RETIRE_URIS)
+    monkeypatch.setattr(turns, "retire_uris", _RETIRE_URIS)
     src = _mirrored(world)
     mirror.live = MIRROR
     answer = ops._claim(features=CANARY)
@@ -603,8 +603,11 @@ def test_a_mirrored_push_source_another_turn_holds_answers_a_wait_and_no_attenti
     world: ops._World, mirror: Any
 ) -> None:
     """Fails when a named claim of a mirrored push source that another turn holds names
-    the source as waiting for a person, or answers no wait: its owner sends each access
-    list and no probe reads one, so the claim says only when to try again."""
+    the source as waiting for a person, or answers a wait longer than the shortest: its
+    owner sends each access list and no probe reads one, so the claim says only when to
+    try again, and the other turn may end at any moment, so its owner's session waits
+    out a short retry and claims again within its own bound on waiting rather than give
+    up for an idle interval."""
     world.assign(
         access=MIRRORED_ACCESS,
         permission_lag_bound_s=7200,
@@ -622,7 +625,7 @@ def test_a_mirrored_push_source_another_turn_holds_answers_a_wait_and_no_attenti
     assert ops._claim(**push).status == "claimed"
     held = ops._claim(**push)
     assert (held.status, held.attention) == ("none", [])
-    assert held.retry_after_s > 0
+    assert held.retry_after_s == turns.MIN_RETRY_SECONDS
 
 
 def test_a_claim_keeps_every_key_it_does_not_set_and_an_unknown_word_asks_nothing(

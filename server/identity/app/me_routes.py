@@ -304,7 +304,7 @@ async def me_sharing_summary(request: Request) -> dict[str, object]:
     # Auth-off keeps a self-minted bearer's subject so per-subject role lookups
     # stay accurate on multi-member namespaces.
     subject, org = await me_callers.caller_identity(request)
-    subs = await me_callers.lowered_aliases(org, subject)
+    subs = await me_callers.lowered_grant_aliases(org, subject)
 
     ch = get_client()
     params: dict[str, Any] = {"org": org, "subs": subs}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import inspect
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -44,6 +45,19 @@ def test_an_unneeded_scope_in_the_manifest_is_named() -> None:
 def test_a_declared_method_the_code_never_calls_is_named() -> None:
     methods = {**METHODS, "chat.scheduleMessage": Method("bot", frozenset({"chat:write"}))}
     assert problems(manifest(), methods) == ["declared but never called: chat.scheduleMessage"]
+
+
+def test_a_call_that_names_its_method_by_a_value_fails_the_check(tmp_path: Path) -> None:
+    """Fails when the check passes over a call whose method it cannot read, whose scopes
+    the manifest would then never be held to."""
+    (tmp_path / "reads.py").write_text(
+        "async def read(web, thread_key):\n"
+        '    method = "conversations.replies" if thread_key else "conversations.history"\n'
+        '    return await web.call(method, channel="C1")\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="reads.py:3"):
+        scopes.called_methods(tmp_path)
 
 
 def test_a_called_method_left_undeclared_is_named() -> None:

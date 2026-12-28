@@ -22,14 +22,16 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.memory.app import decision_purge
 from server.memory.app import speaker_decisions as sd
 from server.memory.domain.decision_verdicts import Kept
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import record_rewrites
 from server.memory.store.decision_purge import HeldRecord
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.ch_fake import RecordingCH
 
-KEY = ("eng", sd.EXTRACTOR_AGENT, "-", "-", "decision.launch")
+KEY = ("eng", EXTRACTOR_AGENT, "-", "-", "decision.launch")
 KEYS = ("pk-ana",)
 R1 = "00000000-0000-0000-0000-0000000000a1"
 R2 = "00000000-0000-0000-0000-0000000000a2"
@@ -166,13 +168,39 @@ async def test_the_people_tags_are_cleared_over_heads_read_again_after_a_content
             raise AdmissionContendedError("a head was written since its read")
         written.append(list(rows))
 
-    monkeypatch.setattr(sd.purge_store, "tagged_heads", tagged_heads)
-    monkeypatch.setattr(sd, "memory_rows_by_identity_keys", rows_by_identity)
-    monkeypatch.setattr(sd, "build_memory_version_row", build)
-    monkeypatch.setattr(sd, "version_over", lambda head, version: version)
-    monkeypatch.setattr(sd, "insert_versions_over_heads", insert)
-    assert await sd.clear_people("acme", KEY, KEYS) == 1
+    monkeypatch.setattr(decision_purge.store, "tagged_heads", tagged_heads)
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", build)
+    monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
+    monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
+    assert await decision_purge.clear_people("acme", KEY, KEYS) == 1
     assert written == [[{"over": 5, "tags": ["decision", "decision:owner:pk-ben"]}]]
+
+
+async def test_a_tag_clear_takes_its_tags_off_the_own_row_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the people tags a removal of a decision's source takes off the
+    extractor's row are taken off another writer's row at the same key too, or take the
+    same person's tag of a field that stays with them."""
+    owner, maker = f"decision:owner:{KEYS[0]}", f"decision:maker:{KEYS[0]}"
+    read: list[Any] = []
+    written: list[Any] = []
+
+    async def rows_by_identity(idents: Any, **_kw: Any) -> dict[Any, Any]:
+        read.extend(idents)
+        return {i: SimpleNamespace(tags=["decision", owner, maker], version=3) for i in idents}
+
+    async def insert(rows: Any, heads: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(decision_purge, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(decision_purge, "build_memory_version_row", lambda head, **kw: kw["tags"])
+    monkeypatch.setattr(decision_purge, "version_over", lambda head, version: version)
+    monkeypatch.setattr(decision_purge, "insert_versions_over_heads", insert)
+    assert await decision_purge.clear_tags("acme", KEY, [owner]) == 1
+    assert read == [("acme", *KEY)]
+    assert written == [["decision", maker]]
 
 
 async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memory_version(
@@ -206,8 +234,8 @@ async def test_a_scrub_stamps_the_edges_reports_those_left_and_redacts_each_memo
     monkeypatch.setattr(sd.store, "stamp_versions", stamp)
     monkeypatch.setattr(sd.store, "unstamped", unstamped)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     assert await sd.scrub_versions("acme", KEY, {R1: (3, 2)}, redacted_by="erasure") == 1
     assert stamped == [([R1], R2)]
     assert [(v, m) for v, m, _ in redacted] == [(2, "m-1"), (3, "m-1")]
@@ -239,9 +267,38 @@ async def test_a_memory_version_that_is_the_live_head_again_is_reported_left(
     monkeypatch.setattr(sd.store, "stamp_versions", none_left)
     monkeypatch.setattr(sd.store, "unstamped", none_left)
     monkeypatch.setattr(sd.purge_store, "version_ids", version_ids)
-    monkeypatch.setattr(sd, "find_history_target", target)
-    monkeypatch.setattr(sd.curation, "redact_version", redact)
+    monkeypatch.setattr(sd.decision_purge, "find_history_target", target)
+    monkeypatch.setattr(sd.decision_purge.curation, "redact_version", redact)
     assert await sd.scrub_versions("acme", KEY, {R1: (2, 3)}, redacted_by="erasure") == 1
+
+
+@pytest.mark.parametrize("left", [0, 1])
+async def test_a_proposal_goes_once_the_edges_naming_it_are_stamped(
+    monkeypatch: pytest.MonkeyPatch, left: int
+) -> None:
+    """A mined change stored as a proposal leaves its source's edge naming it: the edge's
+    quotes are emptied under the erasure cause before the proposal is deleted, and an
+    edge the stamp left keeps the proposal for the next run, which finds it again."""
+    calls: list[tuple[Any, ...]] = []
+
+    async def stamp(org: str, key: Any, ids: Any, *, active_id: str | None, cause: str) -> int:
+        calls.append(("stamp", list(ids), active_id, cause))
+        return 1 - left
+
+    async def unstamped(org: str, key: Any, ids: Any, *, active_id: str | None) -> int:
+        return left
+
+    async def delete(org: str, key: Any, ids: Any) -> None:
+        calls.append(("delete", list(ids)))
+
+    monkeypatch.setattr(sd.store, "stamp_versions", stamp)
+    monkeypatch.setattr(sd.store, "unstamped", unstamped)
+    monkeypatch.setattr(sd.purge_store, "delete_proposals", delete)
+    assert await sd.delete_proposals("acme", KEY, ["prop-1"]) == left
+    stamped = ("stamp", ["prop-1"], None, sd.ERASURE_CAUSE)
+    assert calls == ([stamped] if left else [stamped, ("delete", ["prop-1"])])
+    calls.clear()
+    assert await sd.delete_proposals("acme", KEY, []) == 0 and calls == []
 
 
 KEY2 = ("eng", "planner", "-", "-", "decision.review")

@@ -347,6 +347,7 @@ def _pinned_entry(value: str) -> dict[str, Any]:
 
 
 def _entry(value: str, **more: Any) -> dict[str, Any]:
+    more = {"labels": [], **more}  # as `_Team.post` declares for a bot's single write
     return {k: v for k, v in _note(value, **more).items() if k != "agent"}
 
 
@@ -817,7 +818,7 @@ async def _rollback(team: _Team, as_of: datetime, _: NamespaceSnapshotOutput) ->
 
 async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> int:
     rows = snapshot_rows.restore_rows(
-        taken.memories,
+        [snapshot_rows.RestoredRow.as_sent(m) for m in taken.memories],
         org=team.org,
         target_namespace=NS,
         rebind_agent=None,
@@ -827,7 +828,7 @@ async def _restore(team: _Team, _: datetime, taken: NamespaceSnapshotOutput) -> 
     _pending, left = await snapshot_rows.insert_version_rows(
         snapshot_rows.checked_rows(rows), ch=get_client()
     )
-    return left
+    return len(left)
 
 
 async def _touch(team: _Team, _: datetime, __: NamespaceSnapshotOutput) -> int:

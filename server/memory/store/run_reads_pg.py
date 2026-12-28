@@ -17,8 +17,8 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import governance_journal, naming, pg
-from server.core.datetimes import as_aware_utc
+from server.core import governance_journal, naming, org_registry, pg
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.memory.domain.run_reads import (
     BEGIN,
@@ -175,6 +175,12 @@ WHERE org = $1 AND run_key = ANY($2::text[]) AND kind = '{ITEM_INCOMPLETE}'
   AND expires_at > now() AND {_IN_WINDOW}
 LIMIT $3
 """
+# The newest item incomplete marker of one writer identity key within its window.
+_ITEM_LOST_AT: Final = f"""
+SELECT max(first_read_at) FROM loom.run_read_items
+WHERE org = $1 AND run_key = $2 AND kind = '{ITEM_INCOMPLETE}' AND expires_at > now()
+  AND first_read_at >= $3
+"""
 _PARENTS: Final = f"""
 SELECT namespace AS parent, min(first_read_at) AS first_at FROM loom.run_reads
 WHERE org = $1 AND run_key = ANY($2::text[]) AND kind = '{PARENT}' AND expires_at > now()
@@ -313,6 +319,15 @@ async def incomplete_of(
     return {(str(r["run_key"]), str(r["kind"])) for r in rows}
 
 
+async def item_lost_at(org: str, key: str, since: datetime) -> datetime | None:
+    """When `key`, a writer identity key, last marked lost item reads from `since` on: the
+    newest such marker's time in naive UTC, None for none."""
+    if pg.unstorable(org) or not pg.storable([key]):
+        return None
+    at = await _statement(pg.fetchval, _ITEM_LOST_AT, org, key, as_aware_utc(since))
+    return None if at is None else to_naive_utc(at)
+
+
 async def parents_of(org: str, keys: Sequence[str], limit: int) -> list[str]:
     """The run keys the runs of `keys` continue, earliest linked first, at most `limit`."""
     held = pg.storable(keys)
@@ -361,6 +376,7 @@ async def _sweep_expired_rows(
         f"WITH gone AS (DELETE FROM {table} WHERE ctid IN ("
         f"  SELECT ctid FROM {table} WHERE expires_at < now() "
         "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
+        f"  AND {_unfenced(table)} "
         "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at) "
         "SELECT count(*), max(expires_at) FROM gone",
         limit,
@@ -369,11 +385,16 @@ async def _sweep_expired_rows(
     return int(row[0]), row[1]
 
 
+def _unfenced(table: str) -> str:
+    """`org_registry.pg_unfenced_sql` for `table`'s org column."""
+    return org_registry.pg_unfenced_sql(f"{table.removeprefix('loom.')}.org")
+
+
 async def _expired_age(table: str, after: datetime | None) -> float:
     age = await pg.fetchval(
         f"SELECT extract(epoch FROM now() - expires_at) FROM {table} "
         "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
-        "ORDER BY expires_at LIMIT 1",
+        f"AND {_unfenced(table)} ORDER BY expires_at LIMIT 1",
         after,
     )
     return float(age or 0)

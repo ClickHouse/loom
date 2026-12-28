@@ -29,7 +29,6 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import instances
 from server.core.ch import get_client, set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
@@ -99,6 +98,14 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
 
 
+@pytest.fixture(autouse=True)
+def _first_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every build here places its index in `loom.chunk_vectors`, the table the budget's
+    graphs and reads name: the choice among the graph tables is
+    `tests/unit/test_vector_index_placement.py`'s."""
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 1)
+
+
 class _Namespace:
     def __init__(self, org: str, ns: str = NS) -> None:
         self.org, self.ns = org, ns
@@ -127,19 +134,15 @@ async def _pass(
 ) -> engine.Pass:
     """One pass under this ClickHouse's memory budget: `graphs` is the loaded bytes of
     the ready indexes it read, and `flights` the builds it read in flight."""
-    below_age_ms, below_live, staging_live = await instances.read_below_both(
-        get_client(), DOCUMENT_INDEX.migration, DOCUMENT_INDEX.staging_migration
-    )
     return engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
         width=await index_state.declared_width(DOCUMENT_INDEX),
-        below_age_ms=below_age_ms,
-        below_live=below_live,
-        staging_live=staging_live,
+        fleet=await engine.read_fleet(DOCUMENT_INDEX),
         ready_graphs=dict(graphs or {}),
         limit=await budget.limit_bytes(),
         flights=flights or budget.Flights(),
+        tables=await index_state.graph_slots(DOCUMENT_INDEX),
     )
 
 

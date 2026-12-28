@@ -1,42 +1,55 @@
-"""memory.set of an ordinary new memory under ClickHouse alone: the answer follows the row's
-insert, and its vectors and conflict verdict follow the answer.
+"""memory.set of an ordinary memory, a new key or under ClickHouse alone a key's next value:
+the answer follows the row's insert, under Postgres its commit, and its vectors and conflict
+verdict follow the answer.
 
 Before the answer the write stores what the answer and its refusals need: its label state,
-the `loom.memory` row through the write fence (the erased-content, review-rule, protection
-and required-suite refusals), its audit receipt, its same-key supersession and the entity
+the row through the write fence (the erased-content, review-rule, protection and
+required-suite refusals), its audit receipt, its same-key supersession and the entity
 projection's in-flight mark, which a graph walk on any process reads (`graph_write_marks`).
-The answer's `conflict_verdict` is "pending".
+The answer's `conflict_verdict` is "pending". Under Postgres the row is committed owing its
+search document, with no vectors staged, and the lanes publish it to ClickHouse after the
+answer; a read by key serves the committed head at once. A key's next value also stores,
+right after its row, a stub of its search document over the replaced value's
+(`_document_stub`), and its graph work runs beside the answer, in flight for every process
+from before it (`_revision_graph_beside`).
 
 After the answer (`after_write.schedule`, step `loom-set-verdict`) the write embeds the row,
 writes its search document, then reaches its verdict and lands it on the row while the row
 still holds the content judged (`conflicts.judged_write`); the status mirror carries it to
 the document, and a hash-only audit row (`VERDICT_EVENT`) records a conflict, a close pinned
-row or a duplicate, which the write's receipt could not. A step that fails records a
+row or a duplicate, which the write's receipt could not; a key's next value then runs the
+restate probe of the value it replaced (`restates.after_set`). A step that fails records a
 `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
 (`cancelled`). What the step spends is a `worker.set_verdict` ledger row under the write's
 identity: the request's own row took its total when it answered.
 
 Another op can change the row before its document is in, and then finds no document to
-mirror its change onto. So the document is built from the row as it is now, whatever its
-status, and written again when the row has a newer version after the insert
-(`_write_search_document`): it ends as the document of a write that waits does. A row
-retired or made a duplicate meanwhile keeps its document, which a search for replaced or
-past facts reads, and is not judged. A row that was deleted, holds other content or became
-`high` is owed neither.
+mirror its change onto. So the document is built from the row as it is now (under Postgres
+the authority's head), whatever its status, and written again when the row has a newer
+version after the insert (`_write_search_document`): it ends as the document of a write that
+waits does. Under Postgres the document goes in once the lanes published the row, or its
+lease ran out. A row retired or made a duplicate meanwhile keeps its document, which a
+search for replaced or past facts reads, and is not judged. A row that was deleted, holds
+other content or became `high` is owed neither.
 
-The check judges only the rows written before its own (`check_on_commit`'s `inserted`): of
-two close writes that both answer before their verdict, the later is judged against the
-earlier once the earlier step's document is in, and the earlier never against the later.
-When the earlier step's embed ends last, neither is judged against the other, as with two
-writes sent at once. A write that waits checks before its own insert and reads every stored
-row; a write never retires the row that retired its own since its check
-(`conflicts.apply_refines`).
+The check judges only the rows written before its own (`check_on_commit`'s `inserted`: each
+row's `updated_at` second, then its version): of two close writes that both answer before
+their verdict, the later is judged against the earlier once the earlier step's document is
+in, and the earlier never against the later. When the earlier step's embed ends last,
+neither is judged against the other, as with two writes sent at once. A write that waits
+checks before its own insert and reads every stored row; a write never retires the row that
+retired its own since its check (`conflicts.apply_refines`), nor marks itself a duplicate of
+a row marked a duplicate of it (`_land_duplicate`).
 
 A step that fails or is cancelled before its document is in queues the row for the embedding
-worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
-worker's orphan scan: the row gets its vector, with no verdict, and a later write close to
-it is judged against it. A step whose every insert dropped the document, since the row
-kept changing, queues the row too, and still reaches its verdict.
+worker (`embed_queue.queue_written`). A process that stops first leaves it to the worker's
+orphan scan, under Postgres to the stub the lanes send once its commit is
+`pg_memory.STAGE_MISS_AFTER_S` old. A key's next value keeps its held stub in either case,
+which the queue writes nothing over and the orphan scan passes over: the worker fills it
+once its hold ends. The row then gets its vector with no verdict, and a key's next value
+with no restate probe of the value it replaced; a later write close to it is judged against
+it. A step whose every insert dropped the document, since the row kept changing, queues the
+row too, records a `set.verdict` drop (`document_dropped`), and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -45,40 +58,63 @@ import asyncio
 import calendar
 import logging
 import time
+from datetime import timedelta
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import audit_label, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ch import sequential_reads
+from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetOutput
-from server.memory.app import after_write, conflicts, embed_queue, set_chunks
+from server.memory.app import (
+    after_write,
+    conflicts,
+    embed_queue,
+    pg_admission,
+    restates,
+    set_chunks,
+)
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.set_commit import (
+    _answers_at_commit,
     _entity_projection_tail,
     _land_plain_clickhouse,
+    _land_plain_row,
     _lift_before_insert,
+    _note_revised_value,
+    _only_reinforces,
     _peer_in_read_scope,
+    _receipt_for_set,
     _relations_and_follow,
+    _revision_graph_beside,
     _set_embed,
     _SetWrite,
     _store_label_state,
     _stored_status,
+    _whole_seconds,
     conflict_check,
     count_write,
     restates_open_idea,
     supersede_same_key,
 )
 from server.memory.domain import memory_stage
+from server.memory.domain.conflicts import ConflictResult
+from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.store import refusals
+from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
+from server.memory.store.rows import (
+    MemoryRow,
+    attested_flag,
+    build_memory_version_row,
+    identity_key,
+)
 from server.observability import audit, cost_accumulator, degradations
 from server.observability.otel import traced
 from server.settings import settings
@@ -86,7 +122,7 @@ from server.workers.cost_event import emit_worker_cost_event_for
 
 log = logging.getLogger(__name__)
 
-# The step that embeds a new key and reaches its verdict after the answer.
+# The step that embeds the row and reaches its verdict after the answer.
 VERDICT_STEP = "loom-set-verdict"
 # The audit event of a verdict the step lands: the write's receipt says `pending`.
 VERDICT_EVENT = "memory.set.verdict"
@@ -100,16 +136,17 @@ _admitted = 0
 
 
 def answers_before_verdict(w: _SetWrite) -> bool:
-    """Whether an embedded write answers once its row is in: under ClickHouse alone, a new
-    key (no live row under it), stored in the namespace it names (not a labelled write's
-    shadow), no `relations`, not pinned, not a proposal, no precondition, a value its
-    excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a dry run),
-    and fewer than `memory_set_verdict_steps_max` writes admitted on this process
+    """Whether an embedded write answers once its row is in: stored in the namespace it
+    names (not a labelled write's shadow), no `relations`, under Postgres a new key (no live
+    row under it; a deleted head counts as none) that answers at its commit (not over a
+    profile section, `_answers_at_commit`), not pinned, not a proposal, no precondition, a
+    value its excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a
+    dry run), and fewer than `memory_set_verdict_steps_max` writes admitted on this process
     (`_admitted`)."""
     input = w.input
+    live_head = w.head is not None and w.head.tombstoned_at is None
     return not (
-        pg.enabled()
-        or w.head is not None
+        (pg.enabled() and (live_head or not _answers_at_commit(w)))
         or w.stored_apart
         or input.relations
         or input.pinned
@@ -123,9 +160,9 @@ def answers_before_verdict(w: _SetWrite) -> bool:
 
 
 async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any) -> MemorySetOutput:
-    """The label state, the row, its receipt, its same-key supersession and its entity
-    projection's start, then the answer; the vectors and the verdict follow it
-    (`judge_after_answer`)."""
+    """The label state, the row and its document's stub (`_document_stub`), its receipt and
+    the rest of what it owes before the answer (`_tail_before_answer`), then the answer; the
+    vectors and the verdict follow it (`judge_after_answer`)."""
     global _admitted
     _admitted += 1  # with no await since `answers_before_verdict` read it
     input = w.input
@@ -134,12 +171,13 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
     try:
         await _store_label_state(w)
         cfg = await cfg_task
-        await _lift_before_insert(w, ch)
         try:
-            await _land_plain_clickhouse(w, ch, high=False, verdict="pending")
+            await _land_row(w, ch, embedder.model_name)
         finally:
             if w.inserted:
-                await finish_followups(_first_write_tail(w, ch, cfg), name="memory.set.post_insert")
+                await finish_followups(
+                    _tail_before_answer(w, ch, cfg), name="memory.set.post_insert"
+                )
     except Exception:
         failed = True
         raise
@@ -177,30 +215,112 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
     )
 
 
+async def _land_row(w: _SetWrite, ch: Any, model: str) -> None:
+    """The row and its receipt: under Postgres committed, its publication left to the lanes
+    (`_land_plain_row`); on ClickHouse inserted above a delete that landed meanwhile, with
+    its document's stub (`_document_stub`; `model`, the embedder's)."""
+    if pg.enabled():
+        try:
+            await _land_plain_row(w, ch, high=False, document_follows=True)
+        finally:
+            if w.inserted:
+                await _receipt_for_set(w, ch, "pending")
+    else:
+        await _lift_before_insert(w, ch)
+        await _land_plain_clickhouse(
+            w, ch, high=False, verdict="pending", stub=_document_stub(w, model)
+        )
+
+
 def _release(_step: asyncio.Task[Any] | None = None) -> None:
     """Give back an admitted write's place."""
     global _admitted
     _admitted -= 1
 
 
-async def _first_write_tail(w: _SetWrite, ch: Any, cfg: Any) -> None:
+async def _tail_before_answer(w: _SetWrite, ch: Any, cfg: Any) -> None:
     """What the insert owes before the answer besides its receipt: the same-key
-    supersession, which changes the rows a read serves, and the entity projection's
-    in-flight mark; then the follow of the rows the supersession retired."""
+    supersession, which changes the rows a read serves, and a new key's entity projection's
+    in-flight mark; then the follow of the rows the supersession retired. A key's next value
+    leaves its projection, which closes the edges of the value it replaced, and the follow
+    to a task beside the answer (`_revision_graph_beside`)."""
     input = w.input
+    _note_revised_value(w)
     await after_write.await_followups(
         [
             supersede_same_key(w, ch, cfg),
             *(
                 _entity_projection_tail(
-                    input, memory_id=w.memory_id, content_sha256=w.new_sha, revised=False
+                    input,
+                    memory_id=w.memory_id,
+                    content_sha256=w.new_sha,
+                    revised=False,
+                    answered_at_commit=_answers_at_commit(w),
                 )
-                if w.projects_graph
+                if w.projects_graph and not w.had_existing_row
                 else ()
             ),
         ]
     )
-    await _relations_and_follow(w, ch)
+    if w.had_existing_row:
+        await _revision_graph_beside(w, ch)
+    else:
+        await _relations_and_follow(w, ch)
+
+
+def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
+    """A stub of the row's search document, with no vector, over the document of the head it
+    replaces: a search reads each key's newest document and ranks none without a vector, so
+    it serves neither value until the step's document replaces the stub. The stub takes the
+    row's version, which is above every copy of the head's document (`version_over`, the
+    write fence's lift); the step's document takes it too and, inserted later, is the one
+    kept. The stub waits `orphan_vector_reconcile_grace_seconds` for the embedding worker,
+    which leaves it to the step and fills it once the hold ends, when the step failed or was
+    lost. `model`: the embedder's, which the step's document takes. None over a deleted
+    head, one with no document, or for a write whose head's document serves it
+    (`_head_document_serves`)."""
+    head = w.head
+    if (
+        head is None
+        or head.tombstoned_at is not None
+        or not is_embedded(head.memory_type, head.sensitivity)
+        or _head_document_serves(w)
+    ):
+        return None
+    input = w.input
+    excerpt, _, _ = embedding_texts(
+        input.memory_type, input.value, w.serialized_value, input.memory_key
+    )
+    stub = memory_repo.search_document_row(
+        w.memory_row,
+        embedding_model=model,
+        embedding=[],
+        key_embedding=[],
+        key_text="",
+        excerpt=excerpt,
+    )
+    grace = timedelta(seconds=settings.orphan_vector_reconcile_grace_seconds)
+    stub["embed_retry_at"] = utc_now() + grace
+    return stub
+
+
+def _head_document_serves(w: _SetWrite) -> bool:
+    """Whether the head's search document serves a write that only reinforces the head
+    (`_only_reinforces`): every other column a document copies from its row is unchanged
+    too, its entities, attestation and label columns among them. Its reinforcement count and
+    time keep their earlier values until the step's document is in and, when the step stores
+    none, until the key is written again or `memory.reindex` runs with `force`."""
+    row, head = w.memory_row, w.head
+    labels = label_scope.DEPENDENT_COLUMNS
+    return (
+        w.existing is head
+        and _only_reinforces(w)
+        and str(row.get("run_id") or "-") == str(head.run_id or "-")
+        and sorted(row.get("entities") or []) == sorted(head.entities or [])
+        and _whole_seconds(row.get("invalid_at")) == _whole_seconds(head.invalid_at)
+        and attested_flag(row) == attested_flag(head.model_dump())
+        and label_scope.carried(row, labels) == label_scope.carried(head, labels)
+    )
 
 
 async def judge_after_answer(
@@ -210,32 +330,51 @@ async def judge_after_answer(
     its verdict and land it (the module docstring). The write's outcome is counted here,
     unless its request failed after the insert and counted it (`counted`)."""
     input = w.input
-    outcome = "created"
+    stored = "updated" if w.had_existing_row else "created"
+    outcome = stored
     owed = True  # the row's search document, until it is written or owed no more
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
         await _set_embed(w, embedder)
+        if pg.enabled():
+            # Until its document is in, a commit on this process measures the row by this
+            # vector and clears it when it is far.
+            pg_admission.remember(identity_key(w.memory_row), w.version, w.embedding)
         cfg = await cfg_task
         head, marked, owed = await _write_search_document(w, ch, cfg)
+        if owed:
+            log.warning("memory.set %s: every insert of its document was dropped", w.memory_id)
+            record_drop(
+                input.org, input.namespace, "set.verdict", "document_dropped", item=input.memory_key
+            )
         if head is None or head["status"] not in SERVED_STATUSES:
             return
-        created_s = calendar.timegm(w.memory_row["created_at"].utctimetuple())
-        _, result = await conflict_check(w, cfg_task, inserted=(created_s, w.version))
+        # Its `updated_at` second, as its peers are dated (`written_before`): a key's next
+        # value keeps the `created_at` of its first.
+        written_s = calendar.timegm(w.memory_row["updated_at"].utctimetuple())
+        _, result = await conflict_check(w, cfg_task, inserted=(written_s, w.version))
         with traced("memory.set.late_verdict", verdict=result.verdict):
-            outcome = await _land_verdict(w, ch, cfg, result, judged=str(head["content_sha256"]))
+            judged = str(head["content_sha256"])
+            landed = await _land_verdict(w, ch, cfg, result, judged=judged)
+            outcome = landed or stored
         if not marked and conflicts.resolver_mark(result) is not None:
             with sequential_reads():  # the vector row the verdict's status mirror wrote
                 await stamp_judged(head, mark=OWED_MARK, ch=ch)
+        # The probe takes the verdict that landed: a duplicate, merge or pinned verdict that
+        # left the row served, and a conflict that flagged no peer, probe as a clear one.
+        unmarked = result.verdict == "conflict" and not landed
+        if unmarked or (
+            landed != "duplicate" and result.verdict in ("duplicate", "merge", "rejected")
+        ):
+            result = ConflictResult(verdict="clear", peers=[])
+        await restates.after_set(w, result, cfg)
     except asyncio.CancelledError:
         record_drop(input.org, input.namespace, "set.verdict", "cancelled", item=input.memory_key)
         raise
     except Exception as e:  # noqa: BLE001 — the row is stored; see the module docstring
         log.warning(
-            "memory.set %s: its step after the answer failed; %s: %s",
-            w.memory_id,
-            "it is queued for the embedding worker" if owed else "its search document is in",
-            error_summary(e),
+            "memory.set %s: its step after the answer failed: %s", w.memory_id, error_summary(e)
         )
         record_drop(input.org, input.namespace, "set.verdict", "step_failed", item=input.memory_key)
     finally:
@@ -257,7 +396,8 @@ async def judge_after_answer(
 
 async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged: str) -> str:
     """Land the check's `result` on the row while it holds the content `judged` hashes;
-    returns the write's outcome (`count_write`)."""
+    returns the outcome it gave the write (`count_write`): `conflicted`, `duplicate`, or ""
+    when it left the row as stored."""
     input = w.input
     if result.verdict == "conflict":
         peers = [p.memory_id for p in result.peers]
@@ -269,7 +409,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             expected_sha256=judged,
         )
         if landed != "conflict":
-            return "created"
+            return ""
         await _audit_verdict(w, judged, verdict="conflict", status="conflicted", peers=peers)
         return "conflicted"
     if result.verdict == "refines" and result.refined_peers:
@@ -294,7 +434,7 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             agent=input.agent,
             user_id=input.user_id,
         )
-        return "conflicted" if w.memory_id in flagged else "created"
+        return "conflicted" if w.memory_id in flagged else ""
     canonical = str(result.duplicate_of_id or result.existing_memory_id or "")
     if result.verdict in ("duplicate", "merge") and canonical:
         return await _land_duplicate(w, ch, cfg, result, canonical, judged=judged)
@@ -316,10 +456,10 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             update=flagged_by_pin,
         )
         if not pinned_flag:
-            return "created"
+            return ""
         await _audit_verdict(w, judged, verdict="rejected", status="conflicted", peers=[blocker])
         return "conflicted"
-    return "created"
+    return ""
 
 
 async def _land_duplicate(
@@ -344,7 +484,7 @@ async def _land_duplicate(
         or memory_stage.row_ended(canonical_row)
         or restates_open_idea(w, canonical_row)
     ):
-        return "created"
+        return ""
     landed = await conflicts.mark_judged_write(
         org=input.org,
         namespace=input.namespace,
@@ -353,7 +493,7 @@ async def _land_duplicate(
         update=lambda _row: {"status": "duplicate", "duplicate_of": canonical},
     )
     if not landed:
-        return "created"
+        return ""
     await _audit_verdict(w, judged, verdict=result.verdict, status="duplicate", peers=[canonical])
     if result.verdict == "merge" and input._reinforce and _peer_in_read_scope(canonical_row):
         await conflicts.auto_reinforce_peer(input, canonical, ch=ch, cfg=cfg)
@@ -447,6 +587,8 @@ async def _write_search_document(
     head = await _document_head(w, ch)
     if head is None:
         return None, False, False
+    if pg.enabled():  # the lanes publish the row: its document goes in after it
+        await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
     mark = await conflicts.same_key_mark(
         None,
         org=w.input.org,
@@ -473,7 +615,7 @@ async def _write_search_document(
             written = await memory_repo.insert_embedding_rows([document], ch=ch) or written
         head = await _document_head(w, ch)
         if head is None:
-            await memory_repo.retire_copies_under_unembedded_heads(written, ch=ch)
+            await memory_repo.retire_copies_under_unembedded_heads(written, ch=ch, sequential=True)
             return None, False, False
         if head["version"] == document["version"]:
             break

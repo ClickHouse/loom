@@ -875,6 +875,20 @@ async def test_work_shared_beyond_a_best_effort_block_runs_outside_it(
     assert after is claim
 
 
+async def _free_stream_slots(c: Any) -> int:
+    """How many streams open at once before the gate refuses one; all of them are closed
+    again. It tries one past `STREAM_SLOTS`, so a slot given back twice shows too."""
+    free = 0
+    async with AsyncExitStack() as stack:
+        for _ in range(ch_mod.STREAM_SLOTS + 1):
+            try:
+                await stack.enter_async_context(c.raw_stream("SELECT data FORMAT RawBLOB"))
+            except OverloadedError:
+                break
+            free += 1
+    return free
+
+
 async def test_an_open_stream_holds_no_pool_slot_and_streams_have_their_own_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -891,6 +905,7 @@ async def test_an_open_stream_holds_no_pool_slot_and_streams_have_their_own_gate
                 pass
     async with c.raw_stream("SELECT data FORMAT RawBLOB"):
         pass
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS
 
 
 async def test_slot_gate_off_queues_instead_of_refusing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1479,3 +1494,63 @@ async def test_a_stream_keeps_the_client_it_opened_on_through_a_reconnect(
     stream = await asyncio.wait_for(reader, 2)
     assert stream.owner is fake and stream.closed_on_enter is False
     assert fake.closed and c._retired == {}, "generation 0 closes once its stream ends"
+
+
+class _ClosingAsync(_FakeAsync):
+    """A driver whose close() raises `error`, or with none waits on an event nothing sets."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__()
+        self.error = error
+        self.closing = asyncio.Event()
+
+    async def close(self) -> None:
+        self.closing.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+
+async def _leave_a_stream_on_a_retired_client(c: Any, fake: _ClosingAsync) -> asyncio.Task[None]:
+    """A task whose stream opened on `fake`, which a reconnect retired while the stream was
+    open, and whose block has exited as far as `fake.close()`."""
+    opened, leave = asyncio.Event(), asyncio.Event()
+
+    async def _read() -> None:
+        async with c.raw_stream("SELECT data FORMAT RawBLOB"):
+            opened.set()
+            await leave.wait()
+
+    reader = asyncio.create_task(_read())
+    await asyncio.wait_for(opened.wait(), 1)
+    await c._reconnect()
+    assert c._retired == {0: fake}, "generation 0 stays open under its stream"
+    leave.set()
+    await asyncio.wait_for(fake.closing.wait(), 1)
+    return reader
+
+
+async def test_a_stream_cancelled_while_a_retired_client_closes_releases_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation delivered while the retired client closes reaches the caller with
+    the stream slot and every in-flight count given back."""
+    fake = _ClosingAsync()
+    c = _client(monkeypatch, fake, ch_pool_wait_ms=20)
+    reader = await _leave_a_stream_on_a_retired_client(c, fake)
+    reader.cancel()
+    await asyncio.wait({reader}, timeout=1)
+    assert reader.cancelled(), "the cancellation reaches the caller"
+    assert not any(count > 0 for count in c._inflight.values())
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS
+
+
+async def test_a_stream_whose_retired_client_fails_to_close_releases_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _ClosingAsync(OSError("connection reset by peer"))
+    c = _client(monkeypatch, fake, ch_pool_wait_ms=20)
+    reader = await _leave_a_stream_on_a_retired_client(c, fake)
+    await asyncio.wait_for(reader, 1)  # a failed close is not the caller's error
+    assert not any(count > 0 for count in c._inflight.values())
+    assert await _free_stream_slots(c) == ch_mod.STREAM_SLOTS

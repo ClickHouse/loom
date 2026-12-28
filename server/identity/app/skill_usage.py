@@ -223,8 +223,11 @@ async def _fork_codes(
     }
     if not forks:
         return _ForkCodes({}, 0, 0)
+    # The report is served either way, an unread original counted in `unreadable`.
     readable, _, _ = await skills.reach(
-        org, list(dict.fromkeys(original["namespace"] for original in forks.values()))
+        org,
+        list(dict.fromkeys(original["namespace"] for original in forks.values())),
+        hides_answer=False,
     )
     read = readable[: usage.FORK_NAMESPACES_MAX]
     compared = {name: original for name, original in forks.items() if original["namespace"] in read}

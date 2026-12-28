@@ -67,7 +67,7 @@ from server.settings.catalog import OP_BUDGETS_P99_MS
 from tests.integration import _corrections, _knowledge_reports
 from tests.integration._eventually import overrides_adopted_sync, wait_until
 from tests.integration._in_process import run
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, in_postgres, unique_org
 from tests.integration._skills import folder
 from tests.integration._sources import put_source
 from tests.integration.test_stewardship import AGENT, _at_the_ceiling, _Team, _wording
@@ -104,15 +104,18 @@ _LISTING_ROLES = {
     SECTION: "viewer",
     "stale_term": "admin",
     REPORT: "admin",
+    "answer_report": "admin",
     STALE: "viewer",
     REVIEW: "viewer",
     DISCUSSION_DECISION: "viewer",
+    "decision_owner_inactive": "writer",
     "proposal": "viewer",
     LINK_SUGGESTION: "viewer",
     "change_request": "viewer",
     DUPLICATE: "admin",
     LEARNING: "viewer",
     ANSWER: "admin",
+    "live_operation": "admin",
     DRAFT: "writer",
     DOC_DRAFT: "writer",
     SUITE: "admin",
@@ -121,6 +124,7 @@ _LISTING_ROLES = {
     PROPOSED: "admin",
     QUESTION: "viewer",
     CORRECTION: "writer",
+    "labelled_output": "viewer",
     "names_replaced": "viewer",
 }
 _NO_WORK = dict.fromkeys(_LISTING_ROLES, 0)
@@ -163,6 +167,113 @@ ANSWER_POINTER = {
 }
 
 
+def _copy_memory(ch: Any, org: str, ns: str, keys: list[str]) -> None:
+    """Give the authority the same synthetic rows, including ClickHouse's defaults.
+    These fixtures set up current rows only. Writes under test go through the server."""
+    if not pg.enabled():
+        return
+    from server.cli.authority_mover import stored_row
+    from server.core import content_keys
+    from server.memory.domain.sealed_memory import key_ref, sealed_rows
+    from server.memory.store import pg_memory
+    from server.memory.store.rows import MEMORY_PERSISTED_COLS
+
+    selected = ch.query(
+        f"SELECT {', '.join(MEMORY_PERSISTED_COLS)} FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}",
+        parameters={"org": org, "ns": ns, "keys": keys},
+    )
+    rows = [stored_row(row) for row in selected.named_results()]
+    assert {row["memory_key"] for row in rows} == set(keys)
+
+    async def copy(conn: Any) -> None:
+        await pg.init_connection(conn)
+        async with conn.transaction():
+            held = await content_keys.keys_for(conn, map(key_ref, rows))
+            sealed = sealed_rows(rows, [pg_memory.slim_row(r) for r in rows], held)
+            latest = await conn.fetchval(
+                "SELECT coalesce(max(seq), 0) FROM loom.memory_current WHERE org=$1 AND namespace=$2",
+                org,
+                ns,
+            )
+            await conn.executemany(
+                "INSERT INTO loom.memory_current AS c (org, namespace, agent, user_id, session_id, "
+                "memory_key, memory_id, version, seq, content_sha256, row) "
+                "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) "
+                "ON CONFLICT (org, namespace, agent, user_id, session_id, memory_key) DO UPDATE SET "
+                "memory_id=EXCLUDED.memory_id, version=EXCLUDED.version, seq=EXCLUDED.seq, "
+                "content_sha256=EXCLUDED.content_sha256, row=EXCLUDED.row "
+                "WHERE c.version < EXCLUDED.version",
+                [
+                    (
+                        org,
+                        ns,
+                        r["agent"],
+                        r["user_id"],
+                        r["session_id"],
+                        r["memory_key"],
+                        r["memory_id"],
+                        r["version"],
+                        latest + i,
+                        r["content_sha256"],
+                        payload,
+                    )
+                    for i, (r, payload) in enumerate(zip(rows, sealed, strict=True), start=1)
+                ],
+            )
+
+    in_postgres(copy)
+
+
+def _mark(ch: Any, org: str, ns: str, key: str, status: str) -> None:
+    """Base the synthetic change on the version the server wrote, even if delivery trails."""
+    params = {"org": org, "ns": ns, "key": key, "status": status}
+    if pg.enabled():
+        current = in_postgres(
+            lambda conn: conn.fetch(
+                "SELECT memory_id, version FROM loom.memory_current "
+                "WHERE org=$1 AND namespace=$2 AND memory_key=$3",
+                org,
+                ns,
+                key,
+            )
+        )
+        assert current
+        want = {(str(mid), version) for mid, version in current}
+        wait_until(
+            lambda: (
+                set(
+                    ch.query(
+                        "SELECT toString(memory_id), version FROM loom.memory FINAL "
+                        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+                        parameters=params,
+                    ).result_rows
+                )
+                == want
+            ),
+            description=f"the mirror holds the current versions of {key}",
+        )
+    ch.command(
+        "INSERT INTO loom.memory SELECT * REPLACE ({status:String} AS status, "
+        "version + 1 AS version) FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+        parameters=params,
+    )
+    _copy_memory(ch, org, ns, [key])
+
+
+def _copy_answers(rows: list[dict[str, Any]]) -> None:
+    """Give the authority the pending answers and later versions the test inserted."""
+    from server.memory.store import pg_learnings
+
+    async def copy(conn: Any) -> None:
+        async with conn.transaction():
+            for row in rows:
+                await pg_learnings.upsert(conn, row)
+
+    in_postgres(copy)
+
+
 class _Tenant:
     """One fresh org with the namespace `ns`, an admin token and both clients."""
 
@@ -184,7 +295,7 @@ class _Tenant:
     def post(self, op: str, body: dict[str, Any] | None = None, token: str = "") -> httpx.Response:
         return self.http.post(
             f"/v1/{op}",
-            json={"org": self.org, "namespace": self.ns, **(body or {})},
+            json=from_outside(op, {"org": self.org, "namespace": self.ns, **(body or {})}),
             headers={"Authorization": f"Bearer {token or self.token}"},
         )
 
@@ -200,6 +311,7 @@ class _Tenant:
         names two by two with different bodies: each pair is a disputed name."""
         at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         version = time.time_ns()
+        keys = [f"definition/metric-{n:04d}" for n in range(count)]
         self.ch.insert(
             "loom.memory",
             [
@@ -209,7 +321,7 @@ class _Tenant:
                     "-",
                     "-",
                     "-",
-                    f"definition/metric-{n:04d}",
+                    keys[n],
                     "definition",
                     json.dumps({"term": f"Metric {n // 2:04d}", "body": f"As source {n} counts."}),
                     version + n,
@@ -236,6 +348,7 @@ class _Tenant:
                 "status",
             ],
         )
+        _copy_memory(self.ch, self.org, self.ns, keys)
 
     def skill_acts(self, name: str, revisions: int, *, at: datetime) -> None:
         """One skill's `revisions` saves written directly, each a second after the one
@@ -314,6 +427,25 @@ class _Tenant:
                 "drafted_at",
             ],
         )
+        if pg.enabled():
+            self._copy_suites()
+
+    def _copy_suites(self) -> None:
+        """Seed the authority from the same rows the ClickHouse read measures."""
+        from server.knowledge.store import pg_suites
+
+        async def copy(conn: Any) -> None:
+            for name in ("loom.knowledge_suites", "loom.knowledge_suite_drafts"):
+                table = pg_suites.PG_TABLES[name]
+                result = self.ch.query(
+                    f"SELECT {', '.join(pg_suites.TABLES[table])} FROM {name} "
+                    "WHERE org = {org:String} AND namespace = {ns:String}",
+                    parameters={"org": self.org, "ns": self.ns},
+                )
+                rows = [{**row, "id": uuid.uuid4()} for row in result.named_results()]
+                await pg_suites.copy(conn, table, self.org, self.ns, rows)
+
+        in_postgres(copy)
 
     def _skill_rows(self, skills: list[tuple[str, datetime]], revisions: int) -> None:
         self.ch.insert(
@@ -449,6 +581,8 @@ class _Tenant:
             [list(row.values()) for row in rows],
             column_names=list(rows[0]),
         )
+        if pg.enabled():
+            _copy_answers(rows)
         return ids
 
     def citing(self, count: int, uri: str, *, prefix: str = "citing") -> list[str]:
@@ -503,6 +637,7 @@ class _Tenant:
                 "evidence",
             ],
         )
+        _copy_memory(self.ch, self.org, self.ns, keys)
         return keys
 
     def row(
@@ -562,6 +697,7 @@ class _Tenant:
                 *columns,
             ],
         )
+        _copy_memory(self.ch, self.org, self.ns, [key])
         return mid
 
     def served(self, memory_id: str, n: int, *, day: date | None = None, agent: str = "r") -> None:
@@ -649,12 +785,7 @@ class _Tenant:
 
     def mark(self, key: str, status: str) -> None:
         """A newer version of the key's rows under `status`, as a decision writes one."""
-        self.ch.command(
-            "INSERT INTO loom.memory SELECT * REPLACE ({status:String} AS status, "
-            "version + 1 AS version) FROM loom.memory FINAL "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
-            parameters={"org": self.org, "ns": self.ns, "key": key, "status": status},
-        )
+        _mark(self.ch, self.org, self.ns, key, status)
 
     def served_total(self, memory_id: str = "") -> int:
         """The served reads the namespace recorded, or those on one row."""
@@ -1066,6 +1197,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
         parameters={"org": tenant.org, "ns": NS, "key": "conflict/deleted"},
     )
+    _copy_memory(tenant.ch, tenant.org, tenant.ns, ["conflict/deleted"])
     decided = tenant.call(
         "memory.proposal_decide",
         {
@@ -1328,7 +1460,9 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     assert _totals(out) == whole
     # Omitted, every kind is listed.
     assert len(tenant.worklist()["items"]) == 5
-    for bad in ({"kinds": ["k"] * 21}, {"kinds": ["k" * 65]}, {"kinds": "conflict"}):
+    names = [f"later_{i}" for i in range(64)]
+    assert tenant.worklist(kinds=names)["unknown_kinds"] == names
+    for bad in ({"kinds": [*names, "one_more"]}, {"kinds": ["k" * 65]}, {"kinds": "conflict"}):
         assert tenant.post("namespace.worklist", bad).status_code == 422, bad
 
 
@@ -2259,12 +2393,12 @@ def test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget(
         took.append((time.perf_counter() - started) * 1000)
         assert r.status_code == 200, r.text
         out = r.json()
+        assert out["not_listed"] == []
         kind = _kinds(out)[SUITE]
         assert (kind["total"], kind["truncated"], kind["capped"]) == (suites, True, False)
         # The suite whose drafts were filed first leads, and each names its own count.
         assert [e["ref"] for e in out["entries"]] == [f"suite-{n:03d}" for n in range(100)]
         assert {e["label"] for e in out["entries"]} == {f"{drafts} draft cases"}
-        assert out["not_listed"] == []
     took.sort()
     median = took[len(took) // 2]
     answered, read_rows, statement_ms = _suite_read_rows(tenant.org, tenant.ns, 100)
@@ -2624,16 +2758,6 @@ def test_a_run_stored_in_another_namespace_takes_no_grade(tenant: _Tenant) -> No
     assert "run-0" not in said and "run-1" not in said and other not in said
 
 
-def _conflicted(ch: Any, team: _Team, key: str) -> None:
-    """A newer version of the team's row under `key`, marked as conflicted."""
-    ch.command(
-        "INSERT INTO loom.memory SELECT * REPLACE ('conflicted' AS status, "
-        "version + 1 AS version) FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
-        parameters={"org": team.org, "ns": team.ns, "key": key},
-    )
-
-
 BO = "bo@example.com"
 
 
@@ -2647,7 +2771,7 @@ def test_an_item_names_its_steward_and_the_one_who_should_act(
     assigned, plain = "glossary/sla", "glossary/slo"
     for key in (assigned, plain):
         team.remember(key)
-        _conflicted(ch_client, team, key)
+        _mark(ch_client, team.org, team.ns, key, "conflicted")
     for person in (ANA, BO):
         team.grant(person)
     team.assign(assigned, steward=ANA, review_every_days=90)
@@ -2809,6 +2933,7 @@ def test_a_hundred_keys_over_ninety_days_of_receipts_answer_inside_the_budget(
             "status",
         ],
     )
+    _copy_memory(tenant.ch, tenant.org, tenant.ns, keys)
     params = {"org": tenant.org, "ns": tenant.ns, "keys": keys, "n": _HOT_KEYS}
     spread = "now() - 60 - (number * 7919) % (85 * 86400)"
     tenant.ch.command(

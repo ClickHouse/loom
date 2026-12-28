@@ -162,7 +162,7 @@ def test_a_pr_fact_whose_closure_a_sources_link_adds_to_is_no_precedent(
 
     monkeypatch.setattr(cr, "CodeRepo", _OneMergedPr)
     monkeypatch.setattr(
-        closing, "repo_for_namespace", lambda o, n: SimpleNamespace(repo=repository)
+        closing, "repo_for_namespace", lambda o, n: SimpleNamespace(remote_repo=repository)
     )
     monkeypatch.setattr(item_links_read, "owned_ends", own)
     monkeypatch.setattr(closing, "_readable", readable)

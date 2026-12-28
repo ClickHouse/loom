@@ -73,6 +73,7 @@ from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables, _session_protection
 from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
+from tests.integration._fake_notes import notes  # noqa: F401 — a fixture
 from tests.integration._redact import redact
 from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
     three_replica_shape,
@@ -85,6 +86,7 @@ from tests.integration._required_receipts import (  # noqa: F401 — fixtures
 )
 from tests.integration._resources import (
     NO_CH_TARGET,
+    SYNCHRONOUS_INSERTS,
     ch_client_from_env,
     ch_target,
     ch_target_configured,
@@ -188,6 +190,15 @@ def ch_target_required() -> None:
     ch_target()
 
 
+@pytest_asyncio.fixture
+async def erasure_history(ch_target_required: None) -> AsyncIterator[None]:
+    """A user erasure under Postgres reads names from ClickHouse history too."""
+    from tests.integration._in_process import stores
+
+    async with stores():
+        yield
+
+
 @pytest.fixture
 def require_real_llm(control_plane_url: str) -> None:
     """Skip unless the server under test runs a real LLM (its /v1/health says
@@ -257,9 +268,7 @@ def reference_extractor(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def ch_client() -> Iterator[Any]:
     """Sync client on the configured store. Synchronous inserts, and no block
     deduplication: two identical event rows are two events."""
-    client = ch_client_from_env(
-        settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
-    )
+    client = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
     try:
         yield client
     finally:
@@ -446,6 +455,21 @@ def _no_dependency_held() -> Iterator[None]:
 
     yield
     dependency_holds._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _label_scope_loader_put_back() -> Iterator[None]:
+    """An in-process lifespan installs the label scope loader and its bot resolver
+    (`boot.start_token_state`) and leaves them set. A search leg a later test calls with a
+    query no search loaded a scope for is refused while a loader is installed
+    (`search_sql.label_of`), and read with the plain filter without one: each test ends
+    with the pair it started with."""
+    from server.auth import namespace_labels
+    from server.core import label_scope
+
+    loader, bot_of = label_scope._loader, namespace_labels._bot_of
+    yield
+    label_scope._loader, namespace_labels._bot_of = loader, bot_of
 
 
 @pytest.fixture(autouse=True)

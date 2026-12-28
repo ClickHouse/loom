@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from server.core.embedding_space import inferred_provider
+from server.core.embedding_space import inferred_provider, served_label
 from server.core.errors import ProviderRefusedError
 from server.core.provider_keys import (
     KEY_NAMES,
@@ -381,13 +381,7 @@ def served_model_label(name: str) -> str:
     if provider in ("prefix", "alias"):
         # Labels over the served model, never the served model itself.
         raise ValueError(f"unknown embedding model: {name!r}")
-    if provider == "fake":
-        from server.embedding.fake import fake_model_name
-
-        return fake_model_name(settings.embedding_dim)
-    if provider == "local" and not (name == "local" or name.startswith("local:")):
-        return "local"
-    return name
+    return served_label(provider, name, settings.embedding_dim)
 
 
 def served_refusal() -> EmbedderKeyMissing | EmbedderExtraMissing | None:

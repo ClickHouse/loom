@@ -69,6 +69,27 @@ def test_each_key_is_judged_by_its_newest_row_before_the_limit() -> None:
     assert sorted(r["memory_key"] for r in rows) == expected
 
 
+def test_a_stub_held_for_a_step_takes_a_slot_once_its_hold_ends() -> None:
+    """A key's next value answered `pending` stores its stub held for the orphan grace, and
+    a step that ends before its document leaves it held: the read passes it over while the
+    hold runs and takes it once the hold has ended. The holds are stored on either side of
+    the server's clock, which the read compares them with, so nothing waits."""
+    local = clickhouse_local.LocalCH(
+        _table(),
+        f"INSERT INTO loom.memory_embeddings ({_COLUMNS}, embed_retry_at) VALUES "
+        f"({_ROW}, 'held', 'fact', 'private', 'm', 0, now(), 1, "
+        "now64(3) + INTERVAL 600 SECOND), "
+        f"({_ROW}, 'ended', 'fact', 'private', 'm', 0, now(), 2, "
+        "now64(3) - INTERVAL 1 SECOND)",
+    )
+    rows = asyncio.run(
+        memory_repo.find_embedding_stubs(
+            batch_size=10, max_attempts=5, ch=local, exclude_orgs=frozenset()
+        )
+    )
+    assert [r["memory_key"] for r in rows] == ["ended"]
+
+
 def test_a_key_whose_newest_row_is_tombstoned_poisoned_spent_or_held_takes_no_slot() -> None:
     """A tombstone, a poison mark, attempts at the limit (a lowered max_attempts leaves
     them without the mark) and a hold each write a newer row of a due stub's key, and the

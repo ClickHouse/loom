@@ -7,13 +7,17 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from server.core.hashing import sha256_value
+from server.memory.app import decision_versions_read
 from server.memory.app.decision_versions_read import key_versions
 from server.memory.domain import decision_versions as dv
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.domain.redaction_lineage import RecordStamp, Version, versions_of_records
-from server.memory.store.records import KindRecord
+from server.memory.store import records
+from server.memory.store.records import DecisionRecord, KindRecord
 
 T0 = datetime(2031, 1, 6, 9, 0)
 WRITER = (EXTRACTOR_AGENT, "-", "-")
@@ -208,3 +212,41 @@ def test_a_version_without_a_content_hash_maps_by_its_stamp_only() -> None:
     history = [Version(100, ""), Version(200, "")]
     records = [RecordStamp("r1", 150, "{}", "decision"), RecordStamp("r2", 210, "not json", "x")]
     assert versions_of_records(history, records) == {"r1": (100,), "r2": (200,)}
+
+
+async def test_a_read_of_one_writer_reads_no_other_writer_s_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read for one `writer` answers, or reads the records and memory versions
+    of, another writer holding an active decision record at the key; with none, each
+    writer is answered."""
+    key = "decision:" + "a" * 32
+    agent = ("agent-x", "-", "-")
+    read: list[list[tuple[str, str, str, str]]] = []
+
+    async def active(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        return [
+            DecisionRecord(key, json.dumps(_payload("Use cron")), T0, False, rid, who)
+            for rid, who in (("r1", WRITER), ("r2", agent))
+        ]
+
+    async def history(org: str, ns: str, schema: str, writers: Any) -> list[KindRecord]:
+        read.append(list(writers))
+        return []
+
+    async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(records, "active_decision_records", active)
+    monkeypatch.setattr(records, "kind_record_history", history)
+    monkeypatch.setattr(records, "writer_versions", nothing)
+    monkeypatch.setattr(records, "first_versions", nothing)
+
+    one = await decision_versions_read.versions(
+        "acme", "team", [key], with_edges=False, writer=WRITER
+    )
+    every = await decision_versions_read.versions("acme", "team", [key], with_edges=False)
+
+    assert list(one) == [("team", *WRITER, key)]
+    assert sorted(every) == sorted([("team", *WRITER, key), ("team", *agent, key)])
+    assert read[0] == [(key, *WRITER)]

@@ -1,9 +1,12 @@
 import { cleanup, fireEvent, render, screen, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AnswerScope, Citation } from "../../api/assistantChat";
+import { type AnswerScope, type Citation, decisionHistoryOf } from "../../api/assistantChat";
 import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import { type DecisionLines, decided, decisionLines, decisionNamed, historyCitations } from "../../test/decisionLines";
 import { repositoryText } from "../../test/opNames";
+import { citationNumbers } from "./AnswerText";
 import { Sources, sourceName, supportLabel } from "./Sources";
 
 const cite = (verified: boolean, kind = "memory"): Citation => ({
@@ -106,6 +109,51 @@ describe("Sources", () => {
     render(<Sources citations={[v(2), v(3)]} support="supported" answer={1} />);
     const rows = within(screen.getByRole("list", { name: "Sources" })).getAllByRole("listitem");
     expect(rows.map((r) => r.textContent)).toEqual(["billing/invoices, version 2", "billing/invoices, version 3"]);
+  });
+});
+
+describe("Sources of quoted citations", () => {
+  const QUOTE = "Invoices go out on the first weekday of the month.";
+  const quoted = (verified: boolean): Citation => ({
+    kind: "doc",
+    text: `[doc:billing.md § Invoices | "${QUOTE}"]`,
+    verified,
+    reason: verified ? "" : "the quote is not in the text this answer read",
+    ref: "billing.md",
+    quote: QUOTE,
+  });
+
+  it("names a quoted citation by its source alone", () => {
+    expect(sourceName(quoted(true))).toMatchObject({
+      name: "billing.md § Invoices",
+      detail: "Document billing.md § Invoices",
+    });
+    const memory = sourceName({
+      kind: "memory",
+      text: `[memory:billing/day@v2 | "${QUOTE}"]`,
+      verified: true,
+      reason: "",
+      ref: "billing/day",
+    });
+    expect(memory).toMatchObject({ name: "billing/day", versioned: "billing/day, version 2" });
+  });
+
+  it("keeps in the name a suffix the server takes for no quote", () => {
+    const named = (quote: string) =>
+      sourceName({ kind: "doc", text: `[doc:billing.md | "${quote}"]`, verified: false, reason: "", ref: "" }).name;
+    // A quote is 1 to 2,000 characters: the server reads a marker with an empty or a longer
+    // one whole as the address.
+    expect(named("")).toBe('billing.md | ""');
+    expect(named("a".repeat(2001))).toBe(`billing.md | "${"a".repeat(2001)}"`);
+    expect(named("a".repeat(2000))).toBe("billing.md");
+  });
+
+  it("shows a verified quote under its row, and never an unverified one", () => {
+    render(<Sources citations={[quoted(true)]} support="supported" answer={1} />);
+    expect(screen.getByTestId("assistant-source-quote")).toHaveTextContent(`“${QUOTE}”`);
+    cleanup();
+    render(<Sources citations={[quoted(false)]} support="unsupported" answer={1} />);
+    expect(screen.queryByTestId("assistant-source-quote")).toBeNull();
   });
 });
 
@@ -453,5 +501,181 @@ describe("Sources and what the answer's reads covered", () => {
     expect(screen.getByText(BEHIND)).toBeVisible();
     rerender(<Sources citations={[]} support="none" answer={1} coverage={null} />);
     expect(screen.queryByTestId("assistant-sources")).toBeNull();
+  });
+});
+
+// A decision reads as the server's line for it, and the change history of each decision an
+// answer cites two or more versions of follows the rows, each version under the number its
+// citation's row shows. The lines are the shared fixture's, which the server and the chat
+// app hold to the same bytes.
+const lines = await decisionLines();
+
+describe.skipIf(lines === null)("Sources of a decision", () => {
+  // A skipped suite's body still runs: without the fixture it reads an empty one.
+  const fixture: DecisionLines = lines ?? { citations: [], history_citations: [], history: { versions: [] } };
+  const named = (id: string) => decisionNamed(fixture, id);
+  const cited = historyCitations(fixture);
+  const decisionHistory = decisionHistoryOf([fixture.history]);
+  const rowsOf = (name: string | RegExp) =>
+    within(screen.getByRole("list", { name }))
+      .getAllByRole("listitem")
+      .map((r) => r.textContent);
+  afterEach(() => {
+    useStore.setState({ identity: null, inspectedMemoryKey: null });
+  });
+
+  it("reads one as its line after the row's number, linked to its quote at its source", () => {
+    const full = named("full");
+    const c = decided("decision:7a1b", full, { link: "https://meet.example.com/r/1?t=754" });
+    render(
+      <Sources
+        citations={[c]}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(`Agreed ${c.text}.`)}
+        idPrefix="a1"
+      />,
+    );
+    const row = within(screen.getByRole("list", { name: "Sources" })).getByRole("listitem");
+    expect(row).toHaveAttribute("id", "a1-1");
+    expect(row.textContent).toBe(`1. ${full.line} (opens in a new tab)`);
+    const link = within(row).getByRole("link", { name: `${full.line} (opens in a new tab)` });
+    expect(link).toHaveAttribute("href", "https://meet.example.com/r/1?t=754");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(sourceName(c)).toEqual({ name: full.line, detail: null });
+  });
+
+  it.each(["javascript:alert(1)", ""])(
+    "opens a found one whose link the display rule refuses in the drawer: %j",
+    async (link) => {
+      const lead = named("lead");
+      const c = decided("decision:9c2d", lead, { link });
+      render(<Sources citations={[c]} support="supported" answer={1} />);
+      const row = within(screen.getByRole("list", { name: "Sources" })).getByRole("listitem");
+      expect(within(row).queryByRole("link")).toBeNull();
+      await userEvent.click(within(row).getByRole("button", { name: lead.line }));
+      expect(useStore.getState()).toMatchObject({ inspectedMemoryKey: "decision:9c2d", inspectedAgent: "*" });
+    },
+  );
+
+  it("shows one not found as its line in text, with why", () => {
+    const lead = named("lead");
+    const reason = "this answer did not read this memory";
+    const c = decided("decision:9c2d", lead, { verified: false, reason, link: "https://chat.example.com/m/1" });
+    render(<Sources citations={[c]} support="unsupported" answer={1} />);
+    const row = within(screen.getByRole("list", { name: "Sources" })).getByRole("listitem");
+    expect(within(row).queryByRole("link")).toBeNull();
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(row.textContent).toBe(`${lead.line} · not confirmed (${reason})`);
+  });
+
+  it("lists each version of a change history in order under its row's number, after the rows", () => {
+    const { container } = render(
+      <Sources
+        citations={cited}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(cited.map((c) => c.text).join(" "))}
+        decisionHistory={decisionHistory}
+      />,
+    );
+    // Read in the order they are cited, each citation's row is numbered by its place.
+    expect(rowsOf("Change history")).toEqual(fixture.history.versions.map((v) => `${v.citation}. ${v.line}`));
+    const after = screen
+      .getByRole("list", { name: "Sources" })
+      .compareDocumentPosition(screen.getByText("Change history"));
+    expect(after & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container.querySelector('[aria-label="History"]')).toBeNull();
+  });
+
+  it("numbers each version as its row is numbered, never by the server's index, and drops one with no number", () => {
+    const [first, second, third] = cited;
+    const versions = fixture.history.versions;
+    // The third citation's marker is read first, and the second's sits in code, which
+    // draws no number.
+    const text = `Moved ${third.text}, then ${first.text}.\n\n\`\`\`\n${second.text}\n\`\`\``;
+    const { rerender } = render(
+      <Sources
+        citations={cited}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(text)}
+        decisionHistory={decisionHistory}
+      />,
+    );
+    expect(rowsOf("Sources")).toEqual([
+      `1. ${third.decision?.line}`,
+      `2. ${first.decision?.line}`,
+      second.decision?.line,
+    ]);
+    const line = (citation: number) => versions.find((v) => v.citation === citation)?.line;
+    expect(rowsOf("Change history")).toEqual([`1. ${line(3)}`, `2. ${line(1)}`]);
+    // Two of three versions with no number leave a history of one: no history shows.
+    const coded = `Moved ${first.text}.\n\n\`\`\`\n${second.text}\n${third.text}\n\`\`\``;
+    rerender(
+      <Sources
+        citations={cited}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(coded)}
+        decisionHistory={decisionHistory}
+      />,
+    );
+    expect(screen.queryByText("Change history")).toBeNull();
+    expect(screen.queryAllByRole("list")).toHaveLength(1);
+  });
+
+  it("drops a version that names no citation of the answer; a memory that is no decision keeps its row", () => {
+    const plain: Citation = {
+      kind: "memory",
+      text: "[memory:billing/invoices@v3]",
+      verified: true,
+      reason: "",
+      ref: "billing/invoices",
+    };
+    const [v1, v2] = fixture.history.versions;
+    const stray = decisionHistoryOf([{ versions: [v1, v2, { citation: 9, line: v1.line }] }]);
+    render(
+      <Sources
+        citations={[...cited, plain]}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers([...cited, plain].map((c) => c.text).join(" "))}
+        decisionHistory={stray}
+      />,
+    );
+    expect(rowsOf("Change history")).toEqual([`${v1.citation}. ${v1.line}`, `${v2.citation}. ${v2.line}`]);
+    expect(rowsOf("Sources").at(-1)).toBe("4. billing/invoices");
+  });
+
+  it("names each of two histories' lists by the source its first version was said in", async () => {
+    const [full, lead] = [named("full"), named("lead")];
+    const all = [...cited, decided("decision:7a1b", full), decided("decision:7a1b", lead)];
+    const two = decisionHistoryOf([
+      fixture.history,
+      {
+        versions: [
+          { citation: 5, line: `Version 1: ${lead.line}` },
+          { citation: 4, line: `Version 2: ${full.line}` },
+        ],
+      },
+    ]);
+    const { container } = render(
+      <Sources
+        citations={all}
+        support="supported"
+        answer={1}
+        numbers={citationNumbers(all.map((c) => c.text).join(" "))}
+        decisionHistory={two}
+      />,
+    );
+    const firstSaid = fixture.history_citations[fixture.history.versions[0].citation - 1].decision.source_title;
+    expect(rowsOf(`Change history ${firstSaid}`)).toHaveLength(3);
+    expect(rowsOf(`Change history ${lead.source_title}`)).toEqual([
+      `5. Version 1: ${lead.line}`,
+      `4. Version 2: ${full.line}`,
+    ]);
+    expect(screen.getAllByText("Change history")).toHaveLength(1);
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

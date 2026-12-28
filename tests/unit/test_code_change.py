@@ -3,9 +3,26 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+import pytest
+
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain import code_change
 from tests.unit._search_pages_fakes import search_hit
+
+
+@pytest.mark.parametrize("stored", ["a" * 64, b"a" * 64])
+@pytest.mark.parametrize("verified", ["a" * 64, b"a" * 64, b"b" * 64, b"\0" * 64])
+@pytest.mark.parametrize("who", ["human:reviewer", "process:runner"])
+def test_only_a_current_human_review_holds_the_match(
+    stored: str | bytes, verified: str | bytes, who: str
+) -> None:
+    reviewed = datetime(2025, 1, 1)
+    row = {"sha": stored, "verified_sha256": verified, "verified_at": reviewed, "verified_by": who}
+    same = verified in ("a" * 64, b"a" * 64)
+    assert code_change.held(row) is (same and who == "human:reviewer")
+    assert code_change.clear_times(row) == (None, reviewed if same else None)
 
 
 def _ranked(keys: str, *, down: str = "") -> list[_MemorySearchHit]:

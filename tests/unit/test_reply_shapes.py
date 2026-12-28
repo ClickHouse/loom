@@ -44,12 +44,18 @@ BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
     "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
+    "content.screen": "a host posts the `redacted` text as served, so a cut would post part of it",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
+    "namespace.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
+    "org.plan_ontology": "an apply sent its `expect` writes what the plan previewed",
 }
-# The write ops that take `reply_chars` and ignore it, each with why.
+# The ops past the read-only floor that take `reply_chars`, each with why.
 WRITES_WITH_THE_FIELD = {
     "erasure.speaker_preview": "its preview is refused rather than served past the budget",
+    "org.export_ontology": "an org admin's read, fitted over MCP as namespace.export_ontology",
+    "org.list_ontology": "an org admin's read, fitted over MCP as namespace.list_ontology",
+    "org.plan_ontology": "an org admin's preview, refused past the budget as a namespace's",
 }
 # The ops whose cut names no continuation: each counts the rows it dropped.
 NO_RESUME = {"insights.query": "counts dropped rows"}
@@ -259,6 +265,7 @@ DECLARED = {
     "memory.search": ("items", ("results",), ("top_k", "bodies")),
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "ops.capabilities": ("items", ("ops",), ()),
+    "memory.history": ("items", ("decision_versions", "rows"), ("limit",)),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
     "knowledge.source.live": ("ranges", ("document.text",), ()),
@@ -287,8 +294,13 @@ DECLARED = {
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
     "audit.reads": ("whole", (), ("limit",)),
+    "content.screen": ("whole", (), ("text",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
+    "namespace.plan_ontology": ("whole", (), ("only",)),
+    "org.export_ontology": ("ranges", ("document",), ()),
+    "org.list_ontology": ("items", ("entries",), ()),
+    "org.plan_ontology": ("whole", (), ("only",)),
 }
 
 

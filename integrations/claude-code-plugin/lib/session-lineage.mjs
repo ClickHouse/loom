@@ -212,6 +212,13 @@ export function lineageOf(sessionId, { env = process.env } = {}) {
   return (got.state === "ok" && got.value.lineage) || String(sessionId ?? "").toLowerCase();
 }
 
+/** The session a fork was made from, as its record names it; "" for none and for
+ *  a record that cannot be read. */
+export function sessionParent(sessionId, { env = process.env } = {}) {
+  const got = sessionId ? readDurable(durablePath("sessions", sessionId, { env })) : { state: "missing" };
+  return (got.state === "ok" && typeof got.value.parent === "string" && got.value.parent) || "";
+}
+
 /** The session id a transcript row names (Claude Code's `sessionId`, Codex's
  *  `session_meta` row), lowercased; "" for none. */
 function rowSession(line) {

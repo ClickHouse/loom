@@ -1,7 +1,8 @@
 // Client state that must outlive $TMPDIR: one record per coding session (its
-// off-the-record spans and lineage, lib/session-lineage.mjs) and one empty
-// marker per Codex hook script (lib/hook-trust.mjs). Root: ~/.loom/state
-// (`durableStateDir`), whose flat files stay the attention markers.
+// off-the-record spans and lineage, lib/session-lineage.mjs), one empty
+// marker per Codex hook script (lib/hook-trust.mjs) and one file per write the
+// server held for an unreadable record (lib/held-writes.mjs). Root:
+// ~/.loom/state (`durableStateDir`), whose flat files stay the attention markers.
 //
 // A read tells a missing record from one it cannot read: a session whose
 // record cannot be read is off the record (fail closed), and such a record is
@@ -18,13 +19,15 @@ import path from "node:path";
 import { durableStateDir } from "./attention.mjs";
 import { OFF_RECORD_KEEP_MS, readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 
-const KINDS = new Set(["sessions", "hooks"]);
+const KINDS = new Set(["sessions", "hooks", "held"]);
 export const MAX_SPANS = 50;
 const TMP_MAX_MS = 60 * 60 * 1000;
+/** How long a held write is kept (lib/held-writes.mjs). */
+export const HELD_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // A rename over a file another process holds open fails this way on Windows.
 const RENAME_RETRY = new Set(["EPERM", "EBUSY", "EACCES"]);
 
-/** `<root>/<kind>/<first 12 hex of sha1(lower(key))>`, `.json` for a session record. */
+/** `<root>/<kind>/<first 12 hex of sha1(lower(key))>`, `.json` but for a hook marker. */
 export function durablePath(kind, key, { env = process.env } = {}) {
   if (!KINDS.has(kind)) throw new Error(`unknown durable state kind ${kind}`);
   const name = crypto
@@ -137,7 +140,8 @@ export function durableRootState({ env = process.env } = {}) {
 
 /** Remove what no reader needs, at most `limit` entries per directory from a
  *  start that moves with `now`, so kept files never stall the rest: a
- *  temporary file over an hour old, and a session record untouched for
+ *  temporary file over an hour old (a held write's claim among them), a held
+ *  write untouched for HELD_KEEP_MS, and a session record untouched for
  *  OFF_RECORD_KEEP_MS whose session never went off. A record of a session that ever
  *  went off the record is kept whatever its age: an import of the session's
  *  notes needs its spans after its transcript is gone. One that cannot be
@@ -163,7 +167,9 @@ export function sweepDurable({ env = process.env, now = Date.now(), limit = 500 
       }
       const stale = file.endsWith(".tmp")
         ? age > TMP_MAX_MS
-        : kind === "sessions" && age > OFF_RECORD_KEEP_MS && neverOff(file);
+        : kind === "held"
+          ? age > HELD_KEEP_MS
+          : kind === "sessions" && age > OFF_RECORD_KEEP_MS && neverOff(file);
       if (stale && removeFile(file)) removed += 1;
       else kept += 1;
     }

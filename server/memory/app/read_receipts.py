@@ -98,6 +98,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, named_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
+from server.memory.store.rows import row_field
 from server.observability import degradations
 from server.settings import settings
 
@@ -561,14 +562,26 @@ def note_row(row: Any, *, high: bool = False, by_version: bool = False) -> None:
 
 
 def row_label(row: Any) -> dict[str, Any]:
-    """`label_set_id` and `reach_removed` of a fetched row as its read selected them, each
-    None when its statement did not select it: a model row holds a default for a column
-    it was not given, which would record a row as unlabelled."""
+    """`label_set_id` and `reach_removed` of a fetched row, a model or a row dict, as its
+    read selected them, each None when its statement did not select it: a model row holds
+    a default for a column it was not given, which would record a row as unlabelled."""
+    columns = ("label_set_id", "reach_removed")
+    if isinstance(row, Mapping):
+        return {column: row.get(column) for column in columns}
     given = row.model_fields_set if isinstance(row, BaseModel) else None
     return {
         column: getattr(row, column, None) if given is None or column in given else None
-        for column in ("label_set_id", "reach_removed")
+        for column in columns
     }
+
+
+@_never_fails
+def note_served_rows(rows: Iterable[Any]) -> None:
+    """Note each row a page serves, a model or a row dict, on the run's record with the
+    label columns its read selected (`row_label`, `request_work.note_served_row`), so a
+    write drawn from the page carries the items of the rows it served."""
+    for row in rows:
+        request_work.note_served_row(str(row_field(row, "namespace")), **row_label(row))
 
 
 @_never_fails
@@ -581,11 +594,7 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
     (`request_work.note_served_row`)."""
     rows = list(rows)
     for row in rows:
-        request_work.note_served_row(
-            str(row.get("namespace") or namespace),
-            label_set_id=row.get("label_set_id"),
-            reach_removed=row.get("reach_removed"),
-        )
+        request_work.note_served_row(str(row.get("namespace") or namespace), **row_label(row))
     notes = _open_notes()
     if notes is None:
         return
@@ -612,13 +621,16 @@ def note_document(
     doc_version: int = 0,
     label_set_id: int | None = None,
     reach_removed: Iterable[str] | None = None,
+    stored_at: tuple[str, str] | None = None,
 ) -> None:
     """Note the revision of a document the running op holds, with its label columns when
     the read selected them (`request_work.note_served_row`), and a mirrored document as a
-    served item (`request_work.note_served_item`)."""
+    served item (`request_work.note_served_item`): a copy served under its original's
+    namespace and address by the mirror row that stores it (`stored_at`)."""
     request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
-    if is_mirror_name(namespace):
-        request_work.note_served_item(namespace, source_uri)
+    mirror, stored_uri = stored_at or (namespace, source_uri)
+    if is_mirror_name(mirror):
+        request_work.note_served_item(mirror, stored_uri)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -834,9 +846,9 @@ def _replicas_can_erase(*, refused: bool = False) -> bool:
 def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bool) -> bool:
     """Whether an answer's receipts go to the private store: its request read a mirror,
     it ran as private work or noted a revision under it (`noted_private`), or it carried
-    an item under a reserved name (a mirror's, a code store's or a derived shadow's), which
-    the ordinary table refuses with every row of its insert. Such an answer is routed
-    whole, so one request's rows are never split between the two."""
+    an item under a reserved name (a mirror's, a code store's, a derived shadow's or the
+    org layer's), which the ordinary table refuses with every row of its insert. Such an
+    answer is routed whole, so one request's rows are never split between the two."""
     return (
         noted_private
         or request_work.mirror_marked()
@@ -1500,9 +1512,18 @@ def grep_items(input: Any, out: Any) -> list[Item]:
 
 
 def live_query_items(input: Any, out: Any) -> list[Item]:
-    """live.query: no stored item. Each live leg its calls ran has its rows (`_live_legs`
-    on the answer), which the wrapper adds; a page read of a stored result ran none."""
-    return []
+    """live.query: the proven-query records a refused call's rewrite offers
+    (`rewrite.proven_queries`), each by key in its live source's namespace, at the
+    revision the offer's read noted (`keyed_items`). Each live leg its calls ran has its
+    rows (`_live_legs` on the answer), which the wrapper adds; a page read of a stored
+    result ran none."""
+    return keyed_items(
+        (call.source.namespace, str(offered.get("memory_key") or ""))
+        for call in out.calls
+        if call.source is not None and isinstance(call.rewrite, Mapping)
+        for offered in call.rewrite.get("proven_queries") or ()
+        if isinstance(offered, Mapping)
+    )
 
 
 def keyed_items(pairs: Iterable[tuple[str, str]]) -> list[Item]:

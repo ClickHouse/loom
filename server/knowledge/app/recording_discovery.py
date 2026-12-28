@@ -843,7 +843,9 @@ def _placed(src: KnowledgeSource, f: dict[str, Any], host_email: str) -> dict[st
     of the user it was listed for, when known. The email is held only while the turn
     handles the meeting, for the access list of a participants audience."""
     placed = f | {"uri": stored_uri(src, f["uri"])}
-    return placed | {"host_email": host_email} if host_email else placed
+    if host_email:
+        placed["host_email"] = host_email
+    return placed
 
 
 def listing_entry(entry: dict[str, Any], *, user_key: str) -> dict[str, Any] | None:

@@ -1,5 +1,6 @@
 """A person erasure's judgement and writes over a decision's versions, on the real schema
-(`server.memory.app.speaker_decisions`, `server.memory.store.decision_purge`).
+(`server.memory.app.speaker_decisions`, `server.memory.app.decision_purge`,
+`server.memory.store.decision_purge`).
 
 A decision whose current version quotes the person is judged `quoting` and purged. One an
 earlier version of which quotes them, seeded once as a version that was current and once
@@ -32,6 +33,7 @@ import pytest
 
 from server.core.ch import get_client
 from server.erasure.domain import speaker_match as sm
+from server.memory.app import decision_purge as purge_app
 from server.memory.app import speaker_decisions as sd
 from server.memory.app.decision_versions_read import versions
 from server.memory.domain.decision_schema import SCHEMA_NAME
@@ -199,7 +201,7 @@ async def _keep(org: str, kept: Kept) -> None:
     assert await sd.scrub_versions(org, kept.key, kept.scrub, redacted_by="erasure") == 0
     await sd.delete_proposals(org, kept.key, kept.proposals)
     if kept.clear:
-        await sd.clear_people(org, kept.key, PKEYS)
+        await purge_app.clear_people(org, kept.key, PKEYS)
 
 
 async def _history_text(org: str, key: MemoryKey) -> str:

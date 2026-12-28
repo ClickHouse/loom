@@ -100,7 +100,11 @@ which:
 Under the bot rules a write made from what the bot read carries the label of what it read,
 so the bot declares `labels: []` only for content from outside Loom. Under the person rules
 a write carries only what it declares, since the person's own reach stands in for their
-runs ([labels](../architecture/labels.md#computing-a-writes-label)).
+runs ([labels](../architecture/labels.md#computing-a-writes-label)). A write in the run
+that made a per-item read, or within `labels_token_run_window_s` after one by the same
+sign-in session or token, is the exception: it carries the items read, and is kept in the
+person's own scope or labelled with them
+([the migration guide's table of answers](migrate-agent-framework.md#refusals-and-kept-writes)).
 
 ## 2. Check the connection before the first run
 
@@ -317,7 +321,7 @@ interactive OAuth, so the bearer rides the header:
 ```bash
 cat > loom.mcp.json <<EOF
 {"mcpServers": {"loom": {"type": "http",
-  "url": "https://<loom>/mcp?toolset=coding",
+  "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
   "headers": {"Authorization": "Bearer $LOOM_API_KEY"}}}}
 EOF
 claude -p --mcp-config loom.mcp.json --strict-mcp-config \
@@ -436,11 +440,13 @@ answers `UNKNOWN_OP` and changes nothing
 ([what the bot reads on a `context` connection](#what-the-bot-reads-on-a-context-connection)).
 The connection makes no startup recall, so the block asks for `context.pack` first.
 
-**Another listing.** Mount `?toolset=coding` for a bot that writes or mostly navigates code,
-and `?toolset=core+context` for one that writes and also reads documents. `coding+context`
-is larger than `coding`; the [footprint table](../reference/mcp.md#tool-schema-footprint) has
-each listing's size. A bot that writes takes
-[the full block](../features/integrations/agent-instructions.md#the-block) instead.
+**A bot that writes.** Keep the `X-Loom-Code-Scope` header above and use
+`?toolset=coding&schema_profile=standard` with
+[the full block](../features/integrations/agent-instructions.md#the-block).
+This keeps `loom_memory_set`, `loom_context_pack` and `loom_op` in the listing.
+With that header, `?toolset=coding&schema_profile=compact` lists only code tools.
+For a bot that writes and also reads documents, use `?toolset=core+context`.
+The [footprint table](../reference/mcp.md#tool-schema-footprint) gives each listing's size.
 
 #### Check that Loom connected
 
@@ -514,7 +520,7 @@ is `<ci-job-id>`
 ```bash
 export LOOM_API_KEY="$(cat token.txt)"
 codex exec --json \
-  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding"' \
+  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding&schema_profile=compact"' \
   -c 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' \
   "Summarise what we decided about retries; record any decision that is missing."
 ```
@@ -540,7 +546,7 @@ primer, and section 4 covers what the bot writes.
    {
      "mcpServers": {
        "loom": {
-         "url": "https://<loom>/mcp?toolset=coding",
+         "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
          "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
        }
      }
@@ -785,7 +791,22 @@ bot's writes from them. For a bot:
   for apart: outside its runs, a write is then attributed only to what the bot read for the
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
-  only for a bot whose host keeps those contexts apart.
+  only for a bot whose host keeps those contexts apart. In the dashboard, a platform admin
+  sets it under Users → Bots, a bot's details → **Keeps contexts apart**: the confirm says
+  that cost, and that saving the bot again ends its current tokens, before it sends
+  anything. The save resends what the listing holds, and turning the flag off sends
+  `clear_flags`, which drops a flag the save leaves out. The switch is therefore off for a
+  bot that signs in with its own key, which the listing never holds, or that carries a flag
+  or setting the dashboard's release does not know; change such a bot with
+  `loom bot create --replace`.
+- A bot's own write drawn from those reads has no person to keep it for: it is stored
+  for the target's readers that every item's list admits, and its answer's `withheld`
+  says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
+  `write_label_max_items` items it is stored for the bot alone, `withheld` with `kept_in`
+  ([outcomes](../architecture/labels.md#outcomes)). A delegated write is settled as its
+  person's write: it is kept in that person's own scope unless it asks for `labelled`,
+  the target labels people's writes or every reader of the target is admitted, and past
+  `write_label_max_items` items it is kept whatever it asks.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they
@@ -813,12 +834,13 @@ bot's writes from them. For a bot:
   delegation the person must also approve every namespace of the default label in the
   consent; the working namespace itself needs no approval.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
-  with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
-  `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
-  it writes; once it has written, its run is marked incomplete and its reply is served.
-- An answer that holds more items than Loom reads to record its namespaces is refused 422
-  `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every resend: ask for fewer items,
-  with a lower limit or a narrower scope.
+  with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
+  included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the
+  cause. A call that writes is refused only before it writes; once it has written, its run
+  is marked incomplete and its reply is served.
+- A read's answer, a dry run's included, that holds more items than Loom reads to record
+  its namespaces is refused 422 `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every
+  resend: ask for fewer items, with a lower limit or a narrower scope.
 
 ### Declaring what a write came from
 
@@ -854,10 +876,10 @@ enforced`, which it does once every live replica runs migration 408 and so label
 these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
 working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
-again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
-that release answers `enforced` but stores a working-memory block unlabelled: finish the
-upgrade before relying on the option for working-memory writes, or send a label field
-(`labels: []` for content from outside Loom), which such a replica names in
+again after 30 s. During an upgrade from a release at migration 394 and below 408, a
+replica of that release answers `enforced` but stores a working-memory block unlabelled:
+finish the upgrade before relying on the option for working-memory writes, or send a label
+field (`labels: []` for content from outside Loom), which such a replica names in
 `ignored_args`, so the client raises its not-applied error with the block stored. A
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each

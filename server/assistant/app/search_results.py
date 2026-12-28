@@ -13,9 +13,9 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from server.assistant.domain.citations import parse, section_path
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.llm.agent import SearchResult
 from server.memory.domain.prompt_fence import fence_parts
+from server.memory.domain.provenance import names_copied
 
 # A block is a citable unit: a span cites whole blocks.
 BLOCK_MIN_CHARS: Final = 300
@@ -81,7 +81,9 @@ def _document(node: Any) -> SearchResult | None:
     if cite is None:
         return None
     title = title if isinstance(title, str) and title.strip() else source
-    if node.get("source_class") in UNTRUSTED_CLASSES:
+    # The node is read after the fence marked it, so it is taken as copied exactly where
+    # the fence takes a record no other holds (`provenance.names_copied`).
+    if names_copied(node.get("source_class")):
         # Its fence's marker lines are blocks of their own, so a span that cites the text
         # quotes no marker.
         head, text, tail = fence_parts(content)

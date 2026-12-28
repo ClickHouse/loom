@@ -30,7 +30,9 @@ import pytest
 from bench import claim_verifier as cv
 from bench.agent_arms import McpSession
 from bench.agent_loop import REQUEST_ATTEMPTS, RequestUsage, ToolCall, observed_cost_usd
+from bench.goal_records import JUDGE_FAILURE, RUN_FILES, TrialRecord, write_jsonl
 from bench.judge_configs import PINNED_PATH
+from server.core.hashing import sha256_text
 from server.knowledge.domain import suite_state
 from server.llm import traits
 from server.observability.cost_accumulator import turn_cost_usd
@@ -672,6 +674,26 @@ async def test_a_model_failure_after_its_retries_is_a_judge_failure(
     ]
 
 
+async def test_a_reply_that_is_not_json_fails_its_request_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gateway's error page answered with 200, to a verifier turn and to an extraction:
+    each is that answer's judge failure, and the run still writes its judgments."""
+    page = "<html>bad gateway</html>"
+    models = _Models(
+        {ANSWER: _extraction(CLAIM_50)}, {"50 requests": [httpx.Response(200, text=page)]}
+    )
+    code, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
+    assert (code, row["label"], row["reason"]) == (0, "ERROR", "judge_failure")
+    assert row["claims"][0]["detail"].startswith("loop: model request failed: DecodingError")
+    models.extract_failures = [httpx.Response(200, text=page)]
+    _, [row] = await _run(tmp_path, monkeypatch, models, _Loom())
+    assert (row["reason"], row["errors"][0]["detail"]) == (
+        "judge_failure",
+        "extract: JSONDecodeError",
+    )
+
+
 async def test_a_refused_model_request_breaks_its_claim_and_the_next_claim_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1300,6 +1322,31 @@ async def test_an_extraction_that_cannot_be_read_is_a_judge_failure(
         "judge_failure",
         "extract: ValidationError",
     )
+    spec = cv.load_spec(tmp_path / "spec.json")
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract, abs=1e-6), "the reply read was billed"
+
+
+async def test_an_extraction_whose_send_fails_after_a_billed_reply_pays_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed extraction costs nothing: a reply billed before the send fails
+    (a re-send refused, say) is spent all the same, and the spending cap has to see it."""
+
+    async def achat(*args: Any, usage: dict[str, Any], **kwargs: Any) -> str:
+        usage["tin"], usage["tout"] = 100, 10
+        request = httpx.Request("POST", "https://models.invalid/v1/messages")
+        response = httpx.Response(400, request=request)
+        raise httpx.HTTPStatusError("bad request", request=request, response=response)
+
+    monkeypatch.setattr(cv, "achat", achat)
+    _, [row] = await _run(tmp_path, monkeypatch, _Models({}, {}), _Loom())
+    assert (row["reason"], row["errors"][0]["detail"]) == ("judge_failure", "extract: http 400")
+    spec = cv.load_spec(tmp_path / "spec.json")
+    extract = turn_cost_usd(spec.extract_model, input_tokens=100, output_tokens=10)
+    assert row["usd"] == pytest.approx(extract, abs=1e-6)
+    spend = json.loads((tmp_path / "out" / "run.json").read_text())["spend"]
+    assert spend["spent_usd"] == pytest.approx(row["usd"], abs=1e-6)
 
 
 async def test_an_extraction_is_sent_again_after_a_rate_limit_or_an_overload(
@@ -1416,6 +1463,35 @@ def test_every_judge_input_moves_the_fingerprint(
     )
 
 
+def test_a_scoring_default_the_file_leaves_out_moves_the_fingerprint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scoring = json.loads((cv.ROOT / cv.SCORING_PATH).read_text())
+    del scoring["checker"]
+    path = tmp_path / "scoring.json"
+    path.write_text(json.dumps(scoring))
+    before = fingerprint(cv.judge_config(_example(), path)[0])
+
+    class Moved(cv.Scoring):
+        checker: cv.CheckerScoring = cv.CheckerScoring(support_min=0.8)
+
+    monkeypatch.setattr(cv, "Scoring", Moved)
+    assert fingerprint(cv.judge_config(_example(), path)[0]) != before
+
+
+def test_the_fingerprint_hashes_the_prompt_texts_a_run_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the fingerprint reads the prompt files apart from `load_prompts`: a run
+    that reads other texts, from another directory or by another decoding, would keep the
+    pinned fingerprint."""
+    before = fingerprint(cv.pinned_config())
+    texts = cv._prompt_files(_example())
+    read = {**texts, "verify.md": texts["verify.md"] + "\n"}
+    monkeypatch.setattr(cv, "_prompt_files", lambda spec: read)
+    assert fingerprint(cv.pinned_config()) != before
+
+
 def test_the_pinned_fingerprint_is_the_example_specs() -> None:
     pinned = json.loads(PINNED_PATH.read_text())["judges"]["claim_verifier"]
     config = cv.pinned_config()
@@ -1500,11 +1576,21 @@ def _rows(
     return rows
 
 
-def _gate_args(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> argparse.Namespace:
+def _gate_args(
+    tmp_path: Path,
+    rows: list[dict[str, Any]],
+    *more: str,
+    unjudged: dict[str, str] | None = None,
+) -> argparse.Namespace:
+    """`gate` of arm B against arm A, with an item of each item id the two arms judge, in
+    its row's cohort, and of each `unjudged` item id, in its cohort there."""
+    cohorts = {
+        r["item_id"]: r.get("cohort") or "cohort-a" for r in rows if r["arm"] in ("arm-a", "arm-b")
+    } | (unjudged or {})
     items = [
         {
-            "id": f"it-{i:02d}",
-            "cohort": "cohort-a",
+            "id": item,
+            "cohort": cohort,
             "question": "q?",
             "gold": {
                 "provenance": "person_written",
@@ -1512,7 +1598,7 @@ def _gate_args(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> argpar
                 "evidence": [{"source_uri": "a.md"}],
             },
         }
-        for i in range(30)
+        for item, cohort in cohorts.items()
     ]
     return cv._parser().parse_args(
         [
@@ -1550,6 +1636,15 @@ def test_the_gate_reads_advisory_without_a_trust_snapshot_and_prints_length_and_
     assert "verifier refusals: tool=0 write=0 sql=20" in printed
 
 
+def test_the_gate_reads_only_the_two_arms_it_compares(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _rows(20)
+    other = rows[0] | {"answer_id": "arm-c.0", "arm": "arm-c", "item_id": "it-99"}
+    assert cv.gate(_gate_args(tmp_path, [*rows, other])) == 3
+    assert "VERDICT ADVISORY" in capsys.readouterr().out
+
+
 def test_the_gate_refuses_results_of_two_judges_or_of_another_spec(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1580,6 +1675,230 @@ def test_the_gate_refuses_an_arm_that_judges_one_item_and_trial_twice(
     assert "judged twice: arm arm-a item it-01 trial 0" in capsys.readouterr().err
 
 
+def _trusted(tmp_path: Path) -> str:
+    """A passing trust snapshot of the pinned judge, from the committed one's figures."""
+    snapshot = json.loads((FIXTURES / "snapshot.json").read_text())
+    snapshot["fingerprint"] = fingerprint(cv.pinned_config())
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(snapshot))
+    return str(path)
+
+
+def test_the_gate_by_cohort_reports_a_small_cohort_and_exits_on_the_pooled_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 40 items both arms answer right, and 10 that arm B answers wrong.
+    rows = _rows(50)
+    for row in rows:
+        in_small = int(row["item_id"].removeprefix("it-")) >= 40
+        row["cohort"] = "cohort-small" if in_small else "cohort-large"
+        if in_small and row["arm"] == "arm-b":
+            row.update(label="WRONG", repeat_labels=["WRONG"] * 3)
+    trusted = ("--trust-snapshot", _trusted(tmp_path))
+    assert cv.gate(_gate_args(tmp_path, rows, *trusted)) == 1
+    pooled = capsys.readouterr().out
+    assert "VERDICT FAIL" in pooled and "cohort-large" not in pooled
+    assert cv.gate(_gate_args(tmp_path, rows, *trusted, "--by", "cohort")) == 1
+    printed = capsys.readouterr().out
+    assert printed.startswith(pooled)
+    by_cohort = printed[len(pooled) :].splitlines()
+    assert by_cohort[0] == "by cohort, beside the pooled verdict, which alone sets the exit code:"
+    large = by_cohort.index("cohort cohort-large: 40 items, gated")
+    small = by_cohort.index("cohort cohort-small: 10 items, below 30: reported, not gated")
+    # The large cohort's gate, under the few-cluster rule, reads its own verdict: the
+    # pooled FAIL, not its UNRESOLVED, sets the exit code.
+    assert "  gate: n=40 clusters=40 repeats A=3 B=3 (majority labels)" in by_cohort[large:small]
+    assert any(line.startswith("    few clusters (G=40)") for line in by_cohort[large:small])
+    assert by_cohort[small - 1].startswith("    VERDICT UNRESOLVED")
+    # The small cohort prints its gate's lines but the verdict: run health and both
+    # intervals, without the few-cluster rule, which confirms a verdict.
+    reported = by_cohort[small + 1 :]
+    assert reported[:2] == [
+        "  run health: excluded=0 failure_limit=0.05",
+        "    A: expected=10 unfinished=0 broken=0 share=0.0000 reasons={}",
+    ]
+    assert (
+        "    accuracy A 100.00  B 0.00  delta -100.00 pp  95% CI [-100.00, -100.00]  W/T/L 0/0/10"
+        in reported
+    )
+    assert any(line.startswith("    judge-calibrated (TPR 0.963") for line in reported)
+    assert not any("few clusters" in line for line in reported)
+    assert "VERDICT" not in "\n".join(by_cohort[small:])
+
+
+def test_the_pooled_gate_reads_the_few_cluster_rule(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arm B is right on 5 of 20 items arm A gets wrong: the bootstrap passes, and a
+    # sign-flip test over 5 clusters that differ cannot reach p < 0.025.
+    rows = _rows(20)
+    for row in rows[:5]:
+        row.update(label="WRONG", repeat_labels=["WRONG"] * 3)
+    assert cv.gate(_gate_args(tmp_path, rows, "--trust-snapshot", _trusted(tmp_path))) == 3
+    printed = capsys.readouterr().out
+    assert "  judge-calibrated (TPR 0.963 FPR 0.061 J 0.901): delta +27.74 pp" in printed
+    assert "VERDICT UNRESOLVED — few clusters (G=20): sign-flip p=" in printed
+
+
+def _receipts(tmp_path: Path, *trials: TrialRecord) -> tuple[str, str]:
+    """`--from-run` of a run folder whose trials.jsonl holds `trials`."""
+    run = tmp_path / "run"
+    run.mkdir()
+    write_jsonl(run / RUN_FILES["trials"], trials)
+    return "--from-run", str(run)
+
+
+def test_the_gate_counts_a_runs_trials_that_broke_before_an_answer_as_broken_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Arm A has no answer to it-03, whose trial broke before an answer.
+    rows = [r for r in _rows(20) if r["answer_id"] != "arm-a.3"]
+    assert cv.gate(_gate_args(tmp_path, rows)) == 3
+    assert "VERDICT WITHHELD — an arm has unfinished items" in capsys.readouterr().out
+    receipts = _receipts(
+        tmp_path,
+        _trial("it-03", "arm-a", 0, "", broken="loom_unreachable"),
+        # An answered trial and a trial of an arm the gate does not compare are no receipts.
+        _trial("it-04", "arm-a", 0, "The platform team owns it."),
+        _trial("it-05", "arm-c", 0, "", broken="loom_unreachable"),
+    )
+    assert cv.gate(_gate_args(tmp_path, rows, *receipts)) == 3
+    printed = capsys.readouterr().out
+    assert (
+        "  A: expected=20 unfinished=0 broken=1 share=0.0500 reasons={'loom_unreachable': 1}"
+        in printed
+    )
+    assert "  B: expected=20 unfinished=0 broken=0 share=0.0000 reasons={}" in printed
+    assert "gate: n=19" in printed and "VERDICT ADVISORY" in printed
+
+
+def test_a_reported_cohort_past_the_failure_limit_prints_its_run_health_and_no_interval(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 40 items in one cohort and 10 in another, where arm B's trial of it-45 broke.
+    rows = [r for r in _rows(50) if r["answer_id"] != "arm-b.45"]
+    for row in rows:
+        large = int(row["item_id"].removeprefix("it-")) < 40
+        row["cohort"] = "cohort-large" if large else "cohort-small"
+    receipts = _receipts(tmp_path, _trial("it-45", "arm-b", 0, "", broken="recording_miss: x"))
+    assert cv.gate(_gate_args(tmp_path, rows, *receipts, "--by", "cohort")) == 3
+    by_cohort = capsys.readouterr().out.split("by cohort, beside")[1].splitlines()
+    small = by_cohort.index("cohort cohort-small: 10 items, below 30: reported, not gated")
+    assert "    B: expected=40 unfinished=0 broken=0 share=0.0000 reasons={}" in by_cohort[:small]
+    assert by_cohort[small + 1 :] == [
+        "  run health: excluded=1 failure_limit=0.05",
+        "    A: expected=10 unfinished=0 broken=0 share=0.0000 reasons={}",
+        "    B: expected=10 unfinished=0 broken=1 share=0.1000 reasons={'recording_miss: x': 1}",
+        f"    judge {fingerprint(cv.pinned_config())}  trust: withheld",
+        "  no interval: withheld — an arm's broken-run share exceeds the failure limit",
+    ]
+
+
+def test_a_reported_cohort_with_an_unstable_item_prints_the_stable_interval_without_a_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 10 items in one cohort, where arm B's repeat labels of it-03 disagree.
+    rows = _rows(10)
+    for row in rows:
+        row["cohort"] = "cohort-small"
+    rows[13]["repeat_labels"] = ["CORRECT", "WRONG", "CORRECT"]
+    assert cv.gate(_gate_args(tmp_path, rows, "--by", "cohort")) == 3
+    by_cohort = capsys.readouterr().out.split("by cohort, beside")[1].splitlines()
+    assert by_cohort[1] == "cohort cohort-small: 10 items, below 30: reported, not gated"
+    assert [line for line in by_cohort if "stable items only" in line] == [
+        "    stable items only (excl. 1 unstable within-run): n=9 delta +0.00 pp  "
+        "CI [+0.00, +0.00]  discordance 0.0%"
+    ]
+    assert not any("VERDICT" in line for line in by_cohort)
+
+
+def test_the_gate_by_cohort_counts_an_item_every_compared_trial_broke_on_in_its_cohort(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 29 items of one cohort and 10 of another are judged; both arms' trials of it-50, of
+    # the first cohort, and of it-51, of a cohort no judgment names, broke before an answer.
+    # So did arm C's trials of it-52, of the first cohort, and of it-53, of a cohort of its
+    # own, which count nowhere: the gate does not compare arm C.
+    rows = _rows(39)
+    for row in rows:
+        large = int(row["item_id"].removeprefix("it-")) < 29
+        row["cohort"] = "cohort-large" if large else "cohort-small"
+    receipts = _receipts(
+        tmp_path,
+        *(
+            _trial(item, arm, 0, "", broken="loom_unreachable")
+            for item, arms in (("it-50", "ab"), ("it-51", "ab"), ("it-52", "c"), ("it-53", "c"))
+            for arm in (f"arm-{a}" for a in arms)
+        ),
+    )
+    unjudged = {
+        "it-50": "cohort-large",
+        "it-51": "cohort-gone",
+        "it-52": "cohort-large",
+        "it-53": "cohort-arm-c",
+    }
+    args = _gate_args(tmp_path, rows, *receipts, "--by", "cohort", unjudged=unjudged)
+    assert cv.gate(args) == 3
+    by_cohort = capsys.readouterr().out.split("by cohort, beside")[1].splitlines()
+    assert not any("cohort-arm-c" in line for line in by_cohort)
+    large = by_cohort.index("cohort cohort-large: 30 items, gated")
+    assert by_cohort[1:large] == [
+        "cohort cohort-gone: 1 item, below 30: reported, not gated",
+        "  run health: excluded=1 failure_limit=0.05",
+        "    A: expected=1 unfinished=0 broken=1 share=1.0000 reasons={'loom_unreachable': 1}",
+        "    B: expected=1 unfinished=0 broken=1 share=1.0000 reasons={'loom_unreachable': 1}",
+        f"    judge {fingerprint(cv.pinned_config())}  trust: withheld",
+        "  no interval: withheld — no usable paired items",
+    ]
+    assert by_cohort[large + 1 : large + 4] == [
+        "  run health: excluded=1 failure_limit=0.05",
+        "    A: expected=30 unfinished=0 broken=1 share=0.0333 reasons={'loom_unreachable': 1}",
+        "    B: expected=30 unfinished=0 broken=1 share=0.0333 reasons={'loom_unreachable': 1}",
+    ]
+    assert "cohort cohort-small: 10 items, below 30: reported, not gated" in by_cohort[large:]
+
+
+def test_the_gate_names_the_run_folder_it_cannot_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _rows(5)
+    missing = tmp_path / "missing"
+    assert cv.gate(_gate_args(tmp_path, rows, "--from-run", str(missing))) == 2
+    assert capsys.readouterr().err == f"{missing}: trials.jsonl: No such file or directory\n"
+    unlisted = _trial("it-09", "arm-b", 0, "", broken="loom_unreachable")
+    flag, run = _receipts(tmp_path, unlisted)
+    assert cv.gate(_gate_args(tmp_path, rows, flag, run)) == 2
+    assert capsys.readouterr().err == (
+        f"{run}: trial {unlisted.prompt_id}: item it-09 is not in --items\n"
+    )
+
+
+def test_the_gate_by_cohort_refuses_a_judgment_without_a_cohort(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cv.gate(_gate_args(tmp_path, _rows(5), "--by", "cohort")) == 2
+    assert "a judgment has no cohort, which --by reads" in capsys.readouterr().err
+
+
+def test_the_gate_by_cohort_refuses_a_judgment_in_another_cohort_than_its_item(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Both arms judged it-03 in cohort-b, which --items lists in cohort-a.
+    rows = _rows(5)
+    for row in rows:
+        row["cohort"] = "cohort-a"
+    by, pooled = _gate_args(tmp_path, rows, "--by", "cohort"), _gate_args(tmp_path, rows)
+    for row in rows[3::5]:
+        row["cohort"] = "cohort-b"
+    _jsonl(tmp_path / "judgments.jsonl", rows)
+    assert cv.gate(by) == 2
+    assert capsys.readouterr().err == (
+        f"{tmp_path / 'judgments.jsonl'}: a judgment's cohort is not its item's in --items: "
+        "item it-03 judged in cohort-b, listed in cohort-a\n"
+    )
+    assert cv.gate(pooled) == 3
+
+
 # ---------------------------------------------------------------- the suite body
 
 
@@ -1598,7 +1917,7 @@ def _suite_body(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> int:
             "--model",
             "answer-model",
             "--out",
-            str(tmp_path / "results.json"),
+            str(tmp_path / "out" / "results.json"),
             *more,
         ]
     )
@@ -1628,7 +1947,7 @@ def test_a_suite_body_is_each_items_majority_under_a_release_tier_config(
         ("it-03", "CORRECT"),
     )
     assert _suite_body(tmp_path, rows, "--memory-key", "billing/refund-window") == 0
-    body = json.loads((tmp_path / "results.json").read_text())
+    body = json.loads((tmp_path / "out" / "results.json").read_text())
     judge = fingerprint(cv.pinned_config())
     assert body == {
         "suite": "finance",
@@ -1658,16 +1977,27 @@ def test_a_suite_body_is_each_items_majority_under_a_release_tier_config(
 def test_a_suite_body_names_a_document_or_one_arm(tmp_path: Path) -> None:
     rows = _rows(2)
     assert _suite_body(tmp_path, rows, "--source-uri", "https://docs.example.com/refunds") == 2
-    assert not (tmp_path / "results.json").exists()
+    assert not (tmp_path / "out" / "results.json").exists()
     assert (
         _suite_body(
             tmp_path, rows, "--source-uri", "https://docs.example.com/refunds", "--arm", "arm-a"
         )
         == 0
     )
-    body = json.loads((tmp_path / "results.json").read_text())
+    body = json.loads((tmp_path / "out" / "results.json").read_text())
     assert body["source_uri"] == "https://docs.example.com/refunds" and "memory_key" not in body
     assert body["config"]["trials"] == "majority of 1"
+
+
+def test_a_suite_body_refuses_an_item_and_trial_judged_twice(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A joined file's repeated row would vote twice: 1-1, a tie, would read 2-1."""
+    rows = _answers(("it-00", "CORRECT"), ("it-00", "WRONG"))
+    rows.append(rows[0] | {"answer_id": "arm-b.again"})
+    assert _suite_body(tmp_path, rows, "--memory-key", "k") == 2
+    assert "judged twice: arm arm-b item it-00 trial 0" in capsys.readouterr().err
+    assert not (tmp_path / "out" / "results.json").exists()
 
 
 def test_a_suite_body_refuses_rows_of_two_judges_or_of_no_arm(
@@ -1681,9 +2011,168 @@ def test_a_suite_body_refuses_rows_of_two_judges_or_of_no_arm(
     assert "no answers of arm arm-c" in capsys.readouterr().err
     assert _suite_body(tmp_path, _rows(1), "--memory-key", "k") == 2
     assert "holds the answers of arms arm-a, arm-b; name the arm" in capsys.readouterr().err
-    assert not (tmp_path / "results.json").exists()
+    assert not (tmp_path / "out" / "results.json").exists()
     with pytest.raises(SystemExit):
         _suite_body(tmp_path, _rows(1), "--memory-key", "k", "--content-sha256", "A" * 64)
+
+
+# ---------------------------------------------------------------- a read-surface run's answers
+
+# A read-surface run folder's plan: its model answered every trial.
+RUN_PLAN = cv.ROOT / "bench" / "fixtures" / "goal_report" / "run" / "plan.json"
+RUN_ID = "rs-0123456789ab-run"
+
+
+def _trial(case: str, arm: str, trial: int, answer: str, broken: str = "") -> TrialRecord:
+    return TrialRecord(
+        case_id=case,
+        cohort="coding_agent",
+        arm=arm,
+        trial=trial,
+        prompt_id=f"{RUN_ID}:{case}:{arm}:{trial}",
+        answer_sha256=sha256_text(answer),
+        error="",
+        broken=broken,
+        heads=(),
+        calls=(),
+        tool_search_calls=0,
+        requests=(
+            RequestUsage(input=900, cache_read=0, cache_write_5m=0, cache_write_1h=0, output=60),
+        ),
+        model_cost_usd=0.0123,
+        answer_ms=1500,
+        listing_sha256="",
+        tools_sha256="",
+    )
+
+
+def _transcript(run: Path, trial: TrialRecord, *final: str) -> Path:
+    """The system and messages a trial sent: a turn that calls a tool, its result, then a
+    final turn of a thinking block and the `final` text blocks."""
+    messages = [
+        {"role": "user", "content": [_text("Who owns the billing export job?")]},
+        {
+            "role": "assistant",
+            "content": [_text("Let me look."), _use("loom_search", {"query": "billing export"})],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "call-loom_search-1", "content": "Owners"}
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "It names a team."}]
+            + [_text(t) for t in final],
+        },
+    ]
+    path = run / RUN_FILES["transcripts"] / f"{trial.prompt_id}.json"
+    path.write_text(json.dumps({"system": "Answer from the tools.", "messages": messages}))
+    return path
+
+
+def _run_folder(tmp_path: Path) -> tuple[Path, list[TrialRecord]]:
+    """A run folder of a trial that answered, one only the label judge failed, one that
+    broke before an answer and one of an item planned without gold, neither with a
+    transcript; and the run's items beside it."""
+    run = tmp_path / "run"
+    (run / RUN_FILES["transcripts"]).mkdir(parents=True)
+    shutil.copy(RUN_PLAN, run / RUN_FILES["plan"])
+    trials = [
+        _trial("rs-c01", "b", 1, "The data platform team owns it."),
+        _trial("rs-c01", "a0", 1, "The platform team owns it.", broken=JUDGE_FAILURE),
+        _trial("rs-c02", "a0", 2, "", broken="loom_unreachable"),
+        _trial("rs-c05", "b", 1, "Nobody owns it."),
+    ]
+    write_jsonl(run / RUN_FILES["trials"], trials)
+    _transcript(run, trials[0], "The data platform team ", "owns it.\n")
+    _transcript(run, trials[1], "The platform team owns it.")
+    gold = {"provenance": "person_written", "answer": "a", "evidence": [{"source_uri": "a.md"}]}
+    items = [
+        {"id": item, "cohort": "coding_agent", "question": "Who owns the billing export job?"}
+        | {"gold": None if item == "rs-c05" else gold}
+        for item in ("rs-c01", "rs-c02", "rs-c05")
+    ]
+    _jsonl(tmp_path / "items.jsonl", items)
+    return run, trials
+
+
+def _answers_from(run: Path, out: Path) -> int:
+    items = run.parent / "items.jsonl"
+    return cv.main(["answers", "--from-run", str(run), "--items", str(items), "--out", str(out)])
+
+
+def test_a_run_folders_answers_are_rows_the_judge_reads_each_hashing_to_its_trial(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run, trials = _run_folder(tmp_path)
+    out = tmp_path / "out" / "answers.jsonl"
+    assert _answers_from(run, out) == 0
+    rows = cv.read_answers(out)
+    assert [r.answer_id for r in rows] == [trials[0].prompt_id, trials[1].prompt_id]
+    for row, trial in zip(rows, trials[:2], strict=True):
+        assert sha256_text(row.answer) == trial.answer_sha256
+        assert (row.item_id, row.arm, row.trial, row.answer_usd, row.models) == (
+            trial.case_id,
+            trial.arm,
+            trial.trial,
+            0.0123,
+            ("model-a",),
+        )
+    assert rows[0].answer == "The data platform team owns it."
+    assert capsys.readouterr().out.splitlines() == [
+        f"wrote {out}: 2 answers; broken trials left out: 1; items not judged: 1",
+        "  arm a0 item rs-c02 trial 2: loom_unreachable",
+        "  item rs-c05: gold provenance is missing; a judged item's gold answer and evidence "
+        "are written or verified by a person",
+    ]
+    # `run` takes the run's items file: no answer names the item without gold.
+    assert cv.input_lines(cv.read_items(tmp_path / "items.jsonl"), rows) == []
+
+
+def test_answers_refuse_a_trial_that_makes_no_answers_line_or_whose_item_is_not_listed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run, trials = _run_folder(tmp_path)
+    out = tmp_path / "answers.jsonl"
+    long = _trial("rs-c01", "b", 2, "x" * (cv.ANSWER_MAX_CHARS + 1))
+    write_jsonl(run / RUN_FILES["trials"], [*trials, long])
+    _transcript(run, long, "x" * (cv.ANSWER_MAX_CHARS + 1))
+    assert _answers_from(run, out) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"{run}: trial {long.prompt_id}: 1 validation error for AnswerRow")
+    assert f"String should have at most {cv.ANSWER_MAX_CHARS} characters" in err
+    unlisted = _trial("rs-c09", "b", 1, "The platform team owns it.")
+    write_jsonl(run / RUN_FILES["trials"], [*trials, unlisted])
+    assert _answers_from(run, out) == 2
+    assert capsys.readouterr().err == (
+        f"{run}: trial {unlisted.prompt_id}: item rs-c09 is not in --items\n"
+    )
+    assert not out.exists()
+
+
+def test_answers_refuse_a_transcript_that_does_not_hash_to_its_trial(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run, trials = _run_folder(tmp_path)
+    out = tmp_path / "answers.jsonl"
+    path = _transcript(run, trials[1], "The billing team owns it.")
+    assert _answers_from(run, out) == 2
+    assert capsys.readouterr().err == (
+        f"{run}: {path.name}: its answer does not hash to the answer_sha256 of trial "
+        f"{trials[1].prompt_id}\n"
+    )
+    assert not out.exists()
+    path.write_text(json.dumps({"system": "Answer from the tools."}))
+    assert _answers_from(run, out) == 2
+    assert (
+        capsys.readouterr().err == f"{run}: {path.name}: not a transcript of a trial's messages\n"
+    )
+    path.unlink()
+    assert _answers_from(run, out) == 2
+    assert f"{run}: {path.name}: No such file or directory" in capsys.readouterr().err
+    assert not out.exists()
 
 
 # ---------------------------------------------------------------- the grounding checker
@@ -1744,6 +2233,33 @@ async def test_a_claim_the_checker_supports_is_verified_with_no_verifier_request
     printed = capsys.readouterr().out
     assert "coverage 1.0000 (checker 1.0000, verifier 0.0000" in printed
     assert "no abstention" in printed
+
+
+async def test_the_checker_reads_a_gold_document_whose_uri_reads_as_sql(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SQL refusal guards what the verifier sends: a gold source URI is the operator's."""
+    items = [json.loads(line) for line in (FIXTURES / "items.jsonl").read_text().splitlines()]
+    items[0]["gold"]["evidence"] = [{"namespace": "docs", "source_uri": "create-table.md"}]
+    loom = _Loom({"loom_fetch": _fetched(LIMITS_DOC)})
+    code, [row] = await _run(
+        tmp_path,
+        monkeypatch,
+        _Models({ANSWER_40: _extraction(CLAIM_40)}, {}),
+        loom,
+        answers=[_answer("a1", "cv-01", "arm-a", ANSWER_40)],
+        items=items,
+        spec=_spec(tmp_path, grounding_checker=CHECKER),
+        argv=("--grounding-url", CHECKER_URL),
+        hosts={CHECKER_HOST: _Checker().handle},
+    )
+    assert code == 0 and row["label"] == "CORRECT"
+    [claim] = row["claims"]
+    assert claim["tier"] == "checker"
+    assert claim["citations"] == [{"ref": "create-table.md", "excerpt": LIMITS_DOC}]
+    assert loom.calls == [
+        {"name": "loom_fetch", "arguments": {"namespace": "docs", "source_uri": "create-table.md"}}
+    ]
 
 
 @pytest.mark.parametrize("fail", ["", "status", "missing", "range", "transport", "renamed"])

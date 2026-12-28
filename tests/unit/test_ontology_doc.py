@@ -304,6 +304,15 @@ def test_the_inherited_comment_names_the_seed_and_cuts_each_value() -> None:
     assert len(json.loads(quoted)) == doc.COMMENT_VALUE_CHARS
 
 
+def test_an_inherited_derived_rule_is_said_as_its_entry_writes_it() -> None:
+    """Fails when an org rule's comment shows the Python form of the mapping."""
+    rule = {"path": [{"direction": "in", "optional": False, "relation": "fixes"}], "project": ""}
+    said = doc.inherited_comment("org acme", {"derived": rule})
+    assert said.startswith("org acme at export: derived ")
+    flow = json.loads(said.removeprefix("org acme at export: derived "))
+    assert flow == '{path: [{direction: in, optional: false, relation: fixes}], project: ""}'
+
+
 def test_comments_stand_above_their_entry_in_yaml_and_json_has_none() -> None:
     entry = TermEntry("relation_verb", "caused_by", "follow", "seed", "accepted", True, {}, 2)
     key = ("relation_verb", "caused_by")

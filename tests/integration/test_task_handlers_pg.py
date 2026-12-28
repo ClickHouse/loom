@@ -8,9 +8,10 @@ past ClickHouse's stamps, the question reads answer from the `q_` columns a crea
 and an inbox count splits off the open questions for another person
 (server/tasks/app/transitions.py, server/tasks/app/tasks_boot.py,
 server/tasks/store/questions.py, server/tasks/store/pg_tasks.py). On the test's ClickHouse
-(LOOM_CH_HOST), a boot copies the registry head before the tasks, so the copy leaves out a
-reminder and a question that name the user of an unfinished erasure under an address the
-directory ties to them."""
+(LOOM_CH_HOST), a boot copies the heads of the registry, the links and the aliases before
+the tasks, so the copy leaves out a reminder and a question that name the user of an
+unfinished erasure under one of the spellings that erasure selects by, and carries those
+that name an address another account holds."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import pytest
 from fastapi import HTTPException
 
 from server import boot
+from server.auth import pg_alias_rows, pg_sso_links
 from server.core import mode_steps, pg, pg_mirrors, pg_registry
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import pg_ledger
@@ -36,6 +38,7 @@ from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.store import pg_tasks, repo, tasks_copy
 from server.tasks.store import questions as question_store
+from server.tasks.store.rows import NONE_LEFT_OUT
 from tests.integration._in_process import stores
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -250,12 +253,17 @@ async def test_processes_booting_together_copy_every_live_task_once(
     assert len(ch.reads) == reads
 
 
+# The steps a boot of the fixture `first_boot` runs, in the map's order.
+_FIRST_BOOT = [boot.COPY_NAMESPACES, pg_sso_links.STEP, pg_alias_rows.STEP, tasks_boot.STEP]
+
+
 @pytest.fixture
 async def first_boot(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The Postgres authority on a database of the test's own and the test's ClickHouse,
     with no mirror registered while the test writes ClickHouse's rows. The boot runs the
-    registry copy and the task copy alone, in the order `boot.MODE_STEPS` gives them: the
-    other steps read ClickHouse in tests of their own."""
+    copies of the registry, the links and the aliases and the task copy alone, in the order
+    `boot.MODE_STEPS` gives them, and the process has found no step passed: the other steps
+    read ClickHouse in tests of their own."""
     if not os.environ.get("LOOM_CH_HOST"):
         pytest.skip("LOOM_CH_HOST not set")
     async with own_database() as target:
@@ -264,8 +272,8 @@ async def first_boot(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg, "_expected", None)
         monkeypatch.setattr(pg_mirrors, "_mirrors", {})
-        both = (boot.COPY_NAMESPACES, tasks_boot.STEP)
-        steps = {name: step for name, step in boot.MODE_STEPS.items() if name in both}
+        monkeypatch.setattr(mode_steps, "_passed", set())
+        steps = {name: boot.MODE_STEPS[name] for name in boot.MODE_STEPS if name in _FIRST_BOOT}
         monkeypatch.setattr(boot, "MODE_STEPS", steps)
         try:
             async with stores() as ch:
@@ -274,37 +282,26 @@ async def first_boot(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
             await pg.close_pool()
 
 
-async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_a_tied_address(
-    first_boot: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With a user erasure the ledger has not completed, the boot copies the registry head
-    before the tasks, so the task copy reads the address the directory ties to the user: the
-    reminder and the question that name the user under it stay out of Postgres, and the task
-    that names nobody is copied."""
-    ch = first_boot
-    org = unique_org("task-first-boot")
-    user, address = "maya", "maya@x.test"
-    account = {"org": org, "namespace": "home-maya", "owner_email": user, "contact_email": address}
-    await ch.insert("loom.namespaces", [account], settings={"async_insert": 0})
-    reminder = _task(
-        org=org,
-        kind=REMINDER_KIND,
-        from_subject=REMINDER_SUBJECT,
-        brief=json.dumps({"accounts": [address]}),
-    )
-    question = _task(
-        org=org,
-        kind=QUESTION_KIND,
-        inbox="questions-team",
-        brief=json.dumps({"addressed_to": f"human:{address}", "run_id": "r1"}),
-    )
-    plain = _task(org=org)
-    await ch.insert("loom.tasks", [reminder, question, plain], settings={"async_insert": 0})
-    erasure_id = str(uuid.uuid4())
+def _reminder(org: str, account: str) -> dict[str, Any]:
+    brief = json.dumps({"accounts": [account]})
+    return _task(org=org, kind=REMINDER_KIND, from_subject=REMINDER_SUBJECT, brief=brief)
+
+
+def _addressed(org: str, address: str) -> dict[str, Any]:
+    brief = json.dumps({"addressed_to": f"human:{address}", "run_id": "r1"})
+    return _task(org=org, kind=QUESTION_KIND, inbox="questions-team", brief=brief)
+
+
+async def _boot_with_an_erasure_of(
+    ch: Any, monkeypatch: pytest.MonkeyPatch, org: str, user: str
+) -> tuple[list[str], set[str]]:
+    """Record an erasure of `user` the ledger has not completed and run a boot's one-time
+    steps, the task copy's over the inboxes of `org` alone: the steps the boot ran and the
+    ids of the org's tasks Postgres holds."""
     await pg_ledger.record(
         {
             "org": org,
-            "id": erasure_id,
+            "id": str(uuid.uuid4()),
             "scope_type": "user_id",
             "scope_value": user,
             "requested_at": datetime.now(UTC),
@@ -321,12 +318,57 @@ async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_a_tied_a
     monkeypatch.setattr(tasks_copy, "inbox_sizes", own_inboxes)
     # The lease table holds every org's leases: the finish's clear goes to the stand-in.
     monkeypatch.setattr(tasks_copy, "truncate_task_leases", _ClickHouse([]).truncate_task_leases)
-
     ran = await boot.carry_moved_queues(ch)
-
     copied = await pg.fetch("SELECT task_id FROM loom.tasks WHERE org = $1", org)
-    assert {str(r["task_id"]) for r in copied} == {plain["task_id"]}
-    assert ran == [boot.COPY_NAMESPACES, tasks_boot.STEP]
+    return ran, {str(r["task_id"]) for r in copied}
+
+
+async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_an_address_they_hold(
+    first_boot: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a user erasure the ledger has not completed, the boot copies the heads of the
+    registry, the links and the aliases before the tasks, so the task copy reads the address
+    the user's account holds: the reminder and the question that name the user under it stay
+    out of Postgres, and the task that names nobody is copied."""
+    ch = first_boot
+    org = unique_org("task-first-boot")
+    user, address = "maya", "maya@x.test"
+    account = {"org": org, "namespace": "home-maya", "owner_email": user, "contact_email": address}
+    await ch.insert("loom.namespaces", [account], settings={"async_insert": 0})
+    reminder, question, plain = _reminder(org, address), _addressed(org, address), _task(org=org)
+    await ch.insert("loom.tasks", [reminder, question, plain], settings={"async_insert": 0})
+
+    ran, copied = await _boot_with_an_erasure_of(ch, monkeypatch, org, user)
+
+    assert copied == {plain["task_id"]}
+    assert ran == _FIRST_BOOT
+
+
+async def test_a_first_boot_copies_the_tasks_that_name_an_address_another_account_holds(
+    first_boot: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With an unfinished erasure of u1, whose account stores an address that u2's account
+    holds, the task copy reads from the copied heads that the address is u2's: the reminder
+    and the question that name it are copied with the task that names nobody, and the
+    reminder that names u1 stays out of Postgres."""
+    ch = first_boot
+    org = unique_org("task-first-boot-held")
+    address = "u2@example.com"
+    # u1's account stores the address and u2's holds it.
+    accounts = [
+        {"org": org, "namespace": f"home-{user}", "owner_email": user, "contact_email": address}
+        | {"password_hash": password_hash}
+        for user, password_hash in (("u1", "argon2-hash"), ("u2", ""))
+    ]
+    await ch.insert("loom.namespaces", accounts, settings={"async_insert": 0})
+    carried = [_reminder(org, address), _addressed(org, address), _task(org=org)]
+    left_out = _reminder(org, "u1")
+    await ch.insert("loom.tasks", [*carried, left_out], settings={"async_insert": 0})
+
+    ran, copied = await _boot_with_an_erasure_of(ch, monkeypatch, org, "u1")
+
+    assert copied == {task["task_id"] for task in carried}
+    assert ran == _FIRST_BOOT
 
 
 MAYA, SAM = "human:maya@loom.test", "human:sam@loom.test"
@@ -383,7 +425,9 @@ async def test_the_question_reads_answer_from_the_columns_a_create_writes(dsn: s
         ("team", 1, 2),
     ]
     assert isinstance(by_ns[0]["oldest"], datetime) and by_ns[0]["oldest"].tzinfo is None
-    listed = await repo.list_tasks(ORG, inbox="questions-team", for_me=[SAM])
+    listed = await repo.list_tasks(
+        ORG, inbox="questions-team", for_me=[SAM], left_out=NONE_LEFT_OUT
+    )
     assert set(ids(listed)) == {anyones["task_id"], answered["task_id"], other_run["task_id"]}
     waits = await repo.task_waits(
         ORG,

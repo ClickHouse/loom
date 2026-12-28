@@ -112,10 +112,13 @@ def test_at_a_terminal_the_address_is_asked_after_the_words_and_the_other_entrie
     assert (body["entry_id"], body["confirm"], body["address"]) == (ENTRY_ID, LINK, LINK)
 
 
+@pytest.mark.parametrize(
+    "absent", [UNKNOWN_OP, {"detail": "Not Found"}], ids=["UNKNOWN_OP", "a 404 naming no code"]
+)
 def test_the_entry_id_typed_at_the_prompt_sends_nothing(
-    wired: Any, capsys: pytest.CaptureFixture[str], typed: Typed
+    wired: Any, capsys: pytest.CaptureFixture[str], typed: Typed, absent: dict[str, Any]
 ) -> None:
-    wire = wired((404, UNKNOWN_OP))
+    wire = wired((404, absent))
     typed.answers.append(ENTRY_ID)
     code, out, err = _remove(capsys, "--address", LINK)
     assert (code, err) == (1, f"loom erasure: {CONFIRM_IS_ENTRY_ID}\n")

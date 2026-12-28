@@ -1,11 +1,12 @@
 """A record of a schema that declares a link, through `memory.record.write`: every check
 of the link refuses before the record is written; a stored record asserts the agent's
-lead link under the finding's lease while it is the key's newest, reading the record's
-head and the owner's links there with sequential consistency as decision statements; a
-revised record moves its link and retracts the confirmations of the old one, or of
-another user's record; and a failure after the record is stored, a link the store
-refuses included, says so. A record of a schema without a link answers as before and
-reads nothing more."""
+lead link under the finding's lease while it is the version of the key its namespace
+holds, whatever the writer's label scope admits, reading the record and the owner's links
+there with sequential consistency as decision statements, and the link carries the
+record's removal entries; a version stored under another name links nothing; a revised
+record moves its link and retracts the confirmations of the old one, or of another user's
+record; and a failure after the record is stored, a link the store refuses included, says
+so. A record of a schema without a link answers as before and reads nothing more."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import pytest
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.core import ch
 from server.core.errors import OverloadedError, ValidationError
+from server.core.naming import shadow_of
 from server.knowledge.app import findings, item_links_write
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.item_links import (
@@ -30,9 +32,7 @@ from server.knowledge.domain.item_links import (
 )
 from server.memory.app import records
 from server.memory.app.records import RecordHead
-from server.memory.store import records as record_store
 from server.observability import metrics
-from tests.unit.ch_fake import RecordingCH
 from tests.unit.findings_world import (
     AGENT,
     ISSUE_2,
@@ -46,6 +46,7 @@ from tests.unit.findings_world import (
 )
 
 LEAD = ("agent:process:bot", "suspected_cause")
+KEY = (NS, SCHEMA, "k1")
 
 
 @pytest.fixture
@@ -57,13 +58,21 @@ def write(inp: Any = None) -> Any:
     return asyncio.run(records.write_record(inp if inp is not None else record()))
 
 
-def confirm(world: World, owner: str, item: str, person: str = "ana@example.com") -> None:
-    """A person's confirmation of `owner`'s link from `item`, as the confirm op stores it."""
+def confirm(
+    world: World,
+    owner: str,
+    item: str,
+    person: str = "ana@example.com",
+    removals: tuple[str, ...] = (),
+) -> None:
+    """A person's confirmation of `owner`'s link from `item`, as the confirm op stores it
+    from a record that carries `removals`."""
     a = LinkAssertion(
         "suspected_cause", item, owner, Basis.DECIDED, Authority.STRONG, person_asserter(person)
     )
     writer = Writer(actor=f"human:{person}", source_class="asserted", user_id="bo@example.com")
-    asyncio.run(item_links_write.assert_exact(ItemRef(ORG, NS, owner, 0), [a], writer=writer))
+    ref = ItemRef(ORG, NS, owner, 0, reach_removed=removals)
+    asyncio.run(item_links_write.assert_exact(ref, [a], writer=writer))
 
 
 def nothing_written(world: World) -> bool:
@@ -387,11 +396,113 @@ def test_a_relation_retired_under_the_lease_answers_unlinked_and_the_record_stan
     assert world.live(world.owner("k1")) == [] and events == []
 
 
-def test_the_head_read_binds_every_key_on_the_sort_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store's statement: the tuple key after `org`, active and untombstoned, one row
-    per key, as a decision read under the lease."""
-    fake = RecordingCH(strict=False)
-    asyncio.run(record_store.key_heads(ORG, [(NS, SCHEMA, "b"), (NS, SCHEMA, "a")], ch=fake))
+def prepared(world: World, key: str = "k1") -> findings.Finding:
+    """The finding a record write of `key` naming ISSUE_2 asserts once it is stored."""
+    finding = asyncio.run(findings.prepare(record(key=key), world.link_json, key))
+    assert finding is not None
+    return finding
 
-    (statement,) = fake.statements("FROM loom.memory_records FINAL")
-    assert statement.params == {"org": ORG, "keys": [(NS, SCHEMA, "a"), (NS, SCHEMA, "b")]}
+
+def test_a_stored_record_s_link_carries_its_removal_entries(world: World) -> None:
+    """Fails when a finding's link is stored without the entries of the record it was
+    asserted from: a reader the record is hidden from would be served the link row."""
+    removals = ("ops#1:everyone",)
+    out = asyncio.run(records.write_record(record(key="k1"), removals=removals))
+
+    assert out.finding is not None
+    ((row),) = world.links.newest_links().values()
+    assert (row["namespace"], row["label_set_id"], row["reach_removed"]) == (NS, 0, list(removals))
+
+
+@pytest.mark.parametrize("name", [shadow_of(NS), "eng-alice"])
+def test_a_version_stored_under_another_name_links_nothing(world: World, name: str) -> None:
+    """A version the namespace's derived shadow holds, or one stored in the writer's own
+    scope, is no version of the namespace: its write asserts nothing and answers no
+    finding, and the namespace's own version keeps its link as it was."""
+    shared = write(record(key="k1"))
+    owner = world.owner(shared.memory_key)
+    calls = len(world.links.calls)
+    world.put_head((name, SCHEMA, "k1"), ISSUE_3, record_id="elsewhere")
+
+    assert asyncio.run(findings.record_written(prepared(world), record_id="elsewhere")) is None
+
+    assert len(world.links.calls) == calls
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+
+
+def test_a_namespace_holding_no_version_links_nothing(world: World) -> None:
+    """Only the shadow holds the key: nothing is asserted, so no reader is shown a link of
+    a key the namespace holds no version of."""
+    world.put_head((shadow_of(NS), SCHEMA, "k1"), ISSUE_2, record_id="shadowed")
+
+    assert asyncio.run(findings.record_written(prepared(world), record_id="shadowed")) is None
+    assert world.links.calls == []
+
+
+def test_a_record_hidden_from_its_writer_still_retracts_another_user_s_confirmation(
+    world: World,
+) -> None:
+    """Fails when the record write decides under its writer's label scope: a record that
+    carries a removal the writer no longer holds would leave the earlier record's link and
+    another user's confirmation live, which a reader who holds the entry resolves against
+    the new record. The write decides on the record whatever its writer may read, and the
+    link carries the record's removal entries."""
+    first = write(record(key="k1"))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2)
+    removals = ("ops#1:everyone",)
+    world.on_take.append(lambda: world.hidden.update(r["record_id"] for r in world.active(KEY)))
+    by_cy = record(key="k1").model_copy(update={"user_id": "cy@example.com"})
+
+    out = asyncio.run(records.write_record(by_cy, removals=removals))
+
+    assert out.finding is not None
+    assert world.live(owner) == [(*LEAD, ISSUE_2, "inferred", "lead")]
+    rows = world.links.newest_links().values()
+    assert sorted((r["asserter"], r["user_id"], bool(r["removed"])) for r in rows) == [
+        ("agent:process:bot", "cy@example.com", False),
+        ("person:ana@example.com", "bo@example.com", True),
+    ]
+    (lead,) = (r for r in rows if not r["removed"])
+    assert lead["reach_removed"] == list(removals)
+
+
+@pytest.mark.parametrize(
+    "after", [("ops#1:everyone", "hr#2:everyone"), ()], ids=["added", "dropped"]
+)
+def test_a_rewrite_with_other_removal_entries_moves_them_onto_every_row_it_keeps(
+    world: World, after: tuple[str, ...]
+) -> None:
+    """Fails when the same writer's rewrite naming the same item leaves the finding's rows
+    with the earlier record's removal entries: an equal assertion writes no row, so a
+    dropped entry would keep the link hidden from a reader the record now admits. The
+    agent's link and the confirmation the rewrite keeps take the new record's entries,
+    each keeping its writer."""
+    before = ("ops#1:everyone",)
+    first = asyncio.run(records.write_record(record(key="k1"), removals=before))
+    owner = world.owner(first.memory_key)
+    confirm(world, owner, ISSUE_2, removals=before)
+
+    rewrite = record(key="k1", summary="Still the retry loop.")
+    asyncio.run(records.write_record(rewrite, removals=after))
+
+    rows = world.links.newest_links().values()
+    assert sorted(
+        (r["asserter"], r["actor"], bool(r["removed"]), r["reach_removed"]) for r in rows
+    ) == [
+        ("agent:process:bot", AGENT, False, list(after)),
+        ("person:ana@example.com", "human:ana@example.com", False, list(after)),
+    ]
+
+
+def test_a_rewrite_with_the_same_removal_entries_writes_no_link_row(world: World) -> None:
+    """Rows already under the record's entries are not written again."""
+    removals = ("ops#1:everyone",)
+    first = asyncio.run(records.write_record(record(key="k1"), removals=removals))
+    confirm(world, world.owner(first.memory_key), ISSUE_2, removals=removals)
+    calls = len(world.links.calls)
+
+    rewrite = record(key="k1", summary="Still the retry loop.")
+    asyncio.run(records.write_record(rewrite, removals=removals))
+
+    assert len(world.links.calls) == calls

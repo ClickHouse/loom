@@ -161,7 +161,7 @@ def test_initialize_instructions_gate_profile_on_auth(monkeypatch: pytest.Monkey
     def _rules(toolset: Any, defaults: Any) -> str:
         return "PRIMER"
 
-    async def _profile(auth: Any, defaults: Any) -> str:
+    async def _profile(auth: Any, defaults: Any, **_naming: Any) -> str:
         seen.append(auth)
         return "\n\nPROFILE"
 
@@ -207,7 +207,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
     result = resp["result"]
     assert result["instructions"] == "SESSION-START-PRIMER"
     # The handshake contract is otherwise unchanged.
-    assert result["protocolVersion"] == mcp_config.MCP_PROTOCOL_VERSION
+    assert result["protocolVersion"] == mcp_config.served_legacy_versions()[0]
     assert "tools" in result["capabilities"]
 
 

@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WhoAmI } from "../../api";
-import type {
-  SpeakerAddedRow,
-  SpeakerDerivedRow,
-  SpeakerPreview,
-  SpeakerPreviewDocument,
-  SpeakerPreviewNamespace,
+import { LONG_CALL_MS, type WhoAmI } from "../../api";
+import {
+  SPEAKER_PREVIEW_MS,
+  type SpeakerAddedRow,
+  type SpeakerDerivedRow,
+  type SpeakerPreview,
+  type SpeakerPreviewDocument,
+  type SpeakerPreviewNamespace,
 } from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
@@ -501,6 +502,40 @@ describe("SpeakerErasure", () => {
     // zoom://a is not named, so the server selects "Ana R." wherever it matches there; the
     // narrowed zoom://b carries it beside the name kept.
     expect(body.selection).toEqual({ eng: { "zoom://b": ["Ana Ruiz", "Ana R."] } });
+  });
+
+  // Fails when an account a source's user directory found shows no step or login, or a
+  // suggestion hides the account ID that searches its source's items once given.
+  it("shows an account a user directory found with its login, and a suggestion's account ID", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(
+        block({
+          documents: [doc("issue://1", { item_type: "issue_thread", role: "authored" })],
+          matched_ids: [
+            {
+              kind: "github",
+              id: "id:4242",
+              id_sha256: "b".repeat(64),
+              step: "directory",
+              display_names: [],
+              current_name: "ana-r",
+              no_display_name: false,
+            },
+          ],
+          name_suggestions: [
+            { label: "Ana R.", sources: [{ name: "Tracker", items: 2 }], sample_turn: "", upstream_id: "linear:a0" },
+          ],
+        }),
+      ),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText("github id:4242: found from the email in the source's user directory; now ana-r."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Account linear:a0: add it under Accounts in other sources to search its items."),
+    ).toBeInTheDocument();
   });
 
   it("names the namespace of each warning and suggestion when several were previewed", async () => {
@@ -1131,6 +1166,37 @@ describe("SpeakerErasure", () => {
       expect(scope.scope_type).toBe("speaker");
       expect(JSON.parse(scope.scope_value).namespaces).toEqual(["eng"]);
       expect(createUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("waits for an export page past the preview's bound, as for any long call", async () => {
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      let page: AbortSignal | undefined;
+      vi.mocked(exportErasureScope).mockImplementationOnce((_org, _scope, _requester, signal) => {
+        page = signal;
+        return new Promise(() => undefined);
+      });
+      render(<SpeakerErasure onBack={vi.fn()} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      vi.useFakeTimers();
+      // The runtime's timeout signal runs on a clock fake timers do not reach: this one
+      // times out on the faked clock, whatever bound the page asks for.
+      const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const timer = new AbortController();
+        setTimeout(() => timer.abort(new DOMException("signal timed out", "TimeoutError")), ms);
+        return timer.signal;
+      });
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        await vi.advanceTimersByTimeAsync(SPEAKER_PREVIEW_MS + 1_000);
+        expect(page?.aborted).toBe(false);
+        expect(screen.getByRole("status")).toHaveTextContent(/^Writing the file/);
+        await vi.advanceTimersByTimeAsync(LONG_CALL_MS);
+        expect(page?.aborted).toBe(true);
+      } finally {
+        clock.mockRestore();
+        vi.useRealTimers();
+      }
     });
 
     it("says why Export person data opened no file when the save picker refuses it", async () => {

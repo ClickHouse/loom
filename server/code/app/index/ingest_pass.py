@@ -43,6 +43,7 @@ from server.code.app.index.registration_fill import fill_registrations
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.domain.index.state import (
     DEPENDENTS_PENDING_KEY,
+    DEPENDENTS_REDERIVE_KEY,
     DEPENDENTS_SCANS_KEY,
     language_stamp_key,
     stage_stamp_key,
@@ -116,6 +117,9 @@ def pass_outcome(result: CodeIngestResult) -> dict[str, Any]:
         "dependents": result.dependents_reingested,
         "dependents_drained": result.dependents_drained,
         "closure_resolved": result.closure_resolved,
+        "kept_newer_files": result.kept_newer_files,
+        "kept_newer_deletes": result.kept_newer_deletes,
+        "kept_newer_dependents": result.kept_newer_dependents,
         "unit_risk_rows": result.unit_risk_rows,
         "registration_files": result.registration_files,
         "registration_rows": result.registration_rows,
@@ -333,9 +337,8 @@ async def _serve(
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
     with fencing(held):
         plans = await _commit_phase(repos, result, budget, held)
-        # The drain runs before the walk: a commit whose lookups find the scan record full
-        # waits for it, and inside the walk, one entry's drain would hold the walk's cut
-        # every pass.
+        # The drain runs before the walk: inside it, one entry's drain would hold the walk's
+        # cut every pass.
         draining = [p for p in plans if p.walk and await _owes_drain(p)]
         legs = (
             ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -480,15 +483,17 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
 
 
 async def _owes_drain(plan: RepoPass) -> bool:
-    """Whether the entry has dependents queued (`dependents_pending`, or saved lookups in
-    `dependents_scans`), from one read of the two counts. An unread count leaves the entry
-    out of this pass's drain leg."""
+    """Whether the entry has dependents queued (`dependents_pending`, saved lookups in
+    `dependents_scans`, or a lap in `dependents_rederive`), from one read of the three rows.
+    An unread count leaves the entry out of this pass's drain leg."""
     if not settings.code_ingest_dependents_enabled:
         return False
     try:
         with own_write_reads():
             counts = await plan.repo.get_states(
-                plan.cfg.org, plan.cfg.namespace, [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY]
+                plan.cfg.org,
+                plan.cfg.namespace,
+                [DEPENDENTS_PENDING_KEY, DEPENDENTS_SCANS_KEY, DEPENDENTS_REDERIVE_KEY],
             )
     except Exception as e:  # noqa: BLE001 — an unread count must not stop the pass
         logger.warning("code_ingest: dependents counts of %s unread: %s", plan.cfg.label, e)
@@ -498,8 +503,8 @@ async def _owes_drain(plan: RepoPass) -> bool:
 
 async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """Re-extract the entry's queued dependents at its head, up to
-    `code_reconcile_heal_per_pass` paths within `budget`, the entry's share of the leg
-    (`_run_leg`)."""
+    `code_ingest_dependents_drain_per_pass` paths within `budget`, the entry's share of the
+    leg (`_run_leg`)."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import drain_staged
@@ -518,7 +523,7 @@ async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudge
             cfg.namespace,
             head=plan.head,
             git_dir=cfg.git_dir,
-            budget=int(settings.code_reconcile_heal_per_pass),
+            budget=settings.code_ingest_dependents_drain_per_pass,
             show_file=gitrepo.show_file,
             ingest_file=ingest_file,
             embedding_model=get_embedder().model_name,
@@ -761,11 +766,6 @@ async def _steady_state(
     await fill_registrations(repo, cfg, result, budget=budget)
 
 
-# (path, blob) pairs a backfill found unindexable, kept in the reconcile state so the
-# next measure skips them; the newest win when a namespace has more.
-_UNINDEXABLE_KEPT = 2000
-
-
 async def _tombstone_gone(
     repo: Any, cfg: Any, head: str, paths: list[str]
 ) -> list[FileIngestStats]:
@@ -804,15 +804,6 @@ _RETIRE_SCAN_KEY = "retire_scan_after"
 _RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
-def _owed_head(state: dict[str, Any], head: str) -> str:
-    """A retry must use the same revision as the commit walk, even if the
-    mirror has moved on. An unversioned record belongs to the indexed head."""
-    from server.code.app.index.dependents import owed_revision
-    from server.code.domain.index.compiler_tiers import state_value
-
-    return owed_revision(state) or state_value(state, "git_head") or head
-
-
 async def _retry_owed(
     repo: Any,
     cfg: Any,
@@ -820,6 +811,7 @@ async def _retry_owed(
     owed: dict[str, Any],
     result: CodeIngestResult,
     budget: PassBudget | None,
+    at_head: bool = False,
 ) -> None:
     from server.code.app.index.reconcile import resolve_owed_dependents
 
@@ -832,6 +824,7 @@ async def _retry_owed(
             result=result,
             stop_after=budget.stop_after if budget is not None else None,
             reraise=True,
+            at_head=at_head,
         )
 
 
@@ -844,15 +837,17 @@ async def _settle_retired_dependents(
     budget: PassBudget | None,
     keep: Any,
     after: str,
+    at_head: bool = False,
 ) -> bool:
-    """The dependents step of the retirement scan; False when it failed and the scan
-    stops for this pass. A held model call stops it: the owed record stays in storage,
-    `keep` saves `after`, the position of the page the scan was on, and the hold is
-    raised so the repository waits. Any other failure, including the read of the
-    current symbol keys, is recorded here in `result.errors`, leaves the record in
-    storage for the next pass, and saves `after` as a hold does."""
+    """The dependents step of the retirement scan (`at_head` for a batch it retired at the
+    branch head); False when it failed and the scan stops for this pass. A held model call
+    stops it: the owed record stays in storage, `keep` saves `after`, the position of the
+    page the scan was on, and the hold is raised so the repository waits. Any other failure,
+    including the read of the current symbol keys, is recorded here in `result.errors` and
+    as the ingest tier's failure, leaves the record in storage for the next pass, and saves
+    `after` as a hold does."""
     try:
-        await _retry_owed(repo, cfg, head, owed, result, budget)
+        await _retry_owed(repo, cfg, head, owed, result, budget, at_head)
     except customer.HOLDS:
         await keep(after)
         raise
@@ -860,6 +855,7 @@ async def _settle_retired_dependents(
         result.errors.append(
             f"{cfg.label}: retire: dependents: {type(e).__name__}: {caller_text(e)}"
         )
+        result.tier_failed(cfg, "ingest", f"retire: dependents: {caller_text(e)}")
         logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
         await keep(after)
         return False
@@ -926,7 +922,7 @@ async def _retire_refused(
     and before the dependents step left that record with no refused path to find, so the
     record is settled first, ahead of the scan."""
     try:
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import owe_dependents
         from server.code.domain.index.compiler_tiers import state_value
 
@@ -951,7 +947,7 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(owed)}"):
                 return
             if not await _settle_retired_dependents(
-                repo, cfg, _owed_head(state, head), owed, result, budget, keep, after
+                repo, cfg, owed_head(state, head), owed, result, budget, keep, after
             ):
                 return
             owed = {}
@@ -971,7 +967,7 @@ async def _retire_refused(
                 done = await _tombstone_gone(repo, cfg, head, batch)
                 _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
-                    repo, cfg, head, owed, result, budget, keep, after
+                    repo, cfg, head, owed, result, budget, keep, after, at_head=True
                 ):
                     return
                 owed = {}
@@ -1002,16 +998,22 @@ async def _backfill_missing(
     cfg: Any,
     head: str,
     found: Any,
-    unindexable: dict[str, str],
     budget: PassBudget | None,
     *,
     left: int,
-) -> tuple[Any, dict[str, str], dict[str, str]]:
-    """A path in scope the index has no row for (the prefix list widened, or the walk
-    never reached it) is ingested at head inside what is `left` of the heal budget.
-    Returns the heal, the paths ingest refused, and the refusals to keep."""
-    from server.code.app.index.reconcile import backfill_missing
+    owed: dict[str, Any],
+) -> tuple[Any, dict[str, str]]:
+    """A path in scope the index has no row for (the prefix list widened, or the walk never
+    reached it) is ingested at head inside what is `left` of the heal budget. Each round
+    records in `owed` the paths that ingest may index before it writes them
+    (`owe_dependents`); a refused file writes no symbol, so no dependent's answer changes.
+    Returns the heal and the paths ingest refused, recorded so the next measure leaves each
+    out until its bytes change (`code_ingest_refusals`)."""
+    from server.code.app.index.reconcile import backfill_missing, owe_dependents
     from server.embedding.embedder import get_embedder
+
+    async def owe(paths: list[str]) -> None:
+        await owe_dependents(repo, cfg, owed, paths, sha=head)
 
     backfilled, refused = await backfill_missing(
         repo,
@@ -1021,45 +1023,18 @@ async def _backfill_missing(
         limit=max(0, left),
         embedder=get_embedder(),
         stop_after=budget.stop_after if budget is not None else None,
+        before_write=owe,
     )
-    kept = dict(list({**unindexable, **refused}.items())[-_UNINDEXABLE_KEPT:])
-    return backfilled, refused, kept
+    await repo.record_ingest_refusals(cfg.org, cfg.namespace, refused)
+    return backfilled, refused
 
 
-def _owed_after_backfill(
-    found: Any,
-    backfilled: Any,
-    refused: dict[str, str],
-    kept: dict[str, str],
-    prior: dict[str, str],
-) -> int:
-    """What the next reconcile of this commit will measure as missing.
-
-    Only files the backfill indexed and refusals the cache still records were
-    answered: untried, failed, cancelled and dropped refusals stay owed, as do
-    prior-cache paths the cap evicted that are still at head, in scope and without a
-    row, as the next measure excludes paths with a row. The eviction check walks the
-    prior cache, at most 2,000 entries, so an empty cache costs no scope calls.
-    A path whose blob read answered missing (`HealResult.no_source_paths`) is neither
-    indexed nor a refusal: `refused` leaves it out, so `files - len(refused)` is the
-    indexed count without treating cancelled, failed or unreadable peers as indexed, and
-    the path stays owed.
-    """
-    tree = getattr(found, "tree", {})
-    in_scope = getattr(found, "in_scope", None) or (lambda _p: True)
-    indexed_rows: set[str] = getattr(found, "indexed", set())
-    # The prior cache is at most 2,000 entries and is usually empty; iterating it
-    # bounds the second scope scan to the paths the cap could have evicted.
-    evicted = sum(
-        1
-        for p, b in prior.items()
-        if kept.get(p) != b and tree.get(p) == b and p not in indexed_rows and in_scope(p)
-    )
-    if backfilled is None:
-        return len(found.missing) + evicted
-    indexed = int(backfilled.files - len(refused))
-    recorded = sum(1 for p in refused if p in kept)
-    return max(0, len(found.missing) - (indexed + recorded)) + evicted
+def _owed_after_backfill(found: Any, backfilled: Any) -> int:
+    """What the next reconcile of this commit will measure as missing: each file the
+    backfill ingested is answered, indexed or recorded as refused. Untried, failed and
+    cancelled paths stay owed, as does a path whose blob read answered missing
+    (`HealResult.no_source_paths`), which `files` does not count."""
+    return max(0, len(found.missing) - (backfilled.files if backfilled else 0))
 
 
 def _reconcile_detail(state: dict[str, Any]) -> dict[str, Any]:
@@ -1096,7 +1071,7 @@ async def _maybe_reconcile(
         detail = _reconcile_detail(prev)
         if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
             return
-        from server.code.app.index.dependents import owed_in
+        from server.code.app.index.dependents import owed_head, owed_in
         from server.code.app.index.reconcile import (
             find_stale_paths,
             heal,
@@ -1105,14 +1080,13 @@ async def _maybe_reconcile(
         )
         from server.embedding.embedder import get_embedder
 
-        prior = detail.get("unindexable") or {}
         owed = owed_in(prev)
         if owed:
-            # The drain leg freed what room it could before the walk (`_drain_leg`). No new
-            # writes before the retry: they could change the target groups and make the
-            # saved checkpoint unusable.
-            await _retry_owed(repo, cfg, _owed_head(prev, head), owed, result, budget)
+            # No new writes before the retry: a write that changes a lookup's targets adds
+            # lookups the retry must save.
+            await _retry_owed(repo, cfg, owed_head(prev, head), owed, result, budget)
             return
+        refusals = await repo.ingest_refusals(cfg.org, cfg.namespace)
         found = await find_stale_paths(
             repo,
             cfg.git_dir,
@@ -1121,8 +1095,9 @@ async def _maybe_reconcile(
             head,
             max_commits=settings.code_reconcile_max_commits,
             in_scope=await scope_at(cfg, head),
-            unindexable=prior,
+            refusals=refusals,
         )
+        await repo.retire_ingest_refusals(cfg.org, cfg.namespace, found.retired)
         heal_budget = int(settings.code_reconcile_heal_per_pass)
         healed = None
         if found.stale and heal_budget:
@@ -1145,9 +1120,8 @@ async def _maybe_reconcile(
                     cfg=cfg,
                 )
         left = heal_budget - (healed.files if healed else 0)
-        await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)], sha=head)
-        backfilled, refused, kept = await _backfill_missing(
-            repo, cfg, head, found, prior, budget, left=left
+        backfilled, refused = await _backfill_missing(
+            repo, cfg, head, found, budget, left=left, owed=owed
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk
@@ -1163,6 +1137,7 @@ async def _maybe_reconcile(
             owed,
             result=result,
             stop_after=budget.stop_after if budget is not None else None,
+            at_head=True,
         )
         remaining = found.stale_count - (healed.files if healed else 0)
         await repo.set_state(
@@ -1191,9 +1166,7 @@ async def _maybe_reconcile(
                     "chunks_moved": healed.chunks_moved if healed else 0,
                     "symbols_moved": healed.symbols_moved if healed else 0,
                     "heal_errors": healed.errors if healed else 0,
-                    # Indexed files and refusals the cache still records are answered;
-                    # untried, failed, cancelled, dropped and evicted paths stay owed.
-                    "missing": _owed_after_backfill(found, backfilled, refused, kept, prior),
+                    "missing": _owed_after_backfill(found, backfilled),
                     # Tracked paths whose blob read answered missing: git lists them, their
                     # bytes are not there, so the heal repaired nothing for them. Owed on
                     # its own, whatever the tree listing said (`tree_ok`).
@@ -1204,10 +1177,10 @@ async def _maybe_reconcile(
                         }
                     ),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
-                    "unindexable": kept,
-                    # the queue's size once this reconcile's own step queued more
+                    # the queue's size once this reconcile's own step queued more: paths,
+                    # and saved lookups and retries with a running lap counted as one
                     **(
-                        {"dependents_scans": deps.scans, "dependents_pending": deps.pending_total}
+                        {"dependents_saved": deps.scans, "dependents_pending": deps.pending_total}
                         if deps is not None and deps.enqueued
                         else {}
                     ),
@@ -1490,6 +1463,7 @@ async def _maybe_rechunk(
     if not settings.code_extractor_rechunk_enabled:
         return
     try:
+        from server.code.app.index.dependents import owed_in
         from server.code.domain.extract.extractor_stamp import (
             LANGUAGE_FAMILIES,
             STAGES,
@@ -1500,7 +1474,8 @@ async def _maybe_rechunk(
 
         current, current_stages = extractor_stamp(), stage_stamps()
         current_langs = language_stamps()
-        prev = await repo.all_state(cfg.org, cfg.namespace)
+        with own_write_reads():  # a commit's record may sit on another replica
+            prev = await repo.all_state(cfg.org, cfg.namespace)
         row = prev.get("extractor_stamp") or {}
         value = str(row.get("value") or row.get("state_value") or "")
         try:
@@ -1532,6 +1507,8 @@ async def _maybe_rechunk(
             return
         if action != "heal":
             return  # converged
+        if owed_in(prev):
+            return  # an owed step lists its lookups from the rows a heal rewrites
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)

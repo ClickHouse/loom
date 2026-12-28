@@ -293,7 +293,13 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     org.ok(
         pinned,
         "knowledge.upsert",
-        {"namespace": case.p, "source_uri": "doc/added", "content": f"added {PHRASE}"},
+        # A write by such a token is a bot's, which declares what it was written from.
+        {
+            "namespace": case.p,
+            "source_uri": "doc/added",
+            "content": f"added {PHRASE}",
+            "labels": [],
+        },
     )
     out = org.ok(ana, "grants.create", _public(case.p, preview_sha256=preview["preview_sha256"]))
     assert out["granted"] is True and out["granted_at"]
@@ -307,8 +313,9 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     assert "public" in _subjects(org, ana, case)
     assert _served_to(org, ana, case) == {case.p}
     (audited,) = _audited(ch_client, org, case)
-    # The hash is held keyed, as the dry run's record holds it, never plain.
-    assert "preview_sha256" not in audited
+    # The hash is held keyed, as the dry run's record holds it, never plain: the argument
+    # is recorded as its length.
+    assert audited["preview_sha256"] == {"chars": 64}
     assert preview["preview_sha256"] not in json.dumps(audited)
     assert _recorded_hmacs(ch_client, org, case) == [audited["preview_hmac"]]
     assert audited["previewed"]["items_without_removals"] == opened
@@ -360,7 +367,10 @@ def test_each_audience_is_served_what_it_reads_of_a_public_collection(
         a: answers[a].json()["coverage"].get("withheld", {}).get("audience", 0)
         for a in ("public", "everyone")
     }
-    assert withheld == {"public": 2, "everyone": 1}, withheld
+    # A count the server dropped, its pool busy or past its wait, is named in `degraded`
+    # (`audience_uncounted`) and reads as 0 here.
+    degraded = {a: answers[a].json().get("degraded") or [] for a in withheld}
+    assert withheld == {"public": 2, "everyone": 1}, (withheld, degraded)
     eve = org.token(f"eve-{tag}", "writer")
     read = org.post(eve, "knowledge.search", _searched(case.p))
     assert read.status_code == 200 and case.words[case.p] in read.text, read.text[:400]

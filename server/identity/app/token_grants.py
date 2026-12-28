@@ -1,7 +1,7 @@
 """Direct grants that belong to a token, not a person.
 
-A restricted namespace is readable only by a token that names it AND whose own
-subject holds a direct grant. A token from the token mint
+A restricted namespace is readable only by a token that names it, or a person's own
+sign-in, AND whose own subject holds a direct grant. A token from the token mint
 (``me_service_accounts.create``) runs under a generated ``sa:`` subject: it can
 name the namespace but holds no grant of its own, so without one every read of
 the restricted repository it was minted for would be refused. This module
@@ -271,7 +271,12 @@ async def cascade_revoke_to_created_tokens(
         from server.core.ch import get_client
 
         ch = get_client()
-    from server.auth.aliases import spellings, verified_spellings
+    from server.auth.aliases import (
+        account_grant_spellings,
+        account_spellings,
+        spellings,
+        verified_spellings,
+    )
 
     # The rows this revoke took go unasked: a read of them now may still see them live.
     gone = {s.lower() for s in taken} | {subject.lower()}
@@ -282,8 +287,11 @@ async def cascade_revoke_to_created_tokens(
                 if c.lower() not in gone:
                     # An account naming the address that still holds an active grant
                     # of its own here keeps its tokens' grants: they may be what that
-                    # grant gave. A pending request admits nothing, so it keeps none.
-                    own = await verified_spellings(org, c, ch=ch)
+                    # grant gave. A pending request admits nothing, so it keeps none,
+                    # and a row under `public` is no account's own, whatever its handle.
+                    own = account_grant_spellings(
+                        await account_spellings(org, c, fresh=True, ch=ch)
+                    )
                     if await grants_repo.stored_spellings(
                         org, namespace, own, rows="active", ch=ch
                     ):

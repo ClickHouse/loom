@@ -479,13 +479,13 @@ async def _settled(monkeypatch, rows, ranked, *, first=(), window=2, gone=(), re
         search_input=SimpleNamespace(org="o", namespace="n"),
         question="which port?",
         settings=SimpleNamespace(
-            memory_ask_exclude_unverified_external=False,
             memory_ask_code_namespace="",
             memory_ask_relevance_gate_min_keep=1,
         ),
         target_k=window,
         window=window,
         recency_weight=0.0,
+        held_out=False,
     )
     await pool._retrieve(run)
     run.ranked = [*ranked, *(h for h in run.ranked if h not in gone)]

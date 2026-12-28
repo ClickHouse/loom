@@ -15,7 +15,7 @@ from server.insights.app import provider_rebuild_runner as runner
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.domain.vector_index import INDEX_SPECS
+from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
 
 @pytest.fixture
@@ -68,6 +68,12 @@ def setup(monkeypatch):
     )
     effects["clear_slots"] = AsyncMock()
     monkeypatch.setattr(storage.index_state, "clear_slots", effects["clear_slots"])
+    effects["request_reset_every_clustered"] = AsyncMock()
+    monkeypatch.setattr(
+        storage.index_state,
+        "request_reset_every_clustered",
+        effects["request_reset_every_clustered"],
+    )
     effects["recount"] = AsyncMock(return_value={})
     monkeypatch.setattr(storage.vector_copy_state, "recount", effects["recount"])
     writes = []
@@ -108,9 +114,9 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
             break
     assert current["state"] == "active"
     assert effects["rebuild_snapshot_page"].await_count == len(REBUILD_TABLES)
-    # The cache and the centroids are published empty, the vector copy holds a row for
-    # each new vector of the chunks; the prefixes are derived.
-    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 4
+    # The cache, the centroids and the memory copies are published empty, the vector
+    # copy holds a row for each new vector of the chunks; the prefixes are derived.
+    assert effects["verify_reembedded_target"].await_count == len(REBUILD_TABLES) - 6
     # A raw-passage table is verified with its text column, so a row it staged empty whose
     # text reads as high is accepted; every other table without one.
     text_column = {
@@ -122,6 +128,8 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     assert text_column["memory_embeddings"] is None
     assert {c.args[0].table for c in effects["verify_empty_twin"].await_args_list} == {
         "embedding_cache",
+        "memory_chunk_ivf",
+        "memory_ivf",
         "vector_centroids",
     }
     assert [c.args[0].table for c in effects["verify_copy_twin"].await_args_list] == ["chunk_ivf"]
@@ -136,12 +144,15 @@ async def test_runner_connects_storage_actions_and_journals_before_publication(s
     ]
     # no read routes by a generation, or bounds a copy by a count, of the old model, and
     # no upkeep row names a cluster of the old copy; the new model's rows are counted
+    actor = {"actor": "process:embedding-rebuild", "ch": None}
     assert [(c.args, c.kwargs) for c in effects["clear_slots"].await_args_list] == [
-        (
-            (DOCUMENT_INDEX, ("generation", "copy/documents", "maintenance", "recentre")),
-            {"actor": "process:embedding-rebuild", "ch": None},
-        )
+        ((DOCUMENT_INDEX, ("generation", "copy/documents", "maintenance", "recentre")), actor),
+        ((MEMORY_INDEX, ("generation", "generation/memory/chunks")), actor),
     ]
+    # and every memory scope that takes `ivf` builds its copies again from the empty ones
+    assert [
+        (c.args, c.kwargs) for c in effects["request_reset_every_clustered"].await_args_list
+    ] == [((MEMORY_INDEX, "reembed"), actor)]
     effects["recount"].assert_awaited_once_with(backend.target.model_name)
     effects["cleanup_rebuild_copies"].assert_awaited_once()
     assert barrier.await_count > len(REBUILD_TABLES)

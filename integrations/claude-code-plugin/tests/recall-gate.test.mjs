@@ -212,18 +212,21 @@ test("a refused token and an unsent call are no misses", () => {
   const unsent = [
     { status: 0, code: "NO_TOKEN" },
     { status: 0, code: "OFF_RECORD" },
+    { status: 0, code: "SESSION_PROTECTED" },
   ];
   assert.deepEqual(
     [200, 401, 500].map((status) => answeredCall({ status })),
     [true, true, true],
   );
+  // An answer the session rule withheld was the server's all the same.
+  assert.equal(answeredCall({ status: 0, code: "PROTECTION_UNKEPT" }), true);
   assert.deepEqual(
     [down, { status: 0, code: "TIMEOUT" }].map((res) => answeredCall(res)),
     [false, false],
   );
   assert.deepEqual(
     unsent.map((res) => answeredCall(res)),
-    [null, null],
+    [null, null, null],
   );
   // One hook's requests are one call: answered when any was.
   assert.equal(answeredCall(down, { status: 200 }), true);

@@ -97,6 +97,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.suggest_change": {"memory_key": "k", "value": "v"},
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
+    # A publication request names its target; only a dry run leaves it out.
+    "memory.publish_request": {"target": "t"},
     "run.grade": {"run_id": "r", "grade": "pass"},
     # A declassify selects by items, by run or by filter, one of the three, and names the
     # namespaces it drops unless its filter takes the lapsed removals.
@@ -108,6 +110,7 @@ _BODIES: dict[str, dict[str, Any]] = {
     "run.compare_revisions": {"key": "k", "baseline": "1", "compared": "2"},
     # An answer's run id is `assistant-` and 32 lower-case hex characters.
     "assistant.feedback.submit": {"run_id": "assistant-" + "0" * 32},
+    "assistant.feedback.close": {"run_id": "assistant-" + "0" * 32},
     # A search names something to search by: words, a phrase, a time window or a thread.
     "conversation.search": {"query": "q"},
     # A get names a thread or a search hit's ref: one of the two.

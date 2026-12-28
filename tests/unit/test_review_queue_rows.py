@@ -7,17 +7,21 @@ refused in words that name another's email, when a sensitive decision offers a r
 its row has no hash for or serves the words of its quotes or check flags, when a
 marked-wrong row is kept after its mark is withdrawn or its head reopened, or offers no
 reopen to its marker or a namespace admin, when a recorded decision is given an item,
-when another meeting's title or link reaches a caller who cannot read it, or when a
-decision past the record limit takes its page with it."""
+when another meeting's title, link or source name reaches a caller who cannot read it,
+when an item's title or topic is not masked by the values of a field class the request
+does not read, or a turn is cut from a text that spells one, or when a decision past the
+record limit takes its page with it."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
+from server.core.field_classes import EVERY, Declaration
 from server.core.hashing import served_content_sha256
 from server.core.paths import REPO_ROOT
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
@@ -26,8 +30,14 @@ from server.memory.domain.decision_people import People, PeopleAddresses
 from server.memory.domain.lineage import CheckFlag, Quote
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import SENSITIVE
+from server.memory.store import MemoryRow
 from server.memory.store import review_queue as store
 from server.memory.store.records import DecisionRecord
+from tests.unit._field_class_world import (
+    classed_world,
+    parties_world,
+    requests_with_another_party,
+)
 from tests.unit.test_review_queue import (
     ANA,
     CY,
@@ -228,15 +238,21 @@ async def test_the_statement_parts_come_from_the_writers_decision_record(
     queue: _Queue, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a row's statement or people fields are not its writer's record's, its
-    persons' addresses are not the page's one lookup, or a high decision's row serves its
+    persons' addresses are not the page's one lookup, within what the request's budget
+    leaves and not cut at the use guidance's bound, or a high decision's row serves its
     outcome, scenario, hash, people or their addresses."""
     pages: list[list[People]] = []
+    left = rq.GUIDANCE_TIMEOUT_S + 1.0
 
-    async def served_addresses(org: str, people: list[People]) -> list[PeopleAddresses]:
+    async def served_addresses(
+        org: str, people: list[People], *, timeout_s: float | None
+    ) -> list[PeopleAddresses]:
+        assert timeout_s == left
         pages.append(list(people))
         return [PeopleAddresses(owner="entity:person/ben") for _ in people]
 
     monkeypatch.setattr(rq, "served_addresses", served_addresses)
+    monkeypatch.setattr(rq, "request_time_left_s", lambda op: left)
     row = queue.add(1)
     record = {
         "outcome": "ship Friday",
@@ -353,6 +369,132 @@ async def test_a_decision_whose_row_names_no_class_is_served_as_copied(
     fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
     for field in ("outcome", "scenario"):
         assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>")
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("mirrored", "imported"),
+        ("asserted", ""),
+        ("", ""),
+    ],
+)
+async def test_a_queued_decision_is_read_by_its_record_s_class_as_well_as_its_row_s(
+    queue: _Queue, stored: str, named: str
+) -> None:
+    """A queued decision's outcome and scenario are its writer's record's text, so its row
+    names the copied class that record stores as well as its live row's: a record a copy
+    wrote, or one of a class Loom does not know, is fenced under a row written in Loom,
+    and a record that stores no class is read by the row alone. Fails when a copied
+    record under a row written in Loom names no class."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": "asserted"})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+            source_class=stored,
+        )
+    )
+    (served,) = (await _list()).rows
+    assert served.source_class == named
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field, text in (("outcome", "ship Friday"), ("scenario", "export")):
+        got = fenced["rows"][0][field]
+        assert got.startswith(f"<<data {field} {nonce}>>") if named else got == text, field
+
+
+def _writers_record(row: MemoryRow, stored: str) -> DecisionRecord:
+    """The active decision record of `row`'s writer at its key, which stores the class
+    `stored`."""
+    return DecisionRecord(
+        memory_key=row.memory_key,
+        record_json='{"outcome": "ship Friday", "category": "release", "scenario": "export"}',
+        created_at=NOW,
+        proposed=False,
+        record_id="rec-1",
+        identity=(row.agent, row.user_id, row.session_id),
+        source_class=stored,
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("", "imported"),
+        ("mirrored", "imported"),
+    ],
+)
+async def test_a_copied_row_under_a_record_written_in_loom_names_the_row_s_class(
+    queue: _Queue, stored: str, named: str
+) -> None:
+    """A record that stores a class of Loom's own does not clear its row's class: a queued
+    decision whose row was copied, or stores no class or one Loom does not know, names
+    the copied class that row is read by, so the MCP fence wraps its outcome and scenario.
+    Fails when the record's class is served in place of the row's."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    row = queue.add(1).model_copy(update={"source_class": stored})
+    queue.heads[str(row.memory_id)] = row
+    queue.decisions.append(_writers_record(row, "asserted"))
+    (served,) = (await _list()).rows
+    assert served.source_class == named
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field in ("outcome", "scenario"):
+        assert fenced["rows"][0][field].startswith(f"<<data {field} {nonce}>>"), field
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "named", "alone"),
+    [
+        ("imported", "asserted", "imported", "imported"),
+        ("external", "asserted", "external", "external"),
+        ("", "asserted", "imported", "imported"),
+        ("asserted", "imported", "imported", ""),
+        ("asserted", "external", "external", ""),
+        ("asserted", "mirrored", "imported", ""),
+        ("external", "imported", "imported", "external"),
+        ("asserted", "", "", ""),
+        ("asserted", "asserted", "", ""),
+    ],
+)
+async def test_a_marked_decision_names_its_class_as_a_waiting_one_does(
+    queue: _Queue, row_class: str, record_class: str, named: str, alone: str
+) -> None:
+    """The marked_wrong view serves its head's statement as the outcome and its record's
+    scenario while the record stands, so its row names the copied class of the head and
+    of the record (`named`), as a waiting row does, and the head's alone once the record
+    is gone (`alone`). Fails when the marked view names the head's class only, or the
+    record's only."""
+    from server.memory.domain.prompt_fence import fence_untrusted
+
+    nonce = "0123abcd"
+    mid, _ = _marked(queue, 1)
+    head = queue.heads[mid].model_copy(update={"source_class": row_class})
+    queue.heads[mid] = head
+    queue.decisions.append(_writers_record(head, record_class))
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert served.source_class == named
+    assert (served.outcome, served.scenario) == ("Decided Ship item 1 on Friday.", "export")
+    fenced, _ = fence_untrusted({"rows": [served.model_dump(mode="json")]}, nonce)
+    for field, text in (("outcome", served.outcome), ("scenario", "export")):
+        got = fenced["rows"][0][field]
+        assert got.startswith(f"<<data {field} {nonce}>>") if named else got == text, field
+    queue.decisions.clear()
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert (served.source_class, served.scenario) == (alone, "")
 
 
 async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: _Queue) -> None:
@@ -473,6 +615,8 @@ async def test_another_namespaces_meeting_serves_its_facts_only_to_its_readers(
     assert "facts x" in queue.calls  # the emails decide the participant, never served
     assert row.caller_participant is True and row.review_actions == ["confirm"]
     assert not [c for c in queue.calls if c.startswith(("turn_maps x", "turn_texts x"))]
+    # Nor does a refusal's sentence name the source the item withholds.
+    assert row.review_refusal_text["reject"].startswith("You attended this meeting, but")
 
     queue.readable.add("x")
     queue.calls.clear()
@@ -480,6 +624,204 @@ async def test_another_namespaces_meeting_serves_its_facts_only_to_its_readers(
     assert (row.item.title, row.item.link) == ("Weekly planning", "https://zoom.us/rec/share/x")
     assert row.quote is not None and row.quote.turn_after == ANA_LINE
     assert "turn_maps x" in queue.calls and "turn_texts x" in queue.calls
+    assert row.review_refusal_text["reject"].startswith("You attended this meeting in zoom")
+
+
+HIDDEN_LINE = "Ben: ACME-7 signs on Tuesday."
+CLASSED_TEXT = f"{BEN_LINE}\n\n{ANA_LINE}\n\n{HIDDEN_LINE}\n"
+
+
+def _classed() -> list[Declaration]:
+    return [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+
+
+async def test_a_queue_items_title_and_topic_mask_the_values_of_a_class_the_request_does_not_read(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row's item names its document by the title and the topic masked under that
+    document, counted under the surface `search`, and nothing else of the row moves. A
+    request that reads the class is answered the stored ones, with no values read."""
+    classed = classed_world(monkeypatch, _classed())
+    classed.value("zoom://m1", "ACME-7", ns=NS)
+    queue.add(1)
+    queue.facts[(NS, "zoom://m1")] = _facts(
+        "zoom://m1", title="Call with ACME-7", topic="ACME-7 renewal"
+    )
+    (masked,) = (await _list()).rows
+    assert (masked.item.title, masked.item.topic) == ("Call with masked", "masked renewal")
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m1")]]
+    classed.held[NS] = EVERY
+    (whole,) = (await _list()).rows
+    assert (whole.item.title, whole.item.topic) == ("Call with ACME-7", "ACME-7 renewal")
+    named = {"item": {"title", "topic"}}
+    assert whole.model_dump(exclude=named) == masked.model_dump(exclude=named)
+    assert len(classed.reads) == len(classed.counted) == 1
+
+
+async def test_a_quote_of_a_text_that_spells_a_hidden_value_is_served_without_its_turns(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quote of a revision whose text spells a value of a class the request does not
+    read is served as one whose text cannot be read: with its own words, no turn before
+    or after it and no low-confidence span placed by that text. A quote of another
+    revision keeps its turns, and a request that reads the class is served both."""
+    classed = classed_world(monkeypatch, _classed())
+    classed.value("zoom://m1", "ACME-7", ns=NS)
+    ana_at, hidden_at = CLASSED_TEXT.index(ANA_LINE), CLASSED_TEXT.index(HIDDEN_LINE)
+    end, monday = CLASSED_TEXT.index(" ACME-7"), CLASSED_TEXT.index("Monday")
+    stored = " ".join(CLASSED_TEXT[ana_at:end].split())  # "Ana Ruiz: ... Monday. Ben:"
+    cut = _quote(stored, turn_id=2, speaker="Ana Ruiz", char_start=ana_at, char_end=end)
+    queue.add(1, quotes=(cut,))
+    queue.add(2)
+    queue.maps[(NS, "zoom://m1", 2)] = replace(
+        _map(((monday, monday + 6, 0.3, 1),)),
+        turns=(*_map().turns, _turn(3, "Ben", hidden_at, hidden_at + len(HIDDEN_LINE))),
+    )
+    queue.texts[(NS, "zoom://m1", 2)] = CLASSED_TEXT
+    queue.maps[(NS, "zoom://m2", 2)] = _map()
+    queue.texts[(NS, "zoom://m2", 2)] = TEXT
+
+    first, second = (r.quote for r in (await _list()).rows)
+    assert first is not None and second is not None
+    assert (first.text, first.turn_before, first.turn_after) == (stored, "", "")
+    assert first.low_confidence_spans == []
+    assert classed.counted == []  # no text or turn line of a revision left out is served
+    # One values read for the facts of the cited documents, one for the quoted revisions.
+    both = [(NS, "zoom://m1"), (NS, "zoom://m2")]
+    assert [items for items, _, _ in classed.reads] == [both, both]
+    assert (second.turn_before, second.turn_after) == ("", ANA_LINE)
+
+    classed.held[NS] = EVERY
+    first, second = (r.quote for r in (await _list()).rows)
+    assert first is not None and second is not None
+    assert (first.turn_before, first.turn_after) == (BEN_LINE, HIDDEN_LINE)
+    spans = [(s.char_start, s.char_end) for s in first.low_confidence_spans]
+    assert [stored[a:b] for a, b in spans] == ["Monday"]
+    assert (second.turn_before, second.turn_after) == ("", ANA_LINE)
+    assert len(classed.reads) == 2 and classed.counted == []
+
+
+@pytest.mark.parametrize(
+    ("value", "speaker", "said", "line"),
+    [
+        ("ACME 7", "Ben", "Ben: ACME\n7 signs on Tuesday.", "Ben: ACME 7 signs on Tuesday."),
+        ("ACME North", "ACME North", "We sign on Tuesday.", "ACME North: We sign on Tuesday."),
+    ],
+    ids=["a_turn_s_whitespace", "a_speaker_s_label"],
+)
+async def test_a_quote_whose_turn_line_spells_a_hidden_value_is_served_without_its_turns(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, value: str, speaker: str, said: str, line: str
+) -> None:
+    """A quoted revision is kept by the line each of its turns is served as: its text with
+    each whitespace run collapsed to one space, after its speaker's label. Where a line
+    spells a value of a class the request does not read, the quote is served as one whose
+    text cannot be read: with its own words, no turn before or after it and no
+    low-confidence span placed by that text, and nothing is counted. A request that reads
+    the class is served both turns. Fails when the stored text alone decides which
+    revisions are kept."""
+    classed = classed_world(monkeypatch, _classed())
+    classed.value("zoom://m1", value, ns=NS)
+    text = f"{BEN_LINE}\n\n{ANA_LINE}\n\n{said}\n"
+    assert value not in text and value in line
+    ana_at, said_at, monday = text.index(ANA_LINE), text.index(said), text.index("Monday")
+    end = said_at + said.index(" ")
+    stored = " ".join(text[ana_at:end].split())  # Ana's turn and the first word after it
+    cut = _quote(stored, turn_id=2, speaker="Ana Ruiz", char_start=ana_at, char_end=end)
+    queue.add(1, quotes=(cut,))
+    queue.maps[(NS, "zoom://m1", 2)] = replace(
+        _map(((monday, monday + 6, 0.3, 1),)),
+        turns=(*_map().turns, _turn(3, speaker, said_at, said_at + len(said))),
+    )
+    queue.texts[(NS, "zoom://m1", 2)] = text
+
+    quote = (await _list()).rows[0].quote
+    assert quote is not None
+    assert (quote.text, quote.turn_before, quote.turn_after) == (stored, "", "")
+    assert quote.low_confidence_spans == []
+    assert classed.counted == []
+    # One values read for the facts of the cited document, one for the quoted revision.
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m1")]] * 2
+
+    classed.held[NS] = EVERY
+    quote = (await _list()).rows[0].quote
+    assert quote is not None
+    assert (quote.turn_before, quote.turn_after) == (BEN_LINE, line)
+    spans = [(s.char_start, s.char_end) for s in quote.low_confidence_spans]
+    assert [stored[a:b] for a, b in spans] == ["Monday"]
+    assert len(classed.reads) == 2 and classed.counted == []
+
+
+async def test_a_queue_whose_field_classes_cannot_be_read_serves_no_title_and_no_turn(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Declarations that cannot be read withhold the facts of a row's document and the
+    turns around its quote, as reads of them that fail do: the row is served with its
+    quote's own words, and `degraded` names `decision_trust: item_facts_unread` and
+    `decision_trust: turn_context_unread`."""
+    from server.knowledge.app import field_masking
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    queue.add(1)
+    queue.maps[(NS, "zoom://m1", 2)] = _map()
+    queue.texts[(NS, "zoom://m1", 2)] = TEXT
+    out = await _list()
+    (row,) = out.rows
+    assert (row.item.title, row.item.topic, row.item.link) == ("", "", "")
+    assert row.quote is not None and row.quote.text == BEN_LINE
+    assert (row.quote.turn_before, row.quote.turn_after) == ("", "")
+    assert sorted(note.split(" (")[0] for note in out.degraded) == [
+        "decision_trust: item_facts_unread",
+        "decision_trust: turn_context_unread",
+    ]
+
+
+async def test_a_queue_read_through_another_party_masks_its_items(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The classes a request reads are those every party of it reads: a row's item is
+    served with its title and topic masked to an admin of the namespace whose read is
+    narrowed to an audience or runs through a bot or a trusted caller, and to an agent of
+    a bot, where that party's grant lists no class. The same person alone reads the
+    stored ones, with no values read."""
+    from server.auth import reach
+    from server.knowledge.store import field_classes as values_store
+    from tests.unit.principals import acting_as, principal
+
+    parties_world(monkeypatch, _classed())
+    reads: list[list[tuple[str, str]]] = []
+
+    async def item_values(org: str, items: Any, pairs: Any, *, limit: int, **_: Any) -> list[Any]:
+        reads.append(list(items))
+        return [values_store.ItemValue(NS, "zoom://m1", "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(values_store, "item_values", item_values)
+    queue.add(1)
+    queue.facts[(NS, "zoom://m1")] = _facts(
+        "zoom://m1", title="Call with ACME-7", topic="ACME-7 renewal"
+    )
+
+    async def served(auth: Any, bound: Any) -> tuple[str, str]:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            (row,) = (await _list()).rows
+        return row.item.title, row.item.topic
+
+    requests = await requests_with_another_party(
+        monkeypatch, "decision.review_queue", org="o", namespace=NS
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        assert await served(auth, bound) == ("Call with masked", "masked renewal"), auth
+    assert reads == [[(NS, "zoom://m1")]] * 5
+    alone = principal("admin", org="o", namespaces=(NS,), subject="u1", service_account=False)
+    assert await served(alone, reach.for_token(alone, "o")) == (
+        "Call with ACME-7",
+        "ACME-7 renewal",
+    )
+    assert len(reads) == 5
 
 
 async def test_a_decision_past_the_record_limit_is_dropped_alone(queue: _Queue) -> None:

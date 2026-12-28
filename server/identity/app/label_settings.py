@@ -28,6 +28,7 @@ from server.identity.api.models_labels import (
 )
 from server.identity.app import attribution_settings, registration
 from server.identity.domain import widening
+from server.identity.domain.label_settings_audit import CHANGED_EVENT
 from server.identity.store import grants as grants_repo
 from server.memory.domain import trust
 from server.observability import audit
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.namespace_label_settings"
-CHANGED_EVENT: Final = "namespace.label_settings"
 # The settings whose change answers a dry run first and is confirmed by its hash.
 PREVIEWED: Final = frozenset({"default_label", "working_for"})
 # not a setting: the reads of what a grant holder reads that a dry run runs at once
@@ -381,8 +381,9 @@ async def _grants(org: str, namespace: str, *, collection: bool) -> dict[str, Ro
 async def apply(org: str, namespace: str, change: Plan, preview_sha256: str, *, actor: str) -> None:
     """Store the confirmed change, journalled, then its audit row: what each changed field
     held and holds, the counts and the value that confirmed it ('' for a change that needs
-    none). The caller compared the value and holds the account lock; nothing is compared
-    again."""
+    none). The row keeps every name of a changed default label, and a reader of it is
+    named the ones it reads (`label_settings_audit.scoped_label_subject`). The caller
+    compared the value and holds the account lock; nothing is compared again."""
     new, old = change.new, change.old
     await governance_journal.governed_write(
         TABLE,

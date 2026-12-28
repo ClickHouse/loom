@@ -124,7 +124,8 @@ class World:
 
     def gate(self, auth: AuthInfo, org: str) -> Any:
         """`authz.CachedGate`: admits at admin where `admin` says so and at viewer where
-        `readable` does, and notes a check whose read failed as the real gate does."""
+        `readable` does, and notes a check whose read failed and marks the request the
+        server's, as the real gate does."""
         world = self
 
         class Gate:
@@ -140,6 +141,7 @@ class World:
                 verdict = world.admin.get(namespace, False)
                 if verdict is None:
                     fail_closed.note_unreadable()
+                    fail_closed.note_answered_unverified()
                 return bool(verdict)
 
         return Gate()

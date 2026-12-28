@@ -1012,6 +1012,7 @@ def _reads(message: str, expected: str, org: str) -> None:
 # lease.
 _ROW = {
     "version": 1,
+    "origin": "admin",
     "state": "active",
     "owner_claim_version": 1,
     "request_hash": "00",
@@ -1037,6 +1038,18 @@ _DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] =
         _ROW,
         lambda org: _created(org, "admin"),
         "org {org} exists: another request created it",
+    ),
+    "configured": (
+        {**_ROW, "origin": "config", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: the configuration names it; org.update reissue_owner_claim gives "
+        "it an owner claim",
+    ),
+    "backfilled": (
+        {**_ROW, "origin": "backfill", "request_hash": ""},
+        lambda org: _created(org, "admin"),
+        "org {org} exists: it was in use before it had a row; org.update "
+        "reissue_owner_claim gives it an owner claim",
     ),
     "in-use": (
         None,

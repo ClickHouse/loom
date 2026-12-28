@@ -24,6 +24,7 @@ from server.core import ch, request_work
 from server.core.cursors import encode_bound_cursor
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import honours_read_scope
+from server.memory.app import run_reads
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -195,6 +196,44 @@ async def test_the_window_is_30_days_and_one_run_is_looked_for_over_the_retentio
     )
 
 
+async def test_the_waiting_answers_are_kept_by_their_open_reports_over_the_retention(
+    world: World,
+) -> None:
+    """With `open_only` the page keeps the runs holding a label that waits, counted after
+    FINAL in HAVING, and with no `since` looks over the retention, as the worklist counts;
+    without it the statement is the plain page."""
+    world.runs()
+    await world.list()
+    assert feedback_store.OPEN_REPORT_SQL not in world.ch.statements(PAGE_SQL)[-1].sql
+    await world.list(open_only=True)
+    sql = world.ch.statements(PAGE_SQL)[-1].sql
+    having = sql.split("HAVING", 1)[1]
+    assert f"countIf({feedback_store.OPEN_REPORT_SQL}) > 0" in having
+    assert world.page_params()["since"] == NOW - timedelta(days=RETENTION)
+
+
+async def test_a_label_waits_when_it_is_an_open_persons_thumbs_down_with_a_note(
+    world: World,
+) -> None:
+    world.runs(_page()).rows(
+        _answer(),
+        _label("ada@example.com", "partly_correct", note=NOTE),
+        _label("bo@example.com", "unsure", minutes=2),
+        _label("cy@example.com", "wrong", minutes=3, note=NOTE, closed=True),
+        _label("sa:bot", "wrong", labeler_kind="automation", minutes=4, note=NOTE),
+        _label("dee@example.com", "correct", minutes=5, note=NOTE),
+    )
+    # The note need not be asked for: whether one is held decides.
+    [item] = (await world.list()).items
+    assert {label.labeler: label.waiting for label in item.labels} == {
+        "ada@example.com": True,
+        "bo@example.com": False,
+        "cy@example.com": False,
+        "sa:bot": False,
+        "dee@example.com": False,
+    }
+
+
 def test_a_page_holds_at_most_200_answers() -> None:
     AssistantFeedbackListInput(org=ORG, namespace=HOME, limit=200)
     with pytest.raises(WireError):
@@ -260,9 +299,10 @@ async def test_a_namespace_the_caller_does_not_read_withholds_the_note(
 async def test_the_reply_is_recorded_as_read_from_every_namespace_it_serves_from(
     world: World, include_notes: bool, unread: str | None, note: str, served: set[str]
 ) -> None:
-    """The run's record of its reads takes the listed namespace, each shown cited item's,
-    and every namespace the answer read only where a note is shown, since a note can repeat
-    what the answer read there; a withheld note and a hidden item add nothing."""
+    """The run's record of its reads takes the listed namespace, which the gate addressed,
+    each shown cited item's, and every namespace the answer read only where a note is shown,
+    since a note can repeat what the answer read there; a withheld note and a hidden item
+    add nothing."""
     world.reach = {HOME: True, READ: True, OTHER: True} | ({unread: False} if unread else {})
     cited = (("document", OTHER, "kb://acme/invoices.md", 2, -1, 1, ""),)
     world.runs(_page()).rows(
@@ -270,8 +310,8 @@ async def test_the_reply_is_recorded_as_read_from_every_namespace_it_serves_from
         _label("ada@example.com", "wrong", note=note),
     )
     with request_work.collect_served() as noted:
-        await world.list(include_notes=include_notes)
-    assert noted.namespaces == served
+        listed = await world.list(include_notes=include_notes)
+    assert run_reads.served_names(assistant_feedback_list, HOME, noted, listed) == served
 
 
 async def test_reach_is_read_once_per_namespace_through_the_requests_gate(

@@ -45,6 +45,14 @@ def test_long_prompt_lexical_bindings_keep_tail_anchor_and_drop_boilerplate() ->
     assert params["q_text_raw"] == _long_query()
 
 
+def test_long_prompt_lexical_bindings_preserve_multilingual_terms() -> None:
+    query = _long_query() + " 使用ClickHouse存储"
+    params: dict[str, Any] = {}
+    _lexical_score_expr(_query(query), params)
+    assert {"使用", "clickhouse", "存储", "refresh_snapshot"} <= set(params["score_tokens"])
+    assert len(params["score_tokens"]) <= 32
+
+
 def test_long_prompt_embedding_retains_tail_anchors_and_resolved_date() -> None:
     work: dict[str, Any] = {}
     query = _long_query()

@@ -33,12 +33,13 @@ too is skipped (a configuration error, never a guess), and so is an entry whose
 remote is stored, shown to the namespace's viewers and logged, and a token has its own
 field, `github_token`. `classification: "restricted"`
 marks a private repository's index: it forces `org_readable` off, registers the
-directory row restricted, and every read of the namespace needs a token that names it
-plus a live direct grant. `indexer: "external"` marks an entry another Loom instance
-indexes: this deployment starts no git for it (`externally_indexed`). `trunk: true` counts
-the entry as its repository's trunk, as an entry on `master` or `main` is (`is_trunk`);
-`inherits_trunk_access` says whether a branch entry takes its trunk's readers, and an entry
-that leaves it out takes the rule of docs/architecture/branch-inheritance.md.
+directory row restricted, and every read of the namespace needs a token that names it,
+or the reader's own sign-in, plus a live direct grant. `indexer: "external"` marks an
+entry another Loom instance indexes: this deployment starts no git for it
+(`externally_indexed`). `trunk: true` counts the entry as its repository's trunk, as an
+entry on `master` or `main` is (`is_trunk`); `inherits_trunk_access` says whether a branch
+entry takes its trunk's readers, and an entry that leaves it out takes the rule of
+docs/architecture/branch-inheritance.md.
 `audience_grants` names the groups (`group:<id>`), or `public`, that read the repository
 under an audience (server/code/domain/audience.py); an entry that sets it owns the value,
 and an entry that leaves it out leaves it to the repository's maintainers. Every worker
@@ -65,6 +66,7 @@ from server.code.domain.index.remote import (
     CredentialInUrl,
     parse_remote,
     public_provider,
+    remote_repo,
     repo_key,
 )
 from server.code.domain.inheritance import Blocked
@@ -142,8 +144,8 @@ class RepoConfig:
     depends_on: tuple[str, ...] = ()
     ignore_file: str = ".loomignore"
     # Globs of the remote branches the shared mirror carries besides `git_branch`
-    # (settings.code_git_extra_branches); fetched once per mirror per ingest pass, never
-    # pruned. '' = the configured branch only.
+    # (settings.code_git_extra_branches); fetched once per mirror and glob list per
+    # ingest pass, never pruned. '' = the configured branch only.
     git_extra_branches: str = ""
     # The shared mirror carries `refs/pull/N/head` for the PRs code_gh_items holds open
     # (settings.code_git_fetch_pr_heads); per entry `git_fetch_pr_heads` overrides. One
@@ -187,7 +189,8 @@ class RepoConfig:
     # registry row's decided value, or the operator entry's key; None for an undecided row,
     # or an entry that sets no key.
     inherits_trunk_access: bool | None = None
-    # The operator marked the entry its repository's trunk (`trunk_entry`, `entry_index`).
+    # The entry is marked its repository's trunk (`trunk_entry`, `entry_index`): by the
+    # operator, or by the add of a registry row (`_repository_trunk`).
     trunk: bool = False
     # When the registry row was created; None for an operator entry. A registry trunk
     # counts only for the branches registered with or after it (`entry_index`).
@@ -231,6 +234,19 @@ class RepoConfig:
         # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
         on_server = (public_provider(self.git_remote) or self.provider) == "git"
         return "git" if self.forge == "git" and on_server and not externally_indexed(self) else ""
+
+    @property
+    def remote_repo(self) -> str:
+        """The repository the entry's GitHub reads, links and citations name
+        (`remote.remote_repo`); the entry's name for any other PR source."""
+        return remote_repo(self.repo, self.git_remote) if self.pr_source == "github" else self.repo
+
+    def pr_state_key(self, key: str) -> str:
+        """The `code_index_state` key of a cursor over the pull requests or issues of
+        `remote_repo`: `key`, and with that repository's name where the entry is named
+        otherwise, since `key` alone is the cursor of the repository the entry's name
+        gives."""
+        return key if self.remote_repo == self.repo else f"{key}:{self.remote_repo}"
 
     @property
     def profile(self) -> str:
@@ -475,6 +491,10 @@ def reset_for_tests() -> None:
 # an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
 # as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
 CODE_REPO_NAME_STEM_MIGRATION: Final = 333
+# The ClickHouse migration (`480_code_repo_entry_settings.sql`) that adds a row's own settings:
+# a value other than the default waits until every live process runs it, as an older one
+# leaves what a removed entry held there (`repo_admin._require_settings_fleet`).
+CODE_REPO_SETTINGS_MIGRATION: Final = 480
 
 
 class RegistryUnread(BackendUnavailableError):
@@ -648,17 +668,18 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
 def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
     """The trunk of one repository's entries, chosen by who configured it and never by
     name order: the entry the operator marked `trunk`; else, when the repository has
-    operator entries, the operator's one on `master` or `main`; else the registry's one on
-    `master` or `main` registered first. A registry row, which a writer may add, so never
-    displaces an operator's trunk or one registered before it. With several candidates
-    the repository has no trunk, and the second value is True: its branches keep their
-    own readers until one is left."""
-    candidates = [c for c in members if c.trunk]
+    operator entries, the operator's one on `master` or `main`; else the registry's one
+    added with `trunk`, which no add takes beside a trunk (`repo_admin._require_no_trunk`);
+    else its one on `master` or `main` registered first. A registry row, which a writer may
+    add, so never displaces an operator's trunk or one registered before it. With several
+    candidates the repository has no trunk, and the second value is True: its branches keep
+    their own readers until one is left."""
+    candidates = [c for c in members if c.trunk and c.source == "config"]
     if not candidates:
         operator = [c for c in members if c.source == "config"]
-        candidates = [c for c in operator or members if c.git_branch in TRUNK_BRANCHES]
+        candidates = [c for c in operator or members if is_trunk(c)]
         if not operator:
-            candidates = _first_registered(candidates)
+            candidates = [c for c in candidates if c.trunk] or _first_registered(candidates)
     if len(candidates) == 1:
         return candidates[0], False
     return None, len(candidates) > 1
@@ -1316,22 +1337,19 @@ TRUNK_BRANCHES: tuple[str, ...] = ("master", "main")
 
 
 def is_trunk(cfg: RepoConfig) -> bool:
-    """Whether the entry is a trunk: on `master` / `main`, or an operator entry marked
-    `trunk`."""
+    """Whether the entry is a trunk: on `master` / `main`, or marked `trunk`."""
     return cfg.trunk or cfg.git_branch in TRUNK_BRANCHES
 
 
 def trunk_entry(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
     """The trunk entry (`is_trunk`) on `cfg`'s mirror (same org, same bare clone), for a
     release-branch entry; None when `cfg` is itself a trunk or no trunk of its repository
-    is configured. Two trunks on one mirror: the first by namespace."""
+    is configured. Several trunks on one mirror: the one `_repository_trunk` chooses, else
+    the first by namespace."""
     if is_trunk(cfg):
         return None
-    return min(
-        (c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir and is_trunk(c)),
-        key=lambda c: c.namespace,
-        default=None,
-    )
+    trunks = [c for c in entries if c.org == cfg.org and c.git_dir == cfg.git_dir and is_trunk(c)]
+    return _repository_trunk(trunks)[0] or min(trunks, key=lambda c: c.namespace, default=None)
 
 
 def _trunk_rank(branch: str) -> tuple[int, Any]:

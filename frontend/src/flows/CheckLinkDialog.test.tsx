@@ -38,7 +38,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string; signal?: Abo
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), { status, headers });
   if (path === REMOVE) return json({ removed: true, returns: "", address: "wiki:page:1" });
-  if (path !== LOCATE) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  if (path !== LOCATE) return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   const next = answers.shift() ?? { entries: [] };
   return Array.isArray(next) ? json({ detail: next[1] }, next[0], next[2]) : json(next);
 });

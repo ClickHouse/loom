@@ -126,7 +126,9 @@ def test_unions_hold_the_parent_fields_plus_the_context_set(union: str, parent: 
         ("tracker+context", True),
         # `readonly` joins no union: the value is unknown and the default, `core`, writes.
         ("readonly+context", True),
-        ("assistant", True),
+        # Fixed read rosters have no operation router at all.
+        ("assistant", False),
+        ("recall", False),
     ],
 )
 def test_routes_writes_only_when_a_part_writes(toolset: str, writes: bool) -> None:
@@ -142,7 +144,8 @@ def test_the_deployment_default_context_is_read_only(monkeypatch: pytest.MonkeyP
     assert refused is not None and refused["result"]["isError"] is True
 
 
-def test_a_viewer_runs_insights_query_through_loom_op_on_context() -> None:
+def test_a_viewer_runs_insights_query_through_loom_op_on_context(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     rewritten, early = mcp_op.route(
         _loom_op("insights.query", {"sql": "SELECT 1"}), toolset="context", auth=None
     )
@@ -271,7 +274,8 @@ def test_a_read_or_a_hidden_op_called_by_name_on_context_goes_on() -> None:
         assert mcp_op.route(sent, toolset="context", auth=None) == (sent, None), op_name
 
 
-def test_help_on_context_lists_reads_only() -> None:
+def test_help_on_context_lists_reads_only(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     rows = mcp_op.catalog("", toolset="context", limit=10_000)["ops"]
     names = {row["op"] for row in rows}
     assert names and all(OPERATIONS_BY_NAME[n].read_only for n in names)

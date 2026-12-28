@@ -1,5 +1,6 @@
-"""memory.set of an ordinary new memory under ClickHouse alone answers once its row is
-stored; its vector, its search document and its conflict verdict follow the answer
+"""memory.set of an ordinary memory, a new key or under ClickHouse alone a key's next value,
+answers once its row is stored, under Postgres once it is committed; its vector, its search
+document and its conflict verdict follow the answer
 (`server/memory/app/set_after_answer.py`)."""
 
 from __future__ import annotations
@@ -7,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import calendar
 import json
+import time
+from datetime import timedelta
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -15,9 +18,18 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import audit_label
+from server.core.datetimes import utc_now
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
-from server.memory.app import after_write, embed_queue, learnings, set_after_answer
+from server.memory.app import (
+    after_write,
+    edge_links,
+    embed_queue,
+    learnings,
+    pg_admission,
+    set_after_answer,
+    set_commit,
+)
 from server.memory.app import conflicts as cf
 from server.memory.app import verify as verify_mod
 from server.memory.app import write as write_mod
@@ -26,10 +38,11 @@ from server.memory.domain.conflicts import ConflictResult, WriteConfig
 from server.memory.domain.decision_schema import PROPOSED_TAG
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.store import MemoryRow, review_gate
+from server.memory.store import MemoryRow, pg_memory, pg_publish, review_gate
 from server.memory.store.rows import build_memory_version_row, identity_key
 from server.observability import cost_accumulator
 from server.settings import settings
+from tests.unit.memory_store import pair_read_from
 from tests.unit.test_memory_set_verdict import (
     _NOW,
     _PEER_ID,
@@ -40,9 +53,11 @@ from tests.unit.test_memory_set_verdict import (
     _wire,
 )
 
-# `_wire` replaces each: the check with a fixed verdict, the mark with a record of its call.
+# `_wire` replaces each: the check with a fixed verdict, the mark with a record of its call,
+# the projection with nothing.
 _CHECK = cf.check_on_commit
 _MARK_PEERS = cf.mark_peers_conflicted
+_PROJECT = set_commit._project_set_entities_fail_open
 
 
 def _new(**kw: Any):
@@ -207,8 +222,8 @@ async def test_a_new_key_answers_pending_once_its_row_is_stored(monkeypatch) -> 
         ["src/deploy.py"],
     )
     [check] = calls.check
-    created_s = calendar.timegm(row["created_at"].utctimetuple())
-    assert check["inserted"] == (created_s, out.version)
+    written_s = calendar.timegm(row["updated_at"].utctimetuple())
+    assert check["inserted"] == (written_s, out.version)
 
 
 @pytest.mark.asyncio
@@ -853,7 +868,10 @@ async def test_an_attestation_of_a_value_served_in_another_form_keeps_what_the_r
 @pytest.mark.asyncio
 @pytest.mark.copy_head_check
 async def test_a_row_deleted_while_its_document_is_written_leaves_none_live(monkeypatch) -> None:
-    """The delete lands after the insert's own read of the row and finds no document."""
+    """The delete lands after the insert's own read of the row and finds no document. Fails
+    also when the check needs `LOOM_CH_READ_YOUR_WRITES`: without it a head that is not
+    found says nothing."""
+    monkeypatch.setattr("server.memory.store.sql.read_your_writes_enabled", lambda: False)
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
 
@@ -1254,7 +1272,6 @@ def _write(**input: Any) -> Any:
         _write(dry_run=True),
         _write(if_match_sha256="0" * 64),
         _write(wait_for_verdict=True),
-        NS(input=_write().input, head=object(), stored_apart=False),
         NS(input=_write().input, head=None, stored_apart=True),
         _write(value="Releases ship on Tuesdays. " * 200),
     ],
@@ -1265,14 +1282,532 @@ def _write(**input: Any) -> Any:
         "dry_run",
         "if_match",
         "wait",
-        "existing_key",
         "stored_in_a_shadow",
         "chunked_value",
     ],
 )
-def test_only_an_ordinary_new_key_answers_before_its_verdict(write: Any) -> None:
+def test_only_an_ordinary_write_answers_before_its_verdict(write: Any) -> None:
+    over_a_live_key = NS(input=_write().input, head=_existing_row(), stored_apart=False)
     assert set_after_answer.answers_before_verdict(_write())
+    assert set_after_answer.answers_before_verdict(over_a_live_key)
     assert not set_after_answer.answers_before_verdict(write)
+
+
+def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
+    monkeypatch,
+) -> None:
+    """Its commit waits for its publication, the search document included, which the step
+    would write only after it (`_answers_at_commit`)."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    write = _write()
+    write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
+    write.existing = NS(memory_type="semantic")
+    assert set_after_answer.answers_before_verdict(write)
+    write.existing = NS(memory_type="profile")
+    assert not set_after_answer.answers_before_verdict(write)
+
+
+def test_under_postgres_a_keys_next_value_waits_for_its_verdict(monkeypatch) -> None:
+    """Fails when a write over a live head answers before its verdict under Postgres, where
+    only a new key answers at its commit; a deleted head counts as none."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    write = _write()
+    write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
+    write.existing = NS(memory_type="semantic")
+    write.head = _existing_row()
+    assert not set_after_answer.answers_before_verdict(write)
+    write.head = _existing_row().model_copy(update={"tombstoned_at": _NOW})
+    assert set_after_answer.answers_before_verdict(write)
+
+
+@pytest.mark.asyncio
+async def test_a_write_to_a_deleted_key_answers_before_its_verdict(monkeypatch) -> None:
+    """Fails when the deleted head a write goes above counts as a live row of its key, or
+    when the row does not go above it: it would stay hidden under the deletion."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    above = time.time_ns() + 60_000_000_000
+    deleted = _existing_row().model_copy(
+        update={"memory_key": "release_day", "tombstoned_at": _NOW, "version": above}
+    )
+
+    async def by_key(*_: Any, **__: Any) -> MemoryRow:
+        return deleted
+
+    pair_read_from(monkeypatch, by_key)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and out.memory_id != deleted.memory_id
+    assert out.version > above and _tables(ch) == ["loom.memory"]
+    await _steps_ran()
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+
+
+def _live_head(monkeypatch, **update: Any) -> MemoryRow:
+    """The live row that holds `_new()`'s key, as the write's read of its key finds it."""
+    head = _existing_row().model_copy(update={"memory_key": "release_day", **update})
+
+    async def by_key(*_: Any, **__: Any) -> MemoryRow:
+        return head
+
+    pair_read_from(monkeypatch, by_key)
+    return head
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_answers_pending_over_a_stub_of_its_document(monkeypatch) -> None:
+    """Fails when a write over a live key waits for its verdict; when the replaced value's
+    document stays the key's newest until the step, or past the supersession and the
+    announce, whose status mirrors would copy it above the stub; when the stub is below the
+    row, where a copy of the replaced document can tie it, or due for the embedding worker
+    before the step is lost (the worker would race the step); when the insert retires the
+    replaced value's vectors; when the step skips the restate probe of the replaced value;
+    or when the check dates the write by its key's first write, which would leave out every
+    row written since."""
+    from server.memory.app import set_commit
+
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes = _counted(monkeypatch)
+    probed: list[tuple[str, str]] = []
+    retired: list[Any] = []
+    seen: dict[str, list[str]] = {}
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    async def tombstone_vectors_of(previous: Any, **_: Any) -> int:
+        retired.append(previous)
+        return 0
+
+    def seeing(name: str, step: Any) -> Any:
+        async def step_after_the_stub(*args: Any) -> Any:
+            seen[name] = _tables(ch)
+            return await step(*args)
+
+        return step_after_the_stub
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    monkeypatch.setattr(memory_repo, "tombstone_vectors_of", tombstone_vectors_of)
+    for module, name in ((set_after_answer, "supersede_same_key"), (set_commit, "_announce_set")):
+        monkeypatch.setattr(module, name, seeing(name, getattr(module, name)))
+    head = _live_head(monkeypatch)
+    held_from = utc_now() + timedelta(seconds=settings.orphan_vector_reconcile_grace_seconds)
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.memory_id, out.peers) == ("pending", head.memory_id, [])
+    assert out.version > head.version and calls.check == [] and outcomes == []
+    assert retired == []
+    [(_, [row]), (table, [stub])] = ch.inserts
+    assert table == "loom.memory_embeddings"
+    in_by_then = ["loom.memory", "loom.memory_embeddings"]
+    assert seen == {"supersede_same_key": in_by_then, "_announce_set": in_by_then}
+    assert (stub["memory_key"], stub["version"], stub["embedding_dim"]) == (
+        "release_day",
+        out.version,
+        0,
+    )
+    assert stub["content_sha256"] == out.content_sha256
+    assert stub["embed_retry_at"] >= held_from
+    await _steps_ran()
+    assert outcomes == ["updated"] and probed == [(head.value, "clear")]
+    [_, _, (_, [document])] = ch.inserts
+    assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+    assert stub["content_excerpt"] == document["content_excerpt"]
+    assert document["embed_retry_at"] is None
+    [check] = calls.check
+    assert row["created_at"] == head.created_at.replace(tzinfo=None)
+    written_s = calendar.timegm(row["updated_at"].utctimetuple())
+    assert check["inserted"] == (written_s, out.version)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["failed", "cancelled"])
+async def test_a_keys_next_value_whose_step_ends_before_its_document_leaves_its_stub_held(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a step that ends before its document writes over its held stub, or leaves
+    the row out of the queue. The worker fills the stub once its hold ends; the queue writes
+    nothing over it, and writes a stub for a row that has none."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    drops = _drops(monkeypatch)
+
+    async def embed(*_: Any, **__: Any) -> None:
+        if ends == "failed":
+            raise ProviderUnavailableError("the embedder did not answer")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", embed)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await after_write.drain(timeout_s=0.05 if ends == "cancelled" else 2.0)
+    reason = "step_failed" if ends == "failed" else "cancelled"
+    assert queued == [[out.memory_id]] and drops == [("test", "personal", "set.verdict", reason)]
+    [_, (table, [held])] = ch.inserts
+    assert table == "loom.memory_embeddings" and held["version"] == out.version
+    assert held["embed_retry_at"] > utc_now() and held["embedding_dim"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_queue_a_failed_step_sends_finds_its_held_stub_and_writes_nothing(
+    monkeypatch,
+) -> None:
+    """The queue reads the key's held stub in the slot it fills, under the row's content
+    hash, so it writes nothing over it; with no document of that content there, it writes a
+    stub in the same slot. Fails when the stub the write stores sits in another slot than
+    the queue's (its scope or model) or under another hash: the worker would fill the
+    queue's stub beside the held one."""
+    from server.embedding.embedder import served_model_label
+    from server.memory.store import embeddings
+    from server.memory.store.sweeps import EMBEDDING_MIRROR
+
+    # The served embedder's name is the label the queue stores (`get_embedder`).
+    monkeypatch.setattr(_Embedder, "model_name", served_model_label(settings.embedding_model))
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    drops = _drops(monkeypatch)
+
+    def mirror(row: dict[str, Any]) -> dict[str, Any]:
+        """A stored row as `memory_mirror_rows_for_keys` reads it."""
+        columns = {column: row.get(column) for column in EMBEDDING_MIRROR}
+        return {
+            **columns,
+            "content_excerpt": row["value"],
+            "verified": 0,
+            "version": row["version"],
+        }
+
+    async def heads(keys: list[Any], **_: Any) -> list[dict[str, Any]]:
+        return [mirror(row) for row in ch.heads.values() if identity_key(row) in keys]
+
+    read: list[list[dict[str, Any]]] = []
+
+    async def stored(_ch: Any, keys: list[Any], **_: Any) -> list[dict[str, Any]]:
+        read.append([row for row in _documents(ch) if identity_key(row) in keys])
+        return read[-1]
+
+    async def no_documents(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def embed(*_: Any, **__: Any) -> None:
+        raise ProviderUnavailableError("the embedder did not answer")
+
+    monkeypatch.setattr(embeddings, "memory_mirror_rows_for_keys", heads)
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", stored)
+    monkeypatch.setattr(set_after_answer, "_set_embed", embed)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    [held] = _documents(ch)
+    assert held["version"] == out.version and held["embed_retry_at"] > utc_now()
+    assert read == [[held]] and drops == [("test", "personal", "set.verdict", "step_failed")]
+    [row] = ch.heads.values()
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", no_documents)
+    await embed_queue.queue_written([row], ch=ch)
+    [_, queued] = _documents(ch)
+    assert (queued["scope"], queued["embedding_model"]) == (held["scope"], held["embedding_model"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["failed", "cancelled"])
+async def test_a_keys_next_value_whose_step_ends_after_its_document_keeps_it(
+    monkeypatch, ends: str
+) -> None:
+    """Fails when a step that stops after its document is in, at its read of the row after
+    the insert, writes over that document or leaves the row out of the queue. The queue
+    writes nothing over a document of the row's content."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    document_head = set_after_answer._document_head
+    reads: list[Any] = []
+
+    async def stops_after_the_insert(w: Any, ch: Any) -> Any:
+        reads.append(w)
+        if len(reads) == 1:
+            return await document_head(w, ch)
+        if ends == "failed":
+            raise RuntimeError("the read of the row failed")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_document_head", stops_after_the_insert)
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await after_write.drain(timeout_s=0.2 if ends == "cancelled" else 2.0)
+    assert queued == [[out.memory_id]] and len(reads) == 2
+    [_, _, (_, [document])] = ch.inserts
+    assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("last", ["conflicted", "superseded"])
+async def test_a_keys_next_value_whose_every_document_is_dropped_queues_the_row(
+    monkeypatch, last: str
+) -> None:
+    """Another op keeps changing the row, so the insert drops each document the step sends,
+    and each change copies the held stub, hold and all, above the row's version, as a lock
+    or a label does; the last change leaves the row served or retires it. Fails when the
+    step writes over the newest copy, leaves the row out of the queue or records no drop:
+    the worker fills the copy once its hold ends."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    drops = _drops(monkeypatch)
+
+    def changed(status: str) -> Any:
+        def change_and_copy() -> None:
+            _change(ch, status=status)
+            [row] = ch.heads.values()
+            stub = _documents(ch)[-1]
+            copy = {**stub, "status": status, "verified": 1, "version": row["version"]}
+            ch.inserts.append(("loom.memory_embeddings", [copy]))
+
+        return change_and_copy
+
+    statuses = ["conflicted", "active", last]
+    _before_insert(monkeypatch, lambda: None, *(changed(s) for s in statuses))
+    _live_head(monkeypatch)
+    out = await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    copy = _documents(ch)[-1]
+    [row] = ch.heads.values()
+    assert queued == [[out.memory_id]] and out.version < copy["version"] == row["version"]
+    assert drops == [("test", "personal", "set.verdict", "document_dropped")]
+    assert copy["embed_retry_at"] > utc_now() and copy["status"] == last
+    assert [d["embedding_dim"] for d in _documents(ch)] == [0] * 4
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_whose_duplicate_verdict_does_not_land_probes_its_restaters(
+    monkeypatch,
+) -> None:
+    """Fails when a verdict that did not land skips the restate probe of the replaced value:
+    the row, whose canonical row went since the check, stays a claim of its own, and its
+    probe runs as after a clear verdict."""
+    _wire(
+        monkeypatch,
+        ConflictResult(verdict="duplicate", peers=[_peer()], duplicate_of_id=_PEER_ID),
+    )
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    async def canonical_gone(*_: Any, **__: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    monkeypatch.setattr(set_after_answer, "_land_duplicate", canonical_gone)
+    head = _live_head(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert probed == [(head.value, "clear")]
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_whose_conflict_flags_nothing_probes_as_clear(
+    monkeypatch,
+) -> None:
+    """Fails when a conflict verdict that flagged neither the row nor its peers reaches the
+    restate probe as a conflict: the row, which changed since the check, is a claim of its
+    own, and its probe runs as after a clear verdict."""
+    _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
+    outcomes = _counted(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    async def row_changed(**_: Any) -> str:
+        return "moved"
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    monkeypatch.setattr(cf, "mark_peers_conflicted", row_changed)
+    head = _live_head(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert outcomes == ["updated"] and probed == [(head.value, "clear")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [True, False], ids=["flagged", "row_changed"])
+async def test_a_keys_next_value_close_to_a_pinned_row_probes_its_restaters(
+    monkeypatch, landed: bool
+) -> None:
+    """Fails when a revision close to a pinned row skips the restate probe of the value it
+    replaced: flagged conflicted with that row or not, it stays the key's served value, and
+    its probe runs as after a clear verdict."""
+    pinned = [_peer(pinned=True)]
+    _wire(monkeypatch, ConflictResult(verdict="rejected", peers=pinned, pinned_blocker_id=_PEER_ID))
+    marks = _judged(monkeypatch, landed=landed)
+    outcomes = _counted(monkeypatch)
+    probed: list[tuple[str, str]] = []
+
+    async def after_set(w: Any, result: ConflictResult, _cfg: Any) -> None:
+        probed.append((w.existing.value, result.verdict))
+
+    monkeypatch.setattr(set_after_answer.restates, "after_set", after_set)
+    head = _live_head(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert len(marks) == 1 and outcomes == (["conflicted"] if landed else ["updated"])
+    assert probed == [(head.value, "clear")]
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_whose_stub_fails_answers_and_runs_its_graph_work(
+    monkeypatch,
+) -> None:
+    """Fails when a stub that is not written fails the stored write, or keeps the revision's
+    graph work from starting: the stub only hides the replaced value early, and the answer
+    names what it lost."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _live_head(monkeypatch)
+    insert = memory_repo.insert_embedding_rows
+    beside: list[str] = []
+
+    async def no_stub(rows: list[dict[str, Any]], **kw: Any) -> Any:
+        if rows[0]["embedding_dim"] == 0:
+            raise RuntimeError("the insert failed")
+        return await insert(rows, **kw)
+
+    async def graph_beside(w: Any, _ch: Any) -> None:
+        beside.append(w.memory_id)
+
+    monkeypatch.setattr("server.memory.store.insert_embedding_rows", no_stub)
+    monkeypatch.setattr(set_after_answer, "_revision_graph_beside", graph_beside)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and beside == [out.memory_id]
+    assert [d.split(" (")[0] for d in out.degraded] == ["memory.set: replaced_value_served"]
+    await _steps_ran()
+
+
+def test_a_stub_covers_the_head_under_the_rows_name_whoever_may_read_it() -> None:
+    """Fails when the stub is decided on the version the caller is served rather than on the
+    head the row replaces: a head the caller's label scope hides (no version served) would
+    keep its document over the row until the step, served to its readers. A deleted head,
+    and one with no document, need none."""
+    head = _existing_row().model_copy(update={"memory_key": "release_day"})
+    new = _new()
+    row = build_memory_version_row(
+        head,
+        value=json.dumps(new.value),
+        content_sha256=sha256_value(new.value),
+        version=head.version + 2,
+    )
+    write = NS(
+        head=head,
+        existing=None,
+        restated=False,
+        input=new,
+        serialized_value=row["value"],
+        memory_row=row,
+    )
+    stub = set_after_answer._document_stub(write, "model")
+    assert stub is not None and (stub["version"], stub["embedding_dim"]) == (row["version"], 0)
+    for gone in ({"tombstoned_at": _NOW}, {"sensitivity": "high"}):
+        write.head = head.model_copy(update=gone)
+        assert set_after_answer._document_stub(write, "model") is None
+
+
+_TUESDAY = "Deploys happen on Tuesday"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"entities": ["Edda Brandt"]},
+        {"invalid_at": _NOW},
+        {"run_id": "run-2"},
+        {"verified_by": "service:ci", "verified_sha256": sha256_value(_TUESDAY)},
+        {"label_set_id": 7},
+    ],
+    ids=["unchanged", "entities", "invalid_at", "run_id", "attestation", "label_set"],
+)
+def test_a_restatement_keeps_the_heads_document_only_if_no_other_copied_column_changes(
+    change: dict[str, Any],
+) -> None:
+    """Fails when a restatement that changes a column the head's document copies (its
+    entities, invalidation, run, attestation or label set) leaves that document serving the
+    old column until the step, or when a pure restatement stores a stub over a document that
+    already serves it."""
+    head = _existing_row().model_copy(
+        update={
+            "memory_key": "release_day",
+            "value": json.dumps(_TUESDAY),
+            "content_sha256": sha256_value(_TUESDAY),
+        }
+    )
+    row = build_memory_version_row(
+        head, version=head.version + 2, reinforcement_count=head.reinforcement_count + 1, **change
+    )
+    write = NS(
+        head=head,
+        existing=head,
+        restated=True,
+        input=_new(value=_TUESDAY),
+        serialized_value=row["value"],
+        memory_row=row,
+    )
+    stub = set_after_answer._document_stub(write, "model")
+    assert (stub is None) == (not change)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", ["by_a_restatement", "with_no_document"])
+async def test_a_keys_next_value_leaves_a_document_with_nothing_to_replace(
+    monkeypatch, replaced: str
+) -> None:
+    """Fails when a write stores a stub over a document that holds its own text and columns
+    (a restatement that only reinforces its row), or over a value that had no document."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    if replaced == "by_a_restatement":
+        new = _new()
+        _live_head(
+            monkeypatch,
+            value=new.value,
+            content_sha256=sha256_value(new.value),
+            confidence=new.confidence,
+            valid_at=None,
+            source_class="asserted",
+        )
+    else:
+        _live_head(monkeypatch, sensitivity="high")
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and _tables(ch) == ["loom.memory"]
+    await _steps_ran()
+    assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
+
+
+@pytest.mark.asyncio
+async def test_a_keys_next_value_projects_its_graph_beside_the_answer(monkeypatch) -> None:
+    """Fails when a write over a live key waits for its entity projection, which closes the
+    edges of the value it replaced, projects it as a first write's or as one that waits for
+    a Postgres publication, or answers before the projection is in flight for a graph walk
+    on any process."""
+    from server.memory.app import graph_write_marks, set_commit
+
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _live_head(monkeypatch)
+    release = asyncio.Event()
+    projected: list[tuple[bool, bool]] = []
+    tracked: list[asyncio.Task[Any]] = []
+
+    def project(_input: Any, *, revised: bool, answered_at_commit: bool, **_: Any) -> list[Any]:
+        async def projection() -> None:
+            await release.wait()
+            projected.append((revised, answered_at_commit))
+
+        return [projection()]
+
+    async def track(_org: str, _ns: str, task: asyncio.Task[Any]) -> None:
+        tracked.append(task)
+
+    monkeypatch.setattr(set_commit, "_entity_projection_tail", project)
+    monkeypatch.setattr(set_after_answer, "_entity_projection_tail", project)
+    monkeypatch.setattr(graph_write_marks, "track", track)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending" and projected == []
+    [task] = tracked
+    assert not task.done()
+    release.set()
+    await _steps_ran()
+    assert projected == [(True, False)] and task.done()
 
 
 @pytest.mark.asyncio
@@ -1385,6 +1920,141 @@ async def test_a_step_cancelled_before_it_starts_gives_its_place_back(monkeypatc
     assert set_after_answer.answers_before_verdict(_write())
 
 
-def test_under_postgres_every_write_waits_for_the_verdict(monkeypatch) -> None:
-    monkeypatch.setattr(set_after_answer.pg, "enabled", lambda: True)
-    assert not set_after_answer.answers_before_verdict(_write())
+class _Authority:
+    """What a write under Postgres sent the authority and the lanes, in order."""
+
+    def __init__(self) -> None:
+        self.commits: list[tuple[list[dict[str, Any]], int, Any]] = []
+        self.published: list[bool] = []
+        self.waited_for: list[int] = []
+        self.heads: dict[Any, dict[str, Any]] = {}
+        self.documents: list[dict[str, Any]] = []
+        self.order: list[str] = []
+
+
+def _under_postgres(monkeypatch) -> _Authority:
+    """The write is prepared as on ClickHouse, which the fakes hold, and is under Postgres
+    from its dispatch on: its commit, its publication, the authority's head and the step's
+    document insert are faked."""
+    authority = _Authority()
+    decide = set_after_answer.answers_before_verdict
+
+    def decides(w: Any) -> bool:
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        return decide(w)
+
+    async def commit(_w: Any, rows: list[dict[str, Any]], targets: int, **kw: Any) -> Any:
+        authority.commits.append((rows, targets, kw.get("documents")))
+        authority.heads.update({memory_repo.identity_key(r): dict(r) for r in rows})
+        return NS()
+
+    async def publish(_committed: Any, *, wait: bool) -> None:
+        authority.published.append(wait)
+
+    async def heads_by_keys(keys: list[Any], **_: Any) -> dict[Any, dict[str, Any]]:
+        return {k: authority.heads[k] for k in keys if k in authority.heads}
+
+    async def published(targets: int = pg_publish.WAITED) -> None:
+        authority.order.append("published")
+        authority.waited_for.append(targets)
+
+    async def insert_document(rows: list[dict[str, Any]], **_: Any) -> list[dict[str, Any]]:
+        authority.order.append("document")
+        authority.documents += rows
+        return rows
+
+    monkeypatch.setattr(set_after_answer, "answers_before_verdict", decides)
+    monkeypatch.setattr(set_commit, "commit_set_rows", commit)
+    monkeypatch.setattr(pg_publish, "publish", publish)
+    monkeypatch.setattr(pg_publish, "own_write_published", published)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_document)
+    return authority
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> None:
+    """The row is committed with its receipt, owing a search document with no vectors
+    staged, and the answer waits neither for the lanes nor for the embedder. The step then
+    embeds the row, waits for its memory row's publication alone (the lanes hold the
+    document for it, so no stub of theirs lands over it), writes its document from the
+    authority's head and checks the rows written before its own, reading them itself."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    authority = _under_postgres(monkeypatch)
+    embedded: list[str] = []
+    embed = set_after_answer._set_embed
+
+    async def embeds(w: Any, embedder: Any) -> None:
+        embedded.append(w.memory_id)
+        await embed(w, embedder)
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", embeds)
+    out = await write_mod.handle_memory_set(_new())
+    assert (out.conflict_verdict, out.status) == ("pending", "active")
+    [([row], targets, documents)] = authority.commits
+    assert targets == pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+    assert not documents
+    assert authority.published == [False]
+    assert embedded == [] and authority.order == [] and calls.check == [] and ch.inserts == []
+    [receipt] = calls.audit
+    assert receipt["subject"]["verdict"] == "pending"
+    await _steps_ran()
+    assert embedded == [out.memory_id] and authority.order == ["published", "document"]
+    assert authority.waited_for == [pg_memory.MEMORY_ROW]
+    [document] = authority.documents
+    assert (document["version"], document["embedding_dim"]) == (out.version, 4)
+    assert document["content_sha256"] == out.content_sha256
+    # A commit beside it on this process measures the row by the step's vector.
+    assert pg_admission._local_vector(row) == document["embedding"]
+    [check] = calls.check
+    written_s = calendar.timegm(row["updated_at"].utctimetuple())
+    assert check["inserted"] == (written_s, out.version) and check["candidate_rows"] is None
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_the_graph_projection_waits_for_the_publication(monkeypatch) -> None:
+    """Every edge close judges a pair by the rows in `loom.memory`, which the lanes fill
+    after the answer: the projection waits for its memory row's publication first."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _under_postgres(monkeypatch)
+    seen: list[tuple[Any, Any]] = []
+
+    async def published(targets: int = pg_publish.WAITED) -> None:
+        seen.append((asyncio.current_task(), targets))
+
+    async def project(_input: Any, **_: Any) -> int:
+        seen.append((asyncio.current_task(), "projected"))
+        return 0
+
+    monkeypatch.setattr(set_commit, "_project_set_entities_fail_open", _PROJECT)
+    monkeypatch.setattr(pg_publish, "own_write_published", published)
+    monkeypatch.setattr(edge_links, "project_memory_set_entities", project)
+    await write_mod.handle_memory_set(_new(entities=["deploys", "thursday"]))
+    await _steps_ran()
+    [projection] = {task for task, what in seen if what == "projected"}
+    assert [what for task, what in seen if task is projection] == [
+        pg_memory.MEMORY_ROW,
+        "projected",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing(
+    monkeypatch,
+) -> None:
+    """The step reads the authority's head, which a revision moves before the lanes publish
+    it: no document of the content replaced, no verdict on it."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    authority = _under_postgres(monkeypatch)
+    embed = set_after_answer._set_embed
+
+    async def revised_while_embedding(w: Any, embedder: Any) -> None:
+        await embed(w, embedder)
+        [head] = authority.heads.values()
+        head.update(value="Releases ship on Mondays.", version=head["version"] + 1)
+
+    monkeypatch.setattr(set_after_answer, "_set_embed", revised_while_embedding)
+    queued = _queued(monkeypatch)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert authority.order == [] and queued == []

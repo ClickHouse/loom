@@ -7,6 +7,7 @@ subset. So the rules are pinned here rather than checked by eye.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -108,13 +109,13 @@ def test_background_roots_are_dropped_but_their_children_are_kept(
     """One unit of process background work is a root like a worker pass, with no
     generation of its own; the generations it makes still arrive."""
     proc, inner = _proc(monkeypatch)
-    root = _FakeSpan("background.retrieval-judge", parent=None)
-    child = _FakeSpan("background.retrieval-judge", parent="root")
+    root = _FakeSpan("background.retrieval_judge", parent=None)
+    child = _FakeSpan("background.retrieval_judge", parent="root")
     for span in (root, child):
         span.attributes = {"loom.root": "background"}
     proc.on_end(root)
     proc.on_end(child)
-    assert inner.ended == ["background.retrieval-judge"]
+    assert inner.ended == ["background.retrieval_judge"]
     assert proc.dropped == 1
 
 
@@ -554,9 +555,10 @@ def test_a_prompt_linked_generation_keeps_its_prompt_tag_after_the_start_stamp(
     monkeypatch.setattr(trace, "get_tracer", lambda name, *a, **k: provider.get_tracer(name))
     monkeypatch.setattr(genai, "_prompt_identity", lambda system: ("deadbeefcafe", "loom-p", 3))
     genai.set_identity(org="o", namespace="ns", user_id="u1", operation="memory.ask")
-    with genai.generation_span(provider="openai", model="gpt-4o-mini") as g:
+    with genai.provider_call(provider="openai", model="gpt-4o-mini") as g:
+        g.sent(start_ns=time.time_ns())
         g.record_content(system="registered prompt", user="q", output="a")
-    (span,) = [s for s in exporter.get_finished_spans() if s.name.startswith("llm.")]
+    (span,) = [s for s in exporter.get_finished_spans() if s.name == "chat gpt-4o-mini"]
     assert list(span.attributes["langfuse.trace.tags"]) == [
         "org:o",
         "namespace:ns",

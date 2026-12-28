@@ -51,6 +51,8 @@ async def test_a_support_count_that_failed_is_named(monkeypatch: pytest.MonkeyPa
     ctx: Any = SimpleNamespace(
         input=SimpleNamespace(top_k=5, namespace="n", min_similarity=None),
         clock=SimpleNamespace(mark=lambda *_: None),
+        actual_work={},
+        page_tail=[],
     )
     degradations.begin()
     hits, aggregate, support = await computed._floor_and_computed_evidence(

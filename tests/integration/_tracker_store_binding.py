@@ -8,9 +8,11 @@ issue 2 duplicates issue 1, and change 5 fixes issue 4, linked while issue 4 was
 `acme/gears#7`, before it moved.
 
 - Loom's store holds each item as a document of the binding's read namespace with its
-  facets, which the spec `to_loom` maps, the release items among them; the links as
-  strong links, change 5's naming issue 4's old address; and the move as a `moved`
-  address alias.
+  facets, which the spec `to_loom` maps; the links as strong links, change 5's naming
+  issue 4's old address; the move as a `moved` address alias; and release membership as
+  a code host's boards hold it, a board for each release, with each issue's `member_of`
+  link to it carrying the issue's status and fix version, written as a board listing
+  writes them (`item_links_write.assert_batch`).
 - The external database holds the contract's rows and `release_items`, each item's
   `upstream_id` its host document id as the tracker feed writes it. Change 5's edge
   names issue 4's old `source_id`, and no `item_aliases` row records the move. It also
@@ -75,6 +77,9 @@ LINKS = (("fixes", 3, 1), ("fixes", 5, 4), ("duplicate_of", 2, 1))
 MOVED = {4: 7}  # issue 4 was acme/gears#7 when change 5 was linked to it
 # issue -> (its status in a release, the releases it is in)
 RELEASES = {1: ("Blockers", ("26.3",)), 2: ("Fixed", ("26.4",)), 4: ("Blockers", ("26.3", "26.4"))}
+# release -> the number of its board, of the repository's owner
+BOARDS = {"26.3": 7, "26.4": 8}
+FIX_FIELD = "F_fix"  # the id of the boards' fix version field
 COMPONENTS = {1: "ComponentA", 2: "ComponentB", 3: "ComponentA", 4: "ComponentA", 5: "ComponentA"}
 REVIEWERS = {3: ("bo",), 5: ("ann", "bo")}
 ONLY_EXTERNAL = Item(999, "issue", "Only in the team's database", "cy", "open")
@@ -139,11 +144,18 @@ def _external_rows(ch_client: Any, database: str, now: datetime) -> None:
     ch_client.insert(
         f"{database}.release_items",
         [
-            [version, n, REPO, status, _BY_NUMBER[n].state.upper()]
+            [version, n, REPO, status, _BY_NUMBER[n].state.upper(), _fix_version(version)]
             for n, (status, versions) in RELEASES.items()
             for version in versions
         ],
-        column_names=["release_version", "issue_number", "issue_repo", "status", "issue_state"],
+        column_names=[
+            "release_version",
+            "issue_number",
+            "issue_repo",
+            "status",
+            "issue_state",
+            "fix_version",
+        ],
     )
 
     def end(number: int) -> tuple[str, Any]:
@@ -161,9 +173,60 @@ def _external_rows(ch_client: Any, database: str, now: datetime) -> None:
     )
 
 
+def _fix_version(version: str) -> str:
+    """The fix version of a release's issues, a field of its board."""
+    return f"{version}.1"
+
+
+def _board(version: str) -> str:
+    """The address of a release's board."""
+    from server.knowledge.domain.kinds.github_boards import BoardId, board_address
+
+    return board_address(BoardId(REPO.split("/")[0], BOARDS[version]))
+
+
+async def _board_links(org: str, ns: str) -> None:
+    """Each release issue's `member_of` link to its release's board, carrying its status
+    and fix version, written as a board listing writes them: under each board's asserter,
+    owned by the issue."""
+    from server.knowledge.app import github_boards, item_links_write
+    from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
+    from server.knowledge.domain.kinds import github_boards as boards
+
+    for version, number in BOARDS.items():
+        asserter = boards.asserter("widgets", boards.BoardId(REPO.split("/")[0], number))
+        owned = [
+            item_links_write.Asserted(
+                ItemRef(org, ns, _BY_NUMBER[n].address(), 1, "widgets"),
+                [
+                    LinkAssertion(
+                        boards.RELATION,
+                        _BY_NUMBER[n].address(),
+                        _board(version),
+                        Basis.DECLARED,
+                        Authority.STRONG,
+                        asserter,
+                        {
+                            boards.STATUS_ATTRIBUTE: status,
+                            f"{boards.FIELD_ATTRIBUTE}{FIX_FIELD}": _fix_version(version),
+                        },
+                        authority_rule=boards.AUTHORITY_RULE,
+                    )
+                ],
+            )
+            for n, (status, versions) in RELEASES.items()
+            if version in versions
+        ]
+        counts = await item_links_write.assert_batch(
+            owned, writer=github_boards.BOARD_WRITER, asserters=asserter
+        )
+        assert counts.written == len(owned), counts
+
+
 def _loom_rows(ch_client: Any, org: str, ns: str, now: datetime) -> None:
     """The same record as Loom holds it: documents of the code host's kind with their
-    host ids, the facets the binding's spec maps, the strong links and the move."""
+    host ids, the facets the binding's spec maps, the strong links and the move; the
+    board links are `_board_links`'."""
     from server.knowledge.domain.item_links import AliasReason, Authority, Basis, ItemRef
     from server.knowledge.domain.item_links import LinkAssertion as Assertion
     from server.knowledge.store.item_links import alias_row, link_row
@@ -195,11 +258,6 @@ def _loom_rows(ch_client: Any, org: str, ns: str, now: datetime) -> None:
         (i.address(), fld, value)
         for i in ITEMS
         for fld, value in (("state", i.state), *((t, stamp) for t in times.get(i.state, ())))
-    ]
-    held += [
-        (_BY_NUMBER[n].address(), fld, value)
-        for n, (status, versions) in RELEASES.items()
-        for fld, value in (("release_status", status), *(("release", v) for v in versions))
     ]
     held += [(_BY_NUMBER[n].address(), "component", c) for n, c in COMPONENTS.items()]
     held += [(_BY_NUMBER[n].address(), "reviewer", r) for n, rs in REVIEWERS.items() for r in rs]
@@ -242,6 +300,7 @@ async def tracker_store_binding(
     auth off; every replica reads bindings on Loom's store."""
     from server.auth.context import current_auth, set_current_auth
     from server.core.ch import get_client, set_query_tag
+    from server.knowledge.app import item_links_write
     from server.settings import settings
     from server.tracker.api.models import TrackerSourceAddInput, TrackerSourceNamespaceSpec
     from server.tracker.app import registry_sources
@@ -266,6 +325,9 @@ async def tracker_store_binding(
     async def every_replica_current(client: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
+    async def opened() -> bool:
+        return True
+
     ch_client.command(f"CREATE DATABASE {b.database}")
     try:
         _create(ch_client, b.database)
@@ -277,6 +339,8 @@ async def tracker_store_binding(
         ch_client.command(f"GRANT SELECT ON {b.database}.* TO {user}")
         _loom_rows(ch_client, b.org, b.read_ns, now)
         monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+        monkeypatch.setattr(item_links_write, "links_open", opened)
+        await _board_links(b.org, b.read_ns)
         monkeypatch.setattr(settings, "auth_required", False)
         monkeypatch.setattr(settings, "tracker_live_serve", True)
         monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
@@ -324,18 +388,20 @@ async def tracker_store_binding(
 def to_loom(b: Binding) -> dict[str, Any]:
     """A switch's spec: the code host's defaults, the close time an issue's state is read
     from, the component and reviewer facets, and the release items derived from the
-    release facets."""
+    issues' links to the release boards."""
     from server.tracker.domain.store_loom import GITHUB_COLUMNS
 
     release_items = {
         "family": "issue",
-        "explode": "release",
+        "explode_links": "member_of",
+        "targets": {_board(version): version for version in BOARDS},
         "columns": {
-            "release_version": "explode",
+            "release_version": "target",
             "issue_number": "item:number",
             "issue_repo": "item:container",
-            "status": "facet:release_status",
+            "status": "link:status",
             "issue_state": "facet:state|upper",
+            "fix_version": f"link:field.{FIX_FIELD}",
         },
     }
     spec = {

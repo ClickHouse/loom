@@ -23,6 +23,20 @@
  * retires nothing. On a source assigned `mirrored`, a copy whose access list is older than
  * half the source's `permission_lag_bound_s` is sent again with the document's list.
  *
+ * A document may instead be an issue thread (`shape: "issue_thread"`): its `thread` is one
+ * record of the issue, its comments and its field changes, which the server composes as a
+ * native tracker's issue, a turn per comment and per change (the record's format:
+ * docs/guides/document-worker-as-a-service.md#shapes). A server that composes none, whose
+ * claim answer does not list `issue_thread_put`, is sent nothing of it, and it counts
+ * `refused.withheld_n1`. An email thread (`shape: "email_thread"`) is sent so: its `thread`
+ * names the mailbox it was read from, the conversation id and the messages, which the server
+ * composes a turn per message, only to a server that lists `email_thread_put`. A thread from
+ * a mailbox the source's guard does not admit is stored nothing of and counts
+ * `refused.mailbox_refused`. A push asks no directory about a mailbox, so each session's last
+ * commit reports every mailbox the source names with neither a type nor a credential's reach:
+ * the guard admits one once a person admin attests its purpose and owner and acknowledges the
+ * credential, from the session after the first that reported it.
+ *
  * A turn lasts `turn_ends_in_s` seconds, the server's
  * `knowledge_source_sync_max_pass_seconds`, and a full session must fit one turn: load a
  * large set with incremental sessions, then run one full session that names the unchanged
@@ -34,7 +48,7 @@
 import type { Agent } from "./agent.js";
 import type { OpInput } from "./client.js";
 import { sha256Hex } from "./digest.js";
-import { classed, LoomError, NEVER_RETRIED, NotAppliedError } from "./errors.js";
+import { classed, type ErrorCategory, isErrorCategory, LoomError, NEVER_RETRIED, NotAppliedError } from "./errors.js";
 import type { OpName } from "./generated/ops.js";
 
 /** The profile digest a push source is assigned with: SHA-256 of `loom push contract 1`. */
@@ -43,9 +57,16 @@ export const PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29
 export const PUSH_READER = "push";
 /** The word a claim answer's `server_features` lists when the server serves the contract. */
 export const PUSH_CONTRACT = "push_contract";
+/** The words it lists when the server composes an issue or an email thread's record, and the records' media types. */
+export const ISSUE_THREAD_PUT = "issue_thread_put";
+export const ISSUE_THREAD_MEDIA_TYPE = "application/vnd.loom.issue-thread+json";
+export const EMAIL_THREAD_PUT = "email_thread_put";
+export const EMAIL_THREAD_MEDIA_TYPE = "application/vnd.loom.email-thread+json";
 /** Entries, and characters of payload, one `put_batch` carries at most. */
 export const BATCH_ENTRIES = 500;
 export const BATCH_PAYLOAD_CHARS = 8_000_000;
+/** Threads, of either shape, one `put_batch` carries at most: the server writes each alone. */
+export const BATCH_THREADS = 20;
 /** Ids one `stored` call asks about at most. */
 export const STORED_PAGE = 500;
 /** `absent` observations one commit carries: the server's default retirements per pass. */
@@ -66,8 +87,17 @@ const TAG_CHARS = 64;
 // Codes of a put_batch entry that refused that entry alone: the entries after it are sent
 // again whole.
 const ONE_ENTRY = new Set(["SECRET_REFUSED", "VALIDATION_FAILED", "SOURCE_ADDRESS_TAKEN", "CHECKS_REQUIRED"]);
-// Entry statuses the commit's counts name; any other refusal counts `failed`.
-const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing"]);
+// Entry statuses the commit's counts name, and a document kept from a server that stores
+// none of its kind; any other refusal counts `failed`.
+const COUNTED = new Set(["too_large", "over_cap", "over_budget", "access_missing", "withheld_n1", "mailbox_refused"]);
+// The word of the claim answer that says the server decides a mail source's mailboxes on the
+// evidence a last commit reports.
+const MAIL_SOURCES = "mail_sources";
+// Each shape's media type, and the word of the claim answer that says the server takes it.
+const SHAPES: Record<"issue_thread" | "email_thread", [string, string]> = {
+  issue_thread: [ISSUE_THREAD_MEDIA_TYPE, ISSUE_THREAD_PUT],
+  email_thread: [EMAIL_THREAD_MEDIA_TYPE, EMAIL_THREAD_PUT],
+};
 const NO_WEB_CRYPTO = "a push session needs Web Crypto (globalThis.crypto.subtle)";
 
 /** Who may read a document, as the owner's system lists it when `checked_at` says. */
@@ -83,13 +113,17 @@ export interface AccessList {
  * One document of the owner's set. `revision` changes whenever the text, the access list
  * or any other field changes: a document stored at its revision is not sent again.
  * `access` is required on a source assigned `mirrored`; `labels` or `derivedFromRun` on a
- * source assigned `derived`.
+ * source assigned `derived`. `text` is required, unless the document is an issue or an
+ * email thread (`shape`) whose record is `thread`; an issue thread's title of "" is the
+ * issue's number and title, an email thread's its subject.
  */
 export interface PushDocument {
   id: string;
   title: string;
-  text: string;
+  text?: string;
   revision: string;
+  shape?: "issue_thread" | "email_thread";
+  thread?: Record<string, unknown>;
   link?: string;
   mimeType?: "text/plain" | "text/markdown";
   modifiedAt?: string;
@@ -144,13 +178,39 @@ export interface PushErrorOptions {
   cause?: unknown;
 }
 
+// The SDK's own class, `[category, retryable]`, of a push error with no wait, by its code.
+// A wait above 0 is a dependency to wait out, and a code not listed has the category of a
+// code the SDK never resends, else `internal`, and is not retryable (`pushClass`). The
+// class the server gave a failed entry wins over all of it, but for a lost claim
+// (`PushSession.failed`).
+type ErrorClass = readonly [ErrorCategory, boolean];
+const OWN_CLASS: ReadonlyMap<string, ErrorClass> = new Map<string, ErrorClass>([
+  ["EMPTY_LISTING", ["input", false]], // the caller named no document
+  ["PUSH_TURN_EXPIRED", ["input", false]], // the session has to be split
+  ["PUSH_NOT_DUE", ["configuration", false]], // the source waits for a person
+  // Their messages say to run the session again, which finds the answered documents stored.
+  ["CLAIM_LOST", ["dependency", true]],
+  ["PUSH_FAILED", ["dependency", true]],
+]);
+
+/** The SDK's own class of a push error: by the wait, then the code (`OWN_CLASS`). */
+function pushClass(code: string, retryAfterS: number): ErrorClass {
+  if (retryAfterS > 0) return ["dependency", true];
+  return OWN_CLASS.get(code) ?? [NEVER_RETRIED.get(code) ?? "internal", false];
+}
+
 /**
  * A push turn that cannot go on. `code` names why (the server's code, such as `CLAIM_LOST`
  * or `PROVIDER_UNAVAILABLE`); `retryAfterS` is the wait before running the session again,
  * 0 for none; `documents` counts the documents the server answered before it, which a
- * session run again finds stored. A failure with a wait is a `dependency` one; one with
- * none has the category of a code the SDK never resends, such as `configuration` for
- * `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code.
+ * session run again finds stored. Its class, `category` and `retryable`, is the one the
+ * server gave the entry that failed. `CLAIM_LOST` keeps the SDK's class however it arrives,
+ * and a server that sends no class leaves it to the SDK: an error with a wait above 0 is a
+ * `dependency` one and retryable. With no wait, `EMPTY_LISTING` and `PUSH_TURN_EXPIRED` are
+ * `input`, `PUSH_NOT_DUE` is `configuration`, `CLAIM_LOST` and `PUSH_FAILED` are
+ * `dependency` and retryable, and any other code is not retryable and has the category of a
+ * code the SDK never resends, such as `configuration` for `MODEL_ENDPOINT_INSECURE`, else
+ * `internal`.
  */
 export class PushError extends LoomError {
   readonly retryAfterS: number;
@@ -160,8 +220,7 @@ export class PushError extends LoomError {
     super(message, { code: opts.code || fallbackCode, requestId: opts.requestId, cause: opts.cause });
     this.retryAfterS = opts.retryAfterS ?? 0;
     this.documents = opts.documents ?? 0;
-    const category = this.retryAfterS ? "dependency" : (NEVER_RETRIED.get(this.code) ?? "internal");
-    classed(this, category, this.retryAfterS > 0);
+    classed(this, ...pushClass(this.code, this.retryAfterS));
   }
 }
 
@@ -217,6 +276,11 @@ export class PushSession {
   // Seconds after which a stored copy's access list is sent again: half the bound the
   // server trusts a list for, on a mirrored source; 0 elsewhere.
   private refreshAfterS = 0;
+  // The claim answer's `server_features`: the shapes whose records the server takes.
+  private features: string[] = [];
+  // A mail source's mailboxes, whose evidence the last commit reports; null for a source that
+  // is no mail source, or a server that reads no evidence.
+  private mailboxes: string[] | null = null;
   private claim = "";
   private keyPrefix = "";
   private turnEndsInS = 0;
@@ -225,6 +289,7 @@ export class PushSession {
   private batches = 0;
   private buffer: Entry[] = [];
   private bufferChars = 0;
+  private bufferThreads = 0;
   private readonly named = new Set<string>();
   // Ids keep() named whose stored access list is due: each may still be put once.
   private readonly staleKept = new Set<string>();
@@ -361,6 +426,12 @@ export class PushSession {
     const turn = (answer.source ?? {}) as Json;
     this.turn = [String(turn.namespace ?? ""), String(turn.name ?? "")];
     this.turnFull = Boolean(turn.full);
+    this.features = Array.isArray(answer.server_features) ? answer.server_features.map(String) : [];
+    if (this.features.includes(MAIL_SOURCES) && Array.isArray(turn.mailboxes)) {
+      this.mailboxes = (turn.mailboxes as unknown[]).flatMap((m) =>
+        m && typeof m === "object" && (m as Json).address ? [String((m as Json).address)] : [],
+      );
+    }
     if (turn.access === "mirrored") this.refreshAfterS = Math.floor(Number(turn.permission_lag_bound_s ?? 0) / 2);
   }
 
@@ -383,12 +454,15 @@ export class PushSession {
 
   /**
    * Send `doc` with this session; the session sends documents in batches. Throws for a
-   * document without an id, title, text or revision, with an unknown media type or with
-   * tags past their bounds. One with a valid id is named first and counted
+   * document without an id, title, text or revision, with an unknown media type or shape,
+   * or with tags past their bounds. One with a valid id is named first and counted
    * `refused.validation_failed`, so a full session keeps its copy, as it keeps that of a
    * document the server refuses. A field the server refuses that put() does not check,
    * such as an author past its length, counts the same once the server answers, and the
-   * session goes on.
+   * session goes on: a thread's record the server's format refuses counts
+   * `refused.invalid_format`, and an email thread from a mailbox the source's guard does not
+   * admit `refused.mailbox_refused`. A thread sent to a server that composes none of its
+   * shape counts `refused.withheld_n1` and is sent nothing.
    */
   async put(doc: PushDocument): Promise<void> {
     this.requireOpen();
@@ -401,13 +475,18 @@ export class PushSession {
       this.named.add(id);
       this.count("listed");
     }
+    let sent: [string, string];
     try {
-      checkDocument(doc);
+      sent = checkDocument(doc);
     } catch (e) {
       this.refuse("validation_failed");
       throw e;
     }
-    const entry = await toEntry(doc);
+    if (doc.shape !== undefined && !this.features.includes(SHAPES[doc.shape][1])) {
+      this.refuse("withheld_n1");
+      return;
+    }
+    const entry = await toEntry(doc, ...sent);
     const chars = entry.payload.length;
     if (chars > BATCH_PAYLOAD_CHARS) {
       // The server would refuse the whole call: the document alone is refused.
@@ -417,7 +496,8 @@ export class PushSession {
     if (this.buffer.length && this.bufferChars + chars > BATCH_PAYLOAD_CHARS) await this.flush();
     this.buffer.push(entry);
     this.bufferChars += chars;
-    if (this.buffer.length >= BATCH_ENTRIES) await this.flush();
+    if (doc.shape !== undefined) this.bufferThreads += 1;
+    if (this.buffer.length >= BATCH_ENTRIES || this.bufferThreads >= BATCH_THREADS) await this.flush();
   }
 
   /**
@@ -550,7 +630,8 @@ export class PushSession {
   }
 
   /** A commit records what was sent, so it is not guarded unless it carries observations
-   *  that retire copies. */
+   *  that retire copies. The last one reports a mail source's mailboxes, each with neither a
+   *  type nor a credential's reach: a push reads no directory. */
   private async commit(opts: CommitOptions): Promise<Json> {
     this.seq += 1;
     const body: Json = {
@@ -562,6 +643,9 @@ export class PushSession {
       observations: (opts.observations ?? []).map((id) => ({ document_id: id, kind: "absent" })),
     };
     if (opts.absenceChecked) body.absence_checked = true;
+    if (opts.done && this.mailboxes !== null) {
+      body.mailbox_evidence = this.mailboxes.map((address) => ({ address }));
+    }
     const answer = await this.turnCall("knowledge.source.worker.commit", body, { guarded: opts.guarded ?? false });
     this.retired += Number(answer.retired ?? 0);
     this.absentHeld = Math.max(this.absentHeld, Number(answer.absent_held ?? 0));
@@ -577,7 +661,7 @@ export class PushSession {
       items.push(...((page.items as Json[] | undefined) ?? []));
       const following = String(page.next ?? "");
       if (!following) return items;
-      // The same page again would never end.
+      // The same page again: refused at once, not at the turn's deadline.
       if (following === after) throw new PushError("the stored answer is unreadable", { code: "UNREADABLE" });
       after = following;
     }
@@ -638,6 +722,7 @@ export class PushSession {
     const entries = this.buffer;
     this.buffer = [];
     this.bufferChars = 0;
+    this.bufferThreads = 0;
     if (!entries.length) return;
     const fresh = await this.unstored(entries);
     const queue: Entry[][] = fresh.length ? [fresh] : [];
@@ -693,12 +778,18 @@ export class PushSession {
       if (left.length > 1) queue.unshift(left.slice(1));
     } else {
       const wait = Number(result.retry_after_s ?? 0);
-      throw new PushError(
+      const err = new PushError(
         `the server could not store document "${left[0]?.document_id}": ${code}; ` +
           `${this.answered()} documents were answered, run the session again` +
-          (wait ? ` after ${wait} s` : ""),
+          (wait > 0 ? ` after ${wait} s` : ""),
         { code: code || "INTERNAL_ERROR", retryAfterS: wait, documents: this.answered() },
       );
+      // The class the server gave the entry wins over the SDK's own. A lost claim keeps the
+      // SDK's: the server classes the call, which cannot pass again, and the session run
+      // again takes a new turn, as after a call refused for it.
+      const category = result.category;
+      if (isErrorCategory(category) && code !== "CLAIM_LOST") classed(err, category, result.retryable === true);
+      throw err;
     }
   }
 }
@@ -741,29 +832,56 @@ function documentId(doc: PushDocument): string {
 }
 
 /**
- * Throws for a document with a valid id but no title, text or revision, with an unknown
- * media type or more than 32 tags of 64 characters.
+ * The text a document with a valid id sends and its media type, as `documentText` writes
+ * them. Throws for one without a title or revision, without text or a thread's record,
+ * with an unknown media type or shape, or with more than 32 tags of 64 characters.
  */
-function checkDocument(doc: PushDocument): void {
-  const missing = (["title", "text", "revision"] as const).filter((f) => typeof doc[f] !== "string");
+function checkDocument(doc: PushDocument): [string, string] {
+  const missing = (["title", "revision"] as const).filter((f) => typeof doc[f] !== "string");
   if (missing.length) {
-    throw invalid(`a push document names title, text and revision as text: ${missing.join(", ")}`);
+    throw invalid(`a push document names its title and revision as text: ${missing.join(", ")}`);
   }
-  const mimeType = doc.mimeType ?? "text/plain";
-  if (mimeType !== "text/plain" && mimeType !== "text/markdown") {
-    throw invalid("mimeType is text/plain or text/markdown");
+  if (doc.shape === undefined) {
+    if (typeof doc.text !== "string") throw invalid("a push document names its text, or a thread's record");
+    const mimeType = doc.mimeType ?? "text/plain";
+    if (mimeType !== "text/plain" && mimeType !== "text/markdown") {
+      throw invalid("mimeType is text/plain or text/markdown");
+    }
+  } else if (!Object.hasOwn(SHAPES, doc.shape) || doc.text !== undefined || doc.mimeType !== undefined) {
+    throw invalid("shape is issue_thread or email_thread, with a thread record and no text or mimeType");
+  } else if (typeof doc.thread !== "object" || doc.thread === null || Array.isArray(doc.thread)) {
+    throw invalid("a thread names its record as an object: thread");
   }
   const tags = doc.tags ?? [];
   if (tags.length > TAGS || tags.some((t) => !t || [...t].length > TAG_CHARS)) {
     throw invalid(`tags: at most ${TAGS}, each 1-${TAG_CHARS} characters`);
   }
+  return documentText(doc);
 }
 
-/** The put_batch entry of `doc`, which `checkDocument` passed. */
-async function toEntry(doc: PushDocument): Promise<Entry> {
-  const raw = new TextEncoder().encode(doc.text);
+/**
+ * The text `doc` sends and its media type: a thread's record as JSON with its keys
+ * sorted, so a thread that did not change is sent with the same SHA-256. Throws for a
+ * record that holds a number JSON cannot spell or a bigint.
+ */
+function documentText(doc: PushDocument): [string, string] {
+  if (doc.shape === undefined) return [doc.text ?? "", doc.mimeType ?? "text/plain"];
+  const sorted = (_key: string, value: unknown): unknown => {
+    if (typeof value === "bigint" || (typeof value === "number" && !Number.isFinite(value))) {
+      throw invalid("thread: a record of JSON values");
+    }
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value;
+  };
+  return [JSON.stringify(doc.thread, sorted), SHAPES[doc.shape][0]];
+}
+
+/** The put_batch entry of `doc`, whose `text` and `mimeType` `checkDocument` answered. */
+async function toEntry(doc: PushDocument, text: string, mimeType: string): Promise<Entry> {
+  const raw = new TextEncoder().encode(text);
   const digest = await sha256(raw);
-  let payload = doc.text;
+  let payload = text;
   let encoding = "identity";
   if (raw.length > GZIP_ABOVE_BYTES) {
     payload = await gzipBase64(raw);
@@ -775,7 +893,7 @@ async function toEntry(doc: PushDocument): Promise<Entry> {
     revision: doc.revision,
     text_sha256: digest,
     title,
-    mime_type: doc.mimeType ?? "text/plain",
+    mime_type: mimeType,
     tags: [...(doc.tags ?? [])],
     payload,
     payload_encoding: encoding,

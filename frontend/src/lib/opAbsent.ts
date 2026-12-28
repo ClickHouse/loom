@@ -1,15 +1,11 @@
 import { ApiError } from "./errors";
 
-/** An absent op is a stated result, never an error banner. The transport answers an op
- *  this deployment does not serve with 404, or with an unknown-op code. */
+/** An absent op is a stated result, never an error banner. A server answers an op it does
+ *  not serve with `UNKNOWN_OP`; a server a release behind, and any server for a path or a
+ *  method its routes lack, answers a 404 or 405 that carries no code. A 404 with any other
+ *  code is the answer of an op the server serves: a missing org, namespace or row. */
 export function isOpAbsent(err: unknown): boolean {
   if (!(err instanceof ApiError)) return false;
-  if (err.status === 404 || err.status === 405) return true;
-  return /^(UNKNOWN_OP|OP_NOT_FOUND|NOT_FOUND|UNKNOWN_OPERATION)$/.test(err.code);
-}
-
-/** `isOpAbsent` for an op whose own 404 says the thing it names is missing: that answer
- *  carries the server's code, while a path the server does not serve carries none. */
-export function isOpAbsentNotMissing(err: unknown): boolean {
-  return isOpAbsent(err) && !(err instanceof ApiError && err.code === "RESOURCE_NOT_FOUND");
+  if (err.code === "UNKNOWN_OP") return true;
+  return (err.status === 404 || err.status === 405) && err.code === "";
 }

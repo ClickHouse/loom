@@ -19,10 +19,10 @@ from unittest.mock import patch
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from server.code.app.index import dependent_pages, ingest, ingest_parse
 from server.code.app.index import dependents as d
-from server.code.app.index import ingest, ingest_parse
 from server.code.app.index.denylist import Denylist
-from server.code.app.index.dependent_pages import Scan
+from server.code.app.index.dependent_pages import Scan, target_batches
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads_active
 from server.settings import settings
@@ -149,9 +149,28 @@ class _Repo:
         self.state: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[Any, ...]] = []
         self.symbols: dict[str, list[dict[str, Any]]] = {}
+        self.live: list[str] = []
+        self.refused: dict[str, str] = {}
+        self.commits: dict[str, str] = {}  # path -> the commit its live file row is at
+
+    async def live_paths_page(self, org, ns, after, limit):
+        return sorted(p for p in self.live if p > after)[:limit]
+
+    async def file_rows_for_paths(self, org, ns, paths):
+        return {p: {"indexed_commit": self.commits[p]} for p in paths if p in self.commits}
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: list(self.symbols.get(p, [])) for p in paths}
+
+    async def ingest_refusals(self, org, ns):
+        return dict(self.refused)
+
+    async def record_ingest_refusals(self, org, ns, refused):
+        self.refused.update(refused)
+
+    async def retire_ingest_refusals(self, org, ns, retired):
+        for path in retired:
+            del self.refused[path]
 
     async def live_call_misses_for_names(self, org, ns, names, *, limit=2000):
         self.calls.append(("misses", list(names), limit))
@@ -237,6 +256,10 @@ def _fakes(missing: set[str] | None = None):
     return seen, show_file, ingest_file
 
 
+async def _no_descendant(git_dir: str, ancestor: str, descendant: str) -> bool:
+    return False
+
+
 def _run(repo, delta, **over):
     seen, show_file, ingest_file = _fakes(over.pop("missing", None))
     kw = dict(
@@ -244,6 +267,7 @@ def _run(repo, delta, **over):
         commit_sha=SHA,
         git_dir="/git",
         show_file=show_file,
+        is_ancestor=_no_descendant,
         ingest_file=ingest_file,
         embedding_model="m",
         dependents_enabled=True,
@@ -273,17 +297,23 @@ def test_closure_repair_binds_unique_names_and_batches_one_insert_per_table() ->
             _miss("foo", "src/1.cpp", 7),
             _miss("foo", "src/2.cpp", 9),
             _miss("bar", "src/3.cpp"),
+            _miss("checkLength", "src/A.java"),
+            _miss("bar", "src/A.java", 8),
         ],
         table={
             "foo": [("idF", "DB::foo", "function")],
             "bar": [("b1", "A::bar", "function"), ("b2", "B::bar", "function")],
+            "checkLength": [("id", "lib.Checks::Checks.checkLength", "function")],
         },
     )
-    delta = d.CommitDelta(touched_paths={"src/def.cpp"}, names_added={"foo", "bar"})
+    delta = d.CommitDelta(
+        touched_paths={"src/def.cpp", "src/A.java", "lib/Checks.java"},
+        names_added={"foo", "bar", "checkLength"},
+    )
     (closure, deps), seen = _run(repo, delta)
 
-    assert closure.names == 2 and closure.names_unique == 1 and closure.sites_read == 3
-    assert closure.resolved == 2 and closure.left_declined == 1
+    assert closure.names == 3 and closure.names_unique == 2 and closure.sites_read == 5
+    assert closure.resolved == 2 and closure.left_declined == 2
     edges = repo.rows("code_edges")
     assert [
         (e["path"], e["line"], e["to_symbol_id"], e["confidence"], e["indexed_commit"])
@@ -296,12 +326,11 @@ def test_closure_repair_binds_unique_names_and_batches_one_insert_per_table() ->
     # exactly one insert per table for the whole commit
     assert [t for t, _ in repo.inserts] == ["code_edges", "code_call_sites_unresolved"]
 
-    # the bound sites are NOT re-extracted; bar's declined site (now
-    # ambiguous, count stale) and bar's two now-ambiguous targets are
-    assert sorted(p for p, _ in seen) == ["src/3.cpp"]
-    assert deps.by_source["a_declined_sites"] == 1 and deps.reingested == 1
+    # The parser must refresh bar's ambiguity and check the Java caller's receiver.
+    assert sorted(p for p, _ in seen) == ["src/3.cpp", "src/A.java"]
+    assert deps.by_source["a_declined_sites"] == 2 and deps.reingested == 2
     assert all(kw["edges_only"] is True and kw["embedder"] is None for _, kw in seen)
-    assert deps.edges_new == 2 and deps.edges_tombstoned == 1 and deps.misses_tombstoned == 1
+    assert deps.edges_new == 4 and deps.edges_tombstoned == 2 and deps.misses_tombstoned == 2
 
 
 def test_dependents_follow_tombstoned_targets_and_ambiguous_names() -> None:
@@ -357,11 +386,26 @@ def test_python_type_module_change_repairs_reader_without_symbol_tombstone() -> 
     assert [path for path, _ in seen] == [reader]
 
 
-@pytest.mark.parametrize("module", ["pkg/__init__.py", "api.py", "lib/index.ts", "lib/api.mjs"])
-def test_changed_imports_repair_existing_callers_with_no_symbol_delta(module: str) -> None:
+@pytest.mark.parametrize(
+    "module,changed",
+    [
+        ("pkg/__init__.py", "pkg/__init__.py"),
+        ("api.py", "api.py"),
+        ("lib/index.ts", "lib/index.ts"),
+        ("lib/api.mjs", "lib/api.mjs"),
+        ("lib/Checks.java", "lib/Checks.java"),
+        ("lib/Checks.java", "lib/Checks.kt"),
+        ("src/main/java/lib/Checks.java", "src/main/kotlin/lib/Checks.kt"),
+        ("src/main/java/lib/Checks.java", "src/main/kotlin/lib/Checks.java"),
+        ("src/main/java/lib/Checks.java", "src/main/scala/lib/Checks.scala"),
+    ],
+)
+def test_changed_imports_repair_existing_callers_with_no_symbol_delta(
+    module: str, changed: str
+) -> None:
     from server.code.domain.extract.treesitter import file_symbol_id
 
-    ext = "py" if module.endswith(".py") else "ts"
+    ext = module.rpartition(".")[2] if module.endswith((".java", ".py")) else "ts"
     a, b = f"a.{ext}", f"b.{ext}"
     key = file_symbol_id(module)
     header = file_symbol_id("other.h")
@@ -371,13 +415,23 @@ def test_changed_imports_repair_existing_callers_with_no_symbol_delta(module: st
             header: [_edge("other.cpp", header, 1, "includes")],
         }
     )
-    delta = d.CommitDelta(touched_paths={module, "other.h"})
+    delta = d.CommitDelta(touched_paths={changed, "other.h"})
+    assert delta.binding_paths == [module]
     (closure, deps), seen = _run(repo, delta, closure_enabled=False, max_files=1)
     assert delta.empty and closure is None
     assert [path for path, _ in seen] == [a]
     assert deps.candidates == 2 and deps.queued == 1
     assert asyncio.run(d.read_pending(repo, "o", "n"))[0] == [b]
     assert all(opts["edges_only"] and opts["embedder"] is None for _, opts in seen)
+
+
+def test_a_changed_jvm_stem_uses_only_one_java_import_lookup() -> None:
+    paths = {
+        f"src/main/{root}/lib/Checks.{ext}"
+        for root in ("java", "kotlin", "scala")
+        for ext in ("java", "kt", "scala")
+    }
+    assert d.CommitDelta(touched_paths=paths).binding_paths == ["src/main/java/lib/Checks.java"]
 
 
 def test_a_module_past_the_first_thousand_still_repairs_its_importer() -> None:
@@ -441,7 +495,7 @@ async def test_a_failed_import_lookup_retries_even_when_the_module_has_no_symbol
             revision,
             owed,
             embedding_model="m",
-            gitrepo=SimpleNamespace(show_file=show_file),
+            gitrepo=SimpleNamespace(show_file=show_file, is_ancestor=_no_descendant),
             ingest_file=ingest_file,
             denylist=Denylist(),
             result=result,
@@ -478,6 +532,92 @@ def test_cap_queues_overflow_merges_and_bounds_the_pending_queue() -> None:
     assert not _drain(repo, 1)
 
 
+def test_a_dependent_a_newer_commit_wrote_is_queued_for_the_drain() -> None:
+    """Its rows are past the commit, so the commit's bytes would re-resolve it against code
+    it no longer holds: the drain re-extracts it at the head instead."""
+    newer, head = "d" * 40, "e" * 40
+
+    async def is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool:
+        return descendant == newer
+
+    repo = _Repo(misses=[_miss("foo", "src/a.cpp"), _miss("foo", "src/b.cpp")], table={})
+    repo.commits = {"src/a.cpp": newer, "src/b.cpp": "b" * 40}
+    delta = d.CommitDelta(touched_paths=set(), names_removed={"foo"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False, is_ancestor=is_ancestor)
+    assert [p for p, _ in seen] == ["src/b.cpp"] and deps.kept_newer == 1
+    assert json.loads(repo.state[d.PENDING_KEY]["detail"])["paths"] == ["src/a.cpp"]
+
+    shown: list[tuple[str, str]] = []
+
+    async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes:
+        shown.append((sha, path))
+        return b"int x;"
+
+    _, _, ingest_file = _fakes()
+    asyncio.run(
+        d.drain_pending(
+            repo,
+            "o",
+            "n",
+            head=head,
+            git_dir="/g",
+            budget=5,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert shown == [(head, "src/a.cpp")]
+
+
+def test_at_the_head_no_dependent_is_checked_for_a_newer_commit() -> None:
+    """A heal's step runs at the branch head, past which no row was written: both dependents
+    are re-extracted there, whatever commit their rows are at."""
+    repo = _Repo(misses=[_miss("foo", "src/a.cpp"), _miss("foo", "src/b.cpp")], table={})
+    repo.commits = {"src/a.cpp": "d" * 40, "src/b.cpp": "b" * 40}
+    delta = d.CommitDelta(touched_paths=set(), names_removed={"foo"})
+    (_, deps), seen = _run(repo, delta, closure_enabled=False, is_ancestor=None)
+    assert [p for p, _ in seen] == ["src/a.cpp", "src/b.cpp"] and deps.kept_newer == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_head", [True, False])
+async def test_only_a_heal_at_the_head_skips_the_newer_commit_check(
+    monkeypatch: pytest.MonkeyPatch, at_head: bool
+) -> None:
+    """The reconcile's step runs at the head it healed at; a record retried at its own
+    revision may sit behind rows a later heal wrote, so its dependents are checked."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    repo = _Repo()
+    repo.symbols = {"src/a.cpp": [{"name": "added", "symbol_id": "idA"}]}
+    owed: dict[str, Any] = {"src/a.cpp": []}
+    got: dict[str, Any] = {}
+
+    async def fake_run(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        got.update(kw)
+        return None, d.DependentsResult()
+
+    async def no_denylist(*a: Any, **k: Any) -> Any:
+        return Denylist(builtin=True, include_contrib=True)
+
+    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
+    with (
+        patch("server.code.app.index.denylist.load_denylist", new=no_denylist),
+        patch("server.code.app.index.dependents.run_for_commit", new=fake_run),
+        patch(
+            "server.embedding.embedder.get_embedder", new=lambda: SimpleNamespace(model_name="m")
+        ),
+    ):
+        await resolve_owed_dependents(
+            repo, cfg, SHA, owed, result=ingest_budget.CodeIngestResult(), at_head=at_head
+        )
+    assert got["is_ancestor"] is (None if at_head else gitrepo.is_ancestor)
+
+
 def _drain(repo: _Repo, budget: int) -> list[str]:
     seen, show_file, ingest_file = _fakes()
     asyncio.run(
@@ -509,7 +649,8 @@ def test_large_retirement_and_ambiguity_read_all_target_batches() -> None:
     (_, deps), seen = _run(repo, delta)
     assert [p for p, _ in seen] == ["a.cpp", "b.cpp"]
     assert deps.reingested == 2
-    assert [len(c[1]) for c in repo.calls if c[0] == "edges_to"] == [1000, 1, 1000, 1]
+    ambiguous = [len(batch) for batch in target_batches([*ids[:-1], "z"])]
+    assert [len(c[1]) for c in repo.calls if c[0] == "edges_to"] == [1000, 1, *ambiguous]
 
 
 def test_large_import_fanout_resumes_from_the_last_durable_path(monkeypatch) -> None:
@@ -769,7 +910,7 @@ def test_the_drain_publishes_no_page_once_another_writer_moved_its_lookup() -> N
         async def live_edges_to_symbols(self, org, ns, ids, **kw):
             rows = await super().live_edges_to_symbols(org, ns, ids, **kw)
             moved = d.Scan("retired", ("gone",), "a.cpp")
-            await d._write_scans(self, org, ns, [moved], 1, None)
+            await d._write_scans(self, org, ns, [moved], 1)
             return rows
 
     repo = _Racing(5, edges_to={"gone": [_edge("a.cpp", "gone"), _edge("b.cpp", "gone")]})
@@ -1378,6 +1519,7 @@ async def test_worker_skips_dependents_when_both_settings_are_off(monkeypatch) -
 async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> None:
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
+    from server.code.app.index.ingest_pass import pass_outcome
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
@@ -1390,11 +1532,14 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         got.update(kw)
         return (
             d.ClosureRepairResult(resolved=3, ms=4),
-            d.DependentsResult(candidates=9, reingested=7, queued=2, edges_new=5, ms=11),
+            d.DependentsResult(
+                candidates=9, reingested=7, queued=2, edges_new=5, ms=11, kept_newer=1
+            ),
         )
 
     class _Git:
         show_file = object()
+        is_ancestor = object()
 
     with patch("server.code.app.index.dependents.run_for_commit", new=fake_run):
         await ingest_commit.resolve_dependents(
@@ -1414,6 +1559,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
     assert got["max_files"] == 7 and got["delta"].names_added == {"x"}
     assert got["denylist"] is rules
     assert got["delta"].touched_paths == {"src/t.cpp"} and got["show_file"] is _Git.show_file
+    assert got["is_ancestor"] is _Git.is_ancestor
     assert (
         result.closure_resolved,
         result.dependents_reingested,
@@ -1421,6 +1567,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         result.edges_new,
     ) == (3, 7, 2, 5)
     assert result.dependents_ms == 11 and result.closure_ms == 4 and result.errors == []
+    assert pass_outcome(result)["kept_newer_dependents"] == 1
 
     async def fail(*a, **k):
         raise RuntimeError("ch down")
@@ -1487,6 +1634,8 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
             kw["changed_paths"].append(e.path)
 
     class _Git:
+        is_ancestor = staticmethod(_no_descendant)
+
         @staticmethod
         async def show_file(git_dir, sha, path, max_bytes=0):
             return b"int x;"
@@ -1549,17 +1698,19 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
 
 
 @pytest.mark.asyncio
-async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the_drain_leg(
+async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to_the_drain_leg(
     monkeypatch,
 ) -> None:
     """The drain leg takes the queued dependents before the walk on every pass, so the
-    reconcile drains nothing and its heal takes the whole budget."""
+    reconcile drains nothing and its heal takes the whole heal batch, whatever the drain's
+    own budget."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 3600)
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 5)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
 
     def _Cfg(*_a: Any, **_k: Any) -> Any:
@@ -1575,6 +1726,7 @@ async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the
         stale = [f"src/{i}.cpp" for i in range(6)]
         stale_count, paths_total, commits_distinct, commits_checked = 6, 10, 3, 3
         commits_failed, truncated, took_ms = 0, False, 12
+        retired: dict[str, str] = {}
         missing: dict[str, str] = {}
 
     class _Healed:
@@ -1674,6 +1826,7 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
         stale = ["src/a.cpp"]
         stale_count, paths_total, commits_distinct, commits_checked = 1, 3, 0, 0
         commits_failed, truncated, took_ms = 0, False, 1
+        retired: dict[str, str] = {}
         missing = {"src/new.cpp": "b1"}
         gone = ["src/old.cpp"]
 
@@ -1688,6 +1841,8 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     owed_before: list[dict[str, Any]] = []
 
     async def do_heal(repo_, cfg, head, paths, **k):
+        if k.get("before_write") is not None:
+            await k["before_write"](paths)  # the backfill's round, before its rows
         owed_before.append(_owed(repo_))
         assert d.owed_revision(repo_.state) == head
         for p in paths:
@@ -1763,6 +1918,7 @@ async def test_a_reconcile_that_changed_no_name_resolves_nothing(monkeypatch) ->
         stale = ["src/a.cpp"]
         stale_count, paths_total, commits_distinct, commits_checked = 1, 1, 0, 0
         commits_failed, truncated, took_ms = 0, False, 1
+        retired: dict[str, str] = {}
         missing: dict[str, str] = {}
         gone: list[str] = []
 
@@ -2100,7 +2256,7 @@ async def test_a_commit_step_whose_record_read_or_settle_fails_is_recorded_not_r
             SHA,
             owed,
             embedding_model="m",
-            gitrepo=SimpleNamespace(show_file=object()),
+            gitrepo=SimpleNamespace(show_file=object(), is_ancestor=_no_descendant),
             ingest_file=object(),
             denylist=Denylist(),
             result=result,
@@ -2149,7 +2305,7 @@ async def test_a_retried_commit_step_reads_past_a_lagging_replica(monkeypatch) -
 
     step = {
         "embedding_model": "m",
-        "gitrepo": SimpleNamespace(show_file=object()),
+        "gitrepo": SimpleNamespace(show_file=object(), is_ancestor=_no_descendant),
         "ingest_file": object(),
         "denylist": Denylist(),
         "result": ingest_budget.CodeIngestResult(),
@@ -2195,6 +2351,8 @@ async def test_a_round_records_its_symbols_past_a_lagging_replica(monkeypatch) -
     monkeypatch.setattr(ingest_commit, "_prefetch_round_models", stop)
 
     class _Git:
+        is_ancestor = staticmethod(_no_descendant)
+
         @staticmethod
         async def show_file(git_dir, sha, path, max_bytes=0):
             return b"int x;"
@@ -2252,6 +2410,8 @@ async def test_an_earlier_record_runs_at_the_revision_whose_writes_it_holds(
         return None, None
 
     class _Git:
+        is_ancestor = staticmethod(_no_descendant)
+
         @staticmethod
         async def diff_files(git_dir, base_sha, sha):
             return []
@@ -2359,21 +2519,306 @@ async def test_a_drain_keeps_a_path_queued_again_while_the_batch_runs() -> None:
     assert paths == ["src/a.cpp"] and detail["head"] == "d" * 12
 
 
-def test_a_full_cursor_record_leaves_the_first_lookup_intact(monkeypatch) -> None:
-    monkeypatch.setattr(d, "_SCAN_BYTES", 4300)
+def test_a_step_whose_lookups_do_not_fit_starts_a_lap_and_empties_the_record(
+    monkeypatch,
+) -> None:
+    """The step completes, and the lap reads every path the record's lookups would, so the
+    record keeps none."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 4300)  # room for the first lookup alone
     repo = _Repo()
     _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
-    with pytest.raises(d.ScanQueueFull, match="at lookup 1 of 1,"):
-        _run(repo, d.CommitDelta(symbols_tombstoned={"y" * 150}), stop_after=0)
+    (_, deps), _ = _run(repo, d.CommitDelta(symbols_tombstoned={"y" * 150}), stop_after=0)
+    paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    assert paths == [] and detail["scans"] == [] and deps.scans == 1
+    lap = detail["rederive"]
+    assert lap == d.Lap(head=SHA, since=lap.since) and lap.since > 0
+
+
+def _lap(repo: _Repo) -> d.Lap | None:
+    return asyncio.run(d.read_pending(repo, "o", "n"))[1]["rederive"]
+
+
+def test_a_lap_stages_every_live_path_a_page_at_a_time_and_clears_at_its_end(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 2)
+    repo = _Repo()
+    repo.live = ["a.cpp", "b.cpp", "c.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    assert _drain(repo, 5) == ["a.cpp", "b.cpp"]
+    assert _lap(repo).after == "b.cpp"
+    assert _drain(repo, 5) == ["c.cpp"]
+    assert _lap(repo) is None and repo.state[d.REDERIVE_KEY]["value"] == ""
+    assert not _drain(repo, 5)
+
+
+def test_a_step_that_overflows_while_a_lap_runs_widens_it_to_one_whole_lap(
+    monkeypatch,
+) -> None:
+    """The lap reads on to the last path and then from the first path to where the step
+    found it, so each path is read once after the step's writes."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    monkeypatch.setattr(d, "_SCAN_BYTES", 200)  # no room for any lookup
+    repo = _Repo()
+    repo.live = ["a.cpp", "b.cpp", "c.cpp"]
+    _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
+    assert _drain(repo, 5) == ["a.cpp"]
+    since = _lap(repo).since
+    later = "d" * 40
+    _run(repo, d.CommitDelta(symbols_tombstoned={"y"}), stop_after=0, commit_sha=later)
+    widened = d.Lap(head=later, since=since, after="a.cpp", until="a.cpp", lookup_next=True)
+    assert _lap(repo) == widened
+    # the page that reaches the last path wraps the lap
+    assert [_drain(repo, 5) for _ in range(4)] == [["b.cpp"], ["c.cpp"], ["a.cpp"], []]
+    assert _lap(repo) is None
+
+
+def test_a_step_that_overflows_after_the_lap_wrapped_widens_it_to_one_whole_lap_again(
+    monkeypatch,
+) -> None:
+    """A wrapped lap widened again reads on from where it is to the last path, then from the
+    first path to that position."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo()
+    repo.live = ["a.cpp", "b.cpp", "c.cpp", "d.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    assert [_drain(repo, 5) for _ in range(2)] == [["a.cpp"], ["b.cpp"]]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, _lap(repo)))
+    assert [_drain(repo, 5) for _ in range(3)] == [["c.cpp"], ["d.cpp"], ["a.cpp"]]
+    lap = _lap(repo)
+    assert (lap.wrapped, lap.after, lap.until) == (True, "a.cpp", "b.cpp")
+    later = "d" * 40
+    asyncio.run(d._start_lap(repo, "o", "n", later, lap))
+    widened = d.Lap(head=later, since=lap.since, after="a.cpp", until="a.cpp", lookup_next=True)
+    assert _lap(repo) == widened
+    staged = [_drain(repo, 5) for _ in range(5)]
+    assert staged == [["b.cpp"], ["c.cpp"], ["d.cpp"], ["a.cpp"], []]
+    assert _lap(repo) is None
+
+
+@pytest.mark.parametrize("writer", ["step", "queue"])
+def test_a_lap_page_read_while_another_writer_moves_on_is_not_published(
+    monkeypatch, writer: str
+) -> None:
+    """The lap's page is read outside the record claim. A step that widens the lap or a
+    writer that queues paths meanwhile keeps that page from being published, and the lap
+    stays where the other writer left it."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo()
+    repo.live = ["a.cpp", "b.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    lap = _lap(repo)
+    read = repo.live_paths_page
+    later = "d" * 40
+
+    async def racing(org, ns, after, limit):
+        repo.live_paths_page = read
+        page = await read(org, ns, after, limit)
+        if writer == "step":
+            await d._start_lap(repo, "o", "n", later, d.lap_in(repo.state))
+        else:
+            await d.write_pending(repo, "o", "n", ["q.cpp"], head=SHA)
+        return page
+
+    repo.live_paths_page = racing
+    if writer == "step":
+        assert _drain(repo, 5) == []
+        assert _lap(repo) == d.Lap(head=later, since=lap.since)
+    else:
+        assert _drain(repo, 5) == ["q.cpp"]
+        assert _lap(repo) == lap
+    assert _drain(repo, 5) == ["a.cpp"]
+
+
+def test_a_step_cut_between_the_lap_and_the_record_leaves_both_to_drain(monkeypatch) -> None:
+    """A step writes its lap before it empties the scan record, so a crash between the two
+    leaves the record's lookups beside the lap, and the drain reads both."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")]})
+    repo.live = ["src/a.cpp"]
+    _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
+    write = repo.rewrite_state
+
+    async def cut(org, ns, key, value, detail=""):
+        if key == d.DEPENDENTS_SCANS_KEY:
+            raise ConnectionError("cut")
+        await write(org, ns, key, value, detail)
+
+    repo.rewrite_state = cut
+    with monkeypatch.context() as m, pytest.raises(ConnectionError):
+        m.setattr(d, "_SCAN_BYTES", 200)  # no room for a lookup
+        _run(repo, d.CommitDelta(symbols_tombstoned={"y"}), stop_after=0)
+    repo.rewrite_state = write
+    _, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    assert [scan.keys for scan in detail["scans"]] == [("x",)]
+    assert detail["rederive"] is not None
+    assert [_drain(repo, 5) for _ in range(3)] == [["src/a.cpp"], ["src/x.cpp"], []]
+
+
+def test_a_step_while_a_lap_runs_saves_its_paths_as_lookups(monkeypatch) -> None:
+    """While a lap runs, a step's paths wait as a saved lookup rather than in the path queue,
+    so later commits cannot keep the queue full and hold the lap: the drain stages the two
+    in turn."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")]})
+    repo.live = ["src/a.cpp", "src/b.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    (_, deps), _ = _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), max_files=0)
+    assert deps.scans == 2  # the saved lookup and the lap
     paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
     assert paths == [] and [scan.keys for scan in detail["scans"]] == [("x",)]
+    staged = [_drain(repo, 5) for _ in range(4)]
+    assert staged == [["src/a.cpp"], ["src/x.cpp"], ["src/b.cpp"], []]
+
+
+def test_a_failing_retry_cannot_hold_the_lap(monkeypatch) -> None:
+    """An empty path queue stages a saved lookup's page and the lap's in turn: a retry that
+    fails again goes behind the lap's next page, not ahead of it."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo()
+    repo.live = ["src/a.cpp", "src/b.cpp"]
+    detail = {"since": 1, "scans": [["retry", ["src/boom.cpp"], ""]]}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "1", "detail": json.dumps(detail)}
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    staged = [_drain(repo, 5) for _ in range(4)]
+    assert staged == [["src/a.cpp"], ["src/boom.cpp"], ["src/b.cpp"], ["src/boom.cpp"]]
+    assert _lap(repo) is None
+
+
+def test_a_lap_cannot_hold_a_later_steps_lookups(monkeypatch) -> None:
+    """A lookup a step saves while a lap runs is staged on the next turn, not after the
+    lap's last page."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")]})
+    repo.live = ["src/a.cpp", "src/b.cpp", "src/c.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    assert _drain(repo, 5) == ["src/a.cpp"]
+    _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
+    staged = [_drain(repo, 5) for _ in range(3)]
+    assert staged == [["src/x.cpp"], ["src/b.cpp"], ["src/c.cpp"]]
+    assert _lap(repo) is None and not asyncio.run(d.read_pending(repo, "o", "n"))[1]["scans"]
+
+
+def test_a_lap_page_with_no_paths_is_not_held(monkeypatch) -> None:
+    """A lap widened at the last path stages an empty page when it wraps. That page moves the
+    lap on, so the leg is not held by it and goes on to read every path before the lap ends."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 5)
+    repo = _Repo()
+    repo.live = ["src/a.cpp", "src/b.cpp", "src/c.cpp"]
+    lap = d.Lap(head=SHA, since=1, after="src/c.cpp", until="src/c.cpp")
+    asyncio.run(d._write_lap(repo, "o", "n", lap))
+    seen, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 3
+    assert [p for p, _ in seen] == repo.live and _lap(repo) is None
+
+
+def test_a_lap_page_whose_paths_all_fail_is_held(monkeypatch) -> None:
+    """A lap page whose only path fails saves it as a retry and counts as held, as a failing
+    lookup's page does: the leg tries the retry once and stops before the lap's next page."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo()
+    repo.live = ["src/boom.cpp", "src/z.cpp"]
+    asyncio.run(d._start_lap(repo, "o", "n", SHA, None))
+    seen, _, ingest_file = _fakes()
+    assert _staged(repo, ingest_file) == 0
+    assert [p for p, _ in seen] == ["src/boom.cpp", "src/boom.cpp"]
+    assert _lap(repo) == d.Lap(head=SHA, since=_lap(repo).since, after="src/boom.cpp")
+
+
+def test_a_record_the_previous_version_wrote_with_a_checkpoint_drains_its_lookups() -> None:
+    """A worker of the previous version leaves a checkpoint (`resume`) beside the lookups it
+    saved. A step saves its own lookups beside them and rewrites the record without the
+    checkpoint, and the drain reads every lookup as it is."""
+    repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")], "y": [_edge("src/y.cpp", "y")]})
+    detail = {"since": 7, "scans": [["retired", ["x"], ""]], "resume": ["f" * 64, ["0" * 32], 3]}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "1", "detail": json.dumps(detail)}
+    (_, deps), _ = _run(repo, d.CommitDelta(symbols_tombstoned={"y"}), stop_after=0)
+    assert deps.scans == 2
+    stored = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])
+    assert stored == {"since": 7, "scans": [["retired", ["x"], ""], ["retired", ["y"], ""]]}
+    assert _drain(repo, 3) == ["src/x.cpp"]
+    assert _drain(repo, 3) == ["src/y.cpp"]
+    assert not _drain(repo, 3)
+
+
+def test_a_step_over_a_record_the_previous_version_left_full_completes_as_a_lap(
+    monkeypatch,
+) -> None:
+    """A record the previous version filled, checkpoint and all, takes this version's step:
+    lookups that do not fit beside it start a lap, and the record keeps neither."""
+    monkeypatch.setattr(d, "_SCAN_BYTES", 4300)  # room for the record's lookup alone
+    repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")], "y": [_edge("src/y.cpp", "y")]})
+    repo.live = ["src/x.cpp", "src/y.cpp"]
+    detail = {"since": 7, "scans": [["retired", ["x"], ""]], "resume": ["f" * 64, ["0" * 32], 3]}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "1", "detail": json.dumps(detail)}
+    (_, deps), _ = _run(repo, d.CommitDelta(symbols_tombstoned={"y"}), stop_after=0)
+    stored = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])
+    assert stored == {"since": None, "scans": []} and deps.scans == 1
+    assert _drain(repo, 5) == ["src/x.cpp", "src/y.cpp"]
+    assert _lap(repo) is None and not _drain(repo, 5)
+
+
+def test_settling_the_last_owed_path_drops_a_checkpoint_the_previous_version_left() -> None:
+    """The previous version skips the lookups its checkpoint lists in a later step at the
+    same revision over the same paths, and a step that reads every lookup whole does not
+    rewrite the record: settling the last owed path drops the checkpoint and keeps the
+    record's lookups."""
+    repo = _Repo()
+    saved = {"since": 7, "scans": [["retired", ["x"], ""]]}
+    detail = {**saved, "resume": ["f" * 64, ["0" * 32], 3]}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "1", "detail": json.dumps(detail)}
+    owed = {"src/a.cpp": [["f", "1"]], "src/b.cpp": [["g", "2"]]}
+    asyncio.run(d.owe(repo, "o", "n", owed, sha=SHA))
+    asyncio.run(d.settle_owed(repo, "o", "n", {"src/a.cpp": owed["src/a.cpp"]}))
+    assert json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"]) == detail
+    asyncio.run(d.settle_owed(repo, "o", "n", {"src/b.cpp": owed["src/b.cpp"]}))
+    assert json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"]) == saved
+
+
+# The lookup kinds the previous version's drain reads from the scan record.
+_PREVIOUS_KINDS = {"retired", "readers", "imports", "ambiguous", "misses", "retry"}
+
+
+def test_the_scan_record_holds_only_what_the_previous_version_reads(monkeypatch) -> None:
+    """The previous version's drain reads every scan record this version writes while both
+    run, and fails on a lookup kind it does not know, so a lap keeps its own row. Steps that
+    save lookups, start a lap and widen it, and drains that stage both and save a retry,
+    write only the fields and kinds it reads. A new kind needs a rolling-upgrade rule."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    repo = _Repo(edges_to={"x": [_edge("src/x.cpp", "x")], "y": [_edge("src/y.cpp", "y")]})
+    repo.live = ["src/a.cpp", "src/boom.cpp", "src/c.cpp"]
+    records: list[dict[str, Any]] = []
+
+    async def rewrite_state(org, ns, key, value, detail=""):
+        if key == d.DEPENDENTS_SCANS_KEY:
+            records.append(json.loads(detail))
+        await repo.set_state(org, ns, key, value, detail)
+
+    repo.rewrite_state = rewrite_state
+    _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
+    with monkeypatch.context() as m:
+        m.setattr(d, "_SCAN_BYTES", 200)  # no room for a lookup
+        _run(repo, d.CommitDelta(symbols_tombstoned={"y"}), stop_after=0)
+        _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0, commit_sha="d" * 40)
+    assert _lap(repo) is not None
+    _run(repo, d.CommitDelta(symbols_tombstoned={"y"}), stop_after=0)
+    for _ in range(6):
+        _drain(repo, 5)
+    kinds = {kind for record in records for kind, _keys, _after in record["scans"]}
+    assert kinds == {"retired", "retry"}  # src/boom.cpp fails on the lap's page
+    for record in records:
+        assert set(record) == {"since", "scans"}
+        for kind, keys, after in record["scans"]:
+            assert kind in _PREVIOUS_KINDS
+            assert all(isinstance(key, str) for key in keys) and isinstance(after, str)
+    assert {*dependent_pages._EDGE_KINDS, "misses", "retry"} == _PREVIOUS_KINDS
 
 
 def test_a_drain_whose_own_write_passes_the_record_limit_fails_with_the_text_its_fix_names(
     monkeypatch,
 ) -> None:
-    """The drain is not waiting for a drain: a plain RuntimeError, not ScanQueueFull, whose
-    text the dependents_backlog fix quotes as the case a larger budget does not help."""
+    """A plain RuntimeError, whose text the dependents_backlog fix quotes as the case a
+    larger budget does not help."""
     from server.code.domain.index import tier_health
 
     repo = _Repo(edges_to={"a": [_edge("a.cpp", "a")], "b": [_edge("b.cpp", "b")]})
@@ -2397,7 +2842,7 @@ def test_one_drain_leg_reads_every_saved_lookup_while_its_budget_lasts(monkeypat
     from server.code.app.index.pass_budget import CodeIngestResult, PassBudget, RepoPass
     from server.embedding import embedder
 
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 10)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 10)
     repo = _Repo(edges_to={key: [_edge(f"src/{key}.cpp", key)] for key in ("x", "y")})
     for key in ("x", "y"):
         _run(repo, d.CommitDelta(symbols_tombstoned={key}), stop_after=0)
@@ -2450,18 +2895,19 @@ async def test_bootstrap_drains_both_lookups_before_the_next_slice(
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 0)
     monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
-    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 2)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     modules = ["p0.py", "p1.py", "p2.py"]
     repo = _Repo()
-    read = repo.get_state
+    read = repo.get_states
 
-    async def lagging_read(org, ns, key):
-        if key == d.DEPENDENTS_SCANS_KEY and not sequential_reads_active():
-            return "0"
-        return await read(org, ns, key)
+    async def lagging_read(org, ns, keys):
+        if d.DEPENDENTS_SCANS_KEY in keys and not sequential_reads_active():
+            return dict.fromkeys(keys, "0")
+        return await read(org, ns, keys)
 
-    monkeypatch.setattr(repo, "get_state", lagging_read)
+    monkeypatch.setattr(repo, "get_states", lagging_read)
     for i, key in enumerate(map(file_symbol_id, modules)):
         repo.edges_to[key] = [
             _edge(f"import{i}.py", key, 1, "includes"),
@@ -2496,11 +2942,11 @@ async def test_bootstrap_drains_both_lookups_before_the_next_slice(
 
 
 @pytest.mark.asyncio
-async def test_a_first_index_slice_that_finds_the_scan_record_full_runs_again_next_pass(
+async def test_a_first_index_slice_whose_lookups_do_not_fit_starts_a_lap_and_lands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The slice raises before it saves its cursor, so each pass ingests the same files
-    again until the record has room."""
+    """The slice lands at once, and the next slice drains the lap's pages before its own
+    files."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import bootstrap, denylist, gitrepo
@@ -2522,40 +2968,77 @@ async def test_a_first_index_slice_that_finds_the_scan_record_full_runs_again_ne
     monkeypatch.setattr(bootstrap, "bootstrap_embedder", lambda: None)
     monkeypatch.setattr(embedder, "get_embedder", lambda: SimpleNamespace(model_name="m"))
     cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
-    for _ in range(2):
-        with pytest.raises(d.ScanQueueFull, match="at lookup 1 of "):
-            await bootstrap.index_slice(cfg, repo, SHA, max_files=1)
-        assert bootstrap.CURSOR_KEY not in repo.state
-    monkeypatch.setattr(d, "_SCAN_BYTES", 9000)
-    progress = await bootstrap.index_slice(cfg, repo, SHA, max_files=1)
-    assert progress["done"] == 1
-    assert [p for p, _ in seen] == ["p0.py", "p0.py", "p0.py"]
+    assert (await bootstrap.index_slice(cfg, repo, SHA, max_files=1))["done"] == 1
+    _, detail = await d.read_pending(repo, "o", "n")
+    assert detail["scans"] == [] and detail["rederive"].head == SHA
+    repo.live = ["import0.py", "p0.py"]
+    assert (await bootstrap.index_slice(cfg, repo, SHA, max_files=1))["done"] == 2
+    assert [p for p, _ in seen] == ["p0.py", "import0.py", "p0.py", "p1.py"]
+    assert (await d.read_pending(repo, "o", "n"))[1]["rederive"] is None
 
 
-def test_one_oversized_commit_admits_its_unread_batches_across_drains(monkeypatch) -> None:
+def test_one_oversized_commit_starts_a_lap_that_reads_every_live_path(monkeypatch) -> None:
     # The first eight reads find no callers. Only one unread batch fits.
     monkeypatch.setattr(d, "_SCAN_BYTES", 15000)
     ids = [f"s{i:05}" for i in range(10001)]
     delta = d.CommitDelta(symbols_tombstoned=set(ids))
     repo = _Repo(edges_to={key: [_edge(f"{key}.cpp", key)] for key in ids[8000::1000]})
-    # eleven lookups of up to 1000 targets; each refusal names the first that did not fit
-    for key, at in zip(ids[8000:10000:1000], (10, 11), strict=True):
-        with pytest.raises(d.ScanQueueFull, match=f"at lookup {at} of 11,"):
-            _run(repo, delta)
-        assert _drain(repo, 3) == [f"{key}.cpp"]
-    _run(repo, delta)
-    assert _drain(repo, 3) == ["s10000.cpp"]
-    assert not _drain(repo, 3)
+    repo.live = ["a.cpp", *(f"{key}.cpp" for key in ids[8000::1000])]
+    (_, deps), _ = _run(repo, delta)
+    assert deps.scans == 1  # the lap
+    assert _drain(repo, 10) == ["a.cpp", "s08000.cpp", "s09000.cpp", "s10000.cpp"]
+    assert not _drain(repo, 10)
+
+
+def test_target_batches_end_at_the_limit_or_at_a_target_its_hash_chooses() -> None:
+    """The batches hold every target once, in order, and none is empty: a batch ends after
+    1000 targets, or at a target whose hash ends it."""
+    from server.code.app.index.dependent_pages import _ends_batch
+
+    plain = [t for t in (f"t{i:05}" for i in range(10_000)) if not _ends_batch(t)][:2500]
+    batches = target_batches(plain)
+    assert [len(batch) for batch in batches] == [1000, 1000, 500]
+    assert [t for batch in batches for t in batch] == plain
+    end = next(t for t in (f"e{i:05}" for i in range(10_000)) if _ends_batch(t))
+    targets = [*plain[:9], end, *plain[9:20]]
+    assert target_batches(targets) == [tuple(targets[:10]), tuple(targets[10:])]
+    assert target_batches([end]) == [(end,)] and target_batches([]) == []
+
+
+def test_steps_over_nearly_the_same_ambiguous_targets_save_their_shared_batches_once() -> None:
+    """The ambiguous targets come from the live name table, which changes between steps. A
+    definition added changes the batch its id falls in and no other, so the record keeps
+    one cursor for each batch the steps share and adds the changed one."""
+    ids = [f"s{i:05}" for i in range(6000)]
+    table = {"func": [(key, "func", "function") for key in ids]}
+    repo = _Repo(table=table)
+    delta = d.CommitDelta(touched_paths={"src/def.cpp"}, names_added={"func"})
+    _run(repo, delta, stop_after=0)  # every batch is left for the drain
+    before = target_batches(ids)
+    # A batch its last target's hash ends, with room for a target after its first.
+    at = next(
+        i
+        for i, batch in enumerate(before)
+        if 1 < len(batch) < 1000 and dependent_pages._ends_batch(batch[-1])
+    )
+    added = f"{before[at][0]}a"
+    assert not dependent_pages._ends_batch(added)
+    table["func"].append((added, "func", "function"))
+    _run(repo, delta, stop_after=0)
+    _, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    changed = tuple(sorted([*before[at], added]))
+    assert [scan.keys for scan in detail["scans"]] == [*before, changed]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scheduled", [False, True])
 @pytest.mark.parametrize("recorded", [False, True])
-async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
+async def test_an_earlier_step_too_big_for_the_record_lets_the_next_commit_land(
     monkeypatch: pytest.MonkeyPatch, scheduled: bool, recorded: bool
 ) -> None:
-    """A's first eight reads miss. Only one further batch fits. In each round the next
-    commit retries A before the drain leg runs, and the retirement walk after it."""
+    """A's first eight reads miss and only one further batch fits, so the next commit's
+    retry of A starts a lap: the commit lands on its first try, and the drain leg after it
+    re-derives every live path."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import (
@@ -2590,6 +3073,7 @@ async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
     )
     ids = [f"s{i:05}" for i in range(10001)]
     repo = _Repo(edges_to={key: [_edge(f"{key}.cpp", key)] for key in ids[8000::1000]})
+    repo.live = [f"{key}.cpp" for key in ids[8000::1000]]
     await repo.set_state("o", "n", "git_head", earlier)
     await d.owe(
         repo,
@@ -2612,42 +3096,37 @@ async def test_two_pending_commits_share_the_earlier_repairs_checkpoint(
         return await run(*a, **kw)
 
     monkeypatch.setattr(d, "run_for_commit", record_revision)
-    committed, waits = False, 0
+    result = CodeIngestResult()
     with git_text_source(cfg.git_dir, tip):
-        for _ in range(3):
-            result = CodeIngestResult()
-            try:
-                await pass_commit._ingest_commit(
-                    repo,
-                    "o",
-                    "n",
-                    cfg.git_dir,
-                    earlier,
-                    tip,
-                    embedder=SimpleNamespace(model_name="m"),
-                    llm=None,
-                    describe=False,
-                    prefixes=("",),
-                    result=result,
-                    build_pack=None,
-                    estimate_tokens=None,
-                    build_row=None,
-                    gitrepo=gitrepo,
-                    ingest_file=ingest_file,
-                    tombstone_file=None,
-                )
-                committed = True
-            except d.ScanQueueFull:
-                waits += 1  # the commit waits for the drain
-            # the pass's order: the commits, the drain leg, then the walk
-            plan = RepoPass(cfg, repo, tip, earlier, False, walk=True)
-            await ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12))
-            await ingest_pass._retire_refused(repo, cfg, tip, result)
-            await ingest_pass._maybe_reconcile(repo, cfg, tip, result)
+        await pass_commit._ingest_commit(
+            repo,
+            "o",
+            "n",
+            cfg.git_dir,
+            earlier,
+            tip,
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            prefixes=("",),
+            result=result,
+            build_pack=None,
+            estimate_tokens=None,
+            build_row=None,
+            gitrepo=gitrepo,
+            ingest_file=ingest_file,
+            tombstone_file=None,
+        )
+        assert await d.read_owed(repo, "o", "n") == {}
+        # the pass's order: the commits, the drain leg, then the walk
+        plan = RepoPass(cfg, repo, tip, earlier, False, walk=True)
+        await ingest_pass._drain_leg(plan, result, PassBudget(0.0, 1e12))
+        await ingest_pass._retire_refused(repo, cfg, tip, result)
+        await ingest_pass._maybe_reconcile(repo, cfg, tip, result)
     assert [path for path, _ in seen] == ["s08000.cpp", "s09000.cpp", "s10000.cpp"]
     assert set(revisions) == {(earlier, (cfg.git_dir, earlier))}
-    assert committed and waits, "the first try waits: only one unread batch fits"
-    assert await d.read_owed(repo, "o", "n") == {}
+    paths, detail = await d.read_pending(repo, "o", "n")
+    assert paths == [] and detail["scans"] == [] and detail["rederive"] is None
 
 
 def test_a_deadline_keeps_unstarted_paths_ahead_of_lookups_after_a_failure(monkeypatch) -> None:

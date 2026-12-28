@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Final
 
 from server.core.label_scope import is_person_entry, person_of
-from server.memory.domain.labels import ItemEntry
+from server.memory.domain.labels import ItemEntry, MirrorRead
 
 READ: Final = "read"
 PARENT: Final = "parent"
@@ -36,8 +36,9 @@ PARENT_CHAIN_MAX: Final = 16
 READS_MAX: Final = 20_000
 # The values `subjects` leaves out: no principal.
 _NO_SUBJECT: Final = frozenset({"", "-"})
-# The grant cache watermark kind a user or session erasure of runs' reads moves, so each
-# process records again a read it remembers recording (`server.memory.app.run_reads`).
+# The grant cache watermark kind a user, session or person erasure of runs' reads moves,
+# so each process records again a read it remembers recording
+# (`server.memory.app.run_reads`).
 ERASED_KIND: Final = "run_reads"
 
 
@@ -66,9 +67,9 @@ class RunReads:
     read beside it does not count); `incomplete` whether a run of the chain is marked
     incomplete (a key read beside it marks only its items); `truncated` whether a level
     held more than `READS_MAX` rows besides its item entries, or the parent chain ran past
-    `PARENT_CHAIN_MAX` runs; `items` the item entries; `items_incomplete` whether a key
-    lost item reads; `items_truncated` whether a level held more than `READS_MAX` item
-    entries; `mirror_reads` the `(run key, mirror)` of each read row of a mirror."""
+    `PARENT_CHAIN_MAX` runs; `items` the item entries; `items_lost` the keys that lost
+    item reads; `items_truncated` whether a level held more than `READS_MAX` item entries;
+    `mirror_reads` each read row of a mirror, with its key and first read."""
 
     run_key: str
     begin: BeginRow | None
@@ -79,9 +80,9 @@ class RunReads:
     incomplete: bool
     truncated: bool
     items: tuple[ItemEntry, ...] = ()
-    items_incomplete: bool = False
+    items_lost: frozenset[str] = frozenset()
     items_truncated: bool = False
-    mirror_reads: frozenset[tuple[str, str]] = frozenset()
+    mirror_reads: frozenset[MirrorRead] = frozenset()
 
 
 def entry_text(e: ServedEntry) -> str:

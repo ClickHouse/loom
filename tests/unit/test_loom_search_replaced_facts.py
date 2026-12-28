@@ -110,6 +110,7 @@ async def test_every_memory_search_is_sent_the_field(
         parked=None,
         exclude=loom_plan.seen_refs([]),
         named=None,
+        namespaces=(HOME,),
         knowledge_at=None,
     )
     if at is None:
@@ -473,7 +474,9 @@ async def test_the_searchs_own_floor_keeps_a_replaced_fact_last_and_a_floor_sent
         include_superseded=True,
         min_similarity=sent,
     )
-    ctx: Any = SimpleNamespace(input=asked, clock=SimpleNamespace(mark=lambda *_: None))
+    ctx: Any = SimpleNamespace(
+        input=asked, clock=SimpleNamespace(mark=lambda *_: None), actual_work={}, page_tail=[]
+    )
     run: Any = SimpleNamespace(ns_calibration=SimpleNamespace(noise_floor=0.6))
     page = _wire_hits([_replaced(0.5), _current(0.77)])
     hits, _, _ = await computed._floor_and_computed_evidence(ctx, run, page)

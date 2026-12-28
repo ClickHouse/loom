@@ -395,7 +395,7 @@ class _RMTCH:
         )
 
     async def query_all(self, sql, params=None):
-        if "memory_refusals" in sql:
+        if "memory_refusals" in sql or "FROM loom.memory_chunks FINAL" in sql:
             return []
         if "FROM loom.memory FINAL" in sql:
             return [r for k, r in self.heads.items() if k in (params or {}).get("keys", self.heads)]
@@ -631,25 +631,32 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
     """Writer A re-sets the key as 'high' and pauses after its memory insert; writer B
     lands a newer embedded version (its vector and an entity vector a second later);
     A then retires. B's vectors stay live, the old generation's are retired."""
+    from server.embedding.embedder import served_model_label
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import set_commit
+    from server.memory.store.embeddings import version_second
+    from server.settings import settings
 
     ch = _RMTCH()
+    live = {**_LIVE, "embedding_model": served_model_label(settings.embedding_model)}
     v_old = M.next_version()
-    ent = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
-    a_second = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    ch.emb.append({**_LIVE, "version": v_old})
-    ch.ent.append({**ent, "entity_text": "old", "created_at": a_second - timedelta(seconds=5)})
     v_a = M.next_version()
+    ent = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
+    a_second = version_second(v_a)
+    ch.emb.append({**live, "version": v_old})
+    ch.ent.append({**ent, "entity_text": "old", "created_at": a_second - timedelta(seconds=5)})
 
     async def insert_then_writer_b_lands(rows, **_kw):
         assert rows[0]["version"] == v_a
         if on_send := _kw.get("on_send"):
             on_send()
+        ch.remember(rows)
         if on_inserted := _kw.get("on_inserted"):
             on_inserted()
         await asyncio.sleep(0)  # A pauses here; B's whole write lands
-        ch.emb.append({**_LIVE, "content_excerpt": "B", "version": M.next_version()})
+        v_b = M.next_version()
+        ch.remember([{**ident, "version": v_b, "memory_type": "semantic", "sensitivity": ""}])
+        ch.emb.append({**live, "content_excerpt": "B", "version": v_b})
         ch.ent.append({**ent, "entity_text": "new", "created_at": a_second + timedelta(seconds=1)})
         return 1
 
@@ -670,14 +677,21 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
             session_id="s",
             memory_key="k",
             value="secret",
+            sensitivity="high",
         ),
         version=v_a,
         retyped_from="",
         existing=existing,
         expires_at=None,
-        memory_row={**ident, "version": v_a},
+        memory_row={**ident, "version": v_a, "memory_type": "semantic", "sensitivity": "high"},
     )
     await set_commit._set_plain_insert(w, ch)
+    assert any(
+        r["version"] == v_a
+        and r["embedding_model"] == live["embedding_model"]
+        and r.get("tombstoned_at")
+        for r in ch.emb
+    )
     assert [r["content_excerpt"] for r in ch.live_emb()] == ["B"]
     assert [r["entity_text"] for r in ch.live_ent()] == ["new"]
 
@@ -1228,6 +1242,125 @@ async def test_a_failed_head_recheck_is_logged_not_raised(monkeypatch: pytest.Mo
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "session_id": "s"}
     row |= {"memory_key": "k", "version": 1, "embedding_dim": 3, "scope": "private"}
     assert await M.retire_copies_under_unembedded_heads([row], ch=object()) == 0
+
+
+async def _delete_by_mirror(ch: Any, version: int) -> int:
+    row = {**_LIVE, "status": "tombstoned", "tombstoned_at": datetime(2026, 1, 1)}
+    return await M.mirror_status_to_embeddings([{**row, "version": version}], ch=ch)
+
+
+async def _delete_by_retirement(ch: Any, version: int) -> int:
+    return await M.retire_vectors_for_keys([(_KEY, version)], ch=ch)
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.parametrize("deletion", [_delete_by_mirror, _delete_by_retirement])
+@pytest.mark.parametrize(
+    "head, left", [(None, 0), ("high", 0), ("", 1)], ids=["deleted", "high", "served"]
+)
+@pytest.mark.asyncio
+async def test_a_deletion_reads_whose_a_vector_above_its_version_is(
+    deletion: Any, head: str | None, left: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deletion leaves a deleted row's vector that a copy carried above its
+    version, retires a newer write's, or takes a missing head for a deleted one from a read
+    that is not sequentially consistent: the deletion's own reads are, whatever the setting."""
+    sequential: list[bool] = []
+
+    async def heads(_ch: Any, keys: Any, consistent: bool) -> dict[Any, str]:
+        sequential.append(consistent)
+        return {} if head is None else dict.fromkeys(keys, head)
+
+    monkeypatch.setattr(M.embeddings, "_head_sensitivity", heads)
+    monkeypatch.setattr("server.memory.store.sql.read_your_writes_enabled", lambda: False)
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "version": 50})
+    # Nothing under its version; `memory.clear` answers this count, the vector retired too.
+    assert await deletion(ch, 30) == (0 if deletion is _delete_by_mirror else 1 - left)
+    assert len(ch.live_emb()) == left
+    assert sequential == [True]
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.parametrize("deletion", [_delete_by_mirror, _delete_by_retirement])
+@pytest.mark.asyncio
+async def test_a_deletion_above_every_vector_reads_no_head(
+    deletion: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a deletion with no vector above it pays a read of its keys' heads."""
+
+    asked: list[Any] = []
+
+    async def heads(keys: Any, **_k: Any) -> dict[Any, str]:
+        asked.extend(keys)
+        return {}
+
+    monkeypatch.setattr(M.embeddings, "head_sensitivities", heads)
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "version": 20})
+    assert await deletion(ch, 30) == 1
+    assert ch.live_emb() == [] and asked == []
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.asyncio
+async def test_a_status_mirror_asks_nothing_of_a_newer_writes_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a mirror that deletes nothing reads a head for a vector it leaves alone."""
+
+    asked: list[Any] = []
+
+    async def heads(keys: Any, **_k: Any) -> dict[Any, str]:
+        asked.extend(keys)
+        return {}
+
+    monkeypatch.setattr(M.embeddings, "head_sensitivities", heads)
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "version": 50})
+    superseded = {**_LIVE, "status": "superseded", "version": 30}
+    assert await M.mirror_status_to_embeddings([superseded], ch=ch) == 0
+    assert len(ch.live_emb()) == 1 and asked == []
+
+
+@pytest.mark.copy_head_check
+@pytest.mark.asyncio
+async def test_a_verdicts_copy_of_a_deleted_memorys_vector_is_retired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a verdict that lands after the memory's deletion leaves its copy of the
+    vector live where reads are not sequentially consistent by default."""
+
+    async def no_heads(_ch: Any, _keys: Any, _consistent: bool) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(M.embeddings, "_head_sensitivity", no_heads)
+    monkeypatch.setattr("server.memory.store.sql.read_your_writes_enabled", lambda: False)
+    ch = _RMTCH()
+    ch.emb.append({**_LIVE, "content_sha256": sha256_value("text")})
+    ch.remember([_judged_memory_row()])
+    await M.mirror_status_to_embeddings([_judged_memory_row()], ch=ch, judged=True)
+    assert ch.live_emb() == []
+
+
+@pytest.mark.asyncio
+async def test_a_deletion_by_key_reads_its_vectors_sequentially() -> None:
+    """Fails when the retirement of a deleted key's vectors can miss one written just before
+    on another replica: neither its writer nor the deletion would then retire it. A copy that
+    deletes nothing keeps its plain read."""
+    asked: list[str] = []
+
+    class _CH(_RMTCH):
+        async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            asked.append(sql)
+            return []
+
+    await M.retire_vectors_for_keys([(_KEY, 30)], ch=_CH())
+    vectors = [sql for sql in asked if "loom.memory_embeddings" in sql]
+    assert len(vectors) == 1 and "select_sequential_consistency" in vectors[0]
+    asked.clear()
+    await M.reemit_embedding_rows_for_keys([(_KEY, {"expires_at": None})], ch=_CH())
+    assert "select_sequential_consistency" not in asked[0]
 
 
 @pytest.mark.parametrize("site", ["restamp", "dim0_repair", "reindex_same_value"])

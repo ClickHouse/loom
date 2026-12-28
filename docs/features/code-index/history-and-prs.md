@@ -80,6 +80,12 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
+A GitHub entry's PRs, issues and review comments are read from the repository its
+`git_remote` names, whatever its `repo` says, and its links and citations name that one.
+Where `git_remote` is a path on the server, `repo` names the repository. Each sync and walk
+keeps its cursor for the repository it reads, so an entry whose remote names another one
+starts that one's window from the beginning, once.
+
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one
 folded entry per decision. The worker reads a PR's lexemes, linked issues and stored
@@ -145,28 +151,33 @@ wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it r
 The ledger keeps the first 2,000 characters of a description; when that excerpt was cut,
 the pass reads the full description again, at most 50 per entry and within the pass's
 time, and the rest wait for the next pass while the other PRs are derived: from the forge
-with the entry's token, in one request for the pull request that reads none of its
-files, or for an entry read from its mirror's history, from the merge commit's message in
-the mirror on the host that runs the pass. A forge answers 404 for a repository the
-token cannot see as it does for a pull request it no longer holds, so the pass reads the
-forge again only when the entry's sync in the same pass answered. A PR the forge then
-answers 404 or 410 for, or no longer reports merged, is derived from its stored text; any
-other forge or mirror failure stops the reads, and the rest wait. A pass that cannot read
-a description again (a forge entry without a token, a sync the forge refused, or a mirror
-on another host) derives a PR whose links are missing or behind its row from the stored
-text and records that the text was cut, so a later pass that can read the description
-derives the PR again; until then, a rewritten PR whose stored text was cut loses any link
-found past the cut. A cut text is read without the word it ends on, which may run on past
-the cut: `Closes #12` cut from `Closes #12345` closes nothing. When only the rule changed,
-such a pass derives a PR whose stored text is whole again and keeps the links of one whose
-stored text was cut. The pass tells a cut text by its size, 2,000 bytes or more: where no
-description can be read again, a whole text of many-byte characters keeps its links as a
-cut one does, and where one can, its stored row shows it whole and it takes none of the 50
-reads. Until an entry's catch-up completes, an older PR may be missing from closure. A
-pass after which the ledger is unchanged costs one aggregate read of it, and one whose new
-rows the sync already derived under the current rule costs a second, over the PRs'
-derivation records; otherwise, as for an entry that keeps cut PRs derived under an earlier
-rule, the pass reads every PR's version and record. Nothing reads the ledger's
+with the entry's token, in one request for the pull request that reads none of its files,
+or for an entry read from its mirror's history, from the merge commit's message in the
+mirror on the host that runs the pass. A forge answers 404 for a repository the token
+cannot see as it does for a pull request it no longer holds, so the pass reads the forge
+again only when the entry's sync in the same pass answered. A PR the forge then answers
+404 or 410 for, or no longer reports merged, is derived from its stored text; any other
+forge or mirror failure stops the reads, and the rest wait. A pass that cannot read a
+description again (a forge entry without a token, a sync the forge refused, or a mirror on
+another host) derives a PR whose links are missing or behind its row from the stored text
+and records that the text was cut, so a later pass that can read the description derives
+the PR again; until then, a rewritten PR whose stored text was cut loses any link found
+past the cut. When only the rule changed, such a pass derives a PR whose stored text is
+whole again and keeps the links of one whose stored text was cut. A cut text is read
+without the word it ends on, which may run on past the cut: `Closes #12` cut from
+`Closes #12345` closes nothing. The pass tells a cut text by its size, 2,000 bytes or
+more: where no description can be read again, a whole text of many-byte characters keeps
+its links as a cut one does, and where one can, its stored row shows it whole and it takes
+none of the 50 reads. Where an entry's name is not the one its remote has, every description
+is read again, and a PR closes nothing where the remote does not have it, merged it into
+another branch, or has it from an author the namespace keeps out. This check continues
+when the remote points back to the original repository because the ledger can still hold
+rows from the fork. Until an entry's catch-up
+completes, an older PR may be missing from
+closure. A pass after which the ledger is unchanged costs one aggregate read of it, and
+one whose new rows the sync already derived under the current rule costs a second, over
+the PRs' derivation records; otherwise, as for an entry that keeps cut PRs derived under
+an earlier rule, the pass reads every PR's version and record. Nothing reads the ledger's
 `linked_issues` column, and a row the worker writes leaves it empty.
 
 ### History stays inside the indexed head
@@ -495,8 +506,8 @@ values are tried in this order:
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
     `functions_for_paths`, `caller_counts`, `fan_in`, `git_diff`, `git_diff_since`,
-    `git_ls_tree`, `git_head:unread`, and `detect_lang` for a file read by its text whose
-    language rule's parse could not run);
+    `git_ls_tree`, `git_cat_file`, `git_head:unread`, and `detect_lang` for a file read by
+    its text whose language rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function and placed on no
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
@@ -505,7 +516,8 @@ values are tried in this order:
     place a line because rows of a file the request reads may not be the running parser's
     (below);
   - `symbols:drifted:<n>` for changed source files that differ between the diff's old side
-    and the commit the index rows are at, and whose lines are not placed there (below);
+    and the commit the index rows are at, and whose lines are not placed there, or whose
+    rows hold another version of the file than that commit's (below);
   - `symbols:ungraphed:<n>` for changed files the index holds no file row of, of a path
     the ingest reads for its symbols and does not refuse;
   - `symbols:index_error:<n>` for changed source files, or files in no language, whose
@@ -674,17 +686,23 @@ At most 50 such files of a brief are read, and a file is not placed when either 
 no file at its path, its change has more than 10,000 hunks, or the diff quotes its path (a
 name holding a quote, a backslash or a control character). Such a file whose lines are not
 placed, and every such file of an open PR, is `drifted`: the brief reads it as unread and
-places no line. A diff the caller sends (`pr_diff`) may name a base the mirror does not
-hold, so its drift is read off the blobs it names: a file is drifted when the old blob its
-`index` line names is not the file at the path its lines are placed on (its new path; its
-old one for a file the diff deletes) at the commit the rows are at (one `git ls-tree`). A
-file that arrives at its path (one the diff adds, or a rename's or a copy's new path) is
-drifted only when that commit holds another file there; with none, no row holds its lines. A
-file git names with no `index` line and no hunk (a rename, a copy or a mode change that
-changes no line) has no line to place, nor does a post-image sent with no diff. A file with
-hunks and no `index` line, as in a diff not made by git, is drifted, as is a file two
-sections of the diff change (a series of patches). A function the PR changes in a test file
-is not listed: it is no coverage obligation.
+places no line. So is a changed source file whose live row holds another blob than the file
+at the rows' commit: the reconcile's heal and the re-chunk write at the branch head while
+the ingest's walk is behind it, and a commit past the per-commit file cap leaves a file at
+an older blob, so its rows hold other lines. One `git cat-file --batch-check` reads those
+blobs, and a row the rows' commit wrote is not read against it. `degraded` then names
+`code_index: file_rows_drifted`, and the brief is served unstored until the rows catch up. A
+diff the caller sends (`pr_diff`) may name a base the mirror does not hold, so its drift is
+read off the blobs it names: a file is drifted when the old blob its `index` line names is
+not the file at the path its lines are placed on (its new path; its old one for a file the
+diff deletes) at the commit the rows are at (one `git ls-tree`). A file that arrives at its
+path (one the diff adds, or a rename's or a copy's new path) is drifted only when that
+commit holds another file there; with none, no row holds its lines. A file git names with no
+`index` line and no hunk (a rename, a copy or a mode change that changes no line) has no
+line to place, nor does a post-image sent with no diff. A file with hunks and no `index`
+line, as in a diff not made by git, is drifted, as is a file two sections of the diff change
+(a series of patches). A function the PR changes in a test file is not listed: it is no
+coverage obligation.
 
 A host without the repository's mirror starts no git for a brief it builds from the ledger
 or from a posted post-image, and no clone. `degraded` names each read it did not make with

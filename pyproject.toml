@@ -83,6 +83,11 @@ dependencies = [
   "asyncpg>=0.30",
   # The conflict resolver's sibling check and the Postgres memory authority's admission check.
   "numpy>=1.26",
+  # ICU's word break iterator for the query side of keyword search: it splits Chinese,
+  # Japanese, Thai, Lao, Khmer and Myanmar text into words with ICU's dictionaries, as
+  # ClickHouse's `icu` tokenizer splits the stored text (server/core/bm25.py). The wheels
+  # bundle ICU for Linux (glibc and musl, x86_64 and arm64), macOS and Windows.
+  "icu4py>=1.2",
   # lemmagen3 (the English lemmatizer) is the `[lemma]` extra below, not a
   # core dep. The lockfile ships wheels for CPython 3.12 through 3.14 on
   # macOS, Linux x86_64 and Windows. A platform with no wheel, such as Linux
@@ -92,7 +97,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.36.1"]
+contract = ["schemathesis==4.36.4"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -157,7 +162,7 @@ extractor = [
 # holds the same list. The server never imports them.
 transcriber = [
   "av>=19.1,<20",          # decoding; the image builds it from source on a decoders-only LGPL FFmpeg
-  "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
+  "httpx>=0.28,<0.30",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
   "onnxruntime==1.32.0",
@@ -315,6 +320,7 @@ markers = [
   "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",
   "address_history: a unit test that runs the record and the read of the person address history (off by default in unit)",
   "copy_rows: a unit test whose chunk writes insert their copy rows on the client it installs (dropped by default in unit)",
+  "extractor_ontology: a unit test that runs the entity extractor's read of each namespace's ontology snapshot (off by default in unit)",
 ]
 
 [tool.mypy]
@@ -485,6 +491,7 @@ exclude = [
   "server/code/domain/extract/tokenize.py",
   "server/code/domain/extract/tree_walk.py",
   "server/code/domain/extract/treesitter.py",
+  "server/code/domain/extract/ts_call_sites.py",
   "server/code/domain/extract/ts_config.py",
   "server/code/domain/extract/ts_receivers.py",
   "server/code/domain/extract/ts_reexports.py",

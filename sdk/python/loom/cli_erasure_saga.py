@@ -395,6 +395,9 @@ def _derived_lines(s: Mapping[str, Any]) -> list[str]:
         where = ", ".join(
             f"{_line(h.get('namespace'))}/{_escaped(h.get('source_uri'))}" for h in held
         )
+        # An older server names every one and answers no total.
+        if (more := int(s.get("held_derived_total") or 0) - len(held)) > 0:
+            where += f", and {more:,} more"
         lines.append(f"Derived documents waiting on legal holds: {where}")
     if behind := [m for m in s.get("mirror_lines") or [] if m.get("derived")]:
         counted = ", ".join(f"{_escaped(m.get('code'))} {int(m['derived']):,}" for m in behind)

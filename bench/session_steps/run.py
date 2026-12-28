@@ -4,7 +4,7 @@ Loom's plugin, and compares what a resolved session costs.
     export PYTHONPATH=$PWD
     python bench/issue_fix_long/run.py image                # the sandbox, shared with that bench
     python bench/session_steps/run.py qualify --chain <id>  # no agent: do the hidden tests decide?
-    python bench/session_steps/run.py settings >> .env        # then start the Loom stack
+    python bench/session_steps/run.py settings >> .env      # dedicated test server only
     python bench/session_steps/run.py index --chain <id>
     python bench/session_steps/run.py session --chain <id> --arm program --out var/steps \\
         --max-usd 200 --api-key-file <file>
@@ -35,6 +35,9 @@ The arms:
   program     this checkout's plugin with recall on a change of topic, recall after a failed
               command and the working tree sent
   irrelevant  as `program`, with prose about gardening, as long, in place of every recalled text
+
+Use a dedicated test server. The settings command prints LOOM_CH_ANALYSIS_ENABLED=true
+so the harness can check the first context.pack result through insights.query.
 
 An arm with a plugin gets a namespace that holds the chain's memories and belongs to the session
 alone; it is erased when the session ends. A row says whether the session was set up as its arm
@@ -685,9 +688,12 @@ def seeded(args: argparse.Namespace, chain: Chain | Record) -> Iterator[Loom]:
                 post, org=org, namespace=namespace, description="one session of a chain"
             ):
                 sys.exit(f"{namespace} is not registered at {args.server_url}")
+            # The admin's token is a bot's that has read nothing, and such a write declares
+            # where its content comes from: `labels: []`, from outside Loom.
+            writer = {"agent": "team", "labels": []}
             for memory in chain["memories"]:
                 waits = {"wait_for_verdict": True}  # for the status read below and the search
-                stored = post("memory.set", scope | {"agent": "team"} | memory | waits)
+                stored = post("memory.set", scope | writer | memory | waits)
                 if stored["status"] != "active":
                     sys.exit(f"{memory['memory_key']} was stored as {stored['status']}")
             packs()  # a server that cannot answer this fails here, before the session spends
@@ -918,6 +924,7 @@ def main() -> int:
 
     def settings(_: argparse.Namespace) -> int:
         print(long_task.settings([as_task(chain) for chain in Chains().listed]))
+        print("LOOM_CH_ANALYSIS_ENABLED=true")
         return 0
 
     def index(args: argparse.Namespace) -> int:

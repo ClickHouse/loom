@@ -14,10 +14,10 @@ import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, TypeGuard
 
 from server.core.datetimes import as_aware_utc, iso_utc_ms
-from server.core.errors import BadConfigError
+from server.core.errors import BadConfigError, ValidationError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
 from server.knowledge.domain.slack import (
@@ -29,6 +29,7 @@ from server.knowledge.domain.slack import (
 )
 from server.knowledge.domain.sources import (
     PRIVATE_CHANNEL_ID_RE,
+    WORKER_KIND,
     KnowledgeSource,
     recording_mirrored,
 )
@@ -59,6 +60,14 @@ BOT_THREADS_MIGRATION = 415
 # assigned to a worker subject are written only once every live replica runs it, since an
 # older build applies neither (schemas/migrations/421_source_controls_backfill.sql).
 SOURCE_BACKFILL_MIGRATION = 421
+# The migration that adds a source's disclosure option: `off` is stored only once every live
+# replica runs it, since an older build rewrites a controls row without the column, which
+# would turn disclosure back on (schemas/migrations/483_source_disclosure.sql).
+DISCLOSURE_MIGRATION = 483
+# A source's disclosure option: whether a person who holds the declassify role on its
+# collection, and whom an item's list admits, may publish a row drawn from its items to
+# readers the list does not admit. '' stores the default, `declassify_role`.
+DISCLOSURE_OPTIONS = ("declassify_role", "off")
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
@@ -73,12 +82,11 @@ ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a 
 NO_TRANSCRIPTS = frozenset({"notion", "linear", "github"})  # retention names `all` there
 # The kinds that retire on evidence anyway.
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack", "github"})
-# The kind of a source assigned to a worker subject (`sources.is_assigned`).
-ASSIGNED_KIND = "mcp"
-# The kinds whose turn feeds every listed item to the gate before its fetch; an assigned
-# source's uploads pass the gate at the put.
+# The kinds whose turn feeds every listed item to the gate before its fetch; the uploads
+# of a source assigned to a worker subject (`sources.is_assigned`), of kind WORKER_KIND,
+# pass the gate at the put.
 RETENTION_KINDS = frozenset(
-    {"recording", "gdrive", "notion", "linear", "slack", "github", ASSIGNED_KIND}
+    {"recording", "gdrive", "notion", "linear", "slack", "github", WORKER_KIND}
 )
 # The kinds whose retention above 0 waits for the fleet, and the migration it waits for.
 RETENTION_GATES: Final[Mapping[str, int]] = {"github": GITHUB_RETENTION_MIGRATION}
@@ -223,6 +231,17 @@ class Controls:
     # '' for off: carried as it is, never decoded here, so a value this build cannot read
     # unfurls nothing and blocks nothing else.
     unfurl_json: str = ""
+    # Whether rows drawn from the source's items may be disclosed: `declassify_role`
+    # (the default) or `off`.
+    disclosure: str = "declassify_role"
+    # The source's mining options as stored (`mining_options`), '' for none: carried as it
+    # is, so a write of another control keeps them.
+    mining_json: str = ""
+
+    @property
+    def discloses(self) -> bool:
+        """Whether a row drawn from the source's items may be disclosed."""
+        return self.disclosure != "off"
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
@@ -281,6 +300,16 @@ def defaults(kind: str, source_id: str) -> Controls:
     return Controls(source_id=source_id, retention_scope=resolve_scope(kind, ""))
 
 
+def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+    """The disclosure option a controls row stores for the source `source_id`: the default
+    with no row or a row of another source id, and `off` for a value this build does not
+    write, so an unreadable option discloses nothing."""
+    if row is None or str(row.get("source_id") or "") != source_id:
+        return "declassify_role"
+    value = str(row.get("disclosure") or "") or "declassify_role"
+    return value if value in DISCLOSURE_OPTIONS else "off"
+
+
 class StoredControls(NamedTuple):
     controls: Controls
     raw_scope: str  # '' when no call sent a scope: NO_TRANSCRIPTS kinds need an explicit `all`
@@ -301,6 +330,7 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         version = int(row["version"])
         policy = str(row["secret_policy"] or "")
         patterns = row["secret_allow_patterns"]
+        disclosure = str(row["disclosure"] or "") or "declassify_role"
         if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
             raise TypeError("secret_allow_patterns")
         authors = _strings_of(row["exclude_authors"])
@@ -332,8 +362,10 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
     ):
         raise ControlsUnreadable("an excluded author this build does not write")
     _check_bot_threads(bot_threads, kind)
-    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != ASSIGNED_KIND):
+    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != WORKER_KIND):
         raise ControlsUnreadable("a backfill window out of range")
+    if disclosure not in DISCLOSURE_OPTIONS:
+        raise ControlsUnreadable("a disclosure option this build does not write")
     controls = Controls(
         source_id,
         days,
@@ -347,8 +379,141 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         bot_threads,
         backfill,
         str(row.get("unfurl_json") or ""),
+        disclosure,
+        str(row.get("mining_json") or ""),
     )
     return StoredControls(controls, raw, version)
+
+
+def mining_options(raw: str) -> dict[str, Any]:
+    """A source's stored mining options (`Controls.mining_json`): {} for none, and for a
+    value this build cannot read, which mines nothing."""
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def mining_switch(raw: str) -> bool:
+    """Whether the stored mining options `raw` turn mining on: off when absent or
+    unreadable."""
+    return mining_options(raw).get("mine_decisions") is True
+
+
+def mining_json_of(row: Mapping[str, Any] | None, *, kind: str, source_id: str) -> str:
+    """The mining options a source's stored controls `row` holds, as stored: '' with no
+    row, and for a row that does not decode, whose source reads as having none."""
+    if row is None:
+        return ""
+    try:
+        return decode_controls(row, kind=kind, source_id=source_id).controls.mining_json
+    except ControlsUnreadable:
+        return ""
+
+
+# The container fields a selection names (`mining.SELECT_FIELDS` says how each matches).
+MINING_SELECT_FIELDS: Final = frozenset({"channels", "projects", "labels"})
+
+
+@dataclass(frozen=True)
+class MiningOptions:
+    """A source's mining options as stored (`Controls.mining_json`): its daily budget and
+    quiet period (None takes the deployment's), the containers mined, by field (none
+    named mines every one), and the facet rules that keep a document out, each a facet
+    with the values that match it. A field a build cannot read reads as unset, a
+    selection's field outside MINING_SELECT_FIELDS included: only an update the wire
+    model checked writes one."""
+
+    daily_budget_usd: float | None = None
+    quiet_period_s: int | None = None
+    select: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    exclude: tuple[tuple[str, frozenset[str]], ...] = ()
+
+    @classmethod
+    def parse(cls, raw: str) -> MiningOptions:
+        return cls.of(mining_options(raw))
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any]) -> MiningOptions:
+        """The options a source's decoded mining options (`mining_options`) hold."""
+        budget, quiet = stored.get("daily_budget_usd"), stored.get("quiet_period_s")
+        return cls(
+            float(budget) if _non_negative(budget) else None,
+            quiet if _non_negative(quiet) and isinstance(quiet, int) else None,
+            _selection(stored.get("select")),
+            _exclusions(stored.get("exclude")),
+        )
+
+    def budget_usd(self, default: float) -> float:
+        """What the source may spend mining in a UTC day: its own budget, else `default`
+        (the deployment's). 0 pauses its mining."""
+        return default if self.daily_budget_usd is None else self.daily_budget_usd
+
+    def quiet_s(self, default: int) -> int:
+        """The seconds a thread of the source waits after its last message before it is
+        mined: its own quiet period, else `default` (the deployment's)."""
+        return default if self.quiet_period_s is None else self.quiet_period_s
+
+
+def _non_negative(value: Any) -> TypeGuard[int | float]:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value >= 0
+
+
+def _texts_of(value: Any) -> frozenset[str] | None:
+    """A stored list of texts as a set; None for anything else or an empty list."""
+    if not isinstance(value, list) or not value or not all(isinstance(v, str) for v in value):
+        return None
+    return frozenset(value)
+
+
+def _selection(value: Any) -> dict[str, frozenset[str]]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        f: texts
+        for f, v in value.items()
+        if f in MINING_SELECT_FIELDS and (texts := _texts_of(v)) is not None
+    }
+
+
+def _exclusions(value: Any) -> tuple[tuple[str, frozenset[str]], ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        (r["facet"], texts)
+        for r in value
+        if isinstance(r, dict)
+        and isinstance(r.get("facet"), str)
+        and (texts := _texts_of(r.get("values"))) is not None
+    )
+
+
+def merge_mining(
+    stored: Mapping[str, Any], sent: Mapping[str, Any], reset: Iterable[str]
+) -> dict[str, Any]:
+    """The mining options an update stores: `stored` with each field of `sent` replacing
+    its value (a selection and the exclusions whole) and each field named in `reset`
+    dropped, so it reads as the deployment's default (a budget, a quiet period) or as none
+    (a selection mines every container, and nothing is excluded). Every other stored key,
+    the switch and any a later build wrote included, is kept. A field both sent and reset
+    is refused (`require_unconflicted`)."""
+    require_unconflicted(sent, reset)
+    dropped = set(reset)
+    return {**{k: v for k, v in stored.items() if k not in dropped}, **sent}
+
+
+def require_unconflicted(sent: Mapping[str, Any], reset: Iterable[str]) -> None:
+    """Refuse mining options that name a field both in `sent` and in `reset` (422
+    `mining_reset_conflict`): whether to set it or go back to the default is unsaid."""
+    if both := sorted(set(reset) & set(sent)):
+        raise ValidationError(
+            f"mining: {', '.join(both)} is both sent and named in reset; send a value to "
+            "set it, or name it in reset to go back to the default",
+            reason="mining_reset_conflict",
+        )
 
 
 def _strings_of(raw: Any) -> tuple[str, ...]:

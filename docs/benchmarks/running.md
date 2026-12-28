@@ -569,17 +569,62 @@ replica serves the listing the spec pins.
      --trust-snapshot bench/out/trust_snapshot.json
    ```
 
-Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
-verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
-twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+Each `--items` line is `{id, cohort, question, gold}`, and no id is listed twice. A
+person wrote or verified the gold of each item an answer names
+([gold](./methodology.md#gold-a-person-wrote-or-verified)); an item no answer names is not
+judged. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
 `arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
 reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
 answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
 answer with its repeat labels, each claim's decision and citations and no answer text, and
-`run.json` with the spend and the counts by reason. `gate` always prints the verdict
-block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
-of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
-that judges one item and trial twice, or rows of a `--record-confidence` run.
+`run.json` with the spend and the counts by reason. The gate clusters by item, so over
+fewer than 50 items its verdict reads the [few-cluster rule](./methodology.md#few-clusters).
+`gate` always prints the verdict block, and exits 0 on pass, 1 on fail, 3 on any other
+verdict and 2 when it refuses: rows of two judges, rows whose judge is not the one
+`--spec` and `--scoring` describe, an arm that judges one item and trial twice, rows of a
+`--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
+or names an item `--items` lacks.
+
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial that broke before an answer, so an item whose every trial broke in
+both arms counts in its cohort as in the pooled gate. A cohort of 30 items or more
+(`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
+reported: it prints the block's run health and intervals, the judge-calibrated one and the
+one over stable items included, and no verdict. Only the pooled verdict sets the exit
+code. A judgments line without a cohort refuses, and so does one whose cohort is not its
+item's in `--items`, as an items file other than the judged one can hold: that item would
+count in two cohorts.
+
+`answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
+folder as an `--answers` file, and calls no model. Its `--items` is the items file the run
+read (`read_surface.py run --items`), which is then the `--items` file of `run` and `gate`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
+  --from-run /tmp/read_surface/run --items items.jsonl --out bench/out/answers.jsonl
+```
+
+Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
+`item_id`, its arm and trial, the text of the transcript's last assistant turn, its
+`model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
+request of the run. A trial only the run's label judge failed to grade answered and is
+written. Two kinds of trial are left out and printed apart:
+
+- The trials of an item whose gold no person wrote or verified, such as one a read-surface
+  run plans without gold, printed once per item with the reason. No answer names the item,
+  so `run` does not read its gold.
+- The trials that broke before an answer, printed with their reasons. Given the run
+  folder as `--from-run`, the gate counts each as a broken run of its arm, under
+  `--gate-failure-limit`, as the run's own gate does. Without it the gate withholds a
+  comparison in which one arm lacks an item and trial the other answered
+  ([run health](./methodology.md#run-health)).
+
+The command exits 2 with nothing written when `--items`, the plan or `trials.jsonl`
+cannot be read, a trial's item is not in `--items`, a transcript is missing or does not
+hold a trial's messages, its answer does not hash to the trial's `answer_sha256`, or a
+trial makes no valid `--answers` line, such as one whose answer is over 20,000
+characters. It does not read `proofs.json`: gate only arms whose proof passed.
 
 A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
 identity the checker reports) and a second family to ask after it (`second_family`); the
@@ -658,9 +703,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \
 loom suites submit bench/out/claims/results.json --namespace <ns> --apply
 ```
 
-It exits 2 with nothing written when the rows name no judge or two, or when the file
-holds several arms and `--arm` names none ([release-tier
-results](../features/regression-suites.md#release-tier-results)).
+It exits 2 with nothing written when the rows name no judge or two, when they judge one
+item and trial twice, or when the file holds several arms and `--arm` names none
+([release-tier results](../features/regression-suites.md#release-tier-results)).
 
 ### Replaying a ranking-neutral change
 
@@ -834,12 +879,16 @@ field: a read that names a consumer, by its token's `consumer` claim or a `consu
 field in an arm, may credit recall to the memory rows it serves, and a read that names
 none credits none. A server setting, such as a fusion weight, changes between runs
 rather than within one: sweep once before the change and once after, then gate the two
-saved reports, paired by question, with no server:
+saved reports, paired by question, with no server. Start the second sweep once
+`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and a second more have passed since
+`loom settings set`, as for [`retrieval_gate.py`](#document-search): until its next
+re-read a replica answers under the previous value.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
   --token "$TOK" --out /tmp/sweep_before.json
 loom settings set <setting> <value>
+sleep 11  # LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS at its default, and a second for the re-read
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py --dataset ds.json \
   --token "$TOK" --out /tmp/sweep_after.json
 PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
@@ -847,8 +896,12 @@ PYTHONPATH=$PWD .venv/bin/python bench/relied_on_sweep.py \
 ```
 
 Each report records `questions_sha256`, the digest of every question's query, gold keys
-and kind in dataset order. `--compare-runs` exits 2 when the two digests differ, or when
-the reports read another `--top-k`; the path the dataset was read from is not compared.
+and kind in dataset order, with the `--top-k`, `--op` and `--namespace-scope` it read.
+`--compare-runs` exits 2 when the two digests differ, when the reports read another
+`--top-k`, `--op` or `--namespace-scope`, or when a report lacks one of them or a
+baseline row lacks its `ranks`; the path the dataset was read from is not compared. A
+report records no setting value, so nothing refuses a pair the change never reached: two
+sweeps under one value give deltas of 0, which pass a negative `--min-lb`.
 
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
@@ -1044,6 +1097,57 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
   --classes identifier_only,identifier_with_meaning --identifier-gate \
   --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
 ```
+
+#### Vector width
+
+`--prefix-dims DIMS`, on `beir_knowledge.py` or `knowledge_retrieval.py`, asks whether
+document search at the first DIMS coordinates of the embedder's vectors, renormalised,
+answers as well as search at their full width. It asks no server:
+
+- each document is cut into the windows a first write of it cuts;
+- each window and each judged query are embedded once, at the full width, by the embedder
+  the settings name (`LOOM_EMBEDDING_MODEL`);
+- each query ranks every window by an exact cosine scan twice, at the full width and at
+  the prefix, cut as the server cuts a `prefix:<dims>:<model>` vector.
+
+The two reports go beside `--out` (`scifact.3072.json` and `scifact.1024.json`) and differ
+in `params.dims` alone, so `retrieval_gate.py --arm-field dims` judges them. The harness
+prints that verdict and exits as the gate does. A fake embedder, a prefix not below the
+model's width and the flags of a server run (`--param`, `--op`, `--setting`, `--phase`,
+`--namespace`) are refused. The vectors stay under `bench/datasets/vectors/`
+(git-ignored), each batch named by model, width and texts, so a second run or another
+width embeds nothing and a stopped run embeds only the batches it had not kept. With the
+provider key in the environment:
+
+```bash
+export LOOM_EMBEDDING_MODEL=text-embedding-3-large
+for d in scifact nfcorpus arguana fiqa scidocs; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch $d
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/$d \
+    --prefix-dims 1024 --out /tmp/prefix_$d.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/prefix_scifact.3072.json /tmp/prefix_scifact.1024.json --arm-field dims
+```
+
+The scan measures the width alone, not the deployed search: no lexical leg, reranker or
+approximate index. The committed run is in
+[results](./results.md#document-search-at-a-1024-dimension-prefix).
+
+`--sign-codes DIMS` on `beir_knowledge.py` reads the same windows and vectors and asks
+whether a content shard's stored form keeps the scan's nearest windows. Each window's
+DIMS-prefix becomes the int8 vector of record and its sign code, as a writer stores them,
+and the harness prints two recall@10 figures with the gate's verdict
+(`bench/sign_codes.py`): the exact int8 scan against the exact float scan, and the best
+1,000 windows by code score rescored by int8 against the exact int8 scan. It exits 0 only
+when both pass, and writes its report to `--out`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --sign-codes 1024 --out /tmp/sign_codes_scifact.json
+```
+
+The committed run is in [results](./results.md#vectors-of-record-and-sign-codes).
 
 ### Windows per content class
 
@@ -1719,9 +1823,10 @@ Once every pair is measured, remove the harness ClickHouse and its data:
 `bench/documents_scale.py` loads ([results](./results.md#load-mix)). It spends: each
 replayed `assistant.ask` calls the server's model, so the run takes a spend cap and
 stops starting requests once the org's recorded provider spend reaches it. Point it at a
-private ClickHouse the run may load, and at a server from source with auth on,
+private ClickHouse the run may load. Start a dedicated server from source with auth on,
 background workers off, `LOOM_EMBEDDING_MODEL=fake-ngram-3072` and
-`LOOM_EMBEDDING_DIM=3072`:
+`LOOM_EMBEDDING_DIM=3072`. Set `LOOM_CH_ANALYSIS_ENABLED=true` on that server for
+the `insights.query` calls in the mix.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
@@ -1792,6 +1897,21 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+To measure searches while a ClickHouse replica restarts, pass `--restart-command`, a
+shell command that restarts one replica and exits 0 once it answers again, with
+`{replica}` where its name goes, and `--restart-replica`. The run starts it once,
+`--restart-at` seconds into the schedule (1,500 by default), and judges the searches of
+the 10 minutes after it in the `restart` row. A command still running after those 10
+minutes is stopped, with every process it started, and withholds the row. A restart
+whose 10 minutes end past `--sustain-s` refuses the setup. The command is the
+operator's: the harness only runs it.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
+    --tokens tokens.json --spend-cap-usd 150 \
+    --restart-command 'docker restart {replica}' --restart-replica clickhouse-2
+```
+
 ### Documents scale ladder
 
 `bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at
@@ -1827,7 +1947,9 @@ anything, which the code index's 14-hour pass deadline makes it do, and ends the
 leg with an error when the org_delete job's record names such a wait (a worker that had not
 run a pass before the loads is not seen until then). It also refuses a ClickHouse that
 publishes no CPU quota (`CGroupMaxCPU`), since a time is fit only over rungs on one service
-size. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
+size, and one whose database has not applied migration 441 (`chunk_vectors_in_copy.sql`),
+since the load stores each chunk as a server that applied it does, its vector in its copy
+row alone: run each hosted rung against a server whose build applied it. `H2` and `H3` also take the earlier rungs' outputs (`--predictions`, once each), whose
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
@@ -2506,6 +2628,9 @@ line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one fa
 2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
 answers nor writes rows: those stay the run's.
 
+The claim verifier judges a run's answers too: `claim_verifier.py answers --from-run`
+writes them as its `--answers` file ([claim verifier](#claim-verifier)).
+
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
@@ -2530,7 +2655,9 @@ again in the same pull request. `--fixture <dir>` scores another labelled set in
 three files, and `--out <file>` writes the rows as JSON. The page reports the committed
 fixture alone, so `--write-doc` or `--check-doc` with another fixture exits 2, and that
 set's rows go only to the terminal or `--out`. A fixture file the harness cannot read
-exits 2, naming the file and line.
+exits 2, naming the file and line, and so does a label that an extractor it names could
+never assert: a link from an item to itself, or a relation the extractor has no output
+of. A blank line in a JSONL file is skipped.
 
 ### Measured-goal report
 
@@ -2640,25 +2767,25 @@ PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend
   --base-url http://localhost:7777 --out /tmp/decision_strata
 ```
 
-It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
-fails `check`, and when `--out` holds a run. It registers a bench namespace, reads
-`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once per run
-origin with that `origin` named. It refuses with exit 2, before it loads any item, when the
-deployment reads no file of a run origin's format or could not read the extractor that
-says so, when the review queue refuses a run origin, or when an answer names a field the
-run sent in `ignored_args`. It then uploads the items and reads each upload's ingest every
-30 seconds. The server serves no mining state of uploads, so once they are ingested the
-review queue, read with `origin` unset, must list a decision and read the same for
-`--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
-the namespace's spend past the cap, a failed ingest, a request that failed after its
-retries, or a decision served under an origin the run did not load or other than that of
-the item it was mined from, the run is `broken`, scores nothing and exits 2. However the
-run ends, it turns upload mining off, so a namespace kept with `--keep` mines nothing more.
-The run reads the spend after each upload and at each 30-second poll and sets no cap on the
-server, so it can pass the cap by what mining spends between two reads. It writes
-`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
-registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
-defaults to `LOOM_ORG`, else `bench`.
+It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when `--settle-s`
+is not below `--timeout-s`, when the gold set fails `check`, and when `--out` holds a run.
+It registers a bench namespace, reads `knowledge.formats`, turns upload mining on and reads
+`decision.review_queue` once per run origin with that `origin` named. It refuses with exit
+2, before it loads any item, when the deployment reads no file of a run origin's format or
+could not read the extractor that says so, when the review queue refuses a run origin, or
+when an answer names a field the run sent in `ignored_args`. It then uploads the items and
+reads each upload's ingest every 30 seconds. The server serves no mining state of uploads,
+so once they are ingested the review queue, read with `origin` unset, must list a decision
+and read the same for `--settle-s` (600), longer than the mining worker's period. Past
+`--timeout-s` (3600), with the namespace's spend past the cap, a failed ingest, a request
+that failed after its retries, or a decision served under an origin the run did not load or
+other than that of the item it was mined from, the run is `broken`, scores nothing and
+exits 2. However the run ends, it turns upload mining off, so a namespace kept with
+`--keep` mines nothing more. The run reads the spend after each upload and at each
+30-second poll and sets no cap on the server, so it can pass the cap by what mining spends
+between two reads. It writes `results.json` and `report.md` to `--out` and erases the
+namespace unless `--keep`, which registers it so the idle cleanup leaves it.
+`--origins meeting` runs one origin; `--org` defaults to `LOOM_ORG`, else `bench`.
 
 To gate a run and commit its result:
 
@@ -2768,7 +2895,8 @@ present: on `knowledge.get`, `links`, `explain`, `items`, `fresh`, `include_turn
 reads the present, and its row says `as_of: "live"`, since its figure may differ by time.
 A `knowledge.search` check sends `rerank: "none"`, so no check calls a model, and
 `namespace_scope: "this"` unless it sets the field, so it reads the namespace it names
-alone whether or not it is timed, as phase 2 does.
+whether or not it is timed, as phase 2 does. A live check of a collection also reads the
+collections inside it the caller reads, which a timed check leaves out.
 `search.query` is not among the ops: it takes no `rerank`, and its legs rerank and expand
 the query as the deployment's defaults say.
 
@@ -3162,6 +3290,10 @@ and the first bug again. Before the fourth prompt the runner breaks the test set
 the eight notes in the session's memory says how to repair it
 ([what is measured](./methodology.md#sessions-of-five-turns)).
 
+Use a dedicated test server. The plugin arms call `insights.query` to check the first
+`context.pack` result. Start the offline server with `LOOM_CH_ANALYSIS_ENABLED=true`.
+The `settings` command for a paid run prints that line for the test stack's `.env`.
+
 The offline run needs a server from this checkout with auth on, whose `LOOM_JWT_SECRET` and
 `LOOM_CH_*` are in this shell too, `node`, and the agent client. It takes the made-up chain of
 `fixture-chain.json` and a scripted model, needs no container and no key, and its dollars mean
@@ -3487,7 +3619,9 @@ These read data that belongs to a deployment and never enters the repository:
 - `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py`: a hand-labelled
   `--dataset` over an existing corpus; they seed nothing.
 - `relied_on_set.py`: `loom.search_trace_log` and `loom.memory_usage_events`, written to
-  `bench/datasets/relied_on/`.
+  `bench/datasets/relied_on/`; with `--kind document`, `loom.read_receipts` and
+  `loom.citation_credits` for the runs a `--queries` file names, written to
+  `bench/datasets/relied_on_documents/`.
 - `tracker_similar_bench.py`: gold from the tracker source through Loom's read-only client
   (`--env-file` names the credentials).
 - `clickgap_code_replay.py`, `clickgap_golden_replay.py`, `clickgap_migration_validate.py`:

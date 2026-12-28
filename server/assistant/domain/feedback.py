@@ -7,7 +7,7 @@ notes. Pure: the store builds the rows, the app layer decides who may label and 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal
@@ -29,8 +29,15 @@ EPOCH: Final = datetime(1970, 1, 1)  # closed_at of an open label
 # description of `since` states as 30 days; a caller widens it with `since`
 LIST_WINDOW_DAYS: Final = 30
 MAX_LIST_LIMIT: Final = 200  # not a setting: the most answers one list page holds
+MAX_DRAFTS_PER_LABEL: Final = 16  # not a setting: bounds one label's report writes
+# The labels a thumbs-down sends: with a note, each one waits for the home namespace's
+# admins as an answer report. The store's `OPEN_REPORT_SQL` writes them as literals, so
+# each is a plain word.
+REPORT_LABELS: Final = ("wrong", "partly_correct", "unsure")
 # A person's label outranks automation's, which outranks the judge's.
 _RANK: Final[Mapping[str, int]] = {"person": 3, "automation": 2, "judge": 1}
+# A person's labels that credit the items the answer cited: their word that it is right.
+CREDITING_LABELS: Final = frozenset({"correct", "partly_correct"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +51,9 @@ class CitedItem:
     chunk_idx: int  # -1 for a whole item or a memory
     verified: bool
     doc_id: str = ""  # the copy knowledge.get served; '' when found by search only
+    # The citation carried a quote the item holds: verified when the answer completed, and
+    # what the answer's citation credits take. Not stored on the answer row.
+    quoted: bool = False
 
     def as_tuple(self) -> tuple[str, str, str, int, int, int, str]:
         """The stored tuple, in the column's field order."""
@@ -73,8 +83,9 @@ class FinishedAnswer:
 
 @dataclass(frozen=True, slots=True)
 class AnswerRecord:
-    """An answer row as stored: what a label is checked against and copies. Its
-    citations are not read: a label keeps none."""
+    """An answer row as stored: what a label is checked against and copies, and the items
+    the answer cited, on which a person's `wrong` files review drafts. A label keeps no
+    citation."""
 
     org: str
     home: str
@@ -82,6 +93,7 @@ class AnswerRecord:
     answered_at: datetime
     answer_sha256: str
     namespaces_read: tuple[str, ...]
+    citations: tuple[CitedItem, ...]
     audience: str
     user_id: str
     actor: str
@@ -128,10 +140,39 @@ def effective_label(rows: Sequence[LabelRow]) -> LabelRow | None:
     )
 
 
-def note_visible(
-    *, admin_of_home: bool, reach: Mapping[str, bool | None], namespaces_read: Sequence[str]
-) -> bool:
-    """Whether a caller may read the notes on a run: they administer its home namespace and
-    `reach` says True for every namespace the answer read. A name missing from `reach`, or
-    one whose check could not be verified (None), withholds the notes."""
-    return admin_of_home and all(reach.get(n) is True for n in namespaces_read)
+def note_visible(*, readable: Collection[str], namespaces_read: Sequence[str]) -> bool:
+    """Whether an admin of a run's home namespace, as the op's gate admitted the caller,
+    may read the notes on it: they read every namespace the answer read (`readable`, the
+    names whose check said yes). One refused or unverified withholds the notes."""
+    return all(n in readable for n in namespaces_read)
+
+
+def opens_answer_report(*, labeler_kind: str, label: str, has_note: bool, closed: bool) -> bool:
+    """Whether a label waits for the home namespace's admins as an answer report: a
+    person's `wrong`, `partly_correct` or `unsure` with a note, not closed."""
+    return labeler_kind == "person" and label in REPORT_LABELS and has_note and not closed
+
+
+def draft_targets(citations: Sequence[CitedItem]) -> list[CitedItem]:
+    """The cited items a person's `wrong` files a review draft on: each verified item at a
+    known version once, in citation order, at most `MAX_DRAFTS_PER_LABEL`."""
+    targets: dict[tuple[str, str, str, int], CitedItem] = {}
+    for c in citations:
+        if c.verified and c.version > 0:
+            targets.setdefault((c.kind, c.namespace, c.item_key, c.version), c)
+            if len(targets) == MAX_DRAFTS_PER_LABEL:
+                break
+    return list(targets.values())
+
+
+def answer_problem(run_id: str, item: CitedItem) -> str:
+    """The problem text of a review draft on `item`: the label, the run and where a note
+    can be read. It never holds the note, and never names the namespace the answer was
+    asked in, which an admin of the cited item's namespace may not read."""
+    what = "revision" if item.kind == "document" else "version"
+    return (
+        f"A person labelled an assistant answer wrong (run {run_id}); the answer cited "
+        f"this {item.kind} at {what} {item.version}. A note the person wrote, if any, is "
+        "in the Review queue, Reports, Answers view of the namespace the answer was asked "
+        "in, for that namespace's admins."
+    )

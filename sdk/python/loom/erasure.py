@@ -588,16 +588,18 @@ class ErasureClient:
         step that found it (`matched_ids`, in clear for you only), a repository's
         change-history rows by their login (`code_rows`), the mirrors of per-item sources,
         what could not be checked, names they may appear under, titles naming them,
-        documents on legal hold, the decisions that quote or name them, and the forms a
-        text may name them by (`search_forms`). `upstream_ids` are KIND:ID accounts: a
-        code-host login (github:octo), which finds change-history rows, or a user id
-        (github:id:<number>, linear:<user id>, notion:<user id>), which finds the issues,
-        comments and pages it wrote. `left_out_slack_user_ids` are member ids the preview
-        found from an email that are not this person's: no block matches by them, and the
-        request `speaker_request_from_preview` builds leaves them out. `["*"]` searches
-        every namespace with meetings, chats or their change history (org admin); past the
-        setting `erasure_preview_org_max_namespaces` it is refused 422
-        `preview_org_too_large`, so name the namespaces, 500 a call.
+        documents on legal hold, the decisions that quote or name them, the documents,
+        memories and shadow rows built from their items that quote or name them
+        (`derived_rows`), and the forms a text may name them by (`search_forms`).
+        `upstream_ids` are KIND:ID accounts: a code-host login (github:octo), which finds
+        change-history rows, or a user id (github:id:<number>, linear:<user id>,
+        notion:<user id>), which finds the issues, comments and pages it wrote.
+        `left_out_slack_user_ids` are member ids the preview found from an email that are
+        not this person's: no block matches by them, and the request
+        `speaker_request_from_preview` builds leaves them out. `["*"]` searches every
+        namespace with meetings, chats or their change history (org admin); past the setting
+        `erasure_preview_org_max_namespaces` it is refused 422 `preview_org_too_large`, so
+        name the namespaces, 500 a call.
         Changes nothing in the sources: it writes an audit row with hashed identifiers and
         its record (addresses and hashes, kept 90 days), and answers the record's
         `preview_id`, which `speaker_request_from_preview` puts in the erasure request.

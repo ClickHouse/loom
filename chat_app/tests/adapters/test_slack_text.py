@@ -99,6 +99,11 @@ def _answer_item(header: tuple[Any, ...] = ()) -> dict[str, Any]:
     body, tail = compose.answer_document(
         answer, parsed, numbered, ui=UiConfig(), home="handbook", header=header
     )
+    return _posted(body, tail)
+
+
+def _posted(body: list[ir.Block], tail: list[ir.Block]) -> dict[str, Any]:
+    """An answer post of `body` and `tail` in one message, as the thread read returns it."""
     [part], _ = split.parts(body, tail, blocks.LIMITS, omission=lambda chars: ir.Rule())
     [rendered] = inventory.render_parts(adapter(Api()), "answer", [part], {})
     payload = {"run_id": "run-1", "turn_id": "turn-1", "part": "answer", "seq": "1/1"}
@@ -127,6 +132,25 @@ async def test_the_app_s_answer_reads_as_its_text_and_its_sources_titles(header:
         "answer",
         "",
     )
+
+
+async def test_the_app_s_answer_reads_without_its_omitted_line_or_small_print() -> None:
+    cited = AssistantCitation(
+        "doc", "[doc:a]", True, ref="a", title="Deploy handbook", link="https://wiki.example.com/a"
+    )
+    answer = AnswerResult(
+        "Deploys freeze on Fridays [doc:a].", "run-1", "ok", (cited,), support="unsupported"
+    )
+    numbered_text, numbered = sources.number(answer.text, answer.citations)
+    ui = UiConfig(dashboard_url="https://loom.example.com")
+    parsed = compose.parse(answer, numbered_text, ui)
+    body, tail = compose.answer_document(
+        answer, parsed, numbered, ui=ui, home="handbook", files=("plan.pdf",)
+    )
+    omitted = compose.omission(1234, ui=ui, home="handbook", run_id="run-1")
+    found = await text.render("D1", _posted([*body, omitted], tail), NAMES)
+    assert found is not None
+    assert found.text == "Deploys freeze on Fridays [1].\nSources: Deploy handbook"
 
 
 async def test_a_message_reads_with_its_attachments_and_its_author_s_name() -> None:

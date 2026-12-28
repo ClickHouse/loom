@@ -310,7 +310,9 @@ class _Mirrored(_Held):
 
 async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(password: Path) -> None:
     """Fails when a mirrored turn sends a row without a usable list, does not count it by
-    its reason, ends on it, or sends a fresh row without the list it carries."""
+    its reason, ends on it, sends a fresh row without the list it carries, or reads the
+    body of a row the listing already showed has no list or one too old: such a row is
+    never stored, so every turn would read its body again."""
     now = int(time.time() * 1000)
     rows = [
         _acl_row("emails", now - 60_000, acl_emails=["pat@example.com"]),
@@ -321,7 +323,9 @@ async def test_a_mirrored_turn_sends_each_fresh_list_and_counts_the_rest(passwor
     for n, row in enumerate(rows):
         row.at = START_MS + n
     loom = _Mirrored()
-    report = await _turn(loom, Table(rows), _per_document(password))
+    table = Table(rows)
+    report = await _turn(loom, table, _per_document(password))
+    assert sorted(values["id"] for values in table.of("body")) == ["emails", "groups"]
     assert (report.error, report.outcome) == ("", "done")
     counts = report.counts
     assert (counts["uploaded"], counts["access_missing"], counts["acl_stale"]) == (2, 1, 1)
@@ -470,7 +474,7 @@ async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_pa
         pages = await _listed(table.reader(profile(password)))
     assert not pages[-1].complete and len(_ids(pages)) == 5
     assert ("table snapshot changed during its listing" in caplog.text) is changed
-    assert caplog.text.count("table row count unread") == (not changed)
+    assert caplog.text.count("table row count unread") == (0 if changed else 1)
 
 
 async def test_a_first_page_that_names_no_count_sends_no_end_count(

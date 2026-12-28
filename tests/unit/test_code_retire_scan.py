@@ -381,3 +381,42 @@ def test_an_owed_record_is_settled_when_no_scan_is_due(monkeypatch: pytest.Monke
     _pass(repo, pages=5)
     assert settled == [{"src/f01.py": []}] and repo.pages == []
     assert w._RETIRE_SCAN_KEY not in repo.state
+
+
+def test_only_the_batch_the_scan_retires_runs_its_step_at_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scan tombstones a refused batch at the branch head, past which no row was
+    written; a record an earlier step left runs at the revision it holds, which may sit
+    behind rows a later heal wrote."""
+    at_head: list[bool] = []
+
+    async def resolve(repo: Any, cfg: Any, head: str, owed: Any, **k: Any) -> None:
+        at_head.append(k["at_head"])
+
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolve)
+    repo = _Repo(["src/f03.py", "src/g_refused.py"], {w._RETIRE_SCAN_KEY: "src/f02.py"})
+    repo.owed = {"src/f01.py": []}
+    _pass(repo, pages=5)
+    assert at_head == [False, True] and repo.tombstoned == ["src/g_refused.py"]
+
+
+def test_a_failed_dependents_retry_of_the_scan_fails_the_ingest_tier_with_its_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a pass with no commit to ingest and no reconcile due, the retirement scan's retry
+    may be the only one of an owed step. When it fails, the ingest tier fails with the kind
+    its error names, as a failed reconcile retry does."""
+    from server.code.domain.index import tier_health
+
+    async def times_out(*a: Any, **k: Any) -> None:
+        raise TimeoutError("read")
+
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", times_out)
+    repo = _Repo(_live(8), {w._RETIRE_DONE_KEY: str(int(time.time()))})
+    repo.owed = {"src/f01.py": []}
+    result = ingest_budget.CodeIngestResult()
+    asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=None))
+    error = result.tier_outcomes[("o", "code-a", "ingest")]
+    assert error.startswith("retire: dependents: ")
+    assert tier_health.classify(error) == "timeout"

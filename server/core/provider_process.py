@@ -82,10 +82,30 @@ def _start_ticks(pid: int | str, proc: str = "/proc") -> str:
         return f.read().rsplit(")", 1)[1].split()[19]
 
 
+@functools.cache
 def _boot_and_pidns() -> tuple[str, str]:
+    """This process's kernel boot and PID namespace, which `stopped_evidence` compares
+    with every participant's. A process never leaves either, so a read is kept (a failed
+    one is not) and the next calls make no system call; a forked child reads its own."""
     if sys.platform == "win32":
         # No PID namespace evidence. In particular os.kill(pid, 0) would terminate it.
         raise OSError("no process proof on Windows")
+    return _read_boot_and_pidns()
+
+
+if sys.platform != "win32":
+    os.register_at_fork(after_in_child=_boot_and_pidns.cache_clear)
+
+
+def this_boot() -> str | None:
+    """This process's kernel boot id; None where it has none, and judges no proof."""
+    try:
+        return _boot_and_pidns()[0]
+    except OSError:
+        return None
+
+
+def _read_boot_and_pidns() -> tuple[str, str]:
     if sys.platform == "darwin":
         boot = ctypes.create_string_buffer(64)
         size = ctypes.c_size_t(len(boot))
@@ -153,6 +173,30 @@ def stopped_evidence(proof: str) -> str | None:
     birth, or is a single-thread zombie of that birth. Another namespace or API
     object proves nothing. Sharing a host name or container identity alone does
     not prove death; an uninspectable process is not proven stopped."""
+    route = _route(proof)
+    if route is None:
+        return None
+    (host, boot, _, pidns, pid, start, *_), census = route
+    if census:
+        # A container's host name never matches the host's; the boot binds the proof.
+        return _census_record(boot, pidns, start)
+    # A Mac's host name follows its network (DHCP, a VPN's DNS, a `-2` after a clash);
+    # its boot session id is drawn fresh at each boot, so it alone names this boot.
+    if sys.platform != "darwin" and host != socket.gethostname():
+        return None
+    return "" if _pid_stopped(pid, start) else None
+
+
+def judgeable(proof: str) -> bool:
+    """Whether `stopped_evidence` can judge the process `proof` names from this one at
+    all, decided from the text and this process's own boot and PID namespace with no
+    system call: a sweep skips a row it cannot judge."""
+    return _route(proof) is not None
+
+
+def _route(proof: str) -> tuple[list[str], bool] | None:
+    """The proof's six to eight fields, and whether only a census of the host's
+    processes can judge it; None when nothing this process sees can."""
     parts = proof.split("|")
     if len(parts) == 9:
         if parts[8] != LIFECYCLE:
@@ -160,23 +204,19 @@ def stopped_evidence(proof: str) -> str | None:
         parts = parts[:8]
     if len(parts) not in (6, 7, 8):
         return None
-    host, boot, container, pidns, pid, start = parts[:6]
     try:
         my_boot, my_pidns = _boot_and_pidns()
     except OSError:
         return None
+    _, boot, container, pidns = parts[:4]
     if boot != my_boot:
         return None
     if container and pidns != my_pidns:
-        # A container's host name never matches the host's; the boot binds the proof.
-        return _census_record(boot, pidns, start)
-    # A Mac's host name follows its network (DHCP, a VPN's DNS, a `-2` after a clash);
-    # its boot session id is drawn fresh at each boot, so it alone names this boot.
-    if sys.platform != "darwin" and host != socket.gethostname():
-        return None
+        # Only from the host's initial PID namespace (`_host_pidns`).
+        return (parts, True) if my_pidns == str(_INITIAL_PIDNS) else None
     if pidns != my_pidns:
         return None  # namespace identity alone says nothing about old processes
-    return "" if _pid_stopped(pid, start) else None
+    return parts, False
 
 
 def _pid_stopped(pid: str, start: str) -> bool:

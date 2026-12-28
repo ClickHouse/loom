@@ -3,17 +3,19 @@ labelled outputs waiting for review (docs/architecture/labels.md, "Labelled outp
 
 The lists serve a declassify-role holder what it decides on without serving it what it
 may not read: a row's title only when the caller's own label scope admits the row, a
-label namespace or a cited item by name only when the caller reads it, and the rest as
-counts. A row's id never names its content (`store.declassify`). The audit log is read by
-namespace and a time bound of at most 90 days, by its sort key's prefix, never by the org
-alone: one target in the target views, the page's targets for cited items, and in the
-`namespaces` view the review targets it lists, whose Declared complete runs its `pending`
-counts. The `namespaces` view runs a fixed number of statements whatever it lists.
+document's as a read of the document answers it (`Reader.titles`), a label namespace or a
+cited item by name only when the caller reads it, and the rest as counts. A row's id
+never names its content (`store.declassify`). The audit log is read by namespace and a
+time bound of at most 90 days, by its sort key's prefix, never by the org alone: one
+target in the target views, the page's targets for cited items, and in the `namespaces`
+view the review targets it lists, whose Declared complete runs its `pending` counts. The
+`namespaces` view runs a fixed number of statements whatever it lists.
 """
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -23,17 +25,21 @@ from server.auth import authz, namespace_labels
 from server.auth.fail_closed import note_answered_unverified
 from server.core import cursor_envelope, label_scope, naming
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LapseReason, Removal
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, item_check
 from server.memory.api.models_declassify import (
     CURSOR_MAX_CHARS,
     LIST_LIMIT_MAX,
     LISTS_DAYS_DEFAULT,
     DeclaredRow,
     DerivedItem,
+    DisclosedItem,
+    DisclosedSource,
+    DisclosureRow,
     ExternalCount,
     GovernanceLabelledListInput,
     GovernanceLabelledListOutput,
@@ -42,7 +48,8 @@ from server.memory.api.models_declassify import (
     LabelledRow,
     LapsedEntry,
 )
-from server.memory.app import read_receipts
+from server.memory.api.models_labels import DISCLOSE_ITEMS_MAX
+from server.memory.app import disclosure, publish_requests, read_receipts
 from server.memory.app.declassify import (
     Reader,
     answers_for_target,
@@ -55,6 +62,7 @@ from server.memory.app.declassify import (
 from server.memory.app.labels import parse_ref
 from server.memory.domain.worklist import LABELLED_OUTPUT, Caller, Entry
 from server.memory.store import declassify as store
+from server.observability import degradations
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -63,11 +71,17 @@ log = logging.getLogger(__name__)
 # not a setting: a page
 NAMESPACES_MAX: Final = 200
 # A page's position, as its cursor names it: a labelled row's written time, table, stored
-# namespace and id; a declared write's time, memory id and address hash.
+# namespace and id; a declared write's time, memory id and address hash; a disclosure's
+# time and audit row hash.
 _ROW_AT: Final = ("at", "table", "ns", "id")
 _WRITE_AT: Final = ("at", "mid", "addr")
+_DISCLOSED_AT: Final = ("at", "hash")
 # How a caller answers for a target the `namespaces` view lists.
 _TargetRole = Literal["target_admin", "target_declassify"]
+# The items one page of disclosures reads at most: the most one disclosure names, so a
+# page of any one disclosure reads it whole.
+# not a setting: the bound of one page's item reads, fixed by the wire list's bound
+DISCLOSED_ITEMS_PAGE: Final = DISCLOSE_ITEMS_MAX
 # The tables whose rows' writes cite items: a memory's `memory.set`, a document's
 # `knowledge.upsert`.
 _CITING: Final = frozenset({"loom.memory", "loom.documents"})
@@ -174,6 +188,8 @@ async def handle_governance_labelled_list(
             raise _refused_label(input.namespace)
         rows, cursor = await (_rows if view == "rows" else _removal_lapsed)(input, reader)
         out.rows, out.next_cursor = rows, cursor
+    elif view == "requests":
+        out.requests = await publish_requests.requests_view(input.org)
     elif view == "target_counts":
         verdict = await authz.row_reach(input.org, input.namespace, Role.ADMIN)
         if verdict is not True:
@@ -184,7 +200,9 @@ async def handle_governance_labelled_list(
     else:
         if not await answers_for_target(input.org, input.namespace):
             raise _refused_target(input.namespace)
-        if view == "external_content" and input.writer is None:
+        if view == "disclosures":
+            out.disclosures, out.next_cursor = await _disclosures(input)
+        elif view == "external_content" and input.writer is None:
             out.external = await _external(input)
         else:
             out.declared, out.next_cursor = await _declared(input, reader)
@@ -288,13 +306,15 @@ async def _page(
     found = await store.page(input.org, rows, limit=limit, after=after)
     more = len(found) > limit
     found = found[:limit]
-    derived = await _derived(input.org, found, reader) if cited and found else {}
     await reader.served(found)
+    read = [i for i, row in enumerate(found) if await reader.admits(row)]
+    titles = dict(zip(read, await reader.titles([found[i] for i in read]), strict=True))
+    derived = await _derived(input.org, found, reader) if cited and found else {}
     out: list[LabelledRow] = []
-    for row in found:
+    for i, row in enumerate(found):
         names, person = label_scope.label_names(row.input_namespaces)
         named, other = await reader.split(names)
-        whole = await reader.admits(row)
+        whole = i in titles
         if whole:
             note_read(row)
         items, unread = derived.get((row.table, row.namespace, row.id), ([], 0))
@@ -303,7 +323,7 @@ async def _page(
                 kind=store.TABLES[row.table].kind,
                 id=row.id,
                 target=naming.target_of(row.namespace),
-                title=row.title if whole else None,
+                title=titles.get(i),
                 label_namespaces=named,
                 unreadable_namespaces=other + int(person and not whole),
                 lapsed=await lapses.of_row(row, reader),
@@ -370,9 +390,12 @@ async def _derived(
     """Each row's cited items, by (table, namespace, id): a document's id, its address,
     is the same in every target. Those a read of the item would serve the caller, with
     their titles, and how many others (unreadable, deleted or never stored), which are
-    never named. At most four statements for the page: two reads of the writes' audit
-    rows (`_cited`), then one title read per item kind. A cited document whose address a
-    read leaves out (`copy_freshness.kept_at`) is counted, never read."""
+    never named. At most six statements for the page: two reads of the writes' audit
+    rows (`_cited`), one title read per item kind, then the values reads of
+    `Reader.titles`, one for the cited documents' titles under the statements' bound and
+    one for those at it, each made only where a namespace hides a name from the request
+    and a title of its kind is on the page. A cited document whose address a read leaves
+    out (`copy_freshness.kept_at`) is counted, never read."""
     citing = [r for r in rows if r.table in _CITING]
     if not citing:
         return {}
@@ -393,18 +416,22 @@ async def _derived(
             params, org=org, targets=sorted({n for _, n, _ in wanted})
         )
         heads = await store.heads(org, sorted(wanted), condition, params)
+    # Each head under where its item is stored, a shadow included, not its reference's target.
+    titles = dict(zip(heads, await reader.titles(list(heads.values())), strict=True))
     out: dict[tuple[str, str, str], tuple[list[DerivedItem], int]] = {}
     for r in citing:
         items: list[DerivedItem] = []
         unread = 0
         for ref in parsed.get(_write_of(r), []):
-            head = heads.get((ref.kind, ref.namespace, ref.key))
+            cited_as = (ref.kind, ref.namespace, ref.key)
+            head = heads.get(cited_as)
             if head is None:
                 unread += 1
                 continue
             note_read(head)
+            title = titles[cited_as]
             items.append(
-                DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=head.title)
+                DerivedItem(kind=ref.kind, namespace=ref.namespace, id=ref.key, title=title)
             )
         out[(r.table, r.namespace, r.id)] = (items, unread)
     return out
@@ -464,14 +491,15 @@ async def _declared(
         uris={w.source_uri for w in writes if not w.memory_id and w.source_uri},
     )
     await reader.served(heads.values())
+    read = [key for key, head in heads.items() if await reader.admits(head)]
+    titles = dict(zip(read, await reader.titles([heads[key] for key in read]), strict=True))
     out: list[DeclaredRow] = []
     for w in writes:
-        head = heads.get(w.memory_id or w.source_uri)
-        title: str | None = None
+        wrote = w.memory_id or w.source_uri
+        head = heads.get(wrote)
         droppable: list[str] = []
         if head is not None:
-            if await reader.admits(head):
-                title = head.title
+            if wrote in titles:
                 note_read(head)
             droppable = [
                 n
@@ -483,7 +511,7 @@ async def _declared(
             DeclaredRow(
                 kind="memory" if w.memory_id else "document",
                 id=w.memory_id or w.address,
-                title=title,
+                title=titles.get(wrote),
                 writer=w.actor,
                 written_at=w.ts,
                 run=w.run,
@@ -497,6 +525,81 @@ async def _declared(
         None if last is None else _cursor(input, _WRITE_AT, last.ts, last.memory_id, last.address)
     )
     return out, cursor
+
+
+async def _disclosures(
+    input: GovernanceLabelledListInput,
+) -> tuple[list[DisclosureRow], str | None]:
+    """The disclosures published to the target, the newest first, from their audit rows,
+    which name no item: each row's items are read through the item set it names, and
+    listed by id and title only when that set is whole and every item's list admits the
+    caller, else counted by source name. An item an erasure took, and one whose source
+    cannot be read, is counted under ''. A page stops before the row that would take its
+    items past `DISCLOSED_ITEMS_PAGE` (it always holds one), so each page reads the lists,
+    documents and sources of a bounded number of items."""
+    org = input.org
+    limit = min(input.limit, LIST_LIMIT_MAX)
+    found = await store.disclosures(
+        org,
+        input.namespace,
+        since=_since(input.since),
+        cap=limit + 1,  # one more than a page: another page follows
+        before=_after(input, _DISCLOSED_AT),
+    )
+    page = _disclosure_page(found, limit)
+    sets = await namespace_labels.item_sets(org, {r.item_set for r in page})
+    every = sorted({i for r in page for i in sets.get(r.item_set, ())})
+    admitted = await namespace_labels.items_admitted(org, every)
+    try:
+        sources = await item_check.sources_of(org, every)
+    except Exception as e:  # noqa: BLE001 — titles and source names unread: the page is noted
+        log.warning(
+            "disclosures of %s listed without sources: %s", log_value(org), error_summary(e)
+        )
+        degradations.partial("governance.labelled_list", "disclosure_sources_unread", e)
+        sources = {}
+    out: list[DisclosureRow] = []
+    for r in page:
+        items = sets.get(r.item_set, ())
+        whole = bool(items) and len(items) == r.item_count and admitted.issuperset(items)
+        held = [sources.get(i) for i in items]
+        counts = Counter(h.source if h is not None else "" for h in held)
+        if gone := r.item_count - len(items):
+            counts[""] += gone
+        out.append(
+            DisclosureRow(
+                memory_id=r.memory_id,
+                from_memory_id=r.from_memory_id,
+                op=r.op,
+                person=r.person or r.actor,
+                disclosed_at=r.ts,
+                item_count=r.item_count,
+                items=[
+                    DisclosedItem(id=disclosure.item_id(i), title=h.title if h else "")
+                    for i, h in zip(items, held, strict=True)
+                ]
+                if whole
+                else None,
+                sources=[]
+                if whole
+                else [DisclosedSource(source=name, count=n) for name, n in sorted(counts.items())],
+            )
+        )
+    last = page[-1] if len(page) < len(found) else None
+    return out, None if last is None else _cursor(input, _DISCLOSED_AT, last.ts, last.row_hash)
+
+
+def _disclosure_page(found: Sequence[store.Disclosed], limit: int) -> list[store.Disclosed]:
+    """The rows of `found` one page answers: at most `limit`, and while their items stay
+    within `DISCLOSED_ITEMS_PAGE`; the first row always."""
+    page: list[store.Disclosed] = []
+    items = 0
+    for r in found[:limit]:
+        if page and items + r.item_count > DISCLOSED_ITEMS_PAGE:
+            break
+        page.append(r)
+        items += r.item_count
+    return page
 
 
 # --- The worklist kind and the backlog ------------------------------------------------

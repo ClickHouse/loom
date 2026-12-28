@@ -9,6 +9,7 @@ namespaces from those alone, by the caller's own check a request takes
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import datetime
 from typing import Literal
@@ -36,10 +37,12 @@ async def standing(
     `consented_at`:
 
     - `unverified`: sign-in is not required here, so nothing vouches for a person, or a
-      read the decision needs failed. Never a refusal that names a cause.
+      read the decision needs failed or did not read every account that names the owner
+      (`aliases.whole_ties`). Never a refusal that names a cause.
     - `restricted`: the source or the destination is restricted. A restricted namespace
-      opens only to a token that names it, so this is decided before any grant is read. A
-      source with a default label stands as any other: a copy out of it carries the label.
+      opens only to a token that names it or the person's own sign-in, and a run with
+      nobody present has neither, so this is decided before any grant is read. A source
+      with a default label stands as any other: a copy out of it carries the label.
     - `owner_revoked`: the owner, under any verified spelling, is revoked outright or
       cut off after the consent, or is deactivated in the directory.
     - `owner_lost_access`: the owner's grants, read past every cache, give less than
@@ -54,6 +57,7 @@ async def standing(
         login.SignInUnavailable,
         LoomServerError,
         ClickHouseError,  # a server error, which the client raises as the driver gave it
+        aliases.TieCut,
     ) as e:
         log.warning(
             "copy rule standing: a read failed (%s); the owner's access is unverified",
@@ -78,7 +82,10 @@ async def _decided(
         is_service_account=False,
         issued_at=issued_at,
     )
-    spellings = await aliases.verified_spellings(org, owner)
+    # The revocations are read under these spellings, so a read that may have left one
+    # out is a failed read.
+    with aliases.whole_ties():
+        spellings = await aliases.account_spellings(org, owner, fresh=True)
     if await revocation.subjects_revoked(spellings, issued_at=issued_at, org=org):
         return "owner_revoked"
     try:
@@ -87,9 +94,16 @@ async def _decided(
         return "owner_revoked"
     # Past this process's cache: the grant read asks for the owner's spellings again.
     aliases.invalidate(org, spellings)
+    # The owner is an account: its grants are read under the subjects the gate reads an
+    # account's by, which leave a row under `public` to the public principal.
+    kept = [
+        dataclasses.replace(claims, subject=subject)
+        for subject in await aliases.account_grant_subjects(org, owner, tied=spellings)
+    ]
     with own_write_reads():
         for namespace, role in ((source, Role.VIEWER), (destination, Role.WRITER)):
-            reach = await authz.claims_reach(claims, org, namespace, role)
-            if not reach:
-                return "unverified" if reach is None else "owner_lost_access"
+            reaches = [await authz.claims_reach(k, org, namespace, role) for k in kept]
+            if not any(reaches):
+                # None of them reaches it: unverified where a read one needed failed.
+                return "unverified" if None in reaches else "owner_lost_access"
     return "ok"

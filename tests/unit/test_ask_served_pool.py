@@ -298,8 +298,9 @@ async def test_the_pool_is_checked_after_the_last_leg_that_adds_a_row(monkeypatc
         target_k=5,
         window=5,
         search_input=SimpleNamespace(org="o", namespace="n", as_of=None, reviewed_only=False),
-        # The pool's marks read the ask's settings, as a real run carries them.
+        # The pool's marks read the ask's settings and its hold, as a real run carries them.
         settings=settings,
+        held_out=True,
     )
     await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
     assert run.results == [served] and run.synth_pool == [served]

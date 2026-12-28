@@ -85,9 +85,13 @@ CODE_AUDIENCE = "code_audience"
 # policy, but kept and dropped as an org value is. They govern reads only, so `changed`
 # leaves the policy where it is for them.
 FIELD_CLASSES = "field_classes"
+# The open publication requests of the org, by holder (`server.auth.namespace_labels.
+# open_request_count`): they govern reads only, as the field classes do.
+PUBLICATION_REQUESTS = "publication_requests"
 # The kinds whose change in a batch (`announced`) also moves the org's policy; `changed`
-# moves it for every kind but `FIELD_CLASSES`.
+# moves it for every kind but those of `_READS_ONLY`, which no write's verdict reads.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
+_READS_ONLY = frozenset({FIELD_CLASSES, PUBLICATION_REQUESTS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,7 +510,7 @@ async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: s
     try:
         async with pg.transaction() as conn:
             notices = await pg_generations.bump(conn, org, [kind])
-            if kind != FIELD_CLASSES:
+            if kind not in _READS_ONLY:
                 await pg.bump_policy_in(conn, org)
     finally:
         invalidate(org, subjects, kind=kind)
@@ -523,10 +527,13 @@ class _Change:
 
 @dataclass(slots=True)
 class Writing:
-    """One `writing` transaction: its connection, and the changes its block records."""
+    """One `writing` transaction: its connection, the changes its block records, and the
+    steps its block hands back to run once it commits (a namespace's creation hooks,
+    `server.core.namespace_creation`)."""
 
     conn: Any
     changes: list[_Change]
+    after: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     def changing(
         self,
@@ -548,14 +555,15 @@ async def writing() -> AsyncIterator[Writing]:
     each change (`Writing.changing`). Its tail bumps the generations, then the policy last,
     since every memory commit of the org waits on that lock. Once the commit returns, or
     fails with an unknown outcome, this process drops the changes; only a commit sends the
-    notices."""
+    notices and runs the block's steps (`Writing.after`)."""
     from server.core import pg, pg_generations
 
     changes: list[_Change] = []
+    after: list[Callable[[], Awaitable[None]]] = []
     notices: list[str] = []
     try:
         async with pg.transaction() as conn:
-            yield Writing(conn, changes)
+            yield Writing(conn, changes, after)
             notices = await _bump(conn, changes)
     except BaseException as e:
         if pg.may_have_committed(e):
@@ -563,6 +571,8 @@ async def writing() -> AsyncIterator[Writing]:
         raise
     _drop(changes)
     await pg_generations.notify(notices)
+    for step in after:
+        await step()
 
 
 async def _bump(conn: Any, changes: list[_Change]) -> list[str]:
@@ -844,9 +854,11 @@ async def _read(org: str, subject: str) -> GrantMap:
     the statement's less an address that spells another subject (`account_address_refusal`).
     Under Postgres it reads the registry's, the links', the aliases' and the grants' heads
     (`_read_in_postgres`); a subject of one spelling (an agent, a service account, a group)
-    has no ties to read, nor has the public principal. A row under a tied `public` ranks 0
-    for anyone but the public principal: that row is its grant, which opens a collection to
-    every caller (`sharing`), never this subject's."""
+    has no ties to read, nor has the public principal, and under ClickHouse-only reads its
+    rows alone (`_ONE_SPELLING_GRANTS`). A row under a tied `public` ranks 0 for anyone but
+    the public principal: that row is its grant, which opens a collection to every caller
+    (`sharing`), never this subject's. No row refuses, as a failed read does: the statement
+    always answers one."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -855,16 +867,16 @@ async def _read(org: str, subject: str) -> GrantMap:
         return await _read_in_postgres(org, subject, human)
     with own_write_reads():
         row = await get_client().query_one(
-            _TIES_AND_RANKS,
+            _PERSON_GRANTS if human else _ONE_SPELLING_GRANTS,
             params={
                 "org": org,
                 "sub": subject,
-                "human": human,
                 "public": PUBLIC,
                 "aliases": _alias_limit(),
             },
         )
-    row = row or {}
+    if row is None:
+        raise _grants_unread()
     grants = row.get("grants") or []
     return GrantMap(
         ranks={str(ns): int(rank) for ns, rank, _ in grants},
@@ -883,7 +895,7 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _read_in_postgres(org: str, subject: str, human: bool) -> GrantMap:
-    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_TIES_AND_RANKS` is
+    """`_read` under Postgres: one statement (`_pg_read_sql`), as `_GRANTS` is
     ClickHouse-only's."""
     from server.core import pg
 
@@ -912,9 +924,9 @@ def _pg_read_sql() -> str:
     """`_read_in_postgres`'s statement: the person's rows of the registry's head, read only
     when `$3` (the subject has aliases) is true, the held and capping spellings folded from
     them as `_read` describes, the verified aliases of the held accounts' persons that tie
-    them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
-    rows are read once for the accounts that hold one of their addresses, `holders`, and
-    only when there is one), and the grants of those spellings, one
+    them (`GrantMap`: at most `$5`, read on the aliases' primary key, each address then
+    probed for another account that holds it, one probe of the org's handles and one of its
+    emails, on the indexes of their address forms), and the grants of those spellings, one
     `namespace_grants_by_subject` descent each, with the field classes their live rows of
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
@@ -925,7 +937,8 @@ def _pg_read_sql() -> str:
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
-    # Each address folded as `GrantMap` compares it with an ASCII address.
+    # Each address folded as `GrantMap` compares it with an ASCII address: the expressions
+    # of the `namespaces_owner_address` and `namespaces_contact_address` indexes.
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
@@ -942,6 +955,9 @@ def _pg_read_sql() -> str:
         f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
         f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
     )
+    # `aliased` probes the two address indexes once per alias; its `OFFSET 0` is the rule
+    # `pg_registry.each_spelling` states. MATERIALIZED runs the probes once: the statement
+    # inlines `tied`, which copies `t.held`, and with it `aliased`, into each use.
     return f"""WITH released AS MATERIALIZED (
     SELECT n.org, {tie} FROM loom.namespaces AS n
     WHERE $3 AND n.released_aliases <> '{{}}'
@@ -963,19 +979,17 @@ def _pg_read_sql() -> str:
         AND a.person = ANY(ARRAY(SELECT owner FROM ties WHERE own AND holds))
         AND octet_length(a.address) = length(a.address)
     ORDER BY a.person, a.address LIMIT $5
-), holders AS MATERIALIZED (
-    SELECT {owner} AS holder, {as_owner} AS owned,
-        CASE WHEN n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
-            THEN {as_contact} END AS verified
-    FROM loom.namespaces AS n
-    WHERE EXISTS (SELECT 1 FROM proved) AND n.org = $1
-        AND ({as_owner} = ANY(ARRAY(SELECT address FROM proved))
-            OR {as_contact} = ANY(ARRAY(SELECT address FROM proved)))
-), aliased AS (
+), aliased AS MATERIALIZED (
     SELECT p.person, p.address FROM proved AS p
     WHERE NOT EXISTS (
-        SELECT 1 FROM holders AS h
-        WHERE h.holder <> p.person AND p.address IN (h.owned, h.verified)
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_owner, "p.address")} AND {owner} <> p.person
+        OFFSET 0
+    ) AND NOT EXISTS (
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_contact, "p.address")} AND {owner} <> p.person
+            AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+        OFFSET 0
     )
 ), tied AS (
     SELECT ARRAY[$2::text]
@@ -1002,11 +1016,12 @@ FROM tied AS t, LATERAL (
 ) AS g"""
 
 
-# The grant map's read under ClickHouse-only: the spellings that tie to the subject
+# A person's spellings under ClickHouse-only, as one row: those that tie to the subject
 # (`ties`), from the registry beside `loom.sso_links`, with the persons of its held accounts
 # (`ties.3`) and the verified aliases that tie them (`aliased`, by the rule `GrantMap`
-# states), then its rows folded per namespace.
-_TIES = """
+# states). A `held` spelling sets the rank, a `capping` one only caps.
+_SPELLINGS = (
+    """
             WITH (
                 SELECT (
                     arrayFlatten(groupArrayIf(pair, own AND live AND verified)),
@@ -1025,7 +1040,7 @@ _TIES = """
                            active AS live,
                            {verified} AS verified
                     FROM loom.namespaces FINAL
-                    WHERE {human:Bool} AND org = {org:String}
+                    WHERE org = {org:String}
                       AND ((contact_email != ''
                             AND has([lower(owner_email), lower(contact_email)], {sub:String}))
                            OR has(released_aliases, {sub:String}))
@@ -1055,38 +1070,59 @@ _TIES = """
             ) AS holders,
             arrayMap(p -> p.2, arrayFilter(
                 p -> NOT arrayExists(h -> h.2 = p.2 AND h.1 != p.1, holders), proved
-            )) AS aliased,
-            arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
-            ties.2 AS capping
-"""
-_TIES_AND_RANKS = (
-    (
-        _TIES
-        + """            SELECT groupArray((namespace, rank, classes)) AS grants,
-                   arrayConcat(held, capping) AS spellings,
-                   held,
+            )) AS aliased
+            SELECT arrayConcat(arrayPushFront(ties.1, {sub:String}), aliased) AS held,
+                   ties.2 AS capping
+""".replace("{verified}", VERIFIED_EMAIL_SQL)
+    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
+    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
+)
+# A subject of one spelling (an agent, a service account, a group) and the public principal
+# have no ties to read.
+_ONE_SPELLING = "SELECT [{sub:String}] AS held, CAST([], 'Array(String)') AS capping"
+# The subject's rows under ClickHouse-only, folded per namespace: the org's grants joined to
+# the spellings row (`{spellings}`), a FROM subquery the analyzer resolves once, where it
+# resolves an aliased scalar subquery at each use. The join is `ALL`, whatever strictness a
+# profile sets. A spelling with no row joins with no namespace ('', or NULL under
+# `join_use_nulls`), which `grants` leaves out. Setting
+# `empty_result_for_aggregation_by_empty_set` to 0 keeps the row of an aggregation over no
+# rows, which a person's scalar subqueries need.
+_GRANTS = """
+            SELECT arrayFilter(
+                       n -> n.1 != '', groupArray((namespace, rank, classes))
+                   ) AS grants,
+                   arrayConcat(any(tied_held), any(tied_capping)) AS spellings,
+                   any(tied_held) AS held,
                    min(ends) AS expires_at
             FROM (
                 SELECT namespace,
+                       any(held) AS tied_held,
+                       any(capping) AS tied_capping,
                        max(if(admits, {rank}, 0)) AS rank,
                        arraySort(groupUniqArrayArrayIf(field_classes, admits)) AS classes,
                        minIf(expires_at, admits) AS ends
                 FROM (
-                    SELECT namespace, role, field_classes, expires_at,
-                           {live} AND has(held, lower(subject))
-                               AND (lower(subject) != {public:String}
+                    SELECT s.held AS held, s.capping AS capping, g.namespace AS namespace,
+                           g.role AS role, g.field_classes AS field_classes,
+                           g.expires_at AS expires_at,
+                           g.live AND has(s.held, s.spelling)
+                               AND (s.spelling != {public:String}
                                     OR {sub:String} = {public:String}) AS admits
-                    FROM loom.namespace_grants FINAL
-                    WHERE org = {org:String}
-                      AND (has(held, lower(subject)) OR has(capping, lower(subject)))
+                    FROM (
+                        SELECT namespace, lower(subject) AS spelling, role, field_classes,
+                               expires_at, {live} AS live
+                        FROM loom.namespace_grants FINAL
+                        WHERE org = {org:String}
+                    ) AS g
+                    ALL RIGHT JOIN (
+                        SELECT held, capping, spelling
+                        FROM ({spellings})
+                        ARRAY JOIN arrayDistinct(arrayConcat(held, capping)) AS spelling
+                    ) AS s ON g.spelling = s.spelling
                 )
                 GROUP BY namespace
             )
-            """
-    )
-    .replace("{live}", LIVE_GRANT)
-    .replace("{rank}", GRANT_RANK_SQL)
-    .replace("{verified}", VERIFIED_EMAIL_SQL)
-    .replace("{as_address_owner}", "lower(replaceAll(owner_email, '\\xE2\\x84\\xAA', 'k'))")
-    .replace("{as_address_contact}", "lower(replaceAll(contact_email, '\\xE2\\x84\\xAA', 'k'))")
-)
+            SETTINGS empty_result_for_aggregation_by_empty_set = 0
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL)
+_PERSON_GRANTS = _GRANTS.replace("{spellings}", _SPELLINGS)
+_ONE_SPELLING_GRANTS = _GRANTS.replace("{spellings}", _ONE_SPELLING)

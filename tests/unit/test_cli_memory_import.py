@@ -2,7 +2,10 @@
 stores each entry under its text key, answers a key it holds `skipped` (`unchanged`),
 replays the answer of an Idempotency-Key sent again with the same body and answers 409
 for another body. As a replica a release behind, it drops each entry's `valid_to` and
-label fields and answers no `valid_to_written` or `labels_applied`.
+label fields and answers no `valid_to_written` or `labels_applied`. It answers the rows it
+is told to as kept apart (`withheld`) or labelled for fewer readers
+(`withheld_from_readers`), whatever their outcome, as the server answers each entry whose
+write computed a label, and counts the written rows the server cuts into chunks.
 
 These tests fail when a batch holds more than 200 rows or shares a key, a dry run writes
 a row or a checkpoint, a resume sends a batch the checkpoint recorded, sends the batch in
@@ -20,8 +23,11 @@ request, the command tells the person to delete a file it does not read as its
 checkpoint, a batch is sent past the SDK's attempts for any failure but an answer in
 progress or waits for one past the batch timeout, a batch whose answer ignored a sent
 field is recorded, a batch stored without a field does not list its rows that sent one
-and the way on, a new import says it replaced a checkpoint before its own stands, and a
-refusal, an ignored field or a held row exits 0.
+and the way on, a new import says it replaced a checkpoint before its own stands, a
+refusal, an ignored field or a held row exits 0, and a written row kept apart or labelled
+for fewer readers is not counted in the document and the checkpoint, is counted twice or
+lost across a resume, or is not named on one line, or a row not written is counted, or a
+dry run does not count the rows it would cut into chunks and those past the chunk cap.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ import httpx
 import pytest
 from loom import cli, cli_memory_import
 from loom.cli_memory_import import (
+    BATCH_CHARS,
     BATCH_MAX,
     BATCH_TIMEOUT_S,
     CATEGORY_MAX,
@@ -58,6 +65,8 @@ from loom.cli_memory_import import (
     TAGS_MAX,
     TRACE_MAX,
     VALUE_MAX,
+    cut_batches,
+    withheld_line,
 )
 from loom.pointers import redact_secrets
 from loom.retry import DEFAULT_RETRY_POLICY
@@ -67,9 +76,11 @@ from server.cli.login import SDK_COMMANDS
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.memory.api import models_import, models_labels
 from server.memory.api.models_import import MemoryImportInput, MemoryImportOutput
+from server.memory.app import set_chunks
 from server.memory.domain import delete_marks
 from server.memory.domain.import_keys import import_key
 from server.memory.domain.sensitivity import LEVELS
+from server.settings import settings
 from tests.unit.test_cli_curator import _wired
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,6 +97,13 @@ SECRETS = [
 SECRET_ROWS = (3, 18, 211, 4002, 9001)
 HELD_ROWS = range(500, 512)
 KEY = re.compile(r"^import-batch:[0-9a-f]{64}$")
+# A row's answer when it is kept in its person's own scope after a per-item read.
+KEPT = {
+    "reason": "derived_from_mirror",
+    "message": models_labels.WITHHELD_MESSAGES[("kept", "derived_from_mirror")],
+    "kept_in": {"namespace": "team", "user_id": "ana@example.com"},
+    "ways_forward": [],
+}
 
 
 class _Killed(BaseException):
@@ -109,8 +127,14 @@ class _Server:
         # runs.
         self.busy = 0
         self.extra: dict[str, Any] = {}
-        # The requests, by their order from 0, a replica a release behind answers.
+        # The requests, by their order from 0, a replica a release behind answers, and the
+        # fields of an entry it drops without naming them.
         self.older: Container[int] = ()
+        self.drops: tuple[str, ...] = PROVED
+        # The values answered as kept after a per-item read, and those labelled with items
+        # whose access lists leave two readers out.
+        self.kept: set[str] = set()
+        self.outside: set[str] = set()
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "POST" and request.url.path == "/v1/memory.import"
@@ -141,10 +165,10 @@ class _Server:
         dry_run = bool(body.get("dry_run"))
         totals: Counter[str] = Counter()
         results = []
-        ended = labelled = 0
+        ended = labelled = chunked = clipped = 0
         for i, entry in enumerate(body["entries"]):
             if older:
-                entry = {k: v for k, v in entry.items() if k not in PROVED}
+                entry = {k: v for k, v in entry.items() if k not in self.drops}
             labelled += "labels" in entry
             key = import_key(entry["value"])
             outcome, reason = "written", ""
@@ -157,15 +181,28 @@ class _Server:
                 self.stored[key] += 1
             totals[outcome] += 1
             ended += outcome == "written" and "valid_to" in entry
-            results.append({"index": i, "key": key, "outcome": outcome, "reason": reason})
-        answer = {
+            if outcome == "written":
+                row = {"memory_type": "semantic", "memory_key": key, **entry}
+                chunks = set_chunks.planned(row, entry["value"])
+                chunked, clipped = chunked + chunks.chunked, clipped + chunks.clipped
+            result: dict[str, Any] = {"index": i, "key": key, "outcome": outcome, "reason": reason}
+            if entry["value"] in self.kept:
+                result["withheld"] = KEPT
+            if entry["value"] in self.outside:
+                result["withheld_from_readers"] = 2
+            results.append(result)
+        answer: dict[str, Any] = {
             "totals": {o: totals[o] for o in OUTCOMES},
             "results": results,
             "dry_run": dry_run,
+            "chunked": chunked,
+            "clipped": clipped,
         }
-        return (
-            answer if older else {**answer, "valid_to_written": ended, "labels_applied": labelled}
-        )
+        if not older or "valid_to" not in self.drops:
+            answer["valid_to_written"] = ended
+        if not older or "labels" not in self.drops:
+            answer["labels_applied"] = labelled
+        return answer
 
     def writes(self) -> list[tuple[dict[str, Any], str]]:
         return [(body, key) for body, key in self.sent if not body.get("dry_run")]
@@ -368,6 +405,31 @@ def test_a_dry_run_counts_rows_duplicates_and_secret_holds_and_writes_nothing(
     assert not Path(f"{path}.loom-import.json").exists()
 
 
+def test_a_dry_run_counts_the_rows_it_would_cut_into_chunks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row whose stored JSON runs past the 1,200 characters of its excerpt is also cut
+    into chunks, and past the chunk cap its tail is found by no search: the dry run counts
+    both. The run names neither, since its checkpoint keeps no such count across a
+    resume."""
+    monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 4)
+    _wired(monkeypatch, tmp_path, _Server())
+    note = "The export job retries a failed upload, then pages the data team. "
+    rows = [{"value": "Short."}, {"value": note * 30}, {"value": note * 80}]
+    path = _write(tmp_path / "store.jsonl", rows)
+    code, out, _ = _import(capsys, path, "--dry-run")
+    assert code == 0
+    assert out.splitlines()[3:] == [
+        "would write 3",
+        "would refuse 0",
+        "would also chunk 2: past the chunk cap 1",
+    ]
+    code, out, _ = _import(capsys, path, "--dry-run", "--json")
+    assert code == 0 and (json.loads(out)["chunked"], json.loads(out)["clipped"]) == (2, 1)
+    code, out, _ = _import(capsys, path)
+    assert code == 0 and "chunk" not in out
+
+
 def test_batches_hold_at_most_200_and_each_has_its_own_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -382,6 +444,24 @@ def test_batches_hold_at_most_200_and_each_has_its_own_key(
         "batch 2/3: duplicates 0, written 400, left as stored 0, refused 0",
         "batch 3/3: duplicates 0, written 450, left as stored 0, refused 0",
     ]
+
+
+def test_a_batch_holds_at_most_200_rows_and_240_000_characters_of_text() -> None:
+    """The server embeds the chunks of a long text before it answers its batch: a batch of
+    long rows holds fewer of them, each batch as full as both bounds let it be."""
+
+    def rows(*sizes: int) -> list[cli_memory_import.Row]:
+        return [cli_memory_import.Row(i, {"value": "x" * n}, b"") for i, n in enumerate(sizes)]
+
+    def sizes(cut: tuple[tuple[cli_memory_import.Row, ...], ...]) -> list[int]:
+        return [len(batch) for batch in cut]
+
+    assert BATCH_CHARS == 240_000
+    assert sizes(cut_batches(rows(*[VALUE_MAX] * 20))) == [8, 8, 4]
+    assert sizes(cut_batches(rows(*[1_200] * 450))) == [200, 200, 50]
+    assert sizes(cut_batches(rows(*[1_201] * 201))) == [199, 2]
+    assert sizes(cut_batches(rows(10, VALUE_MAX, *[1_200] * 199))) == [176, 25]
+    assert cut_batches([]) == ()
 
 
 def _stored_once_with_their_fields(server: _Server, rows: list[dict[str, Any]]) -> None:
@@ -680,8 +760,10 @@ def test_json_is_one_document_for_the_dry_run_and_the_run(
             "batches": 2,
             "complete": True,
             "totals": {"written": 249, "held": 0, "skipped": 0, "refused": 0},
+            "withheld": 0,
             "reasons": {},
             "checkpoint": None if dry_run else f"{path}.loom-import.json",
+            **({"chunked": 0, "clipped": 0} if dry_run else {}),
         }
         progress = (
             "would write 249, would leave as stored 0, would refuse 0"
@@ -894,6 +976,8 @@ def test_the_checkpoint_holds_no_row_text_and_is_private(
         {"totals": {"written": "1"}},
         {"reasons": {"skipped:unchanged": False}},
         {"run_id": None},
+        {"withheld": -1},
+        {"withheld": None},
         {"extra": 1},
     ],
 )
@@ -1209,7 +1293,7 @@ def test_a_replica_that_drops_valid_to_stops_the_import_unrecorded(
     lines = ", ".join(map(str, range(301, 401)))
     checkpoint = f"{path}.loom-import.json"
     assert err.splitlines()[-2:] == [
-        f"stored without the field: lines {lines}; once every server applies it, set each "
+        f"stored without valid_to: lines {lines}; once every server applies it, set each "
         "again with memory.set",
         f"to import the rest once every server applies it, delete the checkpoint {checkpoint} "
         "and run the import again: the rows already stored answer skipped",
@@ -1220,6 +1304,27 @@ def test_a_replica_that_drops_valid_to_stops_the_import_unrecorded(
     code, out, _ = _import(capsys, path)
     assert code == 0 and "written 50" in out.splitlines()
     assert set(server.stored.values()) == {1} and len(server.stored) == 450
+
+
+def test_a_replica_that_applies_labels_lists_the_rows_that_sent_the_field_it_dropped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a batch stored without `valid_to` alone lists the rows that sent only a
+    label, which the replica applied: those are not to be set again."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.older, server.drops = {2}, ("valid_to",)
+    end = {"valid_to": "2030-01-01T00:00:00Z"}
+    rows = [
+        {**row, "labels": []} if 300 <= i < 350 else {**row, **end} if i >= 350 else row
+        for i, row in enumerate(_plain(450))
+    ]
+    code, _, err = _import(capsys, _write(tmp_path / "store.jsonl", rows))
+    assert code == 1
+    lines = ", ".join(map(str, range(351, 401)))
+    assert err.splitlines()[-2] == (
+        f"stored without valid_to: lines {lines}; once every server applies it, set each "
+        "again with memory.set"
+    )
 
 
 def test_a_viewer_is_refused_and_the_checkpoint_does_not_advance(
@@ -1249,3 +1354,86 @@ def test_agent_is_required(
         cli.main(["memory", "import", "--namespace", "team", "--file", str(path)])
     assert refused.value.code == 2 and not server.sent
     assert "--agent" in capsys.readouterr().err
+
+
+def _withheld_lines(err: str) -> list[str]:
+    return [line for line in err.splitlines() if "Refusals and kept writes" in line]
+
+
+def test_entries_answered_withheld_are_counted_and_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(5)
+    server.kept |= {rows[0]["value"], rows[2]["value"]}
+    server.outside.add(rows[4]["value"])
+    path = _write(tmp_path / "store.jsonl", rows)
+    code, out, err = _import(capsys, path, "--dry-run", "--json")
+    assert (code, json.loads(out)["withheld"]) == (0, 3)
+    assert _withheld_lines(err) == [
+        "3 entries draw on restricted items and would be labelled with them or kept apart, "
+        'so they may not reach every reader of team: see "Refusals and kept writes" in the '
+        "agent-framework migration guide"
+    ]
+    code, out, err = _import(capsys, path, "--json")
+    doc = json.loads(out)
+    # A withheld row was stored: it is written, and the run exits 0.
+    assert (code, doc["withheld"], doc["totals"]["written"]) == (0, 3, 5)
+    assert _checkpoint(path)["withheld"] == 3
+    named = [withheld_line(3, "team", dry_run=False)]
+    assert _withheld_lines(err) == named
+    assert named[0].startswith("3 entries draw on restricted items and were labelled")
+    # The finished import's checkpoint names them again, and nothing is sent.
+    del server.sent[:]
+    code, out, err = _import(capsys, path)
+    assert (code, server.sent, _withheld_lines(err)) == (0, [], named)
+    assert withheld_line(1, "team", dry_run=False).startswith(
+        "1 entry draws on restricted items and was labelled with them or kept apart, so it may"
+    )
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["counted", "previous_version"])
+def test_withheld_accumulates_across_a_resume(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    recorded: bool,
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    rows = _plain(450)
+    server.kept |= {rows[i]["value"] for i in (5, 250, 420)}
+    path = _write(tmp_path / "store.jsonl", rows)
+    _kill_after(monkeypatch, 1)
+    with pytest.raises(_Killed):
+        _import(capsys, path)
+    held = _checkpoint(path)
+    assert (held["next_batch"], held["withheld"]) == (1, 1)
+    if not recorded:
+        # A checkpoint the previous version of the command wrote counts none.
+        del held["withheld"]
+        Path(f"{path}.loom-import.json").write_text(json.dumps(held), encoding="utf-8")
+    code, out, err = _import(capsys, path, "--resume", "--json")
+    # The batch in flight is answered as first sent and counted once.
+    total = 3 if recorded else 2
+    assert (code, json.loads(out)["withheld"], _checkpoint(path)["withheld"]) == (0, total, total)
+    assert _withheld_lines(err) == [withheld_line(total, "team", dry_run=False)]
+
+
+def test_withheld_counts_only_written_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _plain(5)
+    server = _wired(monkeypatch, tmp_path, _Server(held=[rows[0]["value"]]))
+    # A skipped and a refused row answer `withheld` too, and stored nothing; the written
+    # rows answer none.
+    server.refused_values.add(rows[1]["value"])
+    server.kept |= {rows[0]["value"], rows[1]["value"]}
+    server.outside.add(rows[0]["value"])
+    path = _write(tmp_path / "store.jsonl", rows)
+    code, out, err = _import(capsys, path, "--dry-run", "--json")
+    assert (code, json.loads(out)["withheld"], _withheld_lines(err)) == (0, 0, [])
+    code, out, err = _import(capsys, path, "--json")
+    doc = json.loads(out)
+    assert (code, doc["withheld"], _checkpoint(path)["withheld"]) == (1, 0, 0)
+    assert doc["totals"] == {"written": 3, "held": 0, "skipped": 1, "refused": 1}
+    assert not _withheld_lines(err)

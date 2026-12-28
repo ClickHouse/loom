@@ -156,7 +156,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "Only documents from these sources, by name; the other sections are skipped."
     ),
     ("loom_search", "kinds"): (
-        "Only documents from sources of these kinds; with sources, both must hold."
+        "Only documents of these source or key kinds; with sources, both must hold."
     ),
     ("loom_search", "sections"): "The corpora to search, each named once; unset searches all.",
     ("loom_search", "exclude"): (
@@ -273,11 +273,11 @@ FACET_COUNTS_SENTENCE = (
     "predicates, whatever the ranking. "
 )
 
-# On every text that serves decisions: a meeting or chat decision no person confirmed is a
-# lead, and the person confirms it from the decision itself (a queue page of the default
-# 30 days need not hold it).
+# On every text that serves decisions: a decision mined from a conversation (a meeting, a
+# chat, an email or an issue thread) no person confirmed is a lead, and the person confirms
+# it from the decision itself (a queue page of the default 30 days need not hold it).
 UNCONFIRMED_LEADS = (
-    "Present unconfirmed meeting and chat decisions as leads to check, cite the speaker and "
+    "Present unconfirmed conversation decisions as leads to check, cite the speaker and "
     "time, and suggest that the person confirm each one in Loom from the decision itself (its "
     "Unconfirmed label) or with `loom review show <memory_id>`."
 )
@@ -1627,6 +1627,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fails if the old text is not present; do not use as a durable "
         "memory correction."
     ),
+    "working_memory.compact": (
+        "WHAT: Archive a slice of a working-memory block to context.offload "
+        "and replace it with a deterministic pointer bookmark under the "
+        "block's write lease.\n"
+        "WHEN: `fill_ratio` is high and you want to shrink the scratchpad "
+        "without losing exact prior state — pass `replace_prefix_chars`, "
+        "`target_text`, or `keep_tail_chars` (plus an optional `summary`). "
+        "Recover archived text later with `context.fetch`.\n"
+        "WHEN NOT: Rewriting the whole block from scratch is working_memory.set."
+    ),
     "working_memory.delete": (
         "Delete one working-memory block. Use when the active scratchpad "
         "is obsolete or explicitly cleared. This does not delete durable "
@@ -1670,6 +1680,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "it to choose which source to search; a namespace you cannot read is left out. "
         "`fields` fills only the card parts it names, and `include_items: false` lists no "
         "items. When the answer has `next`, call it to read on."
+    ),
+    "knowledge.query": (
+        "Calculate over the live snapshots of ingested datasets, or over the namespace's "
+        "documents by their facets, with a typed plan and no SQL: `datasets` (a facets "
+        'dataset is {kind: "facets", fields}), then `where`, `joins`, `group_by` and '
+        "`aggregates`, or `select` for the rows themselves. Every row is read, never a "
+        "sample. The result's `receipt.sql` is the statement it ran: show it in the answer "
+        "in a fenced sql block, which is its citation. `truncated` true means more rows "
+        "matched than `limit` returned; `complete` false means the result may not cover "
+        "the source."
     ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
@@ -1736,8 +1756,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # The first sentence is the op's row in the help catalog: it carries the shape of one
     # citation, which the row's argument list cannot show for a list of objects.
     "knowledge.citations.check": (
-        "Verify document citations without a model: is each exact quote in the revision "
-        "it cites; citations=[{ref:{key,version},quote}]. "
+        "Verify citations without a model: citations=[{ref:{key,version},quote}], or "
+        "text with a draft to check each citation and link in it. "
         "Build `ref` from a knowledge hit: `key` is the hit's `source_uri`, `version` its "
         "`revision`, and `namespace` its `namespace` when the hit names one. One "
         'citation: {"ref": {"key": "runbooks/retention.md", "version": 3}, "quote": '
@@ -1753,6 +1773,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a connected source's documents are not compared.\n"
         "Keep `recheck` and `text_sha256` of a `found` answer to check again without the "
         "quote: send `recheck` in place of `quote`, and `text_sha256` as `ref.sha256`.\n"
+        "With `text`, a draft's citations are found by shape: [doc:<address>], "
+        "[memory:<key>@v<version>] and [live:<digest>], each with an optional "
+        '| "<quote>", and bare http(s) links. Each answers in `text_citations` with its '
+        "`start` and `end` in the draft, a `state` and a `reason`; a draft's quote is "
+        "compared after case and markup are folded too. Send `user_id` for the memory "
+        "a memory citation names.\n"
+        "Every citation answers a `state`: `resolved`, `unresolved`, `stale` or "
+        "`quote_not_found`.\n"
         "Code citations go to code.verify_citations."
     ),
     "knowledge.bulk_add": (
@@ -1816,7 +1844,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conversation.get": (
         "Fetch a past conversation by thread_id, or the turns around a search hit's "
-        "`ref` (`window` turns each side)."
+        "`ref` (`window` turns each side). Use mode='sketch' for a sample with refs "
+        "within one text budget (`max_chars`)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."
@@ -2727,7 +2756,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "stale, reviews that need a person, conversation decisions, proposals, "
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
@@ -2880,8 +2909,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "commits you read (admin)."
     ),
     "namespace.set_inherited_ontology": (
-        "Follow, hide or show a seed term in this namespace, or choose whether memory facts "
-        "use a seed relation; dry_run previews."
+        "Follow, hide or show an org or seed term in this namespace, or choose whether memory "
+        "facts use a seed relation; dry_run previews."
     ),
     "namespace.ontology_verbs": (
         "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
@@ -2890,6 +2919,41 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.export_ontology": (
         "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
         "you cannot read are counted, never named."
+    ),
+    "namespace.plan_ontology": (
+        "Preview what applying a loom-ontology/1 file or a starter vocabulary would change in "
+        "this namespace; writes nothing."
+    ),
+    "namespace.apply_ontology": (
+        "Apply a loom-ontology/1 file or a starter vocabulary to this namespace; send the "
+        "plan's expect to write exactly what it previewed (admin)."
+    ),
+    "namespace.list_ontology_starters": (
+        "List the starter vocabularies that namespace.plan_ontology and "
+        "namespace.apply_ontology take as starter, with their terms."
+    ),
+    "org.register_ontology": (
+        "Add or change a term every namespace of the org inherits; dry_run answers where it "
+        "reaches without saving."
+    ),
+    "org.list_ontology": (
+        "List the terms every namespace of the org inherits; with_reach counts the namespaces "
+        "that copy or hide each one."
+    ),
+    "org.set_inherited_ontology": (
+        "Follow, hide or show a seed term for every namespace of the org, or choose whether "
+        "memory facts use a seed relation there; dry_run previews."
+    ),
+    "org.export_ontology": (
+        "Export the org layer's vocabulary as a loom-ontology/1 YAML or JSON file."
+    ),
+    "org.plan_ontology": (
+        "Preview what applying a loom-ontology/1 file would change in the org layer, and where "
+        "it reaches; writes nothing."
+    ),
+    "org.apply_ontology": (
+        "Apply a loom-ontology/1 file to the org layer; send the plan's expect to write exactly "
+        "what it previewed (org admin)."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
@@ -2958,6 +3022,31 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "task.reopen": (
         "Move a failed, wont_do or cancelled task back to todo with a reason; only the "
         "inbox's owner side may call it."
+    ),
+    # ---- Identity and delegation: a bot's own calls, and the consents people gave ----
+    "identity.members_in": (
+        "For a bot registered with audience groups, on its own token: whether every person "
+        "in `persons` (the conversation's members) is a member of `group`, one of its "
+        "registered groups, before it answers under that group's audience. The answer is "
+        "`all_members` and a count of `unresolved` persons, and names no person. Any other "
+        "caller, and a group the bot is not registered for, gets the same refusal."
+    ),
+    "delegation.consent_link": (
+        "For a bot, on its own token: a link (`url`, until `expires_at`) the person named by "
+        "`platform_user_hint` opens to approve the bot reading as them. Only that person, "
+        "signed in, approves it: send them the link, never open it yourself. `return_url` is "
+        "one of the bot's registered redirect URIs and `code_challenge` the PKCE S256 "
+        "challenge whose verifier redeems the code."
+    ),
+    "delegation.list": (
+        'The live consents that let bots read as people. `scope` "own" (the default) lists '
+        "the ones you gave and, on the first page, the org admin's group consents that hold "
+        'you (`kind` "admin_group"; `opted_out` true means the bot does not read as you '
+        "through a group consent, while a consent you gave it yourself still lets it). "
+        '`scope` "org" lists every person\'s, for an org admin, narrowed by `bot` or '
+        "`person`. Each row names the bot, the person, the namespaces it reads, its "
+        "audiences, when it ends and its last use. When `next_cursor` is set, send it as "
+        "`cursor` for the next page."
     ),
 }
 
@@ -3248,8 +3337,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
         f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
         "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
-        "WHEN NOT: A document whose address you hold is read with knowledge.get; a count of "
-        "documents matching text is insights.query; a catalogue hit's live operation runs "
+        "WHEN NOT: Read a document by address with knowledge.get. "
+        "{text_count}A catalogue hit's live operation runs "
         "with live.query.\n"
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
         f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
@@ -3328,7 +3417,7 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
         "gone, memories resting on a memory that changed since, open problem reports "
         "(listed to an admin), rows whose verification went "
-        "stale, reviews that need a person, meeting and chat decisions, proposals, "
+        "stale, reviews that need a person, conversation decisions, proposals, "
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
@@ -3476,10 +3565,8 @@ ASSISTANT_TOOL_DESCRIPTIONS["knowledge.inspect"] = TOOL_DESCRIPTIONS["knowledge.
 )
 
 TOOL_DESCRIPTIONS["insights.catalog"] = (
-    "List the tables `insights.query` can read: each column with its type and "
-    "meaning, how to read the table correctly (one live row per key, or one row "
-    "per event), and the caps a statement runs under. Call it before writing "
-    "SQL for `insights.query`."
+    "List the analysis tables, column types, meanings and statement limits. "
+    "The catalog is available even when the deployment disables SQL."
 )
 TOOL_DESCRIPTIONS["live.query"] = (
     "Run approved live operations and get current rows from a namespace's live "
@@ -3507,9 +3594,10 @@ TOOL_DESCRIPTIONS["insights.sql_access"] = (
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
     "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "
-    "lists, for questions no other read answers: counts, rankings and trends "
-    "over memories, conflicts, usage, documents and the request ledger. It "
-    "reads only this namespace's rows, deleted and replaced versions excluded "
+    "lists when the server sets `LOOM_CH_ANALYSIS_ENABLED=true`. Use for "
+    "counts, rankings and trends over memories, conflicts, usage, documents "
+    "and the request ledger. It reads only this namespace's rows, deleted "
+    "and replaced versions excluded "
     "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
     "rather than page. A statement over a cap fails with the cap it hit; add "
     "a time or key filter. Cite the answer's `sql_digest` with the statement. "

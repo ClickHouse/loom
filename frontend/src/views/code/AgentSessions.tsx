@@ -174,7 +174,7 @@ export function AgentSessions({
   };
 
   const heading = <SectionHeading level={2} label="Sessions" />;
-  // A replica a release behind answers a Refresh with the same 404: rows on screen stay.
+  // A replica a release behind answers a Refresh as an unserved op: rows on screen stay.
   if (!read && isOpAbsent(error))
     return (
       <section>

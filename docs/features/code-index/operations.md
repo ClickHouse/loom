@@ -644,6 +644,12 @@ matching lines remain available with `definitions_partial=true` and a
 disclosures and next lookup when available. Check those fields before treating a
 missing body as missing code. The flag is rejected outside matches mode.
 
+For coding clients that read structured MCP results, `match_text_in_definitions=true`
+means a match can omit `text` when its definition shows the same line. Find the
+definition with the same `path` and the match's `line` in `lines`. The first line
+of its `body` is `start_line`. Loom shares lines this way only when the reply fits
+the size limit in full. Use `explain=true` to keep every match's text.
+
 For MCP replies, a nested definition can carry `body_in_symbol_id` when its
 exact source lines are already present in an enclosing body on the same page
 and the reference makes the reply smaller. Its value is the enclosing
@@ -750,6 +756,12 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.grep" \
 d = await agent.code.symbol("QuotaLimiter::check", uses_brief=True, include_body=True)
 located = await agent.code.enclosing(["src/quota/limiter.py:88", "src/api/routes.py:140"])
 ```
+
+When locating a definition, set `include_relationships=false` on `code.symbol` to
+skip citing documents, the type hierarchy, registrations and call counts.
+Filtering or sorting by fan-in still reads the counts. The `lead`, `uses` and
+`neighbours` options are independent. Python's `agent.code.file_selection` skips
+these relationships and keeps the definition spans, hashes and ambiguity flag.
 
 Set `example_context_lines` on `code.symbol` to return retained source around each
 usage example alongside the definition. Where the source is available, the
@@ -943,12 +955,39 @@ for related lessons. Use `bodies: "auto"` to page the ranking.
 To locate implementation files in one namespace, call `code.search` with
 `{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
 The reply takes the first hit per file from the ranked page, up to three
-files in rank order. For a plain question about an implementation, a Python
-function that forwards a call to an earlier method can give up its slot.
+files in rank order. A plain question about an implementation can change
+which files fit.
+
+If all three files are tests and you ask where the code does something,
+Loom keeps the highest-ranked test and looks at the next two distinct files
+on the page. A function that both lexical and vector search found in a
+source file can replace a lower-ranked test if its location fits the budget.
+If one function and two tests already fit, Loom keeps both tests unless
+you ask for two locations, as in `Where does a job enter the queue, and
+where is it dispatched?` Requests for tests or documentation keep their
+ranked files.
+
+For a question such as “Which file handles dispatch and which file saves
+the receipt?”, a test named after the leading function can give up its
+place. A request to exercise or check the first operation keeps the
+test. The next distinct file must contain a function whose name matches
+the second part of the question. Both searches must find the functions
+and the test in the same directory. All three must use the same extension.
+Loom can also recognize an abbreviated object in a Go helper name.
+It checks both indexed locations together. A call to a function in the
+same Go package must pass the requested object. When the argument also
+uses the short name, a comment immediately above the call must describe
+the operation on that object.
+When the request has a deadline the test keeps its slot.
+
+A Python function that forwards a call to an earlier method can give up its slot.
 Both must have the same name and matching documentation. The next distinct
 file on the page must contain a method on a class the question names, and
 its location must fit the budget. In that case `retrieval_work.preview_delegates`
 is 1. Explicit lookups and reranked results keep their order.
+With reranking disabled and no path tracking or deadline, a preview
+checks the top files for a possible pair before reading its indexed
+source. If any of those locations have changed, Loom keeps the ranking.
 
 Each hit keeps its original `path`, `start_line` and `end_line`.
 Use those fields with `code.read` for the full span. The `next` hint names
@@ -956,6 +995,15 @@ the file's `expected_commit` when a preview was verified. An unchanged file
 can have an older revision than the index head in `as_of`. For an exact
 symbol match, the definition's revision must match the file's revision
 before Loom quotes source.
+
+For a plain score-ordered preview without a reranker, Loom picks the
+strongest hit in each file before it considers caller counts. A hit can
+gain rank from its callers only if both lexical and vector search put it
+in their first `top_k` results. The boost uses the largest count among
+those eligible hits. Loom skips the lookup when only the first result
+could gain rank. Test questions, searches with named definitions and
+long reports that rank functions first skip the boost. Explicit
+`sort_by: "fan_in"` and `min_fan_in` still use counts across the candidate pool.
 
 When every file in a preview of two or more files has the same verified
 revision, the compact MCP reply gives the shared read hint once in
@@ -1168,11 +1216,12 @@ template with `{doc_path}` links the documentation site, not a commit, and gives
 
 Decisions lists the decided decisions of the trunk whose files or code links touch the
 scope, as a pull request's Loom block shows them: none kept for one person, session or
-branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
-its scenario and outcome, and named in the frontmatter's `decisions`. Undecided decisions
-are counted in one sentence that links to the trunk's Memories page, and never named. A
-decision [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor
-counted until it is restored.
+branch, none of sensitivity `medium` or `high`, none whose label carries items only some
+readers may open, credentials masked. Each is listed with its scenario and outcome, and
+named in the frontmatter's `decisions`. Undecided decisions are counted in one sentence
+that links to the trunk's Memories page, and never named. A decision
+[set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
+until it is restored.
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
@@ -1413,9 +1462,10 @@ before it answers, and escapes every label.
 
   At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
   file of a merged pull request that changed since the merge in a way its lines cannot be
-  placed is listed too (`drifted_since_merge`). A pull request's diff is read up to
-  200,000 characters, whole files first, and the summary counts the source files left out
-  (`diff_cut`). [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
+  placed, or whose index rows hold another version than the indexed commit's, is listed too
+  (`drifted_since_merge`). A pull request's diff is read up to 200,000 characters, whole
+  files first, and the summary counts the source files left out (`diff_cut`).
+  [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`

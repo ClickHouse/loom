@@ -1,9 +1,9 @@
 """Minimal client for a project tracker's documents, teams, issues and comments, projects,
-project updates and customer requests, read over its GraphQL API with an API key or an
-app's client credentials. Every request draws from the upstream budget of the scope its
-entry point opened (`server.clients.upstream_draw`) and reports its answer; a refused
-draw is `RateLimited`. The operator's tracker feed, which holds no source credential and
-paces its own pages, sends through `graphql_undrawn`.
+project updates, customer requests and the accounts that hold an email, read over its
+GraphQL API with an API key or an app's client credentials. Every request draws from the
+upstream budget of the scope its entry point opened (`server.clients.upstream_draw`) and
+reports its answer; a refused draw is `RateLimited`. The operator's tracker feed, which
+holds no source credential and paces its own pages, sends through `graphql_undrawn`.
 
 An API key goes in the `Authorization` header as it is (the tracker's API keys take no
 `Bearer` prefix). A credential that is a JSON object holds an app's `client_id` and
@@ -62,6 +62,10 @@ pause = asyncio.sleep  # the pause between pages; a test replaces it here alone
 ID_PAGE_SIZE = 250  # not a setting: the API's page-size ceiling
 # Comments of one issue read at most: past them the issue is not written, never in part.
 MAX_ISSUE_COMMENTS = 2000  # not a setting: far above any issue's discussion
+# The history nodes of one issue read from its newest: twice the ceiling of the events an
+# issue's document keeps, 40 pages after the first. Past it the oldest page is read
+# instead of the rest.
+HISTORY_NODES_MAX = 10_000  # not a setting: as above
 # A bound on one listing page's answer (50 nodes of ids, titles, stamps and links).
 _PAGE_MAX_BYTES = 4 * 1024 * 1024  # not a setting: far above any real page
 # The tracker's ids are UUIDs.
@@ -163,6 +167,17 @@ query TeamMembers($id: String!, $first: Int!, $after: String) {
 }
 """
 
+# The accounts, disabled ones too, that `filter` names by email.
+_USERS_BY_EMAIL = """
+query UsersByEmail($filter: UserFilter!, $first: Int!) {
+  users(first: $first, includeDisabled: true, filter: $filter) {
+    nodes { id email displayName }
+    pageInfo { hasNextPage }
+  }
+}
+"""
+USERS_MATCHED = 100  # not a setting: the accounts one lookup by email reads
+
 # Teams, the `filter` naming their ids (none: every team the key sees), archived ones too.
 _TEAMS = """
 query Teams($filter: TeamFilter, $first: Int!, $after: String) {
@@ -226,8 +241,24 @@ query CommentIds($filter: CommentFilter!, $first: Int!, $after: String) {
 }
 """
 
-_ISSUE_COMMENTS = """
-query IssueComments($id: String!, $first: Int!, $after: String) {
+# What a history node changed: each pair is null on both sides for a field it left as is.
+_HISTORY_NODES = """
+      nodes {
+        id createdAt actor { id displayName app } botActor { name }
+        fromState { name } toState { name } fromAssignee { displayName } toAssignee { displayName }
+        fromPriority toPriority fromTitle toTitle fromProject { name } toProject { name }
+        fromCycle { number name } toCycle { number name }
+        addedLabels { name } removedLabels { name }
+      }
+      pageInfo { hasNextPage endCursor }
+"""
+
+# A page of an issue's comments; the first page, with `$history`, also its history's
+# newest page of as many nodes, so an issue whose comments and changes fit one page costs
+# one query (`issue_history` reads on from it).
+_ISSUE_COMMENTS = (
+    """
+query IssueComments($id: String!, $first: Int!, $after: String, $history: Boolean = false) {
   issue(id: $id) {
     comments(first: $first, after: $after, includeArchived: true) {
       nodes {
@@ -235,9 +266,39 @@ query IssueComments($id: String!, $first: Int!, $after: String) {
       }
       pageInfo { hasNextPage endCursor }
     }
+    history(first: $first, orderBy: createdAt) @include(if: $history) {"""
+    + _HISTORY_NODES
+    + """    }
   }
 }
 """
+)
+
+# An issue's history, newest first, as the tracker lists every connection.
+_ISSUE_HISTORY = (
+    """
+query IssueHistory($id: String!, $first: Int!, $after: String) {
+  issue(id: $id) {
+    history(first: $first, after: $after, orderBy: createdAt) {"""
+    + _HISTORY_NODES
+    + """    }
+  }
+}
+"""
+)
+
+# The oldest page of an issue's history: its last nodes, newest first.
+_ISSUE_HISTORY_OLDEST = (
+    """
+query IssueHistoryOldest($id: String!, $last: Int!) {
+  issue(id: $id) {
+    history(last: $last, orderBy: createdAt) {"""
+    + _HISTORY_NODES
+    + """    }
+  }
+}
+"""
+)
 
 _ISSUE_IDS = """
 query IssueIds($team: ID!, $first: Int!, $after: String) {
@@ -768,6 +829,33 @@ async def organization_id(api_key: Credential) -> str:
     return value
 
 
+async def users_by_email(api_key: Credential, emails: Sequence[str]) -> list[tuple[str, str]]:
+    """(id, display name) of each account, a disabled one too, whose email is one of
+    `emails` (compared case-insensitively), in one request. More than USERS_MATCHED such
+    accounts raise TooLarge, so the lookup reads whole or not at all."""
+    what = "users by email"
+    variables = {
+        "filter": {"or": [{"email": {"eqIgnoreCase": e}} for e in emails]},
+        "first": USERS_MATCHED,
+    }
+    data = await graphql(api_key, _USERS_BY_EMAIL, variables, what, max_bytes=_PAGE_MAX_BYTES)
+    users = data.get("users")
+    nodes = users.get("nodes") if isinstance(users, dict) else None
+    info = users.get("pageInfo") if isinstance(users, dict) else None
+    if not isinstance(nodes, list) or not isinstance(info, dict):
+        raise LinearError(what, "invalid_connection")
+    if info.get("hasNextPage"):
+        raise TooLarge(what, "too_many_accounts")
+    wanted = {e.lower() for e in emails}
+    return [
+        (str(n["id"]), str(n.get("displayName") or ""))
+        for n in nodes
+        if isinstance(n, dict)
+        and valid_id(str(n.get("id") or ""))
+        and str(n.get("email") or "").lower() in wanted
+    ]
+
+
 async def project_documents(api_key: Credential, project_id: str) -> list[dict[str, Any]]:
     """Every document of a project, every page read and paced; a failure on any page
     raises."""
@@ -974,26 +1062,72 @@ async def comment_id_page(
 
 
 async def issue_comments(
-    api_key: Credential, issue_id: str, *, limit: int = MAX_ISSUE_COMMENTS
-) -> list[dict[str, Any]]:
-    """Every comment of an issue, archived ones too; TooLarge past `limit`, NotFound when
+    api_key: Credential, issue_id: str, *, limit: int = MAX_ISSUE_COMMENTS, history: bool = False
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Every comment of an issue, archived ones too, and with `history` the issue as the
+    first page answered it, whose `history` holds its newest PAGE_SIZE history nodes
+    (`issue_history` reads on from it); {} without. TooLarge past `limit`, NotFound when
     the key cannot see the issue."""
     what = f"issue {issue_id}"
+    first: dict[str, Any] = {}
 
     async def read(after: str) -> tuple[list[dict[str, Any]], str]:
+        variables = {"id": _checked(issue_id), "first": PAGE_SIZE, "after": after or None}
+        asked = history and not after
         data = await graphql(
             api_key,
             _ISSUE_COMMENTS,
-            {"id": _checked(issue_id), "first": PAGE_SIZE, "after": after or None},
+            {**variables, "history": True} if asked else variables,
             what,
             max_bytes=_PAGE_MAX_BYTES,
         )
         issue = data.get("issue")
         if not isinstance(issue, dict):
             raise LinearError(what, "no_issue")
+        if asked:
+            first.update(issue)
         return _connection(issue, "comments", what, after)
 
-    return await _every_page(read, what, limit=limit)
+    return await _every_page(read, what, limit=limit), first
+
+
+async def issue_history(
+    api_key: Credential, issue_id: str, first: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """An issue's history nodes from its newest: the page `first` holds (`issue_comments`
+    with `history`), then ID_PAGE_SIZE a page, the pages `PAGE_PACE_S` apart, the last one
+    cut so that no more than HISTORY_NODES_MAX are read; and, when more are left past
+    that, its oldest page, so the first change is read without the pages between; []
+    otherwise. NotFound when the key cannot see the issue."""
+    what = f"issue {issue_id} history"
+
+    async def read(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        data = await graphql(
+            api_key, query, {"id": _checked(issue_id), **variables}, what, max_bytes=_PAGE_MAX_BYTES
+        )
+        issue = data.get("issue")
+        if not isinstance(issue, dict):
+            raise LinearError(what, "no_issue")
+        return issue
+
+    newest, cursor = _connection(first, "history", what, "")
+    seen: set[str] = set()
+    while cursor and len(newest) < HISTORY_NODES_MAX:
+        if cursor in seen:
+            raise LinearError(what, "repeated_cursor")
+        seen.add(cursor)
+        await pause(PAGE_PACE_S)
+        size = min(ID_PAGE_SIZE, HISTORY_NODES_MAX - len(newest))
+        issue = await read(_ISSUE_HISTORY, {"first": size, "after": cursor})
+        nodes, cursor = _connection(issue, "history", what, cursor)
+        newest.extend(nodes)
+    if not cursor:
+        return newest, []
+    await pause(PAGE_PACE_S)
+    oldest, _ = _connection(
+        await read(_ISSUE_HISTORY_OLDEST, {"last": ID_PAGE_SIZE}), "history", what, ""
+    )
+    return newest, oldest
 
 
 async def issue_lookup(api_key: Credential, filter: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1112,12 +1246,14 @@ async def search_documents(
 
 
 __all__ = [
+    "HISTORY_NODES_MAX",
     "ID_PAGE_SIZE",
     "MAX_ISSUE_COMMENTS",
     "ORIGIN",
     "PAGE_PACE_S",
     "PAGE_SIZE",
     "TOKEN_URL",
+    "USERS_MATCHED",
     "AppClient",
     "AppToken",
     "CredentialRefused",
@@ -1136,6 +1272,7 @@ __all__ = [
     "graphql",
     "graphql_undrawn",
     "issue_comments",
+    "issue_history",
     "issue_id_page",
     "issue_lookup",
     "issue_page",
@@ -1152,6 +1289,7 @@ __all__ = [
     "team_member_emails",
     "teams",
     "teams_by_key",
+    "users_by_email",
     "valid_id",
     "valid_key",
 ]

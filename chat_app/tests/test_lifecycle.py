@@ -109,7 +109,7 @@ async def test_the_admission_pass_asks_nothing_and_the_answer_pass_posts(
     assert post.target == Target("channel-1", "m1")
     assert (post.payload.entry, post.payload.place) == ("answer", "thread")
     assert post.payload.entry in inventory.ids()
-    assert post.payload.vars == {"answer": "Deploys freeze from Friday noon [1].", "part": "1/1"}
+    assert post.payload.vars == {"part": "1/1"}
     assert post.text == (
         "Deploys freeze from Friday noon [1].\nSources\n"
         f"[1] Deploy handbook (Mar 2026) ({HANDBOOK})"
@@ -155,7 +155,7 @@ async def test_an_answer_that_wrapped_up_is_posted_and_settles_as_ok_partial(
     assert fake_loom.completions[tid] == 1
     [post] = platform.posts
     assert (post.payload.entry, post.payload.place) == ("answer", "thread")
-    assert post.payload.vars == {"answer": "Deploys freeze from Friday noon [1].", "part": "1/1"}
+    assert post.payload.vars == {"part": "1/1"}
     # The answer stopped early, and says so above its sources.
     lines = post.text.split("\n")
     stopped = lines.index("I stopped early; not checked: Searching memories.")
@@ -170,7 +170,7 @@ async def test_an_answer_that_wrapped_up_is_posted_and_settles_as_ok_partial(
     assert turn_events == ["stored", "posted"]
 
 
-async def test_a_lost_fence_posts_nothing(
+async def test_a_lost_fence_posts_nothing_past_the_progress_message(
     store: Store,
     backend: Backend,
     platform: MemoryPlatform,

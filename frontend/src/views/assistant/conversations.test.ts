@@ -170,6 +170,19 @@ describe("stored conversations", () => {
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
   });
 
+  // A reload offers the thumbs only on a run whose completion kept its id and label flag.
+  it("keeps a completion's run and whether it takes a label, each only when it reads as one", () => {
+    const ran = { costUsd: 0.0123, costStatus: "estimated" as const, durationMs: 4100 };
+    const labelled = { ...ran, runId: `assistant-${"0".repeat(32)}`, feedbackRecorded: true, feedbackNoteChars: 500 };
+    const odd = { ...ran, runId: 7, feedbackRecorded: "yes", feedbackNoteChars: 500 };
+    const turns = [labelled, odd].map((completion, i) => ({
+      ...turn(i),
+      completion: completion as Turn["completion"],
+    }));
+    saveConversation(conv("c1", turns));
+    expect(readConversation("c1", alice)?.turns.map((t) => t.completion)).toEqual([labelled, ran]);
+  });
+
   it("keeps of a turn's stored steps only those with a label, as an older build stored none", () => {
     const labelled = {
       op: "knowledge.search",
@@ -273,6 +286,27 @@ describe("stored conversations", () => {
     }
   });
 
+  it("reads a turn's stored change histories back as an answer's, and drops one that is malformed", () => {
+    const versions = [
+      { citation: 2, line: "Version 1, superseded: the first line" },
+      { citation: 1, line: "Version 2, current: the second line" },
+    ];
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), decisionHistory: [{ versions }, { versions: [{ citation: 0, line: "x" }] }] },
+        { ...turn(1), decisionHistory: "x" } as unknown as Turn,
+        { ...turn(2), decisionHistory: [{ versions: [{ citation: "1", line: 3 }] }] } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back.map((t) => t.id)).toEqual(["t0", "t1", "t2"]);
+    expect(back[0].decisionHistory).toEqual([{ versions }]);
+    for (const t of back.slice(1)) {
+      expect(t).not.toHaveProperty("decisionHistory");
+      expect(t.answer).toBe(`a${t.id.slice(1)}`);
+    }
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");
@@ -283,6 +317,19 @@ describe("stored conversations", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: old }]));
     expect(readConversation("c1", alice)?.turns[1].state).toBe("stopped");
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("stopped");
+  });
+
+  it("reads a turn's label back only when it is one this build knows", () => {
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), feedback: "partly_correct" },
+        { ...turn(1), feedback: "retracted" as never },
+      ]),
+    );
+    const [kept, unknown] = readConversation("c1", alice)?.turns ?? [];
+    expect(kept.feedback).toBe("partly_correct");
+    expect(unknown).not.toHaveProperty("feedback");
+    expect(unknown).toMatchObject({ id: "t1", answer: "a1" });
   });
 
   it("deletes what is 30 days old on the next read", () => {

@@ -2156,7 +2156,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
     cleanup();
     // The op answers as absent: the section leaves, with no error.
-    vi.mocked(setCodeRepoDocuments).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    vi.mocked(setCodeRepoDocuments).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     const { section } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));

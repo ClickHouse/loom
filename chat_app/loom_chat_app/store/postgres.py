@@ -318,22 +318,26 @@ WHERE turn_id = $1 AND lease_holder = $2 AND state = 'running'
 RETURNING turn_id
 """
 
+# A waiting turn `t` no earlier open turn of its requester in its thread holds back: the
+# turns `_EXPIRE_QUEUED` takes and `_SLOT_WAIT` reads, so the two read one set.
+_NOT_HELD_BACK = """NOT EXISTS (
+          SELECT 1 FROM chat_turns e
+          WHERE e.platform = t.platform AND e.workspace = t.workspace
+            AND e.conversation = t.conversation AND e.thread_key = t.thread_key
+            AND e.requester = t.requester
+            AND e.state IN ('stored', 'admitted', 'running')
+            AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))"""
+
 # The turn that waited longest past its wait for a slot; one held back by its
 # requester's earlier turn in the thread waits for that turn, not for a slot.
-_EXPIRE_QUEUED = """
+_EXPIRE_QUEUED = f"""
 UPDATE chat_turns SET state = 'running', lease_holder = $1,
     lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id IN (
     SELECT t.turn_id FROM chat_turns t
     WHERE t.state IN ('stored', 'admitted')
       AND t.queued_since < now() - make_interval(secs => $2)
-      AND NOT EXISTS (
-          SELECT 1 FROM chat_turns e
-          WHERE e.platform = t.platform AND e.workspace = t.workspace
-            AND e.conversation = t.conversation AND e.thread_key = t.thread_key
-            AND e.requester = t.requester
-            AND e.state IN ('stored', 'admitted', 'running')
-            AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+      AND {_NOT_HELD_BACK}
     ORDER BY t.queued_since
     LIMIT 1
     FOR UPDATE OF t SKIP LOCKED)
@@ -474,17 +478,11 @@ WHERE state IN ('stored', 'admitted') AND next_attempt_at <= now()
 
 # The longest wait for a slot, of the turns `_EXPIRE_QUEUED` takes; a retry's wait starts
 # at its next attempt.
-_SLOT_WAIT = """
+_SLOT_WAIT = f"""
 SELECT coalesce(extract(epoch FROM now() - min(t.queued_since)), 0)::float8
 FROM chat_turns t
 WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= now()
-  AND NOT EXISTS (
-      SELECT 1 FROM chat_turns e
-      WHERE e.platform = t.platform AND e.workspace = t.workspace
-        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
-        AND e.requester = t.requester
-        AND e.state IN ('stored', 'admitted', 'running')
-        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+  AND {_NOT_HELD_BACK}
 """
 
 

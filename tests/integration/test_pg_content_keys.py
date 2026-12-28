@@ -93,6 +93,7 @@ async def plain(dsn: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]
             PROCEDURE_ID,
             seq=4,
             memory_type="procedural",
+            value=PROCEDURE_BODY,
             value_json=PROCEDURE_BODY,
         )
         yield c
@@ -183,7 +184,7 @@ _CONTENT = {
     str(MEMORY_ID): {"value": "value of k", "evidence": "seen in the logs"},
     str(OTHER_ID): {"value": "x" * 50, "concepts": ["c"]},
     str(HIGH_ID): {"value": "value of h", "entities": ["Alice"]},
-    str(PROCEDURE_ID): {"value": "value of p", "value_json": PROCEDURE_BODY},
+    str(PROCEDURE_ID): {"value": PROCEDURE_BODY, "value_json": PROCEDURE_BODY},
 }
 # The content fields a reader serves where it serves fewer than a row's (a value read as
 # `value_text`); the others serve every one.
@@ -1569,6 +1570,62 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     # Marked: the next boot seals nothing, a plain row included.
     await _memory(plain, ("o", "n", "a", "u1", "s1", "late"), uuid.uuid4(), seq=5)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
+
+
+@pytest.mark.parametrize("state", ["detached", "pending"])
+async def test_the_boot_seals_a_journal_partition_left_out(
+    plain: Any, admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The partitions holding the journal's plain rows, detached or with their detach
+    pending, are sealed with the journal: once attached again their rows read back sealed
+    and no page of the journal holds one. Fails when the boot walks the journal's attached
+    partitions alone."""
+    import asyncpg
+
+    from server import boot
+    from server.core import content_keys, hourly_partitions
+    from server.memory.store import pg_journal
+
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield plain
+
+    monkeypatch.setattr(pg, "migration_session", session)
+    found = await plain.fetch(
+        "SELECT DISTINCT tableoid::regclass::text AS name FROM loom.memory_journal"
+    )
+    first, *rest = [r["name"].removeprefix("loom.") for r in found]
+    # Postgres keeps one detach pending per table, so any other is detached in full.
+    for name in rest:
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, name, ""))
+    if state == "detached":
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, first, ""))
+    else:
+        reader = await asyncpg.connect(dsn)
+        try:
+            # A read of the journal open before the detach: the detach's wait for it times
+            # out after its first transaction, which leaves the detach pending.
+            async with reader.transaction():
+                await reader.fetchval("SELECT count(*) FROM loom.memory_journal")
+                await plain.execute(f"SET lock_timeout = '{hourly_partitions.LOCK_TIMEOUT}'")
+                with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+                    await plain.execute(
+                        hourly_partitions.detach_sql(pg_journal.TABLE, first, "CONCURRENTLY")
+                    )
+                await plain.execute("RESET lock_timeout")
+        finally:
+            await reader.close()
+    state_sql = hourly_partitions.state_sql(pg_journal.TABLE)
+    assert await plain.fetchval(state_sql, f"loom.{first}") == state
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 8
+    if state == "pending":
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, first, "FINALIZE"))
+    for name in (first, *rest):
+        await plain.execute(hourly_partitions.attach_sql(pg_journal.TABLE, name))
+    rows = await stored_rows(plain, "memory_journal", "org = 'o'")
+    values = {str(r["memory_id"]): r["row"]["value"] for r in rows}
+    assert values == {memory_id: c["value"] for memory_id, c in _CONTENT.items()}
+    assert await _pages_holding(admin, "loom.memory_journal", b"value of k") == 0
 
 
 @pytest.mark.parametrize(

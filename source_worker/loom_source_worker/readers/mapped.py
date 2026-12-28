@@ -38,6 +38,14 @@ text path its text is the record's rendering, and the listing gives it only its 
 id, revision and modified time, never a title, link, author or creation time that did
 not pass the profile.
 
+A fetch with `shape: issue_thread` reads the issue's record through its `thread` paths
+(`mapping_read.thread_record`), follow-ups' results included, and sends it as the
+document's text under the record's media type: the server composes it. The copy's title
+is the server's, from the record, unless the fetch names a title path. A fetch with
+`shape: email_thread` reads an email thread's record so (`email_thread_record`), the
+document naming the mailbox it was read from; the server titles its copy from the
+thread's subject.
+
 A mapping declares how a removal reads: the mapped not-found answer to a fetch, and under
 version 2 a tombstone, on a listed item, whose id the page reports `gone`, or on a fetched
 record. `removed` answers `gone` on them alone. A version 2 mapping's removals and complete
@@ -69,6 +77,7 @@ from urllib.parse import quote, urljoin
 
 import httpx
 
+from .. import email_thread, issue_thread
 from .._mcp_transport import resolve_public_address
 from .._syntax import MAX_METADATA_BYTES, canonical, https_origin, link_origin
 from ..field_profile import FieldCounts, NonFinite, TooLarge, Unappliable, render
@@ -76,6 +85,7 @@ from ..mapping import (
     PARAM,
     PLACEHOLDER,
     Call,
+    EmailThread,
     Fetch,
     HttpCall,
     Level,
@@ -96,6 +106,7 @@ from ..mapping_read import (
     at,
     date_at,
     effective_revision,
+    email_thread_record,
     error_state,
     every,
     found,
@@ -105,6 +116,7 @@ from ..mapping_read import (
     result_value,
     size,
     strings,
+    thread_record,
     transport,
     utc,
     written,
@@ -659,6 +671,15 @@ class MappedReader:
         # the turn's fetches (`sync_types.Profiled`).
         self.fields_digest = self._profile.digest if self._profile is not None else ""
         self.field_counts = FieldCounts()
+        # The media type of the thread records its fetch builds (`sync_types.ReadsThreads`).
+        thread = mapping.fetch.thread
+        self.thread_type = (
+            ""
+            if thread is None
+            else email_thread.MEDIA_TYPE
+            if isinstance(thread, EmailThread)
+            else issue_thread.MEDIA_TYPE
+        )
 
     async def _call(
         self,
@@ -1132,7 +1153,7 @@ class MappedReader:
         title = link = revision = modified = created = author = ""
         tags: tuple[str, ...] = ()
         access: SyncAccess | None = None
-        mime_type = fetch.media_type
+        mime_type: str = fetch.media_type
         profile = self._profile
         if profile is not None:
             try:
@@ -1153,7 +1174,9 @@ class MappedReader:
             assert fetch.id_path is not None  # checked by load
             if _identity(at(value, fetch.id_path)) != document_id:
                 raise ReaderError("protocol")
-            if fetch.text_path is None:  # a profiled record; load refuses it otherwise
+            if fetch.thread is not None:
+                text = ""  # the record, read once the document's dates are
+            elif fetch.text_path is None:  # a profiled record; load refuses it otherwise
                 try:
                     text = render(value, self._mapping.limits.max_text_bytes)
                 except TooLarge:
@@ -1173,6 +1196,26 @@ class MappedReader:
             modified = date_at(value, fetch.modified_path, fetch.date_format)
             created = date_at(value, fetch.created_path, fetch.date_format)
             author = optional(value, fetch.author_path)
+        modified = modified or (listed.modified_at if listed else "")
+        created = created or (listed.created_at if listed and fills else "")
+        mailbox = ""
+        if isinstance(thread := fetch.thread, EmailThread):
+            record = email_thread_record(value, thread, fetch.date_format, link=self._link)
+            try:
+                text = email_thread.text_of(record)
+            except ValueError:
+                raise ReaderError("protocol") from None
+            mime_type, mailbox = email_thread.MEDIA_TYPE, record["mailbox"]
+        elif thread is not None:
+            # The server titles the record's copy from it unless the fetch names a title.
+            record = thread_record(
+                value, thread, fetch.date_format, opened=created or modified, link=self._link
+            )
+            try:
+                text = issue_thread.text_of(record)
+            except ValueError:
+                raise ReaderError("protocol") from None
+            mime_type = issue_thread.MEDIA_TYPE
         dropped: tuple[tuple[str, int], ...] = ()
         if mime_type == "text/html":
             converted = to_markdown(text)
@@ -1184,20 +1227,23 @@ class MappedReader:
             link = listed.link
         if not link and fetch.link_template is not None:
             link = self._link(fetch.link_template.replace("{id}", quote(document_id, safe="")))
+        if fetch.thread is None:
+            title = title or (listed.title if listed and fills else "") or document_id
         return SyncDocument(
             id=document_id,
-            title=title or (listed.title if listed and fills else "") or document_id,
+            title=title,
             text=text,
             link=link,
             revision=self._revision(revision, listed, text),
-            modified_at=modified or (listed.modified_at if listed else ""),
+            modified_at=modified,
             tags=tags,
             mime_type=mime_type,
             access=access,
-            created_at=created or (listed.created_at if listed and fills else ""),
+            created_at=created,
             author=author or (listed.author if listed and fills else ""),
             fields_digest=self.fields_digest,
             dropped=dropped,
+            mailbox=mailbox,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> Reply:
@@ -1359,18 +1405,21 @@ def bound_reader(
 
 
 class MappedSite(ABC):
-    """The reader class of a mapped profile, `{"reader", "origin", "credential_file"?,
-    "mapping"}`, whose every call goes by its subclass's `kind`. `own_keys` are the
-    reader keys the subclass's profile takes beside `mapping`, which its `_admit` reads,
-    and `binder` the binder of one turn, whose calls go to the profile's origin with its
-    credential. A profile it does not admit raises `ValueError`. `transport`, `resolve`
-    and `sleep` are what each request is sent with, the origin's name resolved with and
-    a wait of the mapping's pacing waited with, on `clock`; `call_timeout_s` bounds each
-    call. One `spacing` paces every reader, session and live operation the class's
-    binders serve, across the turns the worker runs at once; each reader keeps it
-    through a share that counts its own turn's requests (`Spacing.share`). A replay
-    builds a class of its own, not `paced`: a recording answers each request at once,
-    so no request waits for the mapping's pacing."""
+    """The reader class of a mapped profile, `{"reader", "origin", "credential_file"? or
+    "credential"?, "mapping"}`, whose every call goes by its subclass's `kind`. Its
+    credential is a token read from `credential_file`, or one `client_credentials` mints
+    from the `credential` block, authenticated by a client secret (`client_secret`) or a
+    signed assertion (`private_key_jwt`). `own_keys` are the reader keys the subclass's
+    profile takes beside `mapping`, which its `_admit` reads, and `binder` the binder of
+    one turn, whose calls go to the profile's origin with its credential. A profile it
+    does not admit raises `ValueError`. `transport`, `resolve` and `sleep` are what each
+    request is sent with, the origin's name resolved with and a wait of the mapping's
+    pacing waited with, on `clock`; `call_timeout_s` bounds each call. One `spacing`
+    paces every reader, session and live operation the class's binders serve, across the
+    turns the worker runs at once; each reader keeps it through a share that counts its
+    own turn's requests (`Spacing.share`). A replay builds a class of its own, not
+    `paced`: a recording answers each request at once, so no request waits for the
+    mapping's pacing."""
 
     kind: ClassVar[Literal["tool", "http"]]
     own_keys: ClassVar[frozenset[str]] = frozenset()

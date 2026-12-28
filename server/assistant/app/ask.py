@@ -48,6 +48,8 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         history_used=answer.history_used,
         charts=answer.charts,
         charts_dropped=answer.charts_dropped,
+        clarification=answer.clarification,
+        decision_history=answer.decision_history,
         # The model the answer ran on, as its completion names it, not the one the
         # settings name now.
         model=done.model,
@@ -55,4 +57,5 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         namespaces_read=list(read.namespaces),
         namespaces_unread_count=read.unread_count,
         live=answer.live,
+        screen_withheld=answer.screen_withheld,
     )

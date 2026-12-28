@@ -32,6 +32,10 @@ STAMPED_SITES = {
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
         "target's stamps, as the chunk copy sets them"
     ),
+    ("server/knowledge/store/access_sets.py", "<module>"): (
+        "an access mirror's copy rows moved to their document's new access set, within the "
+        "namespace: each row keeps its own stamps"
+    ),
     ("server/core/schema/prechecks.py", "<module>"): (
         "the copy rows the fill before migration 441 copies from loom.chunks: each takes "
         "its chunk's own stamps"
@@ -52,10 +56,15 @@ COMPUTED_TARGETS = {
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/core/vectors/index/class_store.py", "fill_sql"): (
+        "a class index's fill into its graph table or its staging table, neither under "
+        "namespace retention"
+    ),
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
     ("server/core/namespace_write_marks.py", "<module>"): "the write-mark keys",
+    ("server/core/schema/pg_migrate.py", "_begin"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_record_online"): "the Postgres migration ledger",
     ("server/core/schema/pg_migrate.py", "_apply"): "the Postgres migration ledger",
     ("server/core/schema/table_rebuild.py", "copy_sql"): (
@@ -73,6 +82,11 @@ COMPUTED_TARGETS = {
         "the entity pairs, outside namespace retention: a user erasure writes each pair "
         "row that names the user again in its own (org, namespace)"
     ),
+    ("server/memory/store/vector_copy.py", "<module>"): (
+        "the memory coded copies' back-fill from their base tables: a `memory_ivf` row takes "
+        "its `memory_embeddings` row's own stamps, and `memory_chunk_ivf` is under no "
+        "namespace retention"
+    ),
     ("server/erasure/store/steps_memory.py", "<module>"): (
         "the alias map, outside namespace retention: a user erasure maps a mention as "
         "itself in its own (org, namespace)"
@@ -89,9 +103,21 @@ COMPUTED_TARGETS = {
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
     ("server/insights/store/provider_staging.py", "create_snapshot"): "copy of source rows",
     ("server/insights/store/provider_target.py", "_insert_patches"): "provider tables",
+    ("server/knowledge/store/access_sets.py", "<module>"): (
+        "an access mirror's set table, outside namespace retention: a namespace erasure "
+        "deletes its rows"
+    ),
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/decision_mining.py", "queue_ripe"): (
+        "the decision mining queue, outside namespace retention: a held budget writes each "
+        "pending or requeued ripe row again whole in its own (org, namespace)"
+    ),
+    ("server/knowledge/store/decision_mining.py", "reopen"): (
+        "the decision mining queue, outside namespace retention: changed options write "
+        "each row they skipped again whole in its own (org, namespace)"
+    ),
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
     ),
@@ -144,6 +170,10 @@ COMPUTED_TARGETS = {
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
+    ),
+    ("server/memory/store/chunk_vector_index.py", "_fill"): (
+        "the memory chunk index's fill into its index table or its staging table, neither "
+        "under namespace retention"
     ),
     ("server/memory/store/graph_relink.py", "_key_links_sql"): (
         "a row-link table, outside namespace retention: each link written again with "

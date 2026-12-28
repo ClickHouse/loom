@@ -1304,6 +1304,51 @@ def test_an_event_counts_the_members_its_readers_may_not_see(
     assert not {f for _, f in journal_widening._NAMED} & {"namespaces", "ns_roles"}
 
 
+def _settings_tab_of(field: str) -> str:
+    """The name of the settings tab that shows `field`'s row, as the dashboard's source
+    gives both: the row's tab in `fields.ts`, the tab's name in `tabs.ts`."""
+    src = ROOT / "frontend/src/flows/namespaceSettings"
+    row = re.search(
+        rf'name: "{field}",\s*tab: "(\w+)"', (src / "fields.ts").read_text(encoding="utf-8")
+    )
+    assert row, f"fields.ts has no row {field!r}"
+    names = re.search(
+        r"SETTINGS_TAB_TITLE\b[^=]*= \{(.*?)\};",
+        (src / "tabs.ts").read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    assert names, "tabs.ts names no settings tab"
+    return dict(re.findall(r'(\w+): "([^"]+)"', names[1]))[row[1]]
+
+
+def test_the_label_settings_report_names_the_changes_an_admin_can_redo(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table = "loom.namespace_label_settings"
+    old = {
+        "org": "acme",
+        "namespace": "team",
+        "default_label": ["vault", "staff"],
+        "working_for": [],
+    }
+    new = {**old, "default_label": ["staff"], "working_for": ["triage"]}
+    rows = _records(table, old, new, T0 + timedelta(minutes=1))
+    store = _Store(monkeypatch, (table, old))
+    run = _run(_journal(ring, rows))
+
+    assert _reconciled(run) == 0
+    [event] = store.events
+    assert event["subject"]["ids"] == {"default_label": "1 removed", "working_for": "1 added"}
+    subject = json.dumps(event["subject"])
+    assert [m for m in ("vault", "triage") if m in subject] == []
+    # The operator's report names them, for the operator to put back.
+    [change] = run.report.widening
+    assert change.members == {"default_label": ["vault"], "working_for": ["triage"]}
+    assert "`namespace.register`" in change.redo and "`collection.settings_set`" in change.redo
+    # The redo sends the admin to the tab that shows the label settings, by its name.
+    assert f"the {_settings_tab_of('label_settings')} tab" in change.redo
+
+
 def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> None:
     """Fails when a field rule adds a set the report neither names nor holds back as
     values: name it here, or add it to `_VALUES` when its members are values."""
@@ -1311,6 +1356,8 @@ def test_the_report_names_the_members_of_every_set_but_the_sets_of_values() -> N
     assert journal_widening._VALUES <= sets
     assert sets - journal_widening._VALUES == {
         ("loom.namespaces", "released_aliases"),
+        ("loom.namespace_label_settings", "default_label"),
+        ("loom.namespace_label_settings", "working_for"),
         ("loom.namespace_grants", "field_classes"),
         ("loom.legal_holds", "targets"),
         ("loom.principal_groups", "members"),
@@ -1352,6 +1399,42 @@ def test_a_field_journalled_after_its_groups_replay_start_leaves_a_window(
     assert "loom.delegation_consents.row" in window.what
     assert not run.report.recovery_target_met
     assert run.exit_code(0) == 3
+
+
+@pytest.mark.parametrize(
+    ("governance", "content"),
+    [
+        (T0, T0 - timedelta(minutes=20)),  # the content point first, as the schedules take them
+        (T0 - timedelta(minutes=20), T0),
+    ],
+)
+def test_a_moved_tables_window_starts_at_the_earlier_point_of_the_groups_holding_it(
+    ring: AuditKeyRing, governance: datetime, content: datetime
+) -> None:
+    """The label settings are restored from the governance or the content path, by layouts
+    the points do not name, so their window starts at the earlier of the two replay starts:
+    not at either group's alone, nor at the memory group's, which holds none of them."""
+    fleet_at = T0 + timedelta(minutes=30)
+    body = {
+        "since": 322,
+        "fleet_at": journal_store.format_time(fleet_at),
+        "fields": [["loom.namespace_label_settings", "default_label"]],
+        "paths": [],
+    }
+    st = _journal(ring, [])
+    record = journal_store.control("coverage", journal_store.coverage_id(322), T0, body)
+    asyncio.run(st.append([record]))
+    memory = T0 - timedelta(minutes=40)
+    points = parse_points(
+        [f"governance={governance.isoformat()}", f"memory={memory.isoformat()}"]
+        + [f"content={content.isoformat()}"]
+    )
+    report = journal_replay.new_report("clickhouse", points, apply=True, store=st.kind)
+    run = JournalRun(points, report, st)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    [window] = run.report.uncovered
+    assert (window.start, window.end) == (min(governance, content) - MARGIN, fleet_at)
+    assert "loom.namespace_label_settings.default_label" in window.what
 
 
 def test_a_backup_from_before_the_journals_coverage_names_the_window(

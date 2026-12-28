@@ -5,7 +5,8 @@ field rows under their keys' record locks and marks itself once; a user erasure 
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
-whatever the order given; and the residue census counts heads and field rows."""
+whatever the order given; the residue census counts heads and field rows; and a finding's
+record read judges each head by its writer's memory row at the key."""
 
 from __future__ import annotations
 
@@ -21,7 +22,8 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from server.core import ch, jobs, pg
+from server.core import ch, jobs, label_scope, pg
+from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import pg_records
@@ -554,3 +556,37 @@ async def test_the_record_locks_go_in_lock_key_order_whatever_the_order_given(
             await holder.close()
             await taker.close()
         assert granted == 1, given
+
+
+async def test_a_finding_s_record_read_judges_each_head_by_its_writer_s_memory_row(
+    stores: str,
+) -> None:
+    """`scoped_heads` on Postgres: a head whose writer's `memory_current` row at the key
+    carries an entry the label scope leaves out is left out, and one whose writer holds no
+    row there is served with no removal entries. The plain filter a finding's record write
+    reads with serves both, each with its writer row's entries."""
+    org = unique_org("records")
+    lapsed = "ops#1:everyone"
+    hidden = await _head(org, "k-hidden")
+    plain = await _head(org, "k-plain")
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, 'agent-1', 'u1', '-', 'k-hidden', $3, 1, 1, '', $4)",
+        org,
+        NS,
+        uuid4(),
+        {"reach_removed": [lapsed]},
+    )
+    keys = [(NS, "vendor", "k-hidden"), (NS, "vendor", "k-plain")]
+
+    scoped = await pg_records.scoped_heads(
+        org, keys, LabelScope(targets=(NS,), unheld={NS: (lapsed,)})
+    )
+    every = await pg_records.scoped_heads(org, keys, label_scope.every_row(NS))
+
+    assert [(h["rid"], h["reach_removed"]) for h in scoped] == [(plain, ())]
+    assert sorted((h["memory_key"], h["rid"], h["reach_removed"]) for h in every) == [
+        ("k-hidden", hidden, (lapsed,)),
+        ("k-plain", plain, ()),
+    ]

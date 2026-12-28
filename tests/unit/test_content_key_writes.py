@@ -9,6 +9,7 @@ import ast
 import asyncio
 import contextlib
 import contextvars
+import dataclasses
 import inspect
 import os
 import re
@@ -172,7 +173,8 @@ async def test_a_shared_heads_commit_stores_its_row_sealed(monkeypatch: pytest.M
 
 class _SealSession:
     """The boot seal's session: no mark yet, its lock free, one plain row in each table that
-    holds memory rows, and none in the other tables whose writers seal."""
+    holds memory rows, a journal partition left out of the journal among them, and none in
+    the other tables whose writers seal."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -182,6 +184,11 @@ class _SealSession:
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
         return "pg_try_advisory_lock" in sql
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        # The journal's hourly partitions, the one left out not attached.
+        assert "'loom.memory_journal'::regclass" in sql
+        return {"now": datetime(2026, 1, 2), "tables": [_LEFT_OUT.table], "attached": []}
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if sql == content_keys._READ_KEYS:
@@ -206,9 +213,14 @@ async def _no_transaction() -> AsyncIterator[None]:
     yield None
 
 
+# A journal partition left out of the journal, which the boot seals right after it.
+_LEFT_OUT = dataclasses.replace(
+    sealed_memory.JOURNAL, table="memory_journal_2026010203", hourly=False
+)
 _MEMORY_TABLES = (
     sealed_memory.HEADS,
     sealed_memory.JOURNAL,
+    _LEFT_OUT,
     sealed_memory.SHARED_HEADS,
 )
 
@@ -216,8 +228,9 @@ _MEMORY_TABLES = (
 async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The heads, the journal's payload rows and the shared heads; then one `VACUUM FULL`
-    of every table it seals, then the mark."""
+    """The heads, the journal's payload rows, those of a journal partition left out of
+    the journal, and the shared heads; then one `VACUUM FULL` of every table it seals,
+    then the mark."""
     session = _SealSession()
 
     @contextlib.asynccontextmanager
@@ -235,7 +248,9 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     journal = content_keys._update(sealed_memory.JOURNAL)
     assert "SET payload = jsonb_set(t.payload, '{row}', s.sealed)" in journal
     statements = [sql for sql, _ in session.sent]
-    tables = ", ".join(f"loom.{t.table}" for t in boot.sealed_tables())
+    sealed = [t.table for t in boot.sealed_tables()]
+    sealed.insert(sealed.index(sealed_memory.JOURNAL.table) + 1, _LEFT_OUT.table)
+    tables = ", ".join(f"loom.{t}" for t in sealed)
     assert statements[-2:] == [
         f"VACUUM FULL {tables}",
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
@@ -439,15 +454,19 @@ async def test_a_commit_locks_every_org_of_its_keys_shared_before_their_insert(
 
 async def test_a_commit_whose_org_has_no_wrap_fails_naming_the_org() -> None:
     """No write leaves an org's retirement row without a wrap, but a partial restore can:
-    the key insert finds no wrap to wrap under, and the commit fails naming the org."""
+    the key insert finds no wrap to wrap under, and the commit fails naming the org
+    between quotes, or counting the orgs when a name is too long to list."""
 
     class _NoWrap(_Conn):
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             self.sent.append((sql, args))
             return []
 
-    with pytest.raises(RuntimeError, match=r"\['b'\] have no wrap"):
+    with pytest.raises(RuntimeError, match="^no wrap in loom.content_key_wraps for 'b'$"):
         await content_keys.keys_for(_NoWrap(), [("b", "n", UUID(int=1))])
+    long = [("b" * 4000, "n", UUID(int=1)), ("c", "n", UUID(int=2))]
+    with pytest.raises(RuntimeError, match="wraps for 2 of the call's orgs$"):
+        await content_keys.keys_for(_NoWrap(), long)
 
 
 def test_a_content_key_is_read_only_unwrapped_through_the_wraps_primary_key() -> None:
@@ -461,7 +480,7 @@ def test_a_content_key_is_read_only_unwrapped_through_the_wraps_primary_key() ->
     assert f"decrypt(ck.key, (SELECT ckw.key FROM loom.content_key_wraps ckw {probe}, " in (
         seal.unwrapped_key_sql("true")
     )
-    assert f"decrypt(k.key, {seal.wrap_key_sql('k')}, " in content_keys._READ_KEYS
+    assert f"decrypt(k.key, {seal.wrap_key_sql('k', 'wrap')}, " in content_keys._READ_KEYS
     for sql in (seal.unwrapped_key_sql("true"), content_keys._READ_KEYS):
         assert "JOIN loom.content_key_wraps" not in sql
     readers = sorted(
@@ -551,7 +570,7 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
 
 class _BootSession:
     """A boot's session that answers `fetchval` from `answers` in turn and records every
-    statement."""
+    statement. It finds no journal partition left out of the journal."""
 
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
@@ -560,6 +579,10 @@ class _BootSession:
     async def fetchval(self, sql: str, *_args: Any) -> Any:
         self.statements.append(sql)
         return self.answers.pop(0)
+
+    async def fetchrow(self, sql: str, *_args: Any) -> dict[str, Any]:
+        self.statements.append(sql)
+        return {"now": datetime(2026, 1, 2), "tables": [], "attached": []}
 
     async def execute(self, sql: str, *_args: Any) -> None:
         self.statements.append(sql)
@@ -592,8 +615,10 @@ async def test_a_new_deployments_boot_sets_the_mark_without_a_wait_or_a_rewrite(
     conn = _BootSession(False, True, False, True)  # no mark, the lock, no mark, no page
     _boot_on(monkeypatch, conn)
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
-    assert conn.statements[2:] == [
-        content_keys.SEALED_MARK,
+    mark, partitions, *rest = conn.statements[2:]
+    assert mark == content_keys.SEALED_MARK
+    assert "'loom.memory_journal'::regclass" in partitions
+    assert rest == [
         content_keys._NO_PAGES,
         "INSERT INTO loom.content_seal (done_at) VALUES (now()) ON CONFLICT DO NOTHING",
     ]
@@ -854,10 +879,11 @@ def test_the_boot_seals_every_table_a_sealing_module_declares() -> None:
     """A module that uses the seal primitives (`seal_content`, `seal_fields`) declares the
     tables it seals for the boot (`SealedTable`), and the boot seals every table declared. A
     store that seals through such a module's helpers (`seal_document`, `sealed_rows`) is not
-    checked itself: that module's declared tables stand for it."""
+    checked itself: that module's declared tables stand for it. The content shards' sealing
+    is not the boot's: their rows are in ClickHouse, and no build stored them plain."""
     declared: set[str] = set()
     for path in (ROOT / "server").rglob("*.py"):
-        if path == ROOT / "server/core/seal.py":
+        if path in (ROOT / "server/core/seal.py", ROOT / "server/knowledge/domain/content_seal.py"):
             continue
         tree = ast.parse(path.read_text())
         seals = _uses_seal_primitives(tree)

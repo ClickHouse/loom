@@ -37,6 +37,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
@@ -492,7 +493,7 @@ class RunReflection(BaseModel):
 MEMORIES_USED_MAX = 500  # not a setting: the wire bound of `memories_used` in the op's schema
 
 
-class RunCompleteInput(BaseModel):
+class RunCompleteInput(PerItemOutcomeField):
     org: str
     namespace: str
     # The run's user and conversation, as run.begin took them: a token narrowed to
@@ -602,7 +603,9 @@ class RunCompleteInput(BaseModel):
         return [version_number(entry) for entry in v]
 
 
-class RunCompleteOutput(HoldsPrivateNotes):
+# The per-item fields describe the line `final_response` and `summary` were stored with,
+# else the line of the checks' commands and summaries.
+class RunCompleteOutput(HoldsPrivateNotes, PerItemRow, PerItemApplied):
     run_id: str
     # The status the run was closed with. An agent's report closes nothing (`run.complete`
     # over MCP on a run its coding plugin ends, or with no `run_id` on the run its
@@ -663,7 +666,7 @@ class RunCompleteOutput(HoldsPrivateNotes):
     commits_recorded: int = 0
 
 
-class RunProgressInput(BaseModel):
+class RunProgressInput(PerItemOutcomeField):
     org: str
     namespace: str
     # The run's user and conversation, as run.begin took them (empty reads as `-`): a
@@ -717,7 +720,9 @@ class RunProgressInput(BaseModel):
     pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
 
 
-class RunProgressOutput(BaseModel):
+# The per-item fields describe the line `doing` and `last_action` were stored with, else
+# the line of the checks' commands and summaries.
+class RunProgressOutput(PerItemRow, PerItemApplied):
     # The run the report named.
     run_id: str
     # Whether the run's live state was written.
@@ -736,7 +741,7 @@ class RunProgressOutput(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
-class RunIntentInput(PerItemInput, AudienceInput):
+class RunIntentInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     """Record what a run is changing (files, symbols, a diff) and hear of the other active
     runs on the same code: the same file, the same symbol, or a caller of a changed
     symbol."""
@@ -858,7 +863,8 @@ class TrunkChange(BaseModel):
     merged_at: str = ""
 
 
-class RunIntentOutput(AudienceEcho):
+# The per-item fields describe the line a declared `summary` was stored with.
+class RunIntentOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The intent rows written: one per file, symbol and caller.
     recorded: int = 0
     # The run the intents were recorded under.
@@ -1441,7 +1447,8 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
 class RunReliancePassage(BaseModel):
     # The chunk's index in its document.
     chunk_idx: int
-    # The chunk's text as stored at the ingestion the run was served.
+    # The chunk's text as stored at the ingestion the run was served, with the values of
+    # a field class hidden from the request reading `masked`.
     text: str
 
 

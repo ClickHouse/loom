@@ -18,10 +18,13 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `admin_routes`: the operator routes under `/v1/admin/`, from their routers
 - `journalled_removals`: every delete path on a content table and its class, from
   `server.core.governance_journal.REMOVAL_PATHS`
 - `journalled_fields`: every governed field of a governance table and setting, its rule and
   where its record is filed, from `server.core.governance_fields`
+- `widening_redo`: how each kind of widening change is made again after a restore that
+  did not re-apply it, from `server.core.governance_fields.REDO`
 - `mcp_footprint`: the size of the `tools` array each MCP connection lists, from the
   listing `server.transport.mcp_tools` builds for it
 - `deprecations`: the wire fields an op is retiring or changing at a contract, from
@@ -44,13 +47,14 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import contextlib
 import functools
 import importlib
 import json
 import re
 import sys
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -117,7 +121,8 @@ def _listed_under_all(op: Operation) -> bool:
     `code.*` ops also need `LOOM_MCP_CODE_TOOLS=true`; the legend says so."""
     from server.operations.toolsets import listed_under_all
 
-    return listed_under_all(op)
+    with listing_defaults():
+        return listed_under_all(op)
 
 
 def _mcp_hidden(op: Operation) -> bool:
@@ -200,7 +205,9 @@ def render_operations() -> str:
         "document run again), and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
-        "`LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or "
+        "`LOOM_MCP_CODE_TOOLS=true`). The `insights.query` row assumes SQL is off, "
+        "its default. It is listed and callable only with `LOOM_CH_ANALYSIS_ENABLED=true` "
+        "on a full server. Other ops marked `no` are still callable by name or "
         "through `loom_op`; an op marked `hidden` is not served over MCP, except where "
         "its line on its group's page names the one place that serves it; **Audit** "
         "marks ops that leave an `audit_log` row.\n",
@@ -338,13 +345,23 @@ def _type_name(annotation: object) -> str:
     return getattr(annotation, "__name__", str(annotation).replace("typing.", ""))
 
 
+# A trailing comment that is a tool's pragma, not a meaning.
+_PRAGMA = re.compile(r"noqa\b|type:\s*ignore\b")
+
+
 def _class_comments(cls: type) -> dict[str, str]:
     """Field name → the comment written above it (and after it) in the model's source,
-    for the class and every base class defined under server/."""
+    for the class and every base class defined under server/, a subclass's comment over its
+    base's. A model built from another's fields (`fields_from`, as
+    `models_org_ontology._org_input` builds one) has no class statement of them, so that
+    other model and its bases are read last: its own comment on a field wins over a base
+    both models share."""
     import inspect
 
     out: dict[str, str] = {}
-    for klass in reversed(cls.__mro__):
+    source = getattr(cls, "fields_from", None)
+    copied = reversed(source.__mro__) if isinstance(source, type) else ()
+    for klass in [*reversed(cls.__mro__), *copied]:
         module = getattr(klass, "__module__", "")
         if not module.startswith("server."):
             continue
@@ -369,7 +386,9 @@ def _class_comments(cls: type) -> dict[str, str]:
                     above.append(lines[i].strip().lstrip("#").strip())
                     i -= 1
                 tail = re.search(r"\s#\s?(.*)$", lines[(stmt.end_lineno or stmt.lineno) - 1])
-                trailing = tail.group(1).strip() if tail and "noqa" not in tail.group(1) else ""
+                trailing = (
+                    tail.group(1).strip() if tail and not _PRAGMA.search(tail.group(1)) else ""
+                )
                 text = " ".join([*reversed(above), trailing]).strip()
                 if text:
                     out[stmt.target.id] = text
@@ -443,6 +462,35 @@ def _parity_rows(op: Operation) -> list[str]:
     return [*out, ""]
 
 
+def _listing_rows(op: Operation) -> list[str]:
+    """For an op with a contract, the MCP listings that carry it under `listing_defaults`,
+    one row per tool and set of options left out, with every toolset that lists it so: the
+    options are `mcp_parity.hidden_fields`, and a call that sends one is served under that
+    option's own rules. Empty for an op with no contract or that no listing carries."""
+    if not op.contract:
+        return []
+    from server.transport.mcp_parity import PARITY_TOOLSETS, hidden_fields, listed_tool
+
+    rows: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    with listing_defaults():
+        for toolset in PARITY_TOOLSETS:
+            if tool := listed_tool(op, toolset):
+                hidden = tuple(sorted(hidden_fields(op, toolset)))
+                rows.setdefault((tool, hidden), []).append(toolset)
+    if not rows:
+        return []
+    out = [
+        "The options each MCP listing of this op leaves out; a call that sends one is served "
+        "under that option's own rules ([toolsets](../mcp.md#toolsets)):\n",
+        "| MCP toolset | Tool | Options not listed |",
+        "| --- | --- | --- |",
+    ]
+    for (tool, hidden), toolsets in rows.items():
+        names = ", ".join(_code(name) for name in hidden) or "none"
+        out.append(f"| {', '.join(_code(t) for t in toolsets)} | {_code(tool)} | {names} |")
+    return [*out, ""]
+
+
 def render_group(group: str, ops: list[Operation]) -> str:
     from server.transport.mcp_tools import _TOOL_DESCRIPTIONS
 
@@ -477,6 +525,8 @@ def render_group(group: str, ops: list[Operation]) -> str:
         # A hidden op's MCP part already says where it is served, or that it is not.
         listed = _mcp_hidden(op) or _listed_under_all(op)
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
+        if op.name == "insights.query":
+            unlisted = " · listed only with `LOOM_CH_ANALYSIS_ENABLED=true` on a full server"
         out.append(
             f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
             f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
@@ -486,6 +536,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         out += _field_rows(op.input_model, with_default=True)
         out.append("")
         out += _parity_rows(op)
+        out += _listing_rows(op)
         out.append("| Output field | Type | Meaning |")
         out.append("| --- | --- | --- |")
         out += _field_rows(op.output_model, with_default=False)
@@ -931,16 +982,18 @@ def render_deprecations() -> str:
 
 
 def render_stable_routes() -> str:
-    """Each route with a contract number, by key, and the sides its contract pins."""
+    """Each route with a contract number, by key, and the sides its contract pins, a
+    response that only some requests answer named with them."""
     from server.operations.route_contracts import ROUTE_CONTRACTS
 
     rows = []
     for route in sorted(ROUTE_CONTRACTS, key=lambda r: r.key):
+        response = f"response ({route.response_of})" if route.response_of else "response"
         sides = [
             side
             for side, model in (
                 ("request", route.request),
-                ("response", route.response),
+                (response, route.response),
                 ("error", route.error),
             )
             if model is not None
@@ -1005,6 +1058,9 @@ def render_journalled_fields() -> str:
             notes.append(f"{named}; another value unclassified")
         if rule.kind == "rank":
             notes.append(" < ".join(map(stored, rule.order)))
+            if rule.resolved:
+                resolved = " or ".join(map(stored, rule.resolved))
+                notes.append(f"a change to or from {resolved} records both")
         if rule.kind == "limit":
             notes.append("lower restricts" if rule.lower_restricts else "higher restricts")
             if 0 in rule.unlimited:
@@ -1167,6 +1223,7 @@ FOOTPRINT_LISTINGS: tuple[_Listing, ...] = (
     _Listing("coding", "plugin"),
     _Listing("coding", "plugin", mode="memory"),
     _Listing("coding", "plugin", mode="code"),
+    _Listing("recall"),  # Both profiles carry the same short descriptions.
     *(_Listing(toolset) for toolset in _STANDARD_ONLY),
 )
 # What the other selectors make of those listings.
@@ -1186,6 +1243,7 @@ FOOTPRINT_VARIANTS: tuple[_Listing, ...] = (
 # loads with, so the page does not follow the environment of the process that renders
 # it; `tests/unit/test_docs_reference.py` fails when a listing reads one more.
 LISTING_SETTINGS = (
+    "ch_analysis_enabled",
     "mcp_toolset",
     "mcp_schema_profile",
     "mcp_code_tools",
@@ -1201,22 +1259,35 @@ LISTING_SETTINGS = (
 )
 
 
-async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
-    """The `tools` array `tools/list` answers each connection with, built once each as
-    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers). The
-    settings are put back as they were. The two headers have no value to put back: each
-    is set for every listing, in the copy of the caller's context `asyncio.run` gives
-    this coroutine, so the caller's own never change."""
-    from server.code.domain.scope import set_code_scope
+@contextlib.contextmanager
+def listing_defaults() -> Iterator[Settings]:
+    """The process's settings, with every setting a listing reads (`LISTING_SETTINGS`) at
+    the value it loads with until the block ends, then put back as they were: a page that
+    shows a listing does not follow the environment of the process that renders it."""
     from server.settings import settings
-    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
-    from server.transport.mcp_tools import _tools_descriptor
 
     defaults = _loaded_defaults()
     saved = {name: getattr(settings, name) for name in LISTING_SETTINGS}
     try:
         for name in LISTING_SETTINGS:
             setattr(settings, name, getattr(defaults, name))
+        yield settings
+    finally:
+        for name, value in saved.items():
+            setattr(settings, name, value)
+
+
+async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, Any]]]:
+    """The `tools` array `tools/list` answers each connection with, built once each as
+    the transport builds it (`mcp._listing_params`, `mcp_auth`'s two headers), under
+    `listing_defaults`. The two headers have no value to put back: each is set for every
+    listing, in the copy of the caller's context `asyncio.run` gives this coroutine, so
+    the caller's own never change."""
+    from server.code.domain.scope import set_code_scope
+    from server.transport.mcp_schemas import plugin_profile, set_tool_loading
+    from server.transport.mcp_tools import _tools_descriptor
+
+    with listing_defaults() as settings:
         arrays: list[list[dict[str, Any]]] = []
         for listing in listings:
             settings.mcp_code_tools = listing.code_tools
@@ -1226,9 +1297,6 @@ async def _tools_arrays(listings: tuple[_Listing, ...]) -> list[list[dict[str, A
             profile = plugin_profile(listing.profile, listing.mode)
             arrays.append(await _tools_descriptor(toolset=listing.toolset, schema_profile=profile))
         return arrays
-    finally:
-        for name, value in saved.items():
-            setattr(settings, name, value)
 
 
 def _json_bytes(value: object) -> int:

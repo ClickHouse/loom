@@ -8,12 +8,21 @@ loom.agent_events.
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Container, Hashable, Mapping, Sequence
+from dataclasses import replace
 from html import escape
-from typing import Any
+from typing import Any, Final
 
-from server.core import label_scope
+from server.auth.fail_closed import note_answered_unverified
+from server.core import label_scope, naming, per_item_scope, request_work
+from server.core.error_summary import error_summary
 from server.core.errors import caller_text
+from server.core.label_scope import LabelScope
+from server.core.logging_config import log_value
+from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.knowledge.app import item_check
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_crud import MemoryGetInput, MemorySetInput
 from server.memory.api.models_profile import (
@@ -28,19 +37,22 @@ from server.memory.api.models_profile import (
     ProfileReplaceInput,
     ProfileSetInput,
 )
+from server.memory.app import labels
 from server.memory.domain.context_layout import escape_data
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The table the render reads, which names each row's writer (`label_scope.OWN_ACTOR_COLUMNS`),
+# so a label set read on the reader's own rows alone is read on the caller's.
+_MEMORY: Final = "loom.memory"
+
 
 def _canonical_json_str(s: str) -> str:
     """The canonical-JSON form the server measures `value` against char_limit,
     mirrored here so the handler can return an accurate value_length."""
-    import json as _json
-
-    return _json.dumps(s)
+    return json.dumps(s)
 
 
 def profile_user_clause(
@@ -318,12 +330,21 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     the dashboard is visible to every MCP client connecting to that
     namespace. scope='this_agent' keeps the per-agent isolation.
 
-    Implementation uses memory_repo directly so this is one CH query +
-    one fanned hydrate, not N+1 calls through handle_memory_list +
-    handle_memory_get.
-    """
-    import json as _json
+    One statement reads every section. Under `own` and `none`, when the shadow holds a
+    label set that carries items, a read of the sets its sections carry comes first
+    (`_checked_scope`).
 
+    Sections that carry per-item content are served as the request's per-item scope says
+    (`per_item_scope.current`): the statement reads every section the caller's per-item
+    check admits (`_checked_scope`), under a scope bound for it that serves every such row
+    with no collection limit (its label scope loaded under it too), the scope's rows mode
+    and its clamp decide which of them are served (`_left_out`, `_refused_sets`), and those
+    it leaves out are counted by the documents their label sets carry, under a limit those
+    it refuses (`_left_out_keys`).
+    The caller's own served sections that carry per-item entries are noted by label
+    (`note_own_sections`), and each served row for the run's record of its reads
+    (`request_work.note_served_row`).
+    """
     from fastapi import HTTPException
 
     from server.core.ch import get_client as _get_ch
@@ -360,7 +381,6 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     )
     user_clause, params = profile_user_clause(rf.scope, rf.user_id, rf.session_id)
     params["org"] = input.org
-    label = await label_scope.scope(input.org, [input.namespace])
     agent_clause = ""
     if input.scope != "namespace":
         agent_clause = "AND agent = {agent:String}"
@@ -368,13 +388,25 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
     from server.core.ch import own_write_reads
     from server.memory.domain.temporal_sql import served_status_sql
 
-    with own_write_reads():  # the section a call ago appended to
-        rows = await ch.query_all(
-            f"""
-            SELECT memory_key, agent, value, char_limit, updated_at
+    scope = per_item_scope.current()
+    # The label scope and the statement read every per-item row the caller's check admits,
+    # whatever rows the request serves and whatever limit clamps it, so the request counts
+    # the sections left out below and nothing else; a read that fails names no count.
+    every_row = replace(scope, rows=Rows.ADMITTED, clamp=frozenset())
+    with per_item_scope.counting():
+        with per_item_scope.bound(every_row):
+            label = await _checked_scope(
+                ch, input.org, input.namespace, f"{agent_clause} {user_clause}", params
+            )
+            # The section a call ago appended to.
+            with own_write_reads():
+                rows = await ch.query_all(
+                    f"""
+            SELECT memory_key, agent, value, char_limit, updated_at,
+                   memory_id, namespace, actor, label_set_id, reach_removed
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND {label_scope.namespaces_sql(label, params)}
+              AND {label_scope.namespaces_sql(label, params, table=_MEMORY)}
               {agent_clause}
               {user_clause}
               -- FINAL collapses only the keys holding a profile version, found without
@@ -385,7 +417,7 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
                   SELECT agent, user_id, session_id, memory_key
                   FROM loom.memory
                   WHERE org = {{org:String}}
-                    AND {label_scope.key_sql(label, params)}
+                    AND {label_scope.key_sql(label, params, table=_MEMORY)}
                     {agent_clause}
                     {user_clause}
                     AND memory_type = 'profile'
@@ -400,28 +432,45 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
               AND {served_status_sql()}
             ORDER BY memory_key, agent
             """,
-            params=params,
-        )
+                    params=params,
+                )
+        # Under the request's own clamp, which `every_row` drops.
+        refused, refused_mirrors = await _refused_sets(input.org, label)
 
-    # Deserialize JSON-encoded values (memory.value is canonical JSON).
-    sections: list[tuple[str, str]] = []
+    served: list[dict[str, Any]] = []
+    left_out: list[dict[str, Any]] = []
     for r in rows:
-        try:
-            raw = r.get("value") or ""
-            parsed = _json.loads(raw) if raw else ""
-            value = parsed if isinstance(parsed, str) else _json.dumps(parsed)
-        except (TypeError, ValueError):
-            value = str(r.get("value") or "")
-        sections.append((str(r["memory_key"]), value))
+        (left_out if _left_out(r, label, scope, refused) else served).append(r)
 
     # Apply label filter if provided. Order = caller's label order (so
     # the caller can pin layout); else alphabetical (SDK default).
     if input.labels is not None:
-        by_label = {lbl: val for lbl, val in sections}
-        sections = [(lbl, by_label[lbl]) for lbl in input.labels if lbl in by_label]
+        by_label = {str(r["memory_key"]): r for r in served}
+        served = [by_label[lbl] for lbl in input.labels if lbl in by_label]
+        # A section the call did not ask for was never going to be served.
+        asked = set(input.labels)
+        left_out = [r for r in left_out if r["memory_key"] in asked]
     else:
-        sections.sort(key=lambda p: p[0])
+        served.sort(key=lambda r: str(r["memory_key"]))
+    # Under `admitted` a section is left out for the documents a limit refuses alone, and
+    # nothing is counted when those could not be read: the answer names no count then
+    # (`_refused_sets`).
+    if left_out and scope.counts and refused_mirrors is not None:
+        counted = refused_mirrors if scope.rows is Rows.ADMITTED else None
+        per_item_scope.note_left_out(await _left_out_keys(input.org, left_out, counted))
+    per_item_scope.note_own_sections(
+        str(r["memory_key"])
+        for r in served
+        if scope.own_actor and r["actor"] == scope.own_actor and _carries_items(r, label)
+    )
+    for r in served:
+        request_work.note_served_row(
+            str(r["namespace"]),
+            label_set_id=r["label_set_id"],
+            reach_removed=r["reach_removed"],
+        )
 
+    sections = [(str(r["memory_key"]), _section_value(r.get("value"))) for r in served]
     rendered = _render_sections(sections, input.format)
 
     return ProfileRenderOutput(
@@ -430,6 +479,182 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
         total_chars=len(rendered),
         labels=[lbl for lbl, _ in sections],
     )
+
+
+async def _checked_scope(
+    ch: Any, org: str, namespace: str, filters: str, params: Mapping[str, Any]
+) -> LabelScope:
+    """The label scope of a render of `namespace`. Under `own` and `none` the request's
+    scope would count the documents of every set of the shadow that carries items, not
+    those of the sections the render leaves out: the scope is loaded under
+    `per_item_scope.checking_rows` for the label sets the shadow's profile rows carry
+    (`_section_sets`), which reads every section the check admits and counts nothing, and
+    `_left_out` then applies the rows mode. Any other scope loads as bound, and so does a
+    render whose shadow holds no set that carries items (`_shadow_carries_items`)."""
+    scope = per_item_scope.current()
+    if (
+        scope.items is Items.ADMITTED
+        or not scope.counts
+        or not await _shadow_carries_items(org, namespace)
+    ):
+        return await label_scope.scope(org, [namespace])
+    sets = await _section_sets(ch, org, namespace, filters, params)
+    if sets is not None and not sets:
+        return await label_scope.scope(org, [namespace])
+    with per_item_scope.checking_rows(sets):
+        return await label_scope.scope(org, [namespace])
+
+
+async def _shadow_carries_items(org: str, namespace: str) -> bool:
+    """Whether a label set of `namespace`'s shadow carries items, from the sets the scope's
+    load reads too (`namespace_labels.shadow_sets`): a shadow with none has nothing to
+    check, nor has any shadow under a `none` ceiling. True when they cannot be read, so the
+    load decides as it does on unreadable label state."""
+    from server.auth import namespace_labels
+
+    if not label_scope.lets_in_per_item():
+        return False
+    shadow = naming.shadow_of(namespace)
+    try:
+        held = (await namespace_labels.shadow_sets(org, [shadow]))[shadow]
+    except Exception:  # noqa: BLE001 — the scope's load reads the sets again and reports a failure itself
+        return True
+    return any(s.item_set_id for s in held.sets)
+
+
+async def _section_sets(
+    ch: Any, org: str, namespace: str, filters: str, params: Mapping[str, Any]
+) -> frozenset[tuple[str, int]] | None:
+    """The label sets the profile rows of `namespace`'s shadow carry, of the agents and
+    users the render's `filters` read: older versions' too, so no set of a section the
+    render's statement reads is missing, a section a call ago wrote included. None past
+    `SHADOW_IDS_BOUND_MAX` sets, which the statement does not read whole: the load then
+    checks every set, with its own cap in id order and its count of the rest."""
+    from server.core.ch import own_write_reads
+
+    shadow = naming.shadow_of(namespace)
+    bound = label_scope.SHADOW_IDS_BOUND_MAX
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"""
+            SELECT DISTINCT label_set_id
+            FROM loom.memory
+            WHERE org = {{org:String}}
+              AND namespace = {{shadow:String}}
+              {filters}
+              AND memory_type = 'profile'
+              AND label_set_id != 0
+            LIMIT {{sets:UInt32}}
+            """,
+            params={**params, "shadow": shadow, "sets": bound},
+        )
+    if len(rows) >= bound:
+        return None
+    return frozenset((shadow, i) for r in rows if (i := int(r.get("label_set_id") or 0)))
+
+
+async def _refused_sets(
+    org: str, label: LabelScope
+) -> tuple[frozenset[tuple[str, int]], frozenset[str] | None]:
+    """The (shadow, label set) of the scope's `per_item` sets that carry an item whose
+    collection's limit the request's clamp refuses the caller, and the mirrors of those
+    items, the limits that refuse them named on the request's answer (`note_clamped`):
+    decided by the sets the caller reads, never by the sections found. Reads nothing under
+    a scope no limit clamps. A failed read of the sets' items or of the limits refuses
+    every one of those sets, answers None for the mirrors, marks the answer the server's
+    and names no count (`note_uncounted`), as a failed item check does."""
+    if not per_item_scope.current().clamp:
+        return frozenset(), frozenset()
+    sets = [(shadow, s) for shadow, ids in label.per_item.items() for s in ids]
+    try:
+        carried = await labels.items_of_sets(org, sets)
+        refused = await item_check.refused_mirrors(
+            org, {i.mirror for _, items in carried.values() for i in items}
+        )
+    except Exception as e:  # noqa: BLE001 — an unread limit refuses the sets, never the render
+        log.warning(
+            "profile.render: per-item sets of org %s unchecked against their limits: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        note_answered_unverified()
+        per_item_scope.note_uncounted()
+        return frozenset(sets), None
+    for limit in sorted(set(refused.values())):
+        per_item_scope.note_clamped(limit)
+    refused_sets = frozenset(
+        pair for pair, (_, items) in carried.items() if any(i.mirror in refused for i in items)
+    )
+    return refused_sets, frozenset(refused)
+
+
+def _left_out(
+    row: Mapping[str, Any],
+    label: LabelScope,
+    scope: PerItemScope,
+    refused: Container[tuple[str, int]],
+) -> bool:
+    """Whether the request's per-item scope leaves out `row`, a section read under every
+    per-item row the caller's check admits with no collection limit: one whose label set
+    carries items (`_carries_items`), which `none` never serves, `own` serves only where
+    the caller wrote it, and `admitted` serves unless the set is one of `refused` and
+    another writer wrote it, as `label_scope.admits` keeps rows under those modes and the
+    sets a limit lets the reader read on their own rows alone."""
+    if not _carries_items(row, label):
+        return False
+    if scope.rows is Rows.ADMITTED and _set_of(row) not in refused:
+        return False
+    return scope.rows is Rows.NONE or not scope.own_actor or row.get("actor") != scope.own_actor
+
+
+def _carries_items(row: Mapping[str, Any], label: LabelScope) -> bool:
+    """Whether `row`'s label set carries items: one of its shadow's `LabelScope.per_item`
+    sets. A render's scope is loaded under no collection limit, so it holds no set read on
+    the reader's own rows alone (`own_only`)."""
+    shadow, set_id = _set_of(row)
+    return set_id in label.per_item.get(shadow, ())
+
+
+def _set_of(row: Mapping[str, Any]) -> tuple[str, int]:
+    """The (shadow, label set) of a section."""
+    return str(row.get("namespace") or ""), int(row.get("label_set_id") or 0)
+
+
+async def _left_out_keys(
+    org: str, rows: Sequence[Mapping[str, Any]], refused: Container[str] | None
+) -> set[Hashable]:
+    """What the sections `rows` left out count as: each document their label sets carry,
+    those of the `refused` mirrors alone unless it is None, as a memory read under a limit
+    counts the documents the limit refuses, under the key every read counts a left-out
+    document by (`per_item_scope.left_out_key`), so a document counts once whether a
+    section, another memory or its copy that carries it was left out. A failed read of the
+    sets' items counts none and names no count (`note_uncounted`)."""
+    try:
+        carried = await labels.items_of_sets(org, {_set_of(r) for r in rows})
+    except Exception as e:  # noqa: BLE001 — an unread count names no count, never fails the render
+        log.warning(
+            "profile.render: documents of left-out sections of org %s uncounted: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        per_item_scope.note_uncounted()
+        return set()
+    return {
+        per_item_scope.left_out_key(i.mirror, i.source_uri)
+        for _, items in carried.values()
+        for i in items
+        if refused is None or i.mirror in refused
+    }
+
+
+def _section_value(raw: Any) -> str:
+    """A section's stored value as the text it renders: memory.value is canonical JSON, a
+    string decoded to the bare text and anything else written back as JSON."""
+    try:
+        parsed = json.loads(raw) if raw else ""
+        return parsed if isinstance(parsed, str) else json.dumps(parsed)
+    except (TypeError, ValueError):
+        return str(raw or "")
 
 
 def _render_sections(sections: list[tuple[str, str]], fmt: str) -> str:

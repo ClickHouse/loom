@@ -30,6 +30,7 @@ from server.core import governance_journal, leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import require_sealable, seal, unseal
+from server.knowledge.app import mirror_readiness
 from server.knowledge.domain.connected_accounts import (
     CREDENTIAL_PURPOSE,
     EMAIL_PURPOSE,
@@ -93,6 +94,24 @@ class OwnerUnavailable(ValidationError):
 
     def __init__(self) -> None:
         super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+class NotServing(mirror_readiness.NotServing, ValidationError):
+    """The mirrored sources switch is on and mirror readiness is not green: this replica
+    serves no per-item path until it is. A wait, never a loss of standing, wherever the
+    standing is read, a write's commit guard included (`mirror_readiness.NotServing`). A
+    caller is answered as for `unavailable`."""
+
+    def __init__(self) -> None:
+        super().__init__("the connected account is unavailable", code="CONNECTION_UNAVAILABLE")
+
+
+async def _require_serving() -> None:
+    """Pass while this replica serves per-item paths (`mirror_readiness.serving`): with the
+    switch off a source is unavailable, as its operator set it, and with the switch on and
+    readiness not green it waits (`NotServing`)."""
+    if not await mirror_readiness.serving():
+        raise NotServing() if mirror_readiness.asked() else unavailable()
 
 
 def _next_connection(previous: str = "", *, inactive: bool = False) -> str:
@@ -176,8 +195,18 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
     identity = await resolve_reader(org, subject)
     if identity is None or identity.subject != subject:
         raise OwnerUnavailable()
-    spellings = await aliases.verified_spellings(org, subject)
-    if not await store.account_active(org, spellings):
+    try:
+        # The cutoffs below are read under these spellings, so a read that may have left
+        # one out decides nothing.
+        with aliases.whole_ties():
+            spellings = await aliases.account_spellings(org, subject, fresh=True)
+    except aliases.TieCut:
+        raise unavailable() from None
+    # The owner's accounts under any spelling; its grants under those that hold an
+    # account's. An owner with no spelling but `public` holds no grant, and no token
+    # carries its name: it is not in standing, whatever namespaces it owns.
+    holders = aliases.account_grant_spellings(spellings)
+    if not holders or not await store.account_active(org, spellings, holders):
         raise OwnerUnavailable()
     if await scim.refuses_subject(subject, org=org, also=tuple(sorted(identity.emails))):
         raise OwnerUnavailable()
@@ -783,13 +812,14 @@ async def erase_worker_sources(org: str, owner: str, before: int | None) -> None
 
 
 async def owner_writes(org: str, namespace: str, subject: str) -> bool:
-    """Whether `subject` holds a writer grant in the namespace, read uncached. The alias
-    cache is invalidated after an uncached verified tie read, so the grant contract reads
-    this person's current spellings rather than a departed alias."""
-    await aliases.verified_spellings(org, subject)
-    aliases.invalidate(org, [subject])
+    """Whether `subject`, a source's owner, holds a writer grant in the namespace, read
+    uncached as an account's (`authz.account_grant_role`). The alias cache is invalidated
+    for every spelling an uncached verified tie read finds, so the grant contract reads
+    this person's current spellings rather than a departed alias, under whichever of them
+    the gate is asked about."""
+    aliases.invalidate(org, await aliases.verified_spellings(org, subject))
     with own_write_reads():
-        role = await authz.grant_role_for(org, namespace, subject)
+        role = await authz.account_grant_role(org, namespace, subject, direct=True)
     return role is not None and role >= Role.WRITER
 
 
@@ -815,13 +845,15 @@ async def worker_owner_standing(src: KnowledgeSource) -> bool:
 async def team_owner_standing(src: KnowledgeSource) -> bool:
     """The owner's standing a team reader's live read needs, at every check of the read
     and of each frame, as the reader's own is checked. The directory reads are those of a
-    copy turn; the writer grant is read through the alias cache, without evicting it,
-    which bounds a departed alias's grant by `grant_cache_ttl_seconds`, as the reader's own
-    role check is bounded."""
+    copy turn; the writer grant is read as an account's (`authz.account_grant_role`)
+    through the alias cache, without evicting it, which bounds a departed alias's grant by
+    `grant_cache_ttl_seconds`, as the reader's own role check is bounded."""
     if not await _worker_owner_active(src):
         return False
     with own_write_reads():
-        role = await authz.grant_role_for(src.org, src.namespace, src.owner_subject)
+        role = await authz.account_grant_role(
+            src.org, src.namespace, src.owner_subject, direct=True
+        )
     return role is not None and role >= Role.WRITER
 
 
@@ -843,7 +875,6 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
         or not source.owner_subject
         or not source.active
         or not source_matches(
@@ -855,6 +886,7 @@ async def _source_standing(source: KnowledgeSource, account: ConnectedAccount) -
         )
     ):
         raise unavailable()
+    await _require_serving()
     await _require_source_fence(account)
     since = int(account.connected_at.timestamp()) if account.connected_at else 0
     await _standing(source.org, source.owner_subject, since)
@@ -913,7 +945,6 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
         or source.credential_mode != "connected"
         or source.access != MIRRORED_ACCESS
         or not source.active
-        or not settings.knowledge_mirrored_sources_enabled
         or not source_matches(
             account,
             org=org,
@@ -921,8 +952,11 @@ async def _draft_standing(source: KnowledgeSource, account: ConnectedAccount) ->
             kind=source.kind,
             connection_id=source.connection_id,
         )
-        or not await _fence_current(account)
-        or not await authz.row_in_scope(org, source.namespace, Role.WRITER)
+    ):
+        raise unavailable()
+    await _require_serving()
+    if not await _fence_current(account) or not await authz.row_in_scope(
+        org, source.namespace, Role.WRITER
     ):
         raise unavailable()
     if not await owner_writes(org, source.namespace, subject):

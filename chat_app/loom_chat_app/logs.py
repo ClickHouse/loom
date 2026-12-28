@@ -19,6 +19,8 @@ FIELDS = frozenset(
         "outcome",
         "run_id",
         "request_id",
+        # A caller's read shared with another caller: the request it went out with.
+        "read_request_id",
         "error",
         "turns",
         "feedback",

@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import election_fence, pg
+from server.core import election_fence, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -29,6 +29,8 @@ from server.erasure.domain.ledger_sql import (
     LEDGER_TTL_DAYS,
     LIVE_LEDGER_DAYS,
     PG_FENCE_SCOPE_VALUE,
+    RESUMED_HOURS,
+    SESSION_RESUMED_HOURS,
 )
 from server.erasure.domain.owner_notices import without_notices
 from server.erasure.domain.receipts import pinned_person_hashes
@@ -246,8 +248,11 @@ async def reopen(org: str, erasure_id: str) -> None:
 
 
 async def abandon(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga abandoned (out of attempts): a reconcile never runs it again. Its list of
-    the shared heads it removed is emptied, as a completion empties it."""
+    """Mark a saga abandoned (out of attempts): no reconcile runs it, and one of ClickHouse
+    restored to before the abandonment leaves it to the recovery worker (`still_open`), or
+    names it for a new request once it was requested before the days the worker resumes
+    (`past_recovery`). Its list of the shared heads it removed is emptied, as a completion
+    empties it."""
     await pg.execute(
         "UPDATE loom.erasure_ledger SET abandoned_at = $3, shared_erased = '{}' "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL",
@@ -383,9 +388,39 @@ async def completed_since(point: datetime) -> list[dict[str, Any]]:
     return await _rows("completed_at >= date_trunc('second', $1::timestamptz)", point)
 
 
-async def still_open() -> list[dict[str, Any]]:
-    """The erasures with no terminal state: a saga running, or awaiting its recovery."""
-    return await _rows("completed_at IS NULL AND abandoned_at IS NULL")
+# An erasure a restore of ClickHouse to $1 left unended: with no terminal state, or
+# abandoned from the whole second of $1 on, the margin `completed_since` gives a completion.
+_UNENDED_SINCE = (
+    "completed_at IS NULL AND (abandoned_at IS NULL "
+    "OR abandoned_at >= date_trunc('second', $1::timestamptz))"
+)
+# One requested within the hours a reconcile leaves an erasure to the recovery worker
+# (`ledger_sql.RESUMED_HOURS`, a session erasure's being fewer), as elapsed hours: each
+# bound then sits a day inside the worker's whatever the time zone of the session. The
+# hours are in the text: `_rows` binds times alone.
+_RESUMED = (
+    f"requested_at > now() - interval '{RESUMED_HOURS} hours' "
+    "AND (scope_type <> 'session' OR requested_at > now() - "
+    f"interval '{SESSION_RESUMED_HOURS} hours')"
+)
+
+
+async def still_open(point: datetime) -> list[dict[str, Any]]:
+    """The erasures a reconcile of ClickHouse restored to `point` leaves to the recovery
+    worker, oldest request first: those with no terminal state (a saga running, or
+    awaiting its recovery) and those abandoned from the point's whole second on, of
+    either kind the ones requested within the days the worker still resumes (`_RESUMED`)."""
+    return await _rows(f"{_UNENDED_SINCE} AND {_RESUMED}", point)
+
+
+async def past_recovery(point: datetime) -> list[dict[str, Any]]:
+    """The rest of the erasures with no terminal state or abandoned from the whole second
+    of `point` on, oldest request first: those requested before the days the recovery
+    worker resumes, which a reconcile of ClickHouse restored to `point` names for a new
+    request. Read after `still_open`, and each bound moves with the store's clock alone, so
+    one whose request crosses a bound between the two reads is in both lists and never in
+    neither."""
+    return await _rows(f"{_UNENDED_SINCE} AND NOT ({_RESUMED})", point)
 
 
 async def uncompleted_scopes() -> list[Any]:
@@ -444,20 +479,28 @@ def _since(since_s: int, margin_s: int) -> datetime:
 
 
 async def unfinished_since(
-    org: str, since_s: int, margin_s: int, *, limit: int | None = None
+    org: str,
+    since_s: int,
+    margin_s: int,
+    *,
+    limit: int | None = None,
+    skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
     """The org's erasures, a session's aside, that had not finished by `since_s`:
-    running, abandoned, or completed after `since_s - margin_s`, at most `limit` of them
-    (every one for None). Each row has `erasure_id`, `scope_type`, `scope_value` and
-    `state`: `completed`, `failed` for an abandoned one, else `in_progress`."""
+    running, abandoned (unless `skip_abandoned`), or completed after `since_s - margin_s`,
+    at most `limit` of them (every one for None). Each row has `erasure_id`, `scope_type`,
+    `scope_value` and `state`: `completed`, `failed` for an abandoned one, else
+    `in_progress`."""
     rows = await pg.fetch(
         f"SELECT id::text AS erasure_id, scope_type, {PG_FENCE_SCOPE_VALUE} AS scope_value, CASE "
         "WHEN completed_at IS NOT NULL THEN 'completed' "
         "WHEN abandoned_at IS NOT NULL THEN 'failed' ELSE 'in_progress' END AS state "
-        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} LIMIT $3",
+        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} "
+        "AND NOT ($4 AND abandoned_at IS NOT NULL) LIMIT $3",
         org,
         _since(since_s, margin_s),
         limit,
+        skip_abandoned,
     )
     return [dict(r) for r in rows]
 
@@ -548,6 +591,7 @@ async def sweep(limit: int) -> int:
         "  SELECT ctid FROM loom.erasure_ledger "
         "  WHERE requested_at < now() - make_interval(days => $1) "
         "  AND (completed_at IS NOT NULL OR requested_at < now() - make_interval(days => $3)) "
+        f"  AND {org_registry.pg_unfenced_sql('erasure_ledger.org')} "
         f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY requested_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
         "SELECT count(*) FROM gone",

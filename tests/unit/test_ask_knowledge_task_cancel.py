@@ -46,7 +46,7 @@ async def test_a_fast_precedent_answer_cancels_the_knowledge_read(monkeypatch) -
     monkeypatch.setattr(memory_precedents, "fast_reuse", fast_reuse)
 
     si = MemorySearchInput(org="o", namespace="n", agent="*", query="q")
-    result = await pipeline.ask(si, llm=None, precedent_key="k", knowledge=True)
+    result = await pipeline.ask(si, llm=None, precedent_key="k", knowledge=True, held_out=True)
 
     assert result.source == "precedent"
     await asyncio.wait_for(cancelled.wait(), timeout=1.0)

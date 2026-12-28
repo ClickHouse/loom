@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.core.naming import named
 from server.memory.domain.record_identity import KEY_HEX
+from server.memory.domain.temporal_sql import past_end
 
 SCHEMA_NAME = "decision"
 
@@ -51,6 +53,12 @@ DECISION_LINEAGE_MIGRATION: Final = 298
 # the key's revision; a record carries one only once every live replica runs it
 # (tests/unit/test_decision_gates.py).
 DECISION_REVISION_MIGRATION: Final = 449
+# The migration after which every live replica writes a decision's record and field rows
+# with the removals its row carries: a decision is mined with the removals its document
+# passes on only once every live replica runs it, since an older build's rewrite of the
+# decision keeps them on the row and writes its record without them
+# (tests/unit/test_decision_gates.py).
+DECISION_REMOVALS_MIGRATION: Final = 464
 # The tag on a decision read back from a merged pull request's description.
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.
@@ -76,6 +84,16 @@ def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_sessio
 def is_decision(memory_type: str, tags: Collection[str]) -> bool:
     """A row typed `decision`, or tagged so."""
     return memory_type == SCHEMA_NAME or DECISION_TAG in tags
+
+
+def outcome_open(
+    tags: Collection[str], expires_at: datetime | None, valid_to: datetime | None
+) -> bool:
+    """Whether an active decision row is still open: no outcome is known (no
+    OUTCOME_KNOWN_TAG) and it is inside its time now, neither expired nor past its stated
+    validity (`temporal_sql.past_end`). `store.decision_owners.open_owned_sql` states the
+    same of a stored row."""
+    return OUTCOME_KNOWN_TAG not in tags and not past_end(expires_at, valid_to)
 
 
 def is_whole_row(memory_type: str, tags: Collection[str]) -> bool:

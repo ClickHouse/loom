@@ -218,8 +218,11 @@ async def _drain(queue: Any, item: Any) -> None:
 async def _generation(_item: Any) -> None:
     from server.observability import genai
 
-    with genai.generation_span(provider="fake", model="judge-model"):
-        pass
+    async def answered() -> None:
+        return None
+
+    with genai.provider_call(provider="fake", model="judge-model") as call:
+        await call.send(answered())
 
 
 async def test_each_retrieval_judgment_is_a_background_root_over_its_generation(
@@ -232,7 +235,7 @@ async def test_each_retrieval_judgment_is_a_background_root_over_its_generation(
         await _drain(retrieval_judge._q, {"item": 1})
         await _drain(retrieval_judge._q, {"item": 2})
     background = cap.unit_roots("background")
-    assert [s.name for s in background] == ["background.retrieval-judge"] * 2
+    assert [s.name for s in background] == ["background.retrieval_judge"] * 2
     generations = [s for s in cap.spans() if s.name.startswith("llm.")]
     assert [g.parent.span_id for g in generations] == [s.context.span_id for s in background]
     assert cap.orphans() == []
@@ -248,8 +251,8 @@ async def test_each_answer_judgment_is_a_background_root_over_its_generations(
 
     class Generating:
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            with genai.generation_span(provider="fake", model=JUDGE_MODEL):
-                return await world.judge.complete(system, user, **kw)
+            with genai.provider_call(provider="fake", model=JUDGE_MODEL) as call:
+                return await call.send(world.judge.complete(system, user, **kw))
 
     monkeypatch.setattr(answer_judge, "get_llm_client_without_fallback", lambda _: Generating())
     with capture(monkeypatch) as cap:
@@ -257,7 +260,7 @@ async def test_each_answer_judgment_is_a_background_root_over_its_generations(
         await _drain(answer_judge._q, _item(run_id="run-2"))
     assert len(world.rows) == 2  # both passed the gate and were graded
     background = cap.unit_roots("background")
-    assert [s.name for s in background] == ["background.answer-judge"] * 2
+    assert [s.name for s in background] == ["background.answer_judge"] * 2
     calls = Counter(s.parent.span_id for s in cap.spans() if s.name.startswith("llm."))
     assert calls == {s.context.span_id: len(answer_judge.CRITERIA) for s in background}
     assert cap.orphans() == []

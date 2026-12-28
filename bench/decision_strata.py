@@ -179,7 +179,7 @@ class Dataset:
         """An origin's items in said-time order."""
         return sorted(
             (it for it in self.items.values() if it.origin == origin),
-            key=lambda it: _utc(it.said_at),
+            key=lambda it: datetime.fromisoformat(it.said_at),
         )
 
     def gold_counts(self, origin: str) -> tuple[int, int]:
@@ -188,10 +188,6 @@ class Dataset:
             g.ref for g in self.gold if g.item in self.items and self.items[g.item].origin == origin
         ]
         return len(refs), sum(self.provenance.get(r) == "person_verified" for r in refs)
-
-
-def _utc(stamp: str) -> datetime:
-    return datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00")
 
 
 def _text(obj: Mapping[str, Any], key: str, *, empty: bool = False) -> str:
@@ -204,7 +200,7 @@ def _text(obj: Mapping[str, Any], key: str, *, empty: bool = False) -> str:
 def _instant(obj: Mapping[str, Any], key: str) -> str:
     value = _text(obj, key)
     try:
-        valid = value.endswith("Z") and bool(_utc(value))
+        valid = value.endswith("Z") and bool(datetime.fromisoformat(value))
     except ValueError:
         valid = False
     if not valid:
@@ -248,7 +244,7 @@ def _voiced(turns: Sequence[Turn]) -> None:
 def _in_order(turns: Sequence[Turn]) -> None:
     """Turns said in time order: a meeting's cues are timed from its first turn."""
     for i, (before, turn) in enumerate(pairwise(turns), 1):
-        if _utc(turn.at) < _utc(before.at):
+        if datetime.fromisoformat(turn.at) < datetime.fromisoformat(before.at):
             raise ValueError(f"turns[{i}].at: needs a time no earlier than turns[{i - 1}].at")
 
 
@@ -391,7 +387,8 @@ Piece = tuple[int, str, int]
 def _cues(item: DatasetItem) -> list[Entry]:
     """A meeting's turns as transcript cues, timed from the first turn: each ends where the
     next starts (the last after 5 s) and lasts at least 1 s."""
-    offsets = [(_utc(t.at) - _utc(item.turns[0].at)).total_seconds() for t in item.turns]
+    first = datetime.fromisoformat(item.turns[0].at)
+    offsets = [(datetime.fromisoformat(t.at) - first).total_seconds() for t in item.turns]
     ends = [*offsets[1:], offsets[-1] + 5]
     return [
         Entry(start, max(end, start + 1), t.speaker, t.text)
@@ -876,8 +873,14 @@ class HttpClient:
         self.token = token
 
     async def call(self, op: str, body: dict[str, Any]) -> Any:
+        """The op's answer. A 5xx is sent again under the call's own idempotency key, so a
+        write the server ran before it failed (a `knowledge.ingest` that queued its job)
+        replays its answer instead of running twice."""
         url = f"{self.base}/v1/{op}"
-        return await apost_json(self.http, url, body, token=self.token, attempts=ATTEMPTS)
+        headers = {"Idempotency-Key": secrets.token_hex(16)}
+        return await apost_json(
+            self.http, url, body, token=self.token, headers=headers, attempts=ATTEMPTS
+        )
 
     async def upload(self, ctx: RunContext, filename: str, data: bytes) -> dict[str, Any]:
         params = {"org": ctx.org, "namespace": ctx.namespace, "filename": filename}
@@ -1073,7 +1076,7 @@ async def _stop_mining(client: Client, ctx: RunContext) -> None:
     try:
         await client.call("collection.settings_set", body)
     except httpx.HTTPError as e:
-        print(f"upload mining is still on in {ctx.namespace}: {e}", file=sys.stderr)
+        print(f"could not turn upload mining off in {ctx.namespace}: {e}", file=sys.stderr)
 
 
 async def paid_run(
@@ -1083,8 +1086,8 @@ async def paid_run(
     serve what the run sends), loads each origin's items, waits for mining to settle, reads
     the mined decisions and scores them; a failed ingest or request, or a decision served
     under another origin than its item's (`check_served_origins`), breaks the run. Turns
-    upload mining off however the load, the wait and the read end, and erases the namespace
-    unless `keep`."""
+    upload mining off however the setup, the load, the wait and the read end, and erases the
+    namespace unless `keep`."""
 
     async def post(path: str, body: dict[str, Any]) -> Any:
         return await client.call(path.removeprefix("/v1/"), body)
@@ -1101,10 +1104,10 @@ async def paid_run(
             keep=keep,
         )
         try:
-            await _setup(client, ctx, run)
-        except httpx.HTTPError as e:
-            raise RunRefused(f"the run's setup failed: {e}") from None
-        try:
+            try:
+                await _setup(client, ctx, run)
+            except httpx.HTTPError as e:
+                raise RunRefused(f"the run's setup failed: {e}") from None
             for loader in run:
                 await loader.load(client, ctx, data.of_origin(loader.origin))
             rows = await wait_mined(client, ctx, run, timeout_s)
@@ -1117,7 +1120,8 @@ async def paid_run(
                 print(cut.detail, file=sys.stderr)
             return broken_results(data, ctx.origins, cut.reason)
         finally:
-            # A cancelled run or an answer of an unexpected shape passes the except above.
+            # A refused setup, a cancelled run or an answer of an unexpected shape passes the
+            # except above.
             await _stop_mining(client, ctx)
         return score(data, ctx.origins, mined, unplaced, model)
 
@@ -1166,6 +1170,11 @@ def _refusal(args: argparse.Namespace, data: Dataset) -> str:
         return "--paid needs --max-spend-usd above 0"
     if not os.environ.get("LOOM_TOKEN"):
         return "--paid needs LOOM_TOKEN, a token that administers the bench namespace"
+    if args.settle_s >= args.timeout_s:
+        return (
+            f"--settle-s {args.settle_s} is not below --timeout-s {args.timeout_s}: the queue"
+            " could never read the same for the settle before the run times out"
+        )
     if (args.out / "results.json").exists():
         return f"{args.out} holds a run already"
     if check_lines(data):

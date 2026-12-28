@@ -50,6 +50,8 @@ KNOWN_SCOPES: Final = frozenset(
         ENVELOPE_SCOPE,
     }
 )
+# not a setting: the `trace_orphans` problem counts the last hour, as its message, the
+# monitoring page and the alert's hourly increase state
 _WINDOW_MINUTES: Final = 60
 # Test seam: the clock.
 _now = time.monotonic

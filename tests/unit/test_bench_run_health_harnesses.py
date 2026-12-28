@@ -21,7 +21,7 @@ from bench._gate import JudgeContext
 JF = "jf1:" + "a" * 32
 LME_JUDGES = dict.fromkeys(
     ("b", "c"),
-    JudgeContext(fingerprint=JF, judge_models=("judge",), snapshot=None, gold="person_verified"),
+    JudgeContext(fingerprint=JF, snapshot=None, gold="person_verified"),
 )
 
 

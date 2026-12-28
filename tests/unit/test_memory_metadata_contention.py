@@ -427,7 +427,7 @@ async def test_supported_batch_reaches_insert_with_live_holders(
 
         monkeypatch.setattr(snapshot_rows.settings, "ch_restore_batch_rows", 777)
         written = await snapshot_rows.insert_version_rows(batch, ch=TimedInsert(table))
-        assert written == (False, 0)
+        assert written == (False, [])
     else:
         await insert_memory_versions(batch, ch=TimedInsert(table))
     assert table == batch

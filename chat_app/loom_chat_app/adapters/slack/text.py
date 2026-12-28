@@ -5,8 +5,8 @@ mentions become text through `threads`' helpers, so another adapter writes the s
 form. The app's own mention is removed, and attachments follow the text as lines. A name
 is display text, never identity: a lookup that fails keeps the label the message carries,
 or a neutral word. The app's own answer reads as its text and then its sources as their
-titles on one line. `mentions` turns the mentions in an answer's text into plain names
-before the answer is rendered.
+titles on one line. `mentions` turns the mentions in an answer's text into the same plain
+text before the answer is rendered.
 """
 
 from __future__ import annotations
@@ -19,15 +19,18 @@ from typing import Any, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import POST_TYPE, MessageRef, ThreadMessage
-from loom_chat_app.renderer.ir import HEADER_BLOCK, SOURCES_BLOCK, link_text
+from loom_chat_app.renderer.ir import HEADER_BLOCK, OMITTED_BLOCK, SOURCES_BLOCK, link_text
 from loom_chat_app.threads import attachment_text, ref_text
 
 _TOKEN: Final = re.compile(r"<([^<>]*)>")
 _BROADCASTS: Final = frozenset({"here", "channel", "everyone"})
-# The mentions answer text may hold: a person, a broadcast, a group, a conversation.
+# The tokens answer text may hold that can be the platform's mentions.
 _MENTION: Final = re.compile(r"<([@#!][^<>]*)>")
 # A line of the answer's sources: its number, then the source.
 _NUMBERED: Final = re.compile(r"^\[\d+\]\s*")
+# The blocks of an answer that are not its text, by their ids' prefixes: its header and
+# the line in place of the end of its body.
+_NOT_TEXT: Final = (HEADER_BLOCK + "_", OMITTED_BLOCK + "_")
 
 
 @dataclass(frozen=True)
@@ -80,34 +83,28 @@ async def plain(text: str, names: Names) -> str:
     return "".join(out).strip()
 
 
-async def _mention(body: str, names: Names) -> str:
-    target, _, label = body.partition("|")
-    label = unescape(label)
-    if target.startswith("@"):
-        name = await names.person(target[1:]) or label.removeprefix("@") or "someone"
-        return f"@{name}"
-    if target.startswith("#"):
-        return f"#{label or await names.conversation(target[1:]) or 'conversation'}"
-    if target.startswith("!subteam^"):
-        return label if label.startswith("@") else f"@{label or 'group'}"
-    if target[1:] in _BROADCASTS:
-        return f"@{target[1:]}"
-    if target.startswith("!date^"):
-        return label
-    # Not the platform's, such as HTML's <!DOCTYPE html>: the renderer's escaping keeps
-    # it inert.
-    return f"<{body}>"
+def _is_mention(body: str) -> bool:
+    """Whether a token's body is one of the platform's mentions: a person, a conversation,
+    a group, a date or a broadcast."""
+    target = body.partition("|")[0]
+    return (
+        target.startswith(("@", "#", "!subteam^", "!date^"))
+        or target.removeprefix("!") in _BROADCASTS
+    )
 
 
 async def mentions(text: str, names: Names) -> str:
-    """Answer text with each mention as a plain name: a person as `@` and their display
-    name, a broadcast as `@here`, `@channel` or `@everyone`, a group as its handle, a
-    conversation as `#` and its name, a date as its label. Any other token keeps its
-    text."""
+    """Answer text with each of the platform's mentions in the plain text a message reads
+    as (`plain`): a person as their display name, a broadcast as `@here`, `@channel` or
+    `@everyone`, a group as its handle, a conversation as `#name (id C1)`, a date as its
+    label, and the app's own mention removed. Other markup, such as HTML's
+    `<!DOCTYPE html>`, keeps its text, which the renderer's escaping keeps inert."""
     out: list[str] = []
     last = 0
     for token in _MENTION.finditer(text):
-        out += [text[last : token.start()], await _mention(token.group(1), names)]
+        body = token.group(1)
+        said = await _token(body, names) if _is_mention(body) else token.group()
+        out += [text[last : token.start()], said]
         last = token.end()
     out.append(text[last:])
     return "".join(out)
@@ -155,8 +152,10 @@ def _block_text(block: Mapping[str, Any], *, urls: bool = True) -> str:
 
 
 def _answer_text(item: Mapping[str, Any]) -> str:
-    """The app's answer: the text of its blocks, its header left out, then its sources,
-    the blocks under `SOURCES_BLOCK` but their heading, as `Sources: <title>; <title>`."""
+    """The app's answer: the text of its blocks, then its sources, the blocks under
+    `SOURCES_BLOCK` but their heading, as `Sources: <title>; <title>`. Its header, the
+    omitted line and the small print under it (`context` blocks, such as its support
+    lines and cost footer) are left out: none is the answer's text."""
     blocks = [b for b in item.get("blocks") or () if isinstance(b, Mapping)]
     if not blocks:
         return unescape(str(item.get("text") or ""))
@@ -165,11 +164,11 @@ def _answer_text(item: Mapping[str, Any]) -> str:
     titles: list[str] = []
     for b in blocks:
         block_id = str(b.get("block_id") or "")
-        if block_id.startswith(HEADER_BLOCK + "_"):
-            continue
         if block_id.startswith(SOURCES_BLOCK + "_"):
             if (title := _block_text(b, urls=False).strip()) and title != heading:
                 titles.append(_NUMBERED.sub("", title))
+        elif b.get("type") == "context" or block_id.startswith(_NOT_TEXT):
+            continue
         elif text := _block_text(b).strip():
             texts.append(text)
     answer = "\n\n".join(texts)

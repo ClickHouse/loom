@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import shlex
 from datetime import UTC, datetime, timedelta
@@ -43,7 +44,8 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"app_key_file": None, "app_id": None, "installation_id": None}
     base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"mining": None, "paused": None, "read_again": [], "access": None}
+    base |= {"mining_budget": None, "quiet_period": None, "mining_select": [], "mining_exclude": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False, "config": None}
     base |= {"participants_notified": None, "rule_json": []}
@@ -56,6 +58,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
+    base |= {"duplicate_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}
@@ -217,6 +220,7 @@ def test_a_failed_call_prints_one_line_and_exits_1(
         server_url="http://x",
         progress=False,
         unread=False,
+        unresolved=False,
     )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
@@ -243,6 +247,7 @@ def test_list_prints_the_rule_the_server_answered(
         server_url="http://x",
         progress=False,
         unread=False,
+        unresolved=False,
     )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
@@ -278,6 +283,7 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         changed_since=False,
         max_documents=None,
         paused=True,
+        mining=None,
         access=None,
         permission_lag_bound_s=None,
         identity_stream=None,
@@ -356,6 +362,81 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assert "access" in err and "run the assignment again" not in err
 
 
+def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when an add sends `access` it was not given, or namespace access, which an
+    older server would name in `ignored_args` of an add it stored as asked."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source(add) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "namespace"]) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "mirrored"]) == 0
+    assert calls[-1][1]["access"] == "mirrored"
+
+
+@pytest.mark.parametrize(
+    ("kw", "sent"),
+    [
+        ({"kind": "slack", "private_channels": "members"}, False),
+        ({"kind": "linear", "kind_option": ['private_teams:={"access": "members"}']}, False),
+        ({"kind": "recording", "item_json": []}, False),
+        ({"kind": "slack", "private_channels": "namespace"}, True),
+    ],
+    ids=["chat-members", "tracker-members", "recording-participants", "chat-namespace"],
+)
+def test_add_sends_no_access_its_options_already_keep_for_members(
+    tmp_path: Path, kw: dict[str, Any], sent: bool
+) -> None:
+    """Fails when an add whose options keep its copies for members sends `access:
+    mirrored`, which an older server stores mirrored through those options and names in
+    `ignored_args`, so the CLI would tell the person to remove a source stored as asked;
+    or when options that keep them for every reader hold `access` back."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps({"provider": "zoom", "scope": "account", "audience": "participants"}),
+        encoding="utf-8",
+    )
+    flags = {"credential_file": str(key), "access": "mirrored"}
+    flags["item_json"] = ['{"type": "channel", "id": "C0123456789"}']
+    if kw["kind"] == "recording":
+        flags["config"] = str(config)
+    body = cli._add_body(_args(**(flags | kw)))
+    assert body is not None and ("access" in body) is sent
+
+
+def test_an_add_whose_access_was_not_applied_prints_the_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an older server's add, stored for every reader of the namespace, exits
+    0, or prints no line saying so and no removal that takes the source and its documents
+    away in the run's namespace and org, since no update changes who reads a source."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["access"]})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--access", "mirrored"]
+    assert run_source(add) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [
+        "not applied by this server: access; the server stored the source without it",
+        cli._ACCESS_NOT_ADDED,
+    ]
+    removal = shlex.split(lines[2])
+    assert removal[:4] == ["loom", "knowledge", "source", "remove"]
+    assert removal[removal.index("--namespace") + 1] == "docs"
+    assert removal[removal.index("--org") + 1] == "acme"
+    assert removal[removal.index("--confirm") + 1] == "decks"
+    assert "--delete-documents" in removal and "--token" not in removal
+    assert len(lines) == 3
+    # A dry run stored nothing: it asks for the add again after the upgrade.
+    assert run_source([*add, "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "try again after the upgrade" in err and "remove" not in err
+
+
 def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
     tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -376,6 +457,141 @@ def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(
         run_source([*update, "--mining", "--no-mining"])
     assert refused.value.code == 2 and len(calls) == sent
     assert "not allowed with" in capsys.readouterr().err
+
+
+def test_add_takes_mining_on_and_refuses_both_switches(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--mining` turns mining on for an origin the deployment does not mine by default;
+    with `--no-mining` beside it argparse refuses the run before any call."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining"]) == 0 and calls[-1][1]["mine_decisions"] is True
+    sent = len(calls)
+    with pytest.raises(SystemExit) as refused:
+        run_source([*add, "--mining", "--no-mining"])
+    assert refused.value.code == 2 and len(calls) == sent
+    assert "not allowed with argument --mining" in capsys.readouterr().err
+
+
+def test_add_sends_its_mining_option_flags_with_the_source(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """An add's option flags reach the request as `mining`, only the options named and
+    beside the switch when one is given; an add without them sends neither."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source([*add, "--mining-budget", "5", "--mining-select", "channels=C024BE91L"]) == 0
+    sent = calls[-1][1]
+    assert sent["mining"] == {"daily_budget_usd": 5.0, "select": {"channels": ["C024BE91L"]}}
+    assert "mine_decisions" not in sent
+    assert run_source([*add, "--no-mining", "--quiet-period", "default"]) == 0
+    assert calls[-1][1]["mining"] == {"reset": ["quiet_period_s"]}
+    assert calls[-1][1]["mine_decisions"] is False
+    assert run_source(add) == 0
+    assert "mining" not in calls[-1][1] and "mine_decisions" not in calls[-1][1]
+
+
+def test_the_mining_option_flags_send_only_the_options_named(calls: list[Any]) -> None:
+    """A run that sent an option it did not name would change the stored selection with the
+    budget; `default`, `all` and `none` name their field in `reset` and send no value."""
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert run_source([*update, "--mining-budget", "50"]) == 0
+    assert calls[-1] == (
+        "knowledge.source.update",
+        {"name": "decks", "mining": {"daily_budget_usd": 50.0}},
+    )
+    assert (
+        run_source([*update, "--quiet-period", "3600", "--mining-exclude", "label=draft,wip"]) == 0
+    )
+    assert calls[-1][1]["mining"] == {
+        "quiet_period_s": 3600,
+        "exclude": [{"facet": "label", "values": ["draft", "wip"]}],
+    }
+    argv = [*update, "--mining-select", "channels=C024BE91L", "--mining-select", "projects=Alpha"]
+    assert run_source(argv) == 0
+    assert calls[-1][1]["mining"] == {"select": {"channels": ["C024BE91L"], "projects": ["Alpha"]}}
+    argv = [*update, "--mining-budget", "default", "--quiet-period", "default"]
+    argv += ["--mining-select", "all", "--mining-exclude", "none"]
+    assert run_source(argv) == 0
+    assert calls[-1][1]["mining"] == {
+        "reset": ["daily_budget_usd", "quiet_period_s", "select", "exclude"]
+    }
+    # The switch may go with them.
+    assert run_source([*update, "--mining", "--mining-budget", "0"]) == 0
+    assert calls[-1][1] == {
+        "name": "decks",
+        "mining": {"daily_budget_usd": 0.0},
+        "mine_decisions": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--mining-budget", "-1"],
+        ["--mining-budget", "100001"],
+        ["--quiet-period", "604801"],
+        ["--quiet-period", "1.5"],
+    ],
+)
+def test_a_mining_option_out_of_its_bound_is_refused_before_any_call(
+    argv: list[str], calls: list[Any]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        run_source(["update", "--namespace", "docs", "--name", "decks", *argv])
+    assert refused.value.code == 2 and calls == []
+
+
+def test_mining_options_beside_another_change_are_refused_before_any_call(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["update", "--namespace", "docs", "--name", "decks", "--mining-budget", "5"]
+    assert run_source([*argv, "--link", LINK]) == 2 and calls == []
+    assert "given alone" in capsys.readouterr().err
+
+
+def test_add_prints_the_default_it_took_with_the_update_that_changes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "linear"]
+    add += ["--link", "https://linear.app/acme/project/roadmap-0123456789ab"]
+    add += ["--credential-file", str(key)]
+    applied = {"field": "mine_decisions", "requested": None, "served": False}
+    applied |= {"setting": "knowledge_mine_decisions_default_origins", "reason": "default"}
+    answer = {"name": "decks", "kind": "linear", "applied": [applied], "mining_origin": "issue"}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(add) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for issue sources; loom knowledge source update" in err
+    assert "--name decks --mining turns it on)" in err
+    answer["applied"] = [{**applied, "served": True}]
+    answer["mining_origin"] = "meeting"
+    assert run_source(add) == 0
+    assert "--no-mining turns it off)" in capsys.readouterr().err
+    answer["applied"] = []
+    assert run_source([*add, "--mining"]) == 0
+    assert "Decision mining: on (set by you)" in capsys.readouterr().err
+    # A sent switch the default holds, as the add after a Slack notice sends it, is the
+    # default's, as the source card says.
+    answer |= {"applied": [{**applied, "requested": False}], "mining_origin": "chat"}
+    assert run_source([*add, "--no-mining"]) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for chat sources;" in err and "set by you" not in err
+    answer["applied"] = []
+    # An older server's answer names no default: no line.
+    assert run_source(add) == 0
+    assert "Decision mining" not in capsys.readouterr().err
+    # A dry run stores no switch: its answer's `applied` is the default it would take.
+    answer["applied"] = [applied]
+    assert run_source([*add, "--dry-run"]) == 0
+    assert "Decision mining" not in capsys.readouterr().err
 
 
 def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_channels(
@@ -603,7 +819,8 @@ def test_pause_and_resume_send_the_flag_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a pause sends an item, link or include key beside `paused` (the server
-    refuses a worker source any other change), or when the two flags are accepted together."""
+    refuses a worker source any other change), when either prints a profile hint, or when
+    the two flags are accepted together."""
     sent = answer_every_call(monkeypatch, 200, {"name": "handbook", "copies": "kept"})
     assert run_source([*UPDATE, "--pause"]) == 0
     assert run_source([*UPDATE, "--resume"]) == 0
@@ -612,10 +829,12 @@ def test_pause_and_resume_send_the_flag_alone(
         {**call, "name": "handbook", "paused": True},
         {**call, "name": "handbook", "paused": False},
     ]
-    assert capsys.readouterr().out.splitlines() == [
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
         "handbook: paused. Stored copies are kept and are not served while it is paused.",
         "handbook: resumed. Stored copies are kept.",
     ]
+    assert err == ""
     with pytest.raises(SystemExit) as refused:
         run_source([*UPDATE, "--pause", "--resume"])
     assert refused.value.code == 2 and len(sent) == 2
@@ -769,6 +988,18 @@ def test_dry_run_calls_the_preview_operation(
         (404, {}, 2, "This server cannot preview; nothing was written."),
         (
             404,
+            {
+                "detail": {
+                    "code": "UNKNOWN_OP",
+                    "message": "no operation 'knowledge.source.worker_assign_preview'",
+                    "did_you_mean": [],
+                }
+            },
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
+        (
+            404,
             {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
             1,
             "knowledge.source.worker_assign_preview → HTTP 404 NAMESPACE_NOT_FOUND: "
@@ -782,7 +1013,7 @@ def test_dry_run_calls_the_preview_operation(
             "managed by host",
         ),
     ],
-    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+    ids=["no-such-path", "no-such-method", "no-detail", "unknown-op", "coded-404", "refusal"],
 )
 def test_an_unknown_operation_is_reported_as_nothing_written(
     monkeypatch: pytest.MonkeyPatch,
@@ -800,9 +1031,13 @@ def test_an_unknown_operation_is_reported_as_nothing_written(
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.strip() == line
     assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
-    # The assignment itself keeps its one line for the same answer.
+    # The assignment prints its own refusal line for the same answer, then, from a server
+    # that does not serve the op, that it does not.
     assert run_source(ASSIGN) == 1
-    assert "cannot preview" not in capsys.readouterr().err
+    refusal, *rest = capsys.readouterr().err.splitlines()
+    assert refusal.startswith(f"knowledge.source.worker_assign → HTTP {status}")
+    unserved = cli.UNSERVED_LINE.format(op="knowledge.source.worker_assign")
+    assert rest == ([unserved] if code == 2 else [])
 
 
 @pytest.mark.parametrize(
@@ -1339,6 +1574,57 @@ def test_a_slack_add_without_the_attestation_sends_a_dry_run_and_prints_the_noti
         [SLACK_LINK],
         args.credential_file,
     )
+
+
+# The `applied` entry of an answer that took the mining default.
+def _mining_applied(served: bool) -> dict[str, Any]:
+    return {
+        "field": "mine_decisions",
+        "requested": None,
+        "served": served,
+        "setting": "knowledge_mine_decisions_default_origins",
+        "reason": "default",
+    }
+
+
+@pytest.mark.parametrize(("served", "flag"), [(False, "--no-mining"), (True, "--mining")])
+def test_the_slack_add_command_after_the_notice_sends_the_switch_the_notice_names(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    served: bool,
+    flag: str,
+) -> None:
+    """Fails when the add printed after a notice sends no switch: the notice names decision
+    mining by the default the dry run took, and a replica that defaults otherwise would
+    store a switch the posted notice never named."""
+    answer = {"notice": NOTICE, "backfill_days": 30, "applied": [_mining_applied(served)]}
+    answer["mining_origin"] = "chat"
+    _slack_server(monkeypatch, 200, answer)
+    assert cli._cmd_add(_slack_args(tmp_path)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == [flag]
+    again = _command(command[1:])
+    assert (again.mining, again.members_notified) == (served, True)
+    # A switch the run gave is replayed as given, and nothing is added beside it.
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--mining"])) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert [w for w in command if w in ("--mining", "--no-mining")] == ["--mining"]
+
+
+def test_the_command_printed_again_replays_each_mining_option_as_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a budget is replayed rounded: the add the notice confirms would store
+    another budget than the one typed."""
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--mining-budget", "12345.67", "--quiet-period", "3600"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert command[command.index("--mining-budget") + 1] == "12345.67"
+    assert command[command.index("--quiet-period") + 1] == "3600"
+    again = _command(command[1:])
+    assert (again.mining_budget, again.quiet_period) == (12345.67, 3600)
 
 
 def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
@@ -1932,10 +2218,10 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
     # Once the governance pass read its copies: the oldest's age and those removed.
     swept = {**sync, "max_derived_age_s": 25 * 86400 + 3600, "purged_unrederived": 3}
     assert _list_lines(monkeypatch, capsys, {**decks, "sync": swept}) == [
-        "decks: 28-day window: 12 copies re-derived; oldest copy 25 d; 3 removed unrederived"
+        "decks: 28-day window: 12 copies re-derived; oldest copy 25 days 1 h; 3 removed unrederived"
     ]
-    # Under a day the age is in hours.
-    for age, words in ((5 * 3600 + 60, "5 h"), (59 * 60, "<1 h")):
+    # The age in its two largest units, as every age `list` prints.
+    for age, words in ((5 * 3600 + 60, "5 h 1 min"), (59 * 60, "59 min")):
         young = {**sync, "max_derived_age_s": age}
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
@@ -3863,6 +4149,27 @@ def test_a_profile_file_is_previewed_unless_apply_is_given(
     assert sent_apply == [{**call, "name": "handbook", "profile": PROFILE}]
 
 
+def test_a_profile_file_beside_the_login_profile_signs_with_it_and_sends_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--profile-file` and `--profile`, the login profile, overwrite each other:
+    the run signs in with the named login and sends the file's profile."""
+    path = _profile_file(tmp_path)
+    sent = answer_every_call(monkeypatch, 200, {"name": "handbook", "profile": APPLIED})
+    signed: list[str | None] = []
+
+    def connect(args: argparse.Namespace) -> tuple[str, str]:
+        signed.append(args.profile)
+        return "tok", "flag"
+
+    monkeypatch.setattr(cli, "connect", connect)
+    assert run_source([*UPDATE, "--profile-file", path, "--profile", "work", "--apply"]) == 0
+    assert signed == ["work"]
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    assert sent == [{**call, "name": "handbook", "profile": PROFILE}]
+    assert capsys.readouterr().err == ""
+
+
 def test_a_preview_prints_each_items_extractor_matches_on_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4079,6 +4386,47 @@ def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
         "  loom knowledge source update --server-url http://x --org acme --namespace docs "
         f"--name decks --profile-file {path} --apply",
     ]
+
+
+@pytest.mark.parametrize(("status", "code"), [(403, "FORBIDDEN"), (422, "VALIDATION_FAILED")])
+def test_add_with_a_profile_refused_prints_the_refusal_and_exits_1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    code: str,
+) -> None:
+    """Fails when a refused add with a profile exits 0, prints a profile hint, or drops
+    the refusal's line."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, status, {"detail": {"code": code, "message": "refused"}})
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--org", "acme", "--credential-file", str(key)]
+    add += ["--profile-file", _profile_file(tmp_path)]
+    assert run_source(add) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.splitlines() == [f"knowledge.source.add → HTTP {status} {code}: refused"]
+
+
+def test_add_reading_the_profile_from_stdin_names_the_update_with_a_file_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the update printed after a profile read from standard input names `-`,
+    which a replayed command would wait on with nothing to read."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    sent = answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["profile"]})
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(PROFILE)))
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--org", "acme", "--credential-file", str(key), "--profile-file", "-"]
+    assert run_source(add) == 1
+    assert sent[0]["profile"] == PROFILE
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "  loom knowledge source update --server-url http://x --org acme --namespace docs "
+        "--name decks --profile-file '<file>' --apply"
+    )
 
 
 def test_add_names_the_update_when_the_stored_source_lacks_its_profile(

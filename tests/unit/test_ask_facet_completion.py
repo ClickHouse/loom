@@ -174,7 +174,7 @@ def test_count_question_completes_the_facet_and_widens_the_window(
     monkeypatch.setattr(settings, "memory_ask_identifier_injection", False)
     monkeypatch.setattr(settings, "memory_ask_code_enrichment", False, raising=False)
 
-    res = asyncio.run(ma.ask(_SearchInput(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SearchInput(), llm=None, allow_synthesis=False, held_out=True))
     assert res.source == "retrieval_only"
     assert res.facets == ["age"]
     assert res.facet_memories_added == 6  # the duplicate key was not added twice
@@ -207,7 +207,7 @@ def test_non_count_question_never_completes(monkeypatch: pytest.MonkeyPatch) -> 
     class _SI(_SearchInput):
         query = "How old is Maya?"
 
-    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False, held_out=True))
     assert res.facets == [] and res.facet_memories_added == 0
 
 

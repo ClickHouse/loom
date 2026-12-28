@@ -379,6 +379,36 @@ def test_a_subject_revoked_for_good_takes_its_sessions_and_the_tokens_it_made(
     }
 
 
+def test_a_revocation_is_served_while_its_org_moves(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a cell the middleware classes every route before the route checks the org its
+    body names, so `admit_org` serves a revocation while a move lists the org `moving`, as
+    the store's fence passes its writes; a route that widens access answers 503."""
+    from unittest.mock import AsyncMock
+
+    from server.core import org_move
+    from server.core.errors import OrgMovingError
+    from server.transport.tenancy_gate import TenancyMiddleware
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    moving = org_move.Listing("moving", "eu-2", "")
+    monkeypatch.setattr(org_registry, "listing", lambda org: moving if org == "acme" else None)
+    active = org_registry.RegistryAnswer("active", True)
+    monkeypatch.setattr(org_registry, "lookup", AsyncMock(return_value=active))
+    app = FastAPI()
+    app.add_middleware(TenancyMiddleware)
+    app.include_router(admin_account_routes.router)
+    client = TestClient(app)
+
+    r = client.post("/v1/admin/revoke_subject", json={"org": "acme", "subject": "lee"})
+    assert r.status_code == 200, r.text
+    assert _in_acme("lee") in store.revoked()
+    link = {"email": "lee@example.com", "org": "acme", "namespace": "ns"}
+    with pytest.raises(OrgMovingError):
+        client.post("/v1/admin/sso.link", json=link)
+
+
 def test_a_subjects_revocation_holds_in_the_org_it_names_alone(store: _Store) -> None:
     """initech and acme each hold an account `ida`, two people. Revoking initech's ends
     its tokens, its sign-in and the tokens it made there, and leaves acme's working."""
@@ -1102,9 +1132,24 @@ def test_an_org_is_known_by_its_configuration_or_its_namespaces_alone(
     def refusal(org: str, subject: str = "ida") -> str:
         return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
 
-    assert refusal("-") == "org '-' names no tenant, so a revocation there would refuse no token"
+    assert refusal("-") == "org '-' names no one org: pass the subject's org"
     assert "knows no org 'heldco'" in refusal("heldco")
     assert refusal("newco") == refusal("-", "sa:ci-0a1b2c") == ""
+
+
+def test_a_blank_or_star_org_refuses_a_subject_of_one_org(store: _Store) -> None:
+    """A blank or `*` org stores a person's revocation under the key of every org
+    (`revocation.subject_key`). Fails when either answers a person's subject as known, so a
+    caller that skips its own name check revokes the person in every org. An `sa:` name and
+    an end user's key keep their own key whatever the org, so neither is refused."""
+    from server.auth import subject_revocation
+
+    def refusal(org: str, subject: str) -> str:
+        return asyncio.run(subject_revocation.unknown_org_refusal(org, subject))
+
+    for org in ("", "*"):
+        assert "names no one org" in refusal(org, "ida"), org
+        assert refusal(org, "sa:ci-0a1b2c") == refusal(org, "acme/user:u-1") == "", org
 
 
 def test_an_org_the_directory_holds_with_no_namespace_is_known_with_no_router(

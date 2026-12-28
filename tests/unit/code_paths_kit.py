@@ -399,6 +399,7 @@ _CHUNK_INDEX = (
     "end_line",
     "kind",
     "doc_lines",
+    "symbol_ids",
     "indexed_commit",
     "version",
 )

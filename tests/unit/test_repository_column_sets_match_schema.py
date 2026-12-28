@@ -41,6 +41,7 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.knowledge.store.link_audits", "COLUMNS", "loom.link_audit_labels", frozenset()),
     ("server.knowledge.store.link_checks", "COLUMNS", "loom.link_target_checks", frozenset()),
     ("server.identity.store.ontology", "ROW_COLUMNS", "loom.namespace_ontology", frozenset()),
+    ("server.identity.store.ontology_files", "ROW_COLUMNS", "loom.ontology_files", frozenset()),
     ("server.memory.store.entity_records", "COLUMNS", "loom.entity_records", frozenset()),
     ("server.memory.store.entity_pairs", "COLUMNS", "loom.entity_pairs", frozenset()),
     ("server.knowledge.store.document_drafts", "COLUMNS", "loom.document_drafts", frozenset()),
@@ -66,6 +67,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.memory.store.decision_rederivations",
+        "COLUMNS",
+        "loom.decision_rederivations",
+        frozenset(),
+    ),
+    (
         "server.memory.store.session_briefs",
         "MARK_COLUMNS",
         "loom.session_brief_marks",
@@ -81,6 +88,18 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "server.memory.store.finding_counts",
         "COLUMNS",
         "loom.namespace_finding_counts",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.stored_advice",
+        "COLUMNS",
+        "loom.stored_advice",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.stored_advice",
+        "SCOPED_COLUMNS",
+        "loom.scoped_advice",
         frozenset(),
     ),
     (
@@ -197,6 +216,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     # `version` is stamped by the DDL (now64 nanoseconds), never by a writer.
+    (
+        "server.code.store.index.ingest_refusals",
+        "INGEST_REFUSAL_COLUMNS",
+        "loom.code_ingest_refusals",
+        frozenset({"version"}),
+    ),
     (
         "server.identity.store.policy",
         "_RULE_COLUMNS",

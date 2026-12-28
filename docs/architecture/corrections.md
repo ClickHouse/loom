@@ -308,12 +308,17 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    whose key holds a row under that identity is 409 `key_holds_row`. A `revise` whose
    value is what the row holds is 422 `no_change`. A `procedure` item reads the
    procedure with sequential consistency. A key that holds no procedure, or one the
-   author cannot read, is 409 `target_not_found`. A procedure that serves a graph of
-   another digest is 409 `target_changed` with `current_digest`. The proposed graph is
-   held to the rules of `procedure.revise`: a graph they refuse is 422 with their text,
-   the graph the procedure serves is 422 `no_change`, and a topology the procedure's
-   evaluation rejected is 422 `rejected_topology`, naming the `revision` that rejected it
-   where the row holds that as an integer.
+   author cannot read, is 409 `target_not_found`. A procedure whose row holds
+   `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of its
+   writes, in another shape than Loom writes is 422 `procedure_unreadable` with the
+   `fields` at fault, as `procedure.revise` refuses it at the accept
+   ([procedures](../features/memory/procedures-and-learnings.md#a-stored-procedure-in-another-shape)).
+   A procedure that serves a graph of another digest is 409 `target_changed` with
+   `current_digest`. The proposed graph is held to the rules of `procedure.revise`: a
+   graph they refuse is 422 with their text, the graph the procedure serves is 422
+   `no_change`, and a topology the procedure's evaluation rejected is 422
+   `rejected_topology`, naming the `revision` that rejected it where the row holds that
+   as an integer.
    An accept never forces a rejected topology. A value that reads as a credential, a card or identity number or a stated PIN, and a
    `revise` of a row whose sensitivity is `high`, are 422 `sensitive_text`: a plan's
    value is served on each read of the correction with no audit of a sensitive read.
@@ -400,6 +405,7 @@ computed under the reader's token on each read and never stored.
 | `proposed_steps`                  | `procedure`: the steps a revision to the proposed graph serves, in order; empty for any other item                                                |
 | `existing`                        | the row's `value`, `version`, `version_text` and `content_sha256` now; `null` for an `add` and for a reader who cannot read the row               |
 |                                   | `procedure`: the `graph` the procedure serves now, its `revision`, its `digest` and its `steps`                                                   |
+|                                   | `procedure`: a `revision`, `steps` or `graph` the row holds in another shape than Loom writes is served by its default, as a procedure read does  |
 | `target_changed`                  | `revise`: whether the row holds other content, or is no longer served; `add`: whether the key now holds a row; `null` when the row cannot be read |
 |                                   | `revise`: also `true` for a row of another type, of another `memory_id` at the key, or of `high` sensitivity                                      |
 |                                   | `revise`: `false` for a later version that holds the same content ([a row stored again](#a-row-stored-again))                                     |
@@ -502,7 +508,8 @@ promotion and a report's resolution) says `single_user: true`
    recorded only when the shared layer also holds that content; when it does not, the
    promotion is made here and its outcome recorded
    ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
-   the procedure serves the item's graph.
+   the procedure serves the item's graph and its row holds its fields in the shape Loom
+   writes.
 5. **The recheck** of the items still to publish, all of it before any of their writes.
    A `revise` needs the row it was written against: the item's `memory_id` and type,
    holding the item's `content_sha256`, served to readers and not `high`, at whichever
@@ -613,11 +620,12 @@ stored the outcome. When none does, the promotion is made, with no recheck and n
 version of the row, before the plan's other items are judged: a stale item does not
 leave a written definition unpromoted. A procedure item is found again by the digest of
 the graph the procedure serves: when it is the digest of the item's graph, whoever
-revised to it, the item is `applied` with the procedure's current `revision`, the row's
+revised to it, and the row holds its fields and its bookkeeping records in the shape
+Loom writes, the item is `applied` with the procedure's current `revision`, the row's
 `version`, the `digest` and whether the row holds a revision under test. So an accept
-stopped between a write and a promotion, between a promotion and its outcome, or
-between a revision and its outcome ends with one row version, one served definition and
-one revision.
+stopped between a write and a promotion, between a promotion and its outcome, or between
+a revision and its outcome ends with one row version, one served definition and one
+revision.
 
 ### Outcomes
 
@@ -667,12 +675,17 @@ is the one readers are served. For each report, in this order:
 4. The item that fixes the report ([check 5](#checks-at-submission)) must be applied:
    otherwise the line is `open` with `item_refused` and that item.
 5. A report on a procedure waits for the procedure's own evaluation. The procedure is
-   read: while it serves the item's graph with the revision under test, the line is
-   `open` with `under_test`; when it serves another graph, the evaluation restored the
-   graph before or someone revised the procedure, and the line is `open` with
-   `revision_replaced`. Once the revision is accepted, the report is resolved on the
-   version of the procedure's row read here: each evaluation rewrites the row, so the
-   version the accept published is no longer the served one.
+   read, and the first of these that holds decides the line. When the procedure serves
+   another graph than the item's, the evaluation restored the graph before or someone
+   revised the procedure, and the line is `open` with `revision_replaced`. Over a row a
+   procedure write refuses as `procedure_unreadable`, the line is `open` with
+   `not_served_revision` and no call is made, under test or not: the reads serve such a
+   row by a default, so a graph no read serves is compared as the empty graph, which an
+   item can publish, and the procedure's evaluation refuses the row too. While the row
+   holds a revision under test, the line is `open` with `under_test`. Once the revision
+   is accepted, the report is resolved on the version of the procedure's row read here:
+   each evaluation rewrites the row, so the version the accept published is no longer
+   the served one.
 6. A report with no target is resolved with a reference to the added row
    (`resolution_kind: "memory"`, the row's key and agent); the report record reads the
    revision itself. The added row's head is read first: when it is not the `memory_id`
@@ -695,7 +708,7 @@ A line is `{report_id, state, resolution_revision, reason, item}`:
 | `item_refused`           | `item`, which lists the report or fixes it, is not applied                                                                                                                                            |
 | `under_test`             | the procedure revision is not accepted yet                                                                                                                                                            |
 | `revision_replaced`      | the procedure serves another graph than the item's                                                                                                                                                    |
-| `not_served_revision`    | readers are served another revision than the published one                                                                                                                                            |
+| `not_served_revision`    | readers are served another revision than the published one, or a procedure's row that a procedure write refuses                                                                                       |
 | a code of the report     | the report record refused the resolution: `target_gone`, `not_newer`, `not_accepted`, `awaits_promotion`, `reference_gone` and [its other codes](knowledge-reports.md#maintainers-actions), unchanged |
 | `resolve_failed`         | anything else: the report changed since it was read, a claim was busy, a store error, a refusal with no code; it is logged                                                                            |
 
@@ -707,7 +720,10 @@ While a line is open the plan is `partly_applied` and `apply` stays in `actions`
 same call, with the same hash, publishes nothing for an applied item and settles the
 open lines. A line the plan cannot settle (the target was deleted, readers are served a
 later revision, the procedure revision was replaced) is closed on the report itself,
-with a resolve or a dismissal; the next accept reads the report as settled.
+with a resolve or a dismissal; the next accept reads the report as settled. A line open
+over a procedure's row that a procedure write refuses is settled by a repeat of the
+accept once the row is written again in Loom's shape, serves the item's graph and holds
+no revision under test, or is closed on the report itself.
 `knowledge.corrections.cancel` rejects a `partly_applied` plan whether an item or a line
 holds it open. `get` serves the stored lines as `reports`, empty until an accept ran; a
 plan that names no report has none and is `applied` when its items are.
@@ -725,12 +741,13 @@ resolve the accept made leaves the audit row of `knowledge.reports.update`.
 Nothing is published twice. A reply lost after an item's write, a process that stopped
 between a write and its outcome, and a second accept all reach the resume read, which
 finds the item's row by its trace and content hash. A `memory.update` that keeps the
-published text keeps the trace. A `memory.set` or `memory.pin` of the row stores the
-trace its caller sends, which is never this one, and a revision that holds another text,
-a copy of the row and a restored row carry no correction trace, so only the plan's own
-write matches. An accept whose work passes the claim's share of its lifetime is cut off
-and answers 503 `OVERLOADED`; the stored outcomes stay and the same call goes on from
-the resume read, and through the reports from their first step. An erasure that reaches a person the correction names, or the reviewer,
+published text keeps the trace, and so does a `memory.pin` that restates it. A
+`memory.set` of the row stores the trace its caller sends, which is never this one, and a
+revision that holds another text, a copy of the row and a restored row carry no
+correction trace, so only a row that holds the text the plan published matches. An
+accept whose work passes the claim's share of its lifetime is cut off and answers 503
+`OVERLOADED`; the stored outcomes stay and the same call goes on from the resume read,
+and through the reports from their first step. An erasure that reaches a person the correction names, or the reviewer,
 refuses the accept before it publishes an item and refuses each outcome write, as it
 refuses every correction write; the rows already published are ordinary memory rows.
 

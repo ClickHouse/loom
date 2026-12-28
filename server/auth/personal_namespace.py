@@ -207,13 +207,15 @@ async def ensure_personal_namespace_cached(
         return
 
     try:
-        from server.auth.aliases import subject_aliases
+        from server.auth.aliases import grant_spellings, lowered, subject_aliases
         from server.core.ch import get_client
 
         ch = get_client()
-        # Any spelling of the person, in any case, counts, as it does at the
-        # gate: a person granted under their verified email already has a namespace.
-        subjects = [s.lower() for s in await subject_aliases(org, subject, ch=ch)]
+        # Any spelling of the person that holds their grants, in any case, counts, as it
+        # does at the gate: a person granted under their verified email already has a
+        # namespace.
+        tied = await subject_aliases(org, subject, ch=ch)
+        subjects = lowered(grant_spellings(subject, tied))
         if pg.enabled():
             owned = bool(await pg.fetch_rows(_PG_OWNED, org, subjects))
         else:

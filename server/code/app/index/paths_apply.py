@@ -86,7 +86,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.ch_errors import is_transient_network_error
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
+from server.core.errors import ValidationError, caller_text
 from server.llm import customer
 from server.workers import pass_context
 
@@ -105,7 +105,7 @@ _DEFAULT_ROUND = 25
 # of connections), Postgres not answering a job's renewal or save under the Postgres
 # authority, and a lost lease: the batch stays pending and the next pass continues at its
 # cursor.
-_CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost)
+_CLEARS = (*pg.STORE_NOT_NOW, leases.LeaseLost)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"
@@ -306,13 +306,15 @@ async def _apply_chunks(
     embedder: Any,
 ) -> None:
     """The path's chunks against its live rows under the served label: a chunk whose
-    span, kind, doc rows and commit agree is kept, one that moved is this deployment's
-    own row with the shipped span, kind, doc rows and commit (its vector, description
-    and context text stay), one the path lacks is embedded here and written from the
-    record, and a live one the snapshot lacks is tombstoned."""
+    span, kind, doc rows, symbol tags and commit agree is kept. A metadata change
+    keeps this deployment's vector, description and context text. A missing chunk
+    is embedded here and written from the record. A live chunk absent from the
+    snapshot is tombstoned."""
     org, ns, path, chunks = cfg.org, cfg.namespace, record.path, record.chunks
     existing = await reads.live_chunk_index_for_path(org, ns, path, model)
-    spans = [(c.chunk_id, c.start_line, c.end_line, c.kind, c.doc_lines) for c in chunks]
+    spans = [
+        (c.chunk_id, c.start_line, c.end_line, c.kind, c.doc_lines, c.symbol_ids) for c in chunks
+    ]
     diff = diff_chunks(existing, spans, commit, commits=[c.indexed_commit for c in chunks])
     moved_rows, tombstones = await rewritten_chunks(reads, org, ns, path, model, diff)
     new = [chunks[i] for i in diff.new]
@@ -489,7 +491,8 @@ async def _write_file_rows(reads: Any, run: _Run, live: list[PathSnapshot]) -> N
     for record in live:
         if record.file is None:  # `record_problem` names a live record without its file row
             raise ValidationError(f"{record.path}: a path snapshot carries its file row")
-        columns = record.file.model_dump()
+        # A local parse's declaration evidence cannot transfer to an imported snapshot.
+        columns = {**record.file.model_dump(), "declaration_digest": ""}
         held = await reads.live_files_for_path(org, ns, record.path)
         if not (held and _file_as_shipped(held[0], columns)):
             rows.append(build_row("code_files", org=org, namespace=ns, path=record.path, **columns))

@@ -1235,9 +1235,10 @@ _NO_NOTES = {
 # In a module that prints the notes, the one function that puts an op on the wire.
 _SENDERS = {
     "_client.py": {"post_op"},
-    "knowledge_source.py": {"_call"},
+    "knowledge_source.py": {"_send"},
     "knowledge_source_archive.py": {"_Run.send"},
     "knowledge_schema_checks.py": {"_Calls._post"},
+    "knowledge_vector_search.py": {"_report_page"},
     "shell.py": {"_search_post"},
 }
 # The functions whose own body counts an answer's notes into the run's tally
@@ -1576,6 +1577,25 @@ def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: 
     count, or raises."""
     reason = {422: "Unprocessable Entity", 403: "Forbidden", 502: "Bad Gateway"}[status]
     assert _client.detail_line(status, reason, detail) == line
+
+
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (b'{"detail": {"code": "X", "reason": "y"}}', {"code": "X", "reason": "y"}),
+        (b"", {}),
+        (b"<html>bad gateway</html>", {}),
+        (b"\xff", {}),
+        (b"null", {}),
+        (b"[]", {}),
+        (b'{"detail": "upstream said no"}', {}),
+        (b'{"detail": [{"loc": ["body"], "msg": "Field required"}]}', {}),
+    ],
+)
+def test_a_refusals_detail_is_its_error_object_or_empty(raw: bytes, detail: Any) -> None:
+    """Fails when a body that is not Loom's error envelope (a proxy's page, a body that is
+    not JSON, a plain or listed `detail`) raises or reads as an error object."""
+    assert _client.refusal_detail(raw) == detail
 
 
 def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:

@@ -189,6 +189,21 @@ describe("DuplicatesPanel", () => {
     expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
   });
 
+  // Fails if an original the server kept, for it changed meanwhile, counts as a deleted copy.
+  it("counts an original that changed meanwhile apart from the deleted copies", async () => {
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [datedGroup] })
+      .mockResolvedValueOnce({ clusters: [datedGroup] });
+    vi.mocked(api.resolveMemoryDuplicate)
+      .mockResolvedValueOnce({ canonical_tombstoned: false, duplicate_tombstoned: true })
+      .mockResolvedValueOnce({ canonical_tombstoned: false, duplicate_tombstoned: false });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("1 copy deleted · 1 changed or gone meanwhile", "error"));
+  });
+
   it("stops before deleting the original when a sibling cannot be removed", async () => {
     vi.mocked(api.listMemoryDuplicates)
       .mockResolvedValueOnce({ clusters: [datedGroup] })
@@ -228,8 +243,61 @@ describe("DuplicatesPanel", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
     expect(screen.getByText("Keep original")).toBeVisible();
     await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
-    expect(screen.getByRole("button", { name: "Delete 0 copies" })).toBeDisabled();
+    expect(screen.getByText("Several memories share the latest write time.")).toBeVisible();
+    expect(screen.getByText("original", { selector: "strong" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "No copies selected" })).toBeDisabled();
+    expect(screen.queryByRole("checkbox", { name: "Include group for original" })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: "Keep the canonical memory" }));
+    expect(screen.getByText("Keep original")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Delete 2 copies" })).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
+  it("names groups skipped for a missing date and applies only the dated selection", async () => {
+    const undated = { ...datedGroup, canonical_id: "u", canonical_key: "undated", canonical_created_at: "" };
+    const clusters = [undated, datedGroup];
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters }).mockResolvedValueOnce({ clusters });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(screen.getByText("undated", { selector: "strong" })).toBeVisible();
+    expect(screen.getByText("At least one memory has no usable write time.")).toBeVisible();
+    expect(screen.getByText("Keep latest")).toBeVisible();
+    expect(screen.queryByRole("checkbox", { name: "Include group for undated" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+    await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.resolveMemoryDuplicate).mock.calls.map(([, group]) => group.canonical_id)).toEqual(["c", "c"]);
+  });
+
+  it("does not report an empty memory list while refreshing after a document decision", async () => {
+    let finish: (value: { clusters: never[] }) => void = () => {};
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [] })
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    render(<DuplicatesPanel />);
+    const empty = "No duplicate memory groups to review.";
+    expect(await screen.findByText(empty)).toBeVisible();
+    await userEvent.click(await screen.findByRole("button", { name: "Retire copy: b.md" }));
+    await waitFor(() => expect(screen.queryByText(empty)).toBeNull());
+    finish({ clusters: [] });
+    expect(await screen.findByText(empty)).toBeVisible();
+  });
+
+  it("keeps documents available while duplicate memories catch up and retries the memory list", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockRejectedValueOnce(
+      new ApiError({
+        status: 503,
+        code: "PROJECTION_BEHIND",
+        message: "Earlier writes are still being published. Try again shortly.",
+      }),
+    );
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/Earlier writes are still being published/)).toBeVisible();
+    expect(screen.queryByText("No duplicate memory groups to review.")).toBeNull();
+    expect(await screen.findByText("Runbook")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Retry/ }));
+    expect(await screen.findByRole("button", { name: "user_city" })).toBeVisible();
     expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
   });
 
@@ -419,6 +487,21 @@ describe("DuplicatesPanel", () => {
     );
   });
 
+  // Fails if the page says a memory was deleted that the server kept.
+  it("says so when the original it was to delete changed meanwhile and stays", async () => {
+    vi.mocked(api.resolveMemoryDuplicate).mockResolvedValueOnce({
+      canonical_tombstoned: false,
+      duplicate_tombstoned: false,
+    });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("home_city changed or was deleted meanwhile; this did not delete it", "error"),
+    );
+    expect(toast).not.toHaveBeenCalledWith("Resolved", "ok");
+  });
+
   it("the delete confirm says how many memories rest on the memory it deletes", async () => {
     signInAsWriter();
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
@@ -480,6 +563,23 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Marked 1 search row.", "ok"));
   });
 
+  it.each(["gone", ""])("offers a comparison only for an available canonical (%s)", async (canonical_id) => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          canonical_id,
+          canonical_key: "",
+          canonical_agent: "",
+          dup_count: 1,
+          duplicates: [{ memory_id: "o1", memory_key: "old_city", agent: "a" }],
+        },
+      ],
+    });
+    render(<DuplicatesPanel />);
+    expect(await screen.findByText(/1 duplicate of an? (deleted|unavailable) memory/)).toBeVisible();
+    expect(screen.queryByText(/Open a copy/)).toBeNull();
+  });
+
   it("offers no decision on a cluster whose canonical is gone, and warns of the siblings a keep orphans", async () => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
       clusters: [
@@ -505,6 +605,7 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     expect(await screen.findByText(/1 duplicate of a deleted memory/)).toBeInTheDocument();
+    expect(screen.getByText(/Open a copy/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Keep both: old_city" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for home_1" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home" }));
@@ -545,7 +646,7 @@ describe("DuplicatesPanel", () => {
     await waitFor(() => expect(api.resolveMemoryDuplicate).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: "Keep both: user_city" })).toBeDisabled();
     answer({ clusters: [] });
-    expect(await screen.findByText("No pair waits for a decision.")).toBeInTheDocument();
+    expect(await screen.findByText("No duplicate memory groups to review.")).toBeInTheDocument();
   });
 
   it("shows the memory pairs when the document read fails", async () => {

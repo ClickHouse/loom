@@ -1,16 +1,17 @@
 """The link writer's statements on clickhouse-local, over the production tables and views
 (`server.knowledge.store.item_links`): the keyed reads answer the newest version of each
 key, tombstones included, for the owners asked in the org and namespace asked; the
-derivation records read their newest version. A source's retraction marks the current
-records it wrote `pending`, then, a page of items at a time, tombstones the live rows of
-its asserter classes and every alias and facet value of those items, the end rows, the
-owner-keyed aliases and the item-keyed facets with them, and marks the page's records
-still pending retracted, last: a
-declarer's rows, another source's items and another org's or namespace's rows stay, a
-failed statement leaves the records of its page and the pages after it pending for the
-retry, which starts at that page and whose link statement sends again the tombstones a
-cut attempt wrote past the item's pending record, a record a wave wrote `current`
-meanwhile stays for the next run, and a second run writes nothing.
+derivation records read their newest version, and a record's relabel writes it again
+under the label given, every other column kept, and nothing for an owner with none. A
+source's retraction marks the current records it wrote `pending`, then, a page of items
+at a time, tombstones the live rows of its asserter classes and every alias and facet
+value of those items, the end rows, the owner-keyed aliases and the item-keyed facets
+with them, and marks the page's records still pending retracted, last: a declarer's rows,
+another source's items and another org's or namespace's rows stay, a failed statement
+leaves the records of its page and the pages after it pending for the retry, which starts
+at that page and whose link statement sends again the tombstones a cut attempt wrote past
+the item's pending record, a record a wave wrote `current` meanwhile stays for the next
+run, and a second run writes nothing.
 
 A defect these fail on: a read that keeps an older version of a key or another owner's
 rows; a tombstone that skips its end rows or loses its owner's identity; a filter that
@@ -53,6 +54,7 @@ from server.knowledge.store.item_links import (
     live_aliases,
     live_owned,
     pending_items,
+    relabel_record,
     retract_source_rows,
     unstamped_since,
 )
@@ -141,6 +143,32 @@ async def test_keyed_reads_answer_the_newest_version_of_each_key(tmp_path: Path)
         "docs",
         2,
     )
+
+
+async def test_a_relabelled_record_keeps_every_column_but_its_label(tmp_path: Path) -> None:
+    """Fails when a record's relabel drops or changes a column it keeps, filters on a
+    replaced column, writes a version that does not pass the record's, or writes a record
+    for another owner or for an owner with none."""
+    ch = item_link_rows.kept(tmp_path)
+    await _seed(
+        ch,
+        "item_derivations",
+        [
+            derivation(D, state="pending", version=1, source_name="docs"),
+            derivation(D, version=2, revision=3, source_name="docs"),
+            derivation(E, version=1),
+        ],
+    )
+    read = "SELECT * FROM loom.item_derivations FINAL ORDER BY source_uri"
+    before = await ch.query_all(read)
+    for uri in (D, "kb://docs/none.md"):
+        await relabel_record(
+            ORG, "pub", uri, label_set_id=4, reach_removed=["ops#5:public"], now_ns=NOW_NS, ch=ch
+        )
+    after = await ch.query_all(read)
+    relabelled = {"label_set_id": 4, "reach_removed": ["ops#5:public"], "version": NOW_NS}
+    assert after == [{**before[0], **relabelled}, before[1]]
+    assert (await _counts(ch))["item_derivations"] == 4
 
 
 async def test_facet_reads_answer_the_newest_version_and_an_items_live_values(

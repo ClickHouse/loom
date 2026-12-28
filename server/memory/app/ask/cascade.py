@@ -204,13 +204,14 @@ async def _prepare_synthesis(
                 trigger=ans.deep_task_key[0],
                 selector=ans.deep_task_key[1],
                 settings=_settings,
+                held_out=run.held_out,
             )
         )
         ans.deep_task.add_done_callback(_retain_task_result)
         ans.deep_first_on = True if deep_first is None else bool(deep_first)
 
     reader.order_turns_text, reader.order_turns_note = await _order_window_turns(
-        search_input, question, _settings
+        search_input, question, _settings, held_out=run.held_out
     )
 
 
@@ -257,6 +258,7 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
             reader.first_kwargs(),
             search_input=search_input,
             answer=ans.answer,
+            held_out=run.held_out,
         )
         if second.strip():
             ans.serve(second, _keys_cited(second, run.memories))
@@ -355,6 +357,7 @@ async def _deep_answer(
                 trigger=deep_trigger,
                 selector=deep_selector,
                 settings=_settings,
+                held_out=run.held_out,
             )
         ans.deep_fired = True
         ans.deep_reason = deep_trigger
@@ -423,6 +426,7 @@ async def _deep_answer(
                     reader.first_kwargs(),
                     search_input=search_input,
                     answer=ans.answer,
+                    held_out=run.held_out,
                 )
                 if second.strip():
                     ans.serve(second, _keys_cited(second, run.memories))
@@ -521,14 +525,16 @@ async def _audit_answer(
     premise: Any,
     precedent_key: str,
     precedent_shape: str,
+    read_turns: bool,
     carried: set[str | tuple[str, str]],
 ) -> tuple[Any, str, str, Any]:
     """After the answer is final: the answer-vs-citation judge (inline or
     deferred), the citation fallback, the premise and contradiction notes,
-    and the precedent store. Returns (verdict,
-    consistency note, premise note, the deferred judge run or None). The deferred
-    judge runs after the response, so it carries the answer's namespaces, `carried`,
-    itself (`endpoint_posture.carrying`)."""
+    and the precedent store, which keeps no answer of an ask that read a raw
+    session turn (`read_turns`). Returns (verdict, consistency note, premise
+    note, the deferred judge run or None). The deferred judge runs after the
+    response, so it carries the answer's namespaces, `carried`, itself
+    (`endpoint_posture.carrying`)."""
     from server.core import request_work as _rw
     from server.memory.domain import synth_policy as _policy
 
@@ -594,9 +600,11 @@ async def _audit_answer(
         if verdict.span:
             note = f"{note}: {verdict.span}"
     # A fresh answer becomes the precedent for its question+shape when it
-    # passed the citation contract on the excerpt window: cited, not hedged,
-    # not contradicted by its own evidence, no raw-turn evidence outside the
-    # window. The write hashes the window off the request path.
+    # passed the citation contract on the excerpt window (cited, not hedged,
+    # not contradicted by its own evidence) and the ask read no raw session
+    # turn: which turns an ask reads depends on its caller, and a stored
+    # answer is served to every caller whose window matches. The write
+    # hashes the window off the request path.
     if codes_only():
         return verdict, note, premise_text, None
     # An answer a fallback served is no precedent: its reuse would drop the `degraded`.
@@ -609,7 +617,7 @@ async def _audit_answer(
         and marked_cited
         and not holds_definitions_of_one_name(run.memories)
         and not any(getattr(m, "upstream_changed", None) for m in run.memories)
-        and not ans.deep_fired
+        and not read_turns
         and not _policy.cheap_answer_failed(ans.answer, ans.cited)
         and degradations.keepable()
     )
@@ -682,9 +690,11 @@ async def _run_deep_pass(
     trigger: str,
     selector: str,
     settings: Any,
+    held_out: bool,
 ) -> Any:
     """The deep-evidence selection over the ranked pool —
-    shared by the serial call and the pre-started task."""
+    shared by the serial call and the pre-started task. When `held_out` (the ask's pool
+    holds probationary rows out), the turns it opens leave out what probation holds."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
@@ -697,4 +707,5 @@ async def _run_deep_pass(
         max_memories=int(settings.memory_ask_deep_evidence_max_memories),
         max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
         max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
+        held_out=held_out,
     )

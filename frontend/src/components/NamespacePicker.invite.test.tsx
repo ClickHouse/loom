@@ -130,6 +130,23 @@ describe("NamespacePicker invite", () => {
     );
   });
 
+  // Fails if Invite's line reads list_mine's raw `token_role`: a role the gate answered as
+  // none would read as one the server decides.
+  it("tells a token the gate answered with no role there that it holds none", async () => {
+    const user = userEvent.setup();
+    const answered = () => Object.assign([{ ...row("team", "admin"), token_role: null }], { token_roles_read: true });
+    vi.mocked(listMine).mockResolvedValueOnce(answered());
+    showPicker("team", answered(), { ...whoami, roles: [], ns_roles: { team: "viewer" } });
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    await waitFor(() =>
+      expect(invite).toHaveAccessibleDescription(
+        "Needs admin on team. This token holds no role there: its own role, and any grant it acts within there, limit it.",
+      ),
+    );
+    expect(invite).toHaveAttribute("aria-disabled", "true");
+  });
+
   it("says the role is still loading on a namespace the stored rows predate", async () => {
     // Just created: the boot rows have no entry for it, and the panel's own read is out.
     vi.mocked(listMine).mockReturnValueOnce(new Promise(() => {}));

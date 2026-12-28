@@ -27,7 +27,7 @@ def test_own_is_refused_with_a_kind_that_lists_no_link(kind: str) -> None:
 
 
 async def test_own_reads_the_calling_subjects_rows_and_the_answer_says_so(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, every_row_read: None
 ) -> None:
     read: list[str | None] = []
 

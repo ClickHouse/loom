@@ -23,7 +23,7 @@ from server.code.app.answers_entry import (
 )
 from server.code.app.shipments import SHIPMENT_UNFINISHED
 from server.code.store.index import CodeRepo, build_row
-from server.core import governance_journal
+from server.core import governance_journal, request_work
 from server.core.shielded import shielded
 from server.observability import degradations
 from server.settings import settings
@@ -372,8 +372,10 @@ async def _remember(ctx: _AskCtx, res: AskResult, llm: Any) -> None:
     one served from a fallback (a note of the unit `ask` builds it in) and one whose read
     was cut short (`degradations.unkeepable`) are not stored. Nor is an abstain on a
     history read under the caller's tracker grant: a caller with the grant may be answered
-    from the tracker's records the asking caller could not read."""
-    if res.partial or not degradations.keepable():
+    from the tracker's records the asking caller could not read. Nor is anything of a
+    request that served a per-item item (`request_work.mirror_marked`), whose answer holds
+    what only its reader may read."""
+    if res.partial or not degradations.keepable() or request_work.mirror_marked():
         return
     try:
         if res.abstain:

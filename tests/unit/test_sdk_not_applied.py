@@ -296,6 +296,23 @@ def test_an_import_end_an_older_server_dropped_raises() -> None:
     assert _post("memory.import", ended, applied) == applied
 
 
+@pytest.mark.parametrize("op", ["memory.set", "memory.bulk_set", "working_memory.append"])
+def test_a_per_item_outcome_an_older_server_ignored_raises(op: str) -> None:
+    """Fails when a write whose answer names a sent `per_item_outcome` in `ignored_args`
+    reaches the caller as applied: that server stored the write as it labels any write.
+    An answer without the name is returned, whether or not it carries `applied`."""
+    sent = {"key": "k", "value": "v", "per_item_outcome": "kept"}
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, sent, {"stored": True, "ignored_args": ["per_item_outcome"]})
+    err = raised.value
+    assert type(err) is NotAppliedError
+    assert (err.fields, err.stored, err.code) == (("per_item_outcome",), True, "NOT_APPLIED")
+    assert _post(op, sent, {"stored": True}) == {"stored": True}
+    served = {"field": "per_item_outcome", "requested": "kept", "served": "labelled"}
+    applied = {"stored": True, "applied": [served | {"reason": "no_person"}]}
+    assert _post(op, sent, applied) == applied
+
+
 def test_an_audience_header_the_answer_does_not_echo_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -27,9 +27,10 @@ both entry forms `test_label_sets_pg.py` runs.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -55,15 +56,21 @@ from server.observability import run_context
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
-from tests.integration.label_world import labelled_reads as labelled_reads
+from tests.integration.label_world import boot_label_loader
 
 pytestmark = pytest.mark.asyncio
 
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
+# Read as storing no content: a content write's per-item outcome has its own cases
+# (`tests/unit/test_per_item_write.py`).
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
+    per_item_only=False,
 )
 
 
@@ -207,6 +214,26 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
     assert [r["run_key"] for r in reads] == ["run:x1"]
 
 
+async def test_a_user_erasure_leaves_a_writer_identitys_kept_entry(client: Any) -> None:
+    """A user spelled like a writer identity (`bot:<family>`) loses its plain entry, never
+    the kept entry of that writer identity, which a person's kept entry would match."""
+    org = unique_org("labels")
+    for set_id, entries in (
+        (1, ["user:bot:sa:b"]),
+        (2, ["r1#0", "user:bot:sa:b#kept"]),
+        (3, ["user:p1#kept"]),
+    ):
+        await label_sets.insert_set(org, "c~derived", set_id, entries, actor="sa:x", held=None)
+    assert await steps_labels.delete_label_sets_by_user(org, ["bot:sa:b"]) == 1
+    assert await steps_labels.delete_label_sets_by_user(org, ["p1"]) == 1
+    rows = await client.query_all(
+        "SELECT label_set_id FROM loom.label_sets FINAL WHERE org = {org:String}"
+        " ORDER BY label_set_id",
+        {"org": org},
+    )
+    assert [r["label_set_id"] for r in rows] == [2]
+
+
 # --- Through the ops --------------------------------------------------------------------
 
 NS, KEY, DOC = "notes", "meeting_hours", "people/p1.md"
@@ -216,17 +243,21 @@ GATEWAY = "gateway"  # the trusted caller of this process (`trusted_callers`)
 HANDLE = "Pat"  # a person whose login handle has capitals
 
 
-@pytest_asyncio.fixture
-async def served(
-    monkeypatch: pytest.MonkeyPatch, labelled_reads: None
+@contextlib.asynccontextmanager
+async def label_server(
+    monkeypatch: pytest.MonkeyPatch, *, attach: Callable[[Any], None] | None = None
 ) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """The real operations, gates, handlers and label scope over HTTP and MCP, on a server
-    that requires a token and trusts `gateway`, in this process, beside this process's
-    ClickHouse client; every replica runs this build."""
+    """The real operations, gates, handlers and label scope over HTTP and MCP, and a
+    document's download, on a server that requires a token and trusts `gateway`, in this
+    process, beside this process's ClickHouse client; every replica runs this build. It
+    installs the label scope loader itself. `attach` adds routes of a case's own to the
+    app."""
     if pg.enabled():
         pytest.skip("the cases read the stored rows from ClickHouse")
+    boot_label_loader(monkeypatch)
     from server.auth import revocation
     from server.auth.context import set_current_auth
+    from server.knowledge.app import download_routes
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
     from server.transport.request_scope import HTTPApplication
@@ -251,6 +282,9 @@ async def served(
         app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
+        download_routes.attach(app)  # mounted beside the ops, as `server.main` mounts it
+        if attach is not None:
+            attach(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test", timeout=60.0
@@ -259,6 +293,14 @@ async def served(
     instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
+
+
+@pytest_asyncio.fixture
+async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
+    """`label_server`: a module that reuses the fixture imports no second one for the label
+    scope loader."""
+    async with label_server(monkeypatch) as pair:
+        yield pair
 
 
 @dataclass(frozen=True)

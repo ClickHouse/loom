@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `insights.catalog`
 
-List the tables `insights.query` can read: each column with its type and meaning, how to read the table correctly (one live row per key, or one row per event), and the caps a statement runs under.
+List the analysis tables, column types, meanings and statement limits.
 
 `POST /v1/insights.catalog` · MCP `loom_insights_catalog` · role `viewer` · read · contract 1 (stable)
 
@@ -22,6 +22,12 @@ List the tables `insights.query` can read: each column with its type and meaning
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
+
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_insights_catalog` | `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -39,9 +45,9 @@ List the tables `insights.query` can read: each column with its type and meaning
 
 ## `insights.query`
 
-Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists, for questions no other read answers: counts, rankings and trends over memories, conflicts, usage, documents and the…
+Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists when the server sets `LOOM_CH_ANALYSIS_ENABLED=true`.
 
-`POST /v1/insights.query` · MCP `loom_insights_query` · role `viewer` · read · contract 1 (stable)
+`POST /v1/insights.query` · MCP `loom_insights_query` · role `viewer` · read · listed only with `LOOM_CH_ANALYSIS_ENABLED=true` on a full server · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

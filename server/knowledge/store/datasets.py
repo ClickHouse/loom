@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import governance_journal, pg
+from server.core.ch import mutate_org
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
@@ -379,16 +380,20 @@ async def forget(
         which = " AND doc_version < {v:UInt64}" if before else " AND doc_version = {v:UInt64}"
         params["v"] = before or only
         scope = "org = {org:String} AND namespace = {ns:String}"
-        await ch.execute(
+        await mutate_org(
+            [params["org"]],
             f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}}"
             f" AND source_uri IN {{uris:Array(String)}}{which}",
             params=params,
             settings=_NO_WAIT,
+            client=ch,
         )
-        await ch.execute(
+        await mutate_org(
+            [params["org"]],
             f"DELETE FROM {DATASETS} WHERE {scope} AND source_uri IN {{uris:Array(String)}}{which}",
             params=params,
             settings=_NO_WAIT,
+            client=ch,
         )
 
 
@@ -436,14 +441,20 @@ async def forget_published(
         params=params,
     )
     params["keep"] = sorted({int(r["snapshot_id"]) for r in kept} | set(held))
-    await ch.execute(
+    await mutate_org(
+        [params["org"]],
         f"DELETE FROM {ROWS} WHERE {scope} AND dataset_id IN {{ids:Array(String)}} AND {upto}"
         " AND snapshot_id NOT IN {keep:Array(UInt64)}",
         params=params,
         settings=_NO_WAIT,
+        client=ch,
     )
-    await ch.execute(
-        f"DELETE FROM {DATASETS} WHERE {scope} AND {upto}", params=params, settings=_NO_WAIT
+    await mutate_org(
+        [params["org"]],
+        f"DELETE FROM {DATASETS} WHERE {scope} AND {upto}",
+        params=params,
+        settings=_NO_WAIT,
+        client=ch,
     )
 
 
@@ -497,7 +508,8 @@ async def forget_snapshot(catalog: dict[str, Any], *, ch: _CHClient | None = Non
     """Delete the rows of `catalog`'s snapshot: one an approval replaced, or
     wrote and then did not switch to."""
     ch = ch or _default_client()
-    await ch.execute(
+    await mutate_org(
+        [catalog["org"]],
         f"DELETE FROM {ROWS} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
         " AND dataset_id = {ds:String} AND snapshot_id = {snap:UInt64}",
         params={
@@ -507,4 +519,5 @@ async def forget_snapshot(catalog: dict[str, Any], *, ch: _CHClient | None = Non
             "snap": catalog["snapshot_id"],
         },
         settings=_NO_WAIT,
+        client=ch,
     )

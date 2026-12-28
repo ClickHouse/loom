@@ -582,15 +582,23 @@ def settled(line: Mapping[str, Any]) -> bool:
     return line["state"] in _SETTLED
 
 
-def revision_reason(serving: str | None, proposed: str, *, under_test: bool) -> str:
+def revision_reason(
+    serving: str | None, proposed: str, *, unreadable: bool, under_test: bool
+) -> str:
     """Why a report on a procedure stays open after its item was published, '' when
     the revision is accepted. `serving` is the digest of the graph the procedure serves
     now, None when the key holds no procedure; `proposed` is the digest of the item's
     graph. Another graph is `revision_replaced`: the evaluation restored the graph
-    before, or someone revised the procedure since. The item's graph while its revision
-    is under test is `under_test`: it may still be restored."""
+    before, or someone revised the procedure since. The item's digest from a row a
+    procedure write refuses (`unreadable`) is `not_served_revision`, under test or not:
+    the reads serve such a row by a default, a graph no read serves is digested as an
+    empty one, which an item can publish, and no evaluation goes over the row. The
+    item's graph while its revision is under test is `under_test`: it may still be
+    restored."""
     if serving != proposed:
         return "revision_replaced"
+    if unreadable:
+        return "not_served_revision"
     return "under_test" if under_test else ""
 
 

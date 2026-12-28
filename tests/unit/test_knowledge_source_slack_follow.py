@@ -46,6 +46,9 @@ from tests.unit.test_knowledge_source_slack import (
     _update,
     _World,
 )
+from tests.unit.test_knowledge_source_slack import (
+    _chat_mined_by_default as _chat_mined_by_default,  # the fixture
+)
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (

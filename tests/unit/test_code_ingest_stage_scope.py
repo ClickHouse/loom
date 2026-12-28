@@ -126,6 +126,53 @@ async def test_unscoped_ingest_runs_every_stage_and_writes_the_file_row() -> Non
 
 
 @pytest.mark.asyncio
+async def test_same_line_edits_can_reuse_current_declarations_without_rewriting_symbols():
+    from server.code.app import file_declarations
+
+    repo = await _converged_repo()
+    source = _SRC.replace(b"return 1", b"return 2")
+    await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path="src/a.cpp",
+        source=source,
+        commit_sha="d" * 40,
+        embedding_model="m",
+        embedder=None,
+    )
+    assert repo.written().get("code_symbols", 0) == 0
+    (file,) = [r for table, rows in repo.inserts if table == "code_files" for r in rows]
+    symbols = list(reversed(repo.live["code_symbols"]))
+    assert all(s["indexed_commit"] == "c" * 40 for s in symbols)
+    assert file["indexed_commit"] == "d" * 40
+    assert file["content_hash"] == hashlib.sha256(source).hexdigest()
+    declarations = file_declarations._declarations(file, symbols)
+    assert declarations and {d["name"] for d in declarations} == {"f", "g"}
+    assert file_declarations._declarations(file, symbols[:-1]) is None
+    assert file_declarations._declarations(file, []) is None
+    assert file_declarations._declarations(file, symbols * 2) is None
+    for change in (
+        {"qualified_name": "another"},
+        {"symbol_id": "0" * 40},
+        {"name": "other"},
+        {"kind": "method"},
+        {"end_line": 3},
+        {"tier": "scip"},
+        {"indexed_commit": ""},
+        {"indexed_commit": "0" * 40},
+    ):
+        assert file_declarations._declarations(file, [{**symbols[0], **change}, symbols[1]]) is None
+    for change in (
+        {"indexed_commit": "e" * 40},
+        {"blob_sha": "1" * 40},
+        {"blob_sha": "0" * 40},
+        {"declaration_digest": ""},
+    ):
+        assert file_declarations._declarations({**file, **change}, symbols) is None
+
+
+@pytest.mark.asyncio
 async def test_chunk_scope_on_an_unchanged_converged_file_reads_chunks_only_and_writes_nothing() -> (
     None
 ):
