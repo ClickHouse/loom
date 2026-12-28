@@ -148,6 +148,7 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         "discover_org_wide: no",
         "disclosure: declassify_role",
         "access_rule:",
+        "  who_reads: Collection-wide",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
         "  later_matches: yes",
@@ -486,8 +487,24 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         disclosure,
         "access_rule:",
+        "  who_reads: Nobody for now",
         "  reader_policy: unavailable",
         "  stores_copy: no",
+        "  capped: no",
+    ]
+    rule = KnowledgeSourceAccessRule(
+        reader_policy="presenters_listed",
+        stores_copy=True,
+        limits=["enumeration_incomplete", "single_presenter_items_held"],
+    )
+    assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
+        *defaults,
+        disclosure,
+        "access_rule:",
+        "  who_reads: Observed",
+        "  reader_policy: presenters_listed",
+        "  stores_copy: yes",
+        "  limits: enumeration_incomplete, single_presenter_items_held",
         "  capped: no",
     ]
 

@@ -217,7 +217,6 @@ _SKIP_HANDLERS = {
 _FILL_INERT = frozenset(
     {
         "namespace_validate",
-        "grants",
         "_grants_invites",
         "context_offload",
         "knowledge",
@@ -3077,14 +3076,14 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
     the admins a draft skill's answer names besides its contributors; `grants.list`
     reads through its handler, and the people a collection-wide source's acknowledgement
-    counts for a grant to everyone. The grant gate's two reads of one subject's grant are
-    driven here too: the acknowledgement check that runs before them in `grants.create`
-    and a request's decision needs the fleet's heartbeats, which the handler cases do
-    not answer."""
+    counts for a grant to everyone. Of the two reads of one subject's grant that the grant
+    and membership writes take, the empty handler cases reach neither: they stop at
+    `collection_wide_ack.keeping()` in `grants.create` and `grants.approve`, whose
+    heartbeat read they do not answer, before either read. The filled `grants.approve`, a
+    dry run, renders `find_any_grant`, and `find_active_grant` is driven here."""
     from server.identity.store import grants as grants_repo
 
     await grants_repo.find_active_grant(ORG, NS, "alice", ch=ch)
-    await grants_repo.find_any_grant(ORG, NS, "alice", ch=ch)
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch

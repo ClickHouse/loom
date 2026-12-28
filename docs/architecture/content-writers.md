@@ -61,6 +61,9 @@ past.
   under `local` durability it waits too. A synchronous write that would wait more than
   `content_writer_start_wait_seconds` answers 503 `BACKEND_UNAVAILABLE`
   (`reason: "writer_starting"`) with the wait as `retry_after_s`, having written nothing.
+  The bucket then starts: its epoch, the close of what the holders before it left open
+  ([epochs](#epochs)) and its holds read. A start that fails answers as a batch that fails
+  before its log ([the batch](#the-batch)), and the next write starts the bucket again.
   A take reads the namespace's directory row from Postgres (`read_for_write`), so a
   `dropping` namespace refuses with `ERASURE_RUNNING`. A process runs one take of a bucket
   at a time, which every write of the bucket waits for; writes of other buckets do not. A
@@ -145,10 +148,11 @@ checks the batch as a take does, marks the recount, and then, for one that did n
 writes the `withdrawn` heads as a batch of their own, logged like any other. Before the
 `withdrawn` heads, a close by a holder or by a take codes again the versions the batch left
 coded under a group their heads do not name ([code rows](content-shards.md#code-rows)). A
-close whose own outcome is unknown answers the batch it runs before `writer_starting`, since
-none of that batch's entries was sent. A `withdrawn` head never names an acknowledged state:
-the choice of a document's head and the hold check skip it, so the head stays the
-acknowledged one, and only an erasure step acts on a withdrawn version.
+close runs before the log of the batch it precedes, so a close that fails, or whose own
+outcome is unknown, answers that batch as a failure before its log ([the
+batch](#the-batch)). A `withdrawn` head never names an acknowledged state: the choice of a
+document's head and the hold check skip it, so the head stays the acknowledged one, and only
+an erasure step acts on a withdrawn version.
 
 A take-back writes a state of its own, `taken_back`, a change its writer made, unlike
 `withdrawn`: its document then has no head, and the version the taken-back one superseded
@@ -159,6 +163,18 @@ erasure step acts on a taken-back one, whose rows stay on the shard; `taken_back
 erasure evidence.
 
 ## The batch
+
+Until its log is written (step 3), a batch has sent none of its entries. A store failure
+before then, in the bucket's start or the close of its last batch ([epochs](#epochs)) too,
+answers `writer_starting` with the store's own `retry_after_s`, at least 1: a ClickHouse
+statement past its deadline, a lost connection, a full pool, a state of ClickHouse's own
+that clears, a Postgres outage, or a close whose own outcome is unknown. The next write runs
+the batch again. Any other failure raises as it is, since a retry would meet it again: a
+refusal, such as new access groups past the bucket's indexes, a stored key that does not
+open, or a bug. The writer's own answers pass unchanged too: `writer_starting`, and what a
+placement refusal answers once it reads the directory row again (step 5): `namespace_moved`,
+`ERASURE_RUNNING`, `namespace_restoring`, or a missing row's internal error, which only a
+bug leaves.
 
 1. **Heads.** One statement reads the newest head of every version of the batch's
    documents, and of each document an entry carries columns from (`built_from`), on its
@@ -213,14 +229,18 @@ erasure evidence.
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure
    step's `erased` heads, `draining` on a move's source copy. A refused head reads the
-   directory row again and answers `ERASURE_RUNNING` for a `dropping` namespace, or
-   `reason: "namespace_moved"`. A head insert that fails otherwise, a cut connection or a
-   driver error, may have landed: the batch answers `outcome_unknown`.
+   directory row again and answers `ERASURE_RUNNING` for a `dropping` namespace,
+   `reason: "namespace_restoring"` for one being restored, or `reason: "namespace_moved"`.
+   A head insert that fails otherwise, a cut connection or a driver error, may have landed:
+   the batch answers `outcome_unknown`.
 6. **Lease re-check.** The renewal statement by name and nonce (`ROW_RENEW`), which finds
    nothing once another take replaced the row: the batch then answers 503
    `BACKEND_UNAVAILABLE` with `reason: "outcome_unknown"` and `outcome_unknown: true`, never
    success, and so it does when the re-check is not answered.
 7. **Sync entries.** Last, so a source's cursor never passes an entry that did not land.
+   The batch is committed by then: a sync entries insert that fails is logged and the batch
+   answers its results, as a crash at that point would leave it. The source's cursor stays
+   behind entries that landed, and its next sync sends them again.
 
 A batch that ends a version (a write over a live one, a deletion, a take-back, an erasure)
 or moves one to another access group marks its namespace for the recount of `term_df`

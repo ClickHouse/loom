@@ -143,7 +143,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
     monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
-    monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(runtime.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))

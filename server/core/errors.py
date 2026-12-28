@@ -2760,12 +2760,14 @@ class BackendUnavailableError(LoomServerError):
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
     restored: resend the call. A namespace's writer (docs/architecture/content-writers.md)
-    answers it with `reason: "writer_starting"` and the wait until it starts, or while an
-    operation holds its lease, having written nothing; with `reason: "namespace_moved"`
-    when the namespace moved during the write; and with `reason: "outcome_unknown"` and
-    `outcome_unknown: true` when it lost its lease during the write, or its holder failed
-    or did not answer, so the write may have landed: read the documents back before
-    sending them again.
+    answers it with `reason: "writer_starting"`, having written nothing: with the wait until
+    it starts, or while an operation holds its lease; or with the store's wait, at least
+    1 s, when a store timed out, lost its connection or had a full pool before the writer
+    sent any of the write, so a store outage answers as a writer starting. It answers it
+    with `reason: "namespace_moved"` when the namespace moved during the write, and with
+    `reason: "outcome_unknown"` and `outcome_unknown: true` when it lost its lease during
+    the write, or its holder failed or did not answer, so the write may have landed: read
+    the documents back before sending them again.
     `memory.instructions_plan` answers it when each of its two passes read a memory
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
@@ -3510,6 +3512,10 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # The router's move routes name a move the directory does not hold, or a step the move's
+    # state or owner refuses: a settled answer, nothing was done.
+    "NO_SUCH_MOVE": ("input", False),
+    "MOVE_REFUSED": ("input", False),
     # A cell's administration read before `loom cell automation` registered its bots.
     "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
     # The router's administration census or point read names a cell that is not serving and

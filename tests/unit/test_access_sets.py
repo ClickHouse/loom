@@ -971,6 +971,7 @@ _NAMED_BY: dict[str, str] = {
     "server/erasure/app/saga_steps.py": "the erasure step's name",
     "server/core/governance_journal.py": "the removal path's tables",
     "server/core/label_scope.py": "the unlabelled tables",
+    "server/cli/cell_move_inventory.py": "a move's class of the table: its rows copied unread",
 }
 
 

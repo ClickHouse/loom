@@ -1784,20 +1784,22 @@ class KnowledgeSourceApiVersionHeld(BaseModel):
 
 
 class KnowledgeSourceContainer(BaseModel):
-    """One container of a source: a Slack channel, a Linear project or a GitHub repository.
+    """One container of a source: a Slack channel, a Linear project, a GitHub repository or board.
 
     It keeps its own health and synced-through time, so its failure holds it alone."""
 
     id: str = Field(
         ...,
         max_length=CONTAINER_ID_MAX,
-        description="The channel's or project's id; a repository's owner/name.",
+        description="The channel's or project's id; a repository's owner/name; a board's "
+        "board:<owner>/<number>.",
     )
     name: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel's name or the repository's owner/name; a Linear project's "
-        "id, since its turn reads no name.",
+        description="The channel's name, the repository's owner/name or the board's "
+        "<owner>/projects/<number> (its id until a turn first records it); a Linear "
+        "project's id, since its turn reads no name.",
     )
     health: ContainerHealth = Field(
         ...,
@@ -2582,8 +2584,8 @@ class KnowledgeSourceSync(BaseModel):
         default_factory=list,
         max_length=CONTAINERS_SHOWN_MAX,
         description="Slack, Linear projects and GitHub only: the source's channels, projects "
-        "or repositories, each with its own health, failing and behind first, at most 50; "
-        "none for a mirrored source or a Linear source of team or workspace items.",
+        "or repositories and boards, each with its own health, failing and behind first, at "
+        "most 50; none for a mirrored source or a Linear source of team or workspace items.",
     )
     containers_total: int = Field(
         default=0,
@@ -2593,8 +2595,9 @@ class KnowledgeSourceSync(BaseModel):
     lagging_container: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel, project or repository past the source's freshness bound "
-        "longest, a Linear project by its id; empty when none is.",
+        description="The channel, project, repository or board past the source's freshness "
+        "bound longest, a Linear project by its id and a board by <owner>/projects/<number> "
+        "(by its id until a turn first records it); empty when none is.",
     )
     revalidated: KnowledgeSourceRevalidation | None = Field(
         default=None,
@@ -2673,7 +2676,11 @@ class KnowledgeSourceAccessRule(BaseModel):
     # The provider's shares the permission check does not follow: `groups_not_expanded`
     # (a share to a group admits nobody), `selected_groups_only` (a share to a group
     # admits its members only when the crawl selects the group), `link_shares_not_read`
-    # (a share to anyone with the link admits nobody); [] when none.
+    # (a share to anyone with the link admits nobody); of a `presenters_listed` source,
+    # `single_presenter_items_held` (an item one presenter alone lists is stored only once
+    # they opt in) and `enumeration_incomplete` (a presenter's listing may not name every
+    # item they open, so an item leaves their list only once a lookup refuses it); []
+    # when none.
     limits: list[str] = Field(default_factory=list)
     # For a source assigned to a worker with mirrored access, the seconds a copy's access
     # list is trusted after the worker read it, as every read applies it now: the source's
@@ -5242,8 +5249,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     access_rule: KnowledgeSourceAccessRule | None = None
     # Of a connected page store or tracker source, to its owner whose standing holds: the
     # items its last complete pass did not store because a central copy of the same
-    # upstream holds them and admits the owner, who reads them there. None before such a
-    # pass counted them, to anyone else and for any other source.
+    # upstream holds them and admits the owner, who reads them there. Of an observed
+    # source, to a platform admin: the items its last pass did not store because a
+    # collection-wide source of the same upstream holds them in its collection. None
+    # before such a pass counted them, to anyone else and for any other source.
     covered: int | None = None
     # To a caller shown the source's details: the items it and each other registration of
     # its upstream tenant both hold, as its last pass counted them, the most first; a
@@ -6098,7 +6107,7 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     )
 
 
-class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields):
+class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields, AudienceInput):
     """Preview an assignment of a document source to a worker subject and write nothing.
     Send the exact input of knowledge.source.worker_assign: the call makes every check
     the assignment makes, answers the refusal the assignment would, and otherwise says
@@ -6110,7 +6119,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields):
     assignment makes every check again."""
 
 
-class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
+class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     # The source's name as the assignment would store it.
     name: str
     # The stored source's id when the assignment would change it or leave it as it is;

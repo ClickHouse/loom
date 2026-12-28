@@ -146,7 +146,7 @@ class OrgSourceRow(BaseModel):
     lagging_container: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel, project or repository past the row's bound longest, as "
+        description="The channel, project, repository or board past the row's bound longest, as "
         "knowledge.source.list's `sync.lagging_container` names it, a Linear project by its "
         "id; empty when none is, and for a source whose containers the namespace's readers "
         "are not shown.",
