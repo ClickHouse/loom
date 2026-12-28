@@ -2,13 +2,14 @@
 stored in its collection's mirror (`server.memory.app.decision_review`): a correction or a
 note is checked against the reads of items other than the one the decision is read
 through (`labels.refuse_drawn_from_other_items`) and written in place, for that item's
-readers; a correction's `dry_run` runs every check a correction runs and writes nothing,
-on a decision of a namespace too, where any per-item read still refuses the text
-(`labels.refuse_drawn_from_items`)."""
+readers; a correction's `dry_run` checks the review, the text and what the correction
+changes, writes nothing and is audited as a dry run, on a decision of a namespace too,
+where any per-item read still refuses the text (`labels.refuse_drawn_from_items`)."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -36,11 +37,11 @@ VERIFIER = "human:dan@acme.com"
 
 class _Text:
     """The text checks a review asks, each as (op, the item the decision is read through
-    or None for a decision of a namespace, the collection, whether a dry run asked), with
-    the refusal each answers (None: the text passes)."""
+    or None for a decision of a namespace, whether a dry run asked), with the refusal each
+    answers (None: the text passes)."""
 
     def __init__(self) -> None:
-        self.asked: list[tuple[str, ItemRef | None, str, bool]] = []
+        self.asked: list[tuple[str, ItemRef | None, bool]] = []
         self.refusal: Exception | None = None
 
 
@@ -48,13 +49,15 @@ class _Text:
 def text(m: _Marks, monkeypatch: pytest.MonkeyPatch) -> _Text:
     t = _Text()
 
-    async def other_items(ctx: labels.WriteContext, own: ItemRef, collection: str) -> None:
-        t.asked.append((ctx.op.name, own, collection, ctx.dry_run))
+    async def other_items(
+        ctx: labels.WriteContext, own: Callable[[], Awaitable[ItemRef | None]]
+    ) -> None:
+        t.asked.append((ctx.op.name, await own(), ctx.dry_run))
         if t.refusal is not None:
             raise t.refusal
 
     async def any_item(ctx: labels.WriteContext) -> None:
-        t.asked.append((ctx.op.name, None, "", ctx.dry_run))
+        t.asked.append((ctx.op.name, None, ctx.dry_run))
         if t.refusal is not None:
             raise t.refusal
 
@@ -109,7 +112,7 @@ async def test_a_correction_drawn_from_the_decisions_own_item_is_written_in_plac
     one the decision is read through, or when it is written anywhere but the decision's
     own row, for that item's readers."""
     out = await _correct(outcome="Keep the in-process cache at 80 MB")
-    assert text.asked == [("decision.review", OWN, COLLECTION, False)]
+    assert text.asked == [("decision.review", OWN, False)]
     ((write,),) = [mined.rewrites]
     assert write["payload"]["outcome"] == "Keep the in-process cache at 80 MB"
     assert write["payload"]["origin_item"] == ITEM  # still read through its own item
@@ -148,7 +151,7 @@ async def test_a_dry_run_runs_the_corrections_checks_and_writes_nothing(
     assert (out.version, out.content_sha256, out.sha256_before) == (head.version, SHA, SHA)
     assert (out.namespace, out.review_rule, out.actor) == (COLLECTION, "writer", BEN)
     assert out.confirmation.state == "unconfirmed" and out.stored_people is None
-    assert text.asked == [("decision.review", OWN, COLLECTION, True)]
+    assert text.asked == [("decision.review", OWN, True)]
     assert mined.rewrites == [] and mined.op.world.records == []
     assert mined.op.world.leases == [] and mined.op.head == head
 
@@ -160,6 +163,26 @@ async def test_a_dry_run_runs_the_corrections_checks_and_writes_nothing(
         await _dry(outcome=RECORD["outcome"])
     assert e.value.to_detail()["reason"] == "no_change"
     assert mined.rewrites == [] and mined.op.world.records == []
+
+
+async def test_a_dry_runs_audit_row_names_it_a_dry_run(mined: _Marks, text: _Text) -> None:
+    """Fails when the audit row of a dry run reads as a correction that changed nothing, or
+    a correction's names a dry run."""
+    fixed = CorrectFields(outcome="Keep the in-process cache at 80 MB")
+    sent = dr.DecisionReviewInput(
+        org="o",
+        namespace=COLLECTION,
+        memory_id=MID,
+        action="correct",
+        if_match_sha256=SHA,
+        fields=fixed,
+        dry_run=True,
+    )
+    dry = dr.review_audit_subject(sent, (await _dry(outcome=fixed.outcome)).model_dump())
+    assert (dry["action"], dry["changed"], dry["dry_run"]) == ("correct", False, True)
+    saved = (await _correct(outcome=fixed.outcome)).model_dump()
+    real = dr.review_audit_subject(sent.model_copy(update={"dry_run": False}), saved)
+    assert real["changed"] is True and "dry_run" not in real
 
 
 async def test_a_dry_run_stores_no_upgrade_record(m: _Marks, text: _Text) -> None:
@@ -182,7 +205,7 @@ async def test_a_dry_run_of_a_namespace_decision_checks_any_per_item_read(
     mirror, or does not refuse as its correction would."""
     out = await _dry(outcome="Keep the in-process cache at 80 MB")
     assert out.dry_run and (out.namespace, out.review_rule) == ("ns", "")
-    assert text.asked == [("decision.review", None, "", True)]
+    assert text.asked == [("decision.review", None, True)]
     text.refusal = DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
     with pytest.raises(DerivedFromMirrorError):
         await _dry(outcome="Keep the in-process cache at 80 MB")

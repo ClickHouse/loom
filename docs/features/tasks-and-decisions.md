@@ -327,11 +327,12 @@ through their own access lists ([access lists](../architecture/access-lists.md))
 against the documents other than its own item instead ([text drawn from
 documents](#reviewing-per-item-decisions)).
 
-`decision.review` with `action: correct` and `dry_run: true` runs every check the correction runs, the text check
-among them, and answers the decision as it stands with `dry_run: true`, storing and recording nothing; it is refused
-as the correction would be. Any other action refuses `dry_run` with reason `dry_run`. **Edit and confirm…** sends the
-dry run once, at the first change, and a refused one shows **Saving will be refused** before the save, with the
-documents the refusal names.
+`decision.review` with `action: correct` and `dry_run: true` checks the review, whether the correction's text may be
+stored and what it changes (`no_change`, `key_change`), and answers the decision as it stands with `dry_run: true`,
+storing and recording nothing. The blacklist and the other checks of the new version run on the save alone, so a dry
+run that passes can still be refused there. Any other action refuses `dry_run` with reason `dry_run`. **Edit and
+confirm…** sends the dry run once, at the first change, and a dry run refused for its text shows **Saving will be
+refused** before the save, with the documents the refusal names.
 
 The edges carry no text of the decision: their `evidence` is `["decision.record"]` and their `explanation` is empty.
 An edge names no class, so `memory.provenance` of the memory at its other end would serve a decision copied from
@@ -1264,12 +1265,11 @@ from, and a pending revision stated in another item shows only its origin, its q
   decision with `correct`, as for any owner who names no person. Nothing is written when a list changes: the list as it
   stands at each read decides.
 - **Text drawn from documents.** A correction, note or reason for a per-item decision is checked against the
-  reviewer's reads of documents other than the decision's own item. Reads of the decision's own item alone, or of
-  documents whose lists admit every reader of the decision (the people who read the collection and are on the item's
-  list), pass. The decision changes in place, for the people its item's list admits. Text drawn from a document whose
-  list leaves out one of those readers is refused 422 `derived_from_mirror`, writing nothing. The refusal's `items`
-  names those documents only to a caller every one of their lists admits. A reader check that cannot be read refuses
-  too.
+  reviewer's reads of restricted documents. Reads of the decision's own item alone pass, and the decision changes in
+  place, for the people its item's list admits. Text drawn from any other restricted document is refused 422
+  `derived_from_mirror`, writing nothing, even when that document's list admits every reader of the decision today:
+  the decision keeps no record of the other document, so a later change to its list could not be applied. The
+  refusal's `items` names those documents only to a caller every one of their lists admits.
 
 In the Review queue's **Decisions** tab the entry is the line **N private decisions have an owner who can no longer
 read them.** with **Show decisions**, which sets the filter (`kind=owner_unadmitted`, the chip **Owner can't read it:

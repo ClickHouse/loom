@@ -431,9 +431,9 @@ class DecisionReviewInput(PerItemInput, AudienceInput):
     # accept and decline only, and required there (refused otherwise:
     # proposed_revision_id): the `proposed_revision_id` of the decision's pending revision.
     proposed_revision_id: str = Field(default="", max_length=64)
-    # correct only (refused with another action: dry_run): run the correction's checks,
-    # whether its text may be stored included, and answer as the decision stands, storing
-    # and recording nothing.
+    # correct only (refused with another action: dry_run): check whether the correction's
+    # text may be stored and what it changes, and answer as the decision stands, storing
+    # and recording nothing; the blacklist and the version's other checks run on the save.
     dry_run: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 

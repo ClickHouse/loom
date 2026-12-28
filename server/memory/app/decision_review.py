@@ -798,8 +798,8 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     `decision_review_rights.rights` says: by a writer of its collection or a person who
     took part in the item it governs from, and by no one, every action refused
     `no_reviewer`, when no person the list admits is either. A correction's `dry_run` runs
-    its checks outside the lease, since it writes nothing, and answers as the decision
-    stands."""
+    outside the lease, since it writes nothing: it checks the review, whether its text may
+    be stored and what it changes (`_dry_correct`), and answers as the decision stands."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row, collection = await _reviewed_row(input.org, input.memory_id)
@@ -1059,12 +1059,10 @@ async def _per_item_rights(head: MemoryRow, reads: _ReviewReads) -> decision_rev
     (`decision_review_rights.reviewers`)."""
     if reads.may_write:
         return decision_review_rights.rights(writer=True, participant=False, unreviewed=False)
-    active = await _active_record(head)
-    items = {"": decision_mirror.governing_item(active.record)} if active is not None else {}
     reviewing, nobody = await decision_review_rights.reviewers(
         head.org,
         head.namespace,
-        items,
+        {"": await _governing_item(head)},
         writes=False,
         spellings=reads.ids.spellings,
         keys=reads.ids.keys,
@@ -1072,6 +1070,14 @@ async def _per_item_rights(head: MemoryRow, reads: _ReviewReads) -> decision_rev
     return decision_review_rights.rights(
         writer=False, participant=bool(reviewing), unreviewed=bool(nobody)
     )
+
+
+async def _governing_item(head: MemoryRow) -> str:
+    """The address in its mirror of the item the per-item decision `head` is read through:
+    the one its active record governs from (`decision_mirror.governing_item`); '' with
+    none."""
+    active = await _active_record(head)
+    return decision_mirror.governing_item(active.record) if active is not None else ""
 
 
 async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
@@ -1158,24 +1164,24 @@ async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow, collec
     (`labels.refuse_drawn_from_items`): a correction's fields, served to every reader of
     the decision's namespace, and a record's note or reason, served to its writers. A
     per-item decision of `collection` lives in its mirror, read through the item its
-    active record governs from, so text drawn from that item alone is stored there for
-    its readers, and only reads of another item whose list leaves one of them out refuse
-    it (`labels.refuse_drawn_from_other_items`). Run by the writes a new record makes
-    (`_dispatch`, `_accept`) and by a correction's dry run, which counts no refusal, once
-    the review's existence and permission checks passed and before its first write; a
-    decline and a repeat write no text."""
+    active record governs from (`_governing_item`, read only once the reads hold an item),
+    so text drawn from that item alone is stored there for its readers, and reads of any
+    other item refuse it (`labels.refuse_drawn_from_other_items`). Run by the writes a new
+    record makes (`_dispatch`, `_accept`) and by a correction's dry run, which counts no
+    refusal, once the review's existence and permission checks passed and before its first
+    write; a decline and a repeat write no text."""
     if not (input.action == "correct" or input.note or input.reason):
         return
     ctx = labels.WriteContext.current(head.org, head.namespace, _REVIEW, dry_run=input.dry_run)
-    item = ""
-    if collection:
-        active = await _active_record(head)
-        item = decision_mirror.governing_item(active.record) if active is not None else ""
-    if item:
-        own = ItemRef(head.namespace, item)
-        await labels.refuse_drawn_from_other_items(ctx, own, collection)
-    else:
+    if not collection:
         await labels.refuse_drawn_from_items(ctx)
+        return
+
+    async def read_through() -> ItemRef | None:
+        item = await _governing_item(head)
+        return ItemRef(head.namespace, item) if item else None
+
+    await labels.refuse_drawn_from_other_items(ctx, read_through)
 
 
 def _repeated(
@@ -1467,8 +1473,11 @@ async def _dry_correct(
 ) -> DecisionReviewOutput:
     """A correction's dry run, past the checks the review made: whether its text may be
     stored (`_refuse_drawn_text`, refusing as the correction would) and what it changes
-    (`_correction`), then the decision as it stands, from the head and records already
-    read. Nothing is stored, and no row is noted as served: the answer holds no text."""
+    (`_correction`: no_change, key_change, the people-field rollout gate), then the
+    decision as it stands, from the head and records already read. The checks of the
+    version itself (the blacklist, sensitivity and attribute screening, a per-item owner)
+    run on the save alone. Nothing is stored, and no row is noted as served: the answer
+    holds no text."""
     await _refuse_drawn_text(input, head, collection)
     await _correction(input, head)
     facts = row_facts(head, current_sha256=sha)
@@ -2082,8 +2091,9 @@ async def _answer(
 def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[str, Any]:
     """What a review's audit row records: ids, the action and whether the caller took
     part, whether a withdraw reopened the decision, as a namespace admin, the proposed
-    revision an accept or decline names, and on a per-item decision the rule that let the
-    caller review it (`review_rule`); never the reason, the note or a field's text,
+    revision an accept or decline names, on a per-item decision the rule that let the
+    caller review it (`review_rule`), and a correction's `dry_run`, which changed nothing
+    and records no review; never the reason, the note or a field's text,
     which `loom.audit_log` would keep past an erasure, nor the decision's hashes before and
     after, which any viewer of the namespace could test a guess of a `high` decision's
     text against (the review row keeps them)."""
@@ -2097,6 +2107,8 @@ def review_audit_subject(inp: DecisionReviewInput, out: dict[str, Any]) -> dict[
     }
     if inp.proposed_revision_id:
         subject["proposed_revision_id"] = inp.proposed_revision_id
+    if inp.dry_run:
+        subject["dry_run"] = True
     for flag in ("reopened", "as_admin"):
         if out.get(flag):
             subject[flag] = True

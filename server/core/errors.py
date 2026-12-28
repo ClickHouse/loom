@@ -460,8 +460,8 @@ class ValidationError(LoomServerError):
     entries, which a copy does not carry, and `decision.record`, `decision.outcome` and a
     `decision.review` correction, note or reject reason for text per-item reads attribute,
     which a decision and its reviews, stored in the namespace itself, cannot carry; for a
-    per-item decision, only for reads of another item whose list leaves out one of its
-    readers, with `items` naming those items to a caller every one of their lists admits.
+    per-item decision, only for reads of an item other than the one it is read through,
+    with `items` naming those items to a caller every one of their lists admits.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause

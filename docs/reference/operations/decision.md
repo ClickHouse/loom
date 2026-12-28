@@ -215,7 +215,7 @@ Confirm, correct or mark wrong a decision, withdraw your own confirmation or mar
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
 | `note` | `str` | `''` | A note kept with the review (at most 500 characters), shown to writers of the namespace. |
 | `proposed_revision_id` | `str` | `''` | accept and decline only, and required there (refused otherwise: proposed_revision_id): the `proposed_revision_id` of the decision's pending revision. |
-| `dry_run` | `bool` | `False` | correct only (refused with another action: dry_run): run the correction's checks, whether its text may be stored included, and answer as the decision stands, storing and recording nothing. |
+| `dry_run` | `bool` | `False` | correct only (refused with another action: dry_run): check whether the correction's text may be stored and what it changes, and answer as the decision stands, storing and recording nothing; the blacklist and the version's other checks run… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

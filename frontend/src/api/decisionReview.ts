@@ -83,10 +83,10 @@ export async function reviewDecision(
   });
 }
 
-/** A correction's dry run, at the content hash `ifMatch` the caller read: runs every check the
- *  correction runs, whether its text may be stored for the decision's readers included, and
- *  stores and records nothing. Refused as the correction would be; a server a release behind
- *  refuses `dry_run` itself and changes nothing. */
+/** A correction's dry run, at the content hash `ifMatch` the caller read: checks the review,
+ *  whether the correction's text may be stored for the decision's readers and what it changes,
+ *  and stores and records nothing. The blacklist and the new version's other checks run on the
+ *  save alone; a server a release behind refuses `dry_run` itself and changes nothing. */
 export async function previewCorrection(
   id: { org: string; namespace: string },
   memoryId: string,

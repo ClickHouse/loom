@@ -68,16 +68,16 @@ export const RECORD_UNREAD = "Couldn't read this decision's record. Reload to tr
 // A review's text that the person's recent reads of restricted documents may have drawn on
 // (`derived_from_mirror`): the server's sentence names API calls, so it is said here instead.
 // A decision of a namespace is shown across it, and one mined from a restricted document to
-// the people that document's list admits: either way, some readers of the decision are left
-// out of the documents' lists.
+// the people that document's list admits, whatever the lists of the documents read admit:
+// those lists may leave out some of its readers.
 export const DRAWN_FROM_ITEMS_LINE =
-  "This text may draw on restricted documents you opened recently, whose access lists leave out some of the people this decision is shown to. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
+  "This text may draw on restricted documents you opened recently, whose access lists may leave out some of the people this decision is shown to. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
 // The same before Edit and confirm…'s save, when the correction's dry run is refused so.
 export const EDIT_DRAWN_FROM_ITEMS_NOTICE =
-  "Saving will be refused: you opened restricted documents recently whose access lists leave out some of the people this decision is shown to, and this text may draw on them. Add the text as a memory instead, which stays as restricted as those documents, or save it later.";
+  "Saving will be refused: you opened restricted documents recently whose access lists may leave out some of the people this decision is shown to, and this text may draw on them. Add the text as a memory instead, which stays as restricted as those documents, or save it later.";
 // The same for a mark's reason, which the mark itself does not need.
 export const REASON_DRAWN_FROM_ITEMS_LINE =
-  "This reason may draw on restricted documents you opened recently, which only the people on their access lists may read, while a reason is shown to the writers of this namespace. Nothing was saved: mark it wrong without a reason, add the reason as a memory instead, which stays as restricted as those documents, or try again later.";
+  "This reason may draw on restricted documents you opened recently, whose access lists may leave out some of the people this reason is shown to. Nothing was saved: mark it wrong without a reason, add the reason as a memory instead, which stays as restricted as those documents, or try again later.";
 
 /** Whether `e` refuses a review's text as drawn from restricted documents. */
 const drawnFromItems = (e: unknown): e is ApiError =>
