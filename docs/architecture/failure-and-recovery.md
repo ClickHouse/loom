@@ -1932,9 +1932,11 @@ report gives each phase's rate per op. Each quiesce is bounded by 600 s plus twi
 the rung's write rate takes to produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
-which the gate waits until another primary answers (its address and start time), F5 and
-F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
-embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
+which the gate waits until another primary answers (its address and start time). The
+reconcile Job after it takes only exit 0, so the cell needs its governance journal in a
+bucket: with one in Postgres the dry run exits 3 and the run stops. F5 and F4's kill delete a
+pod, and F7 takes down the gate's stub embedder, which the cell's embedding base URL names.
+The others set the fault proxy sidecars the chart's `faultProxy`
 block adds to the web and workers pods ([fault
 proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
 The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one

@@ -28,6 +28,7 @@ from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
 from server.cli.journal_replay import NO_STORE, PG_JOURNAL_RESTORED
+from server.cli.restore_report import text_path
 from server.erasure.store import org_deletions
 
 
@@ -102,44 +103,57 @@ async def test_the_late_send_check_reads_each_replica_off_the_loop() -> None:
     assert [(v.invariant, v.ref) for v in runner.violations] == [("F2", "replica 2")]
 
 
-@pytest.mark.parametrize(
-    ("dry_run", "apply"),
-    [
-        ([], []),
-        ([PG_JOURNAL_RESTORED], [PG_JOURNAL_RESTORED]),
-        ([NO_STORE], []),
-        ([PG_JOURNAL_RESTORED], [NO_STORE]),
-    ],
-)
-async def test_the_reconcile_may_miss_its_target_only_for_the_journal_in_postgres(
-    dry_run: list[str], apply: list[str], tmp_path: Path
+async def _reconcile(
+    out: Path, dry_run: list[str], apply: list[str], ran: list[tuple[str, ...]]
 ) -> None:
-    """`loom reconcile` exits 3 for a journal the failover may have cut, and also for a
-    deployment with no journal, which fails the run."""
-    ran: list[tuple[str, ...]] = []
+    """F1b's reconcile over a `loom` whose two reports give these reasons."""
 
     def loom(*args: str, timeout: float, passes: tuple[int, ...]) -> str:
         assert passes == (0, 3)
         ran.append(args)
         report = Path(args[args.index("--report") + 1])
-        assert not report.exists()  # the command refuses to write over one
+        # The command refuses to write over either file.
+        assert not report.exists() and not text_path(report).exists()
         reasons = apply if "--apply" in args else dry_run
         report.write_text(json.dumps({"recovery_target_reasons": reasons}))
         return ""
 
-    (tmp_path / "reconcile-dry-run.json").write_text("an earlier run's")
-
-    runner = Runner(cast(Any, SimpleNamespace(out=tmp_path, loom=loom)), cast(Workload, None), 0)
+    runner = Runner(cast(Any, SimpleNamespace(out=out, loom=loom)), cast(Workload, None), 0)
     runner.phase, runner.point = "F1b", "2026-01-01T00:00:00Z"
-    if missed := [m for m, r in (("dry-run", dry_run), ("apply", apply)) if NO_STORE in r]:
-        with pytest.raises(GateError, match=f"{missed[0]} missed the recovery target"):
-            await runner.reconcile()
-        return
     await runner.reconcile()
+
+
+@pytest.mark.parametrize("reasons", [[], [PG_JOURNAL_RESTORED]])
+async def test_the_reconcile_may_miss_its_target_for_the_journal_in_postgres(
+    reasons: list[str], tmp_path: Path
+) -> None:
+    """`loom reconcile` exits 3 for a journal the failover may have cut."""
+    earlier = tmp_path / "reconcile-dry-run.json"
+    for old in (earlier, text_path(earlier)):
+        old.write_text("an earlier run's")
+    ran: list[tuple[str, ...]] = []
+    await _reconcile(tmp_path, reasons, reasons, ran)
     assert ["--apply" in args for args in ran] == [False, True]
-    assert all(
-        args[:5] == ("reconcile", "--restored", "postgres", "--point", runner.point) for args in ran
-    )
+    point = ("reconcile", "--restored", "postgres", "--point", "2026-01-01T00:00:00Z")
+    assert [args[:5] for args in ran] == [point, point]
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "apply", "missed", "applied"),
+    [
+        ([NO_STORE], [], "dry-run", [False]),
+        ([PG_JOURNAL_RESTORED], [NO_STORE], "apply", [False, True]),
+    ],
+)
+async def test_a_reconcile_that_missed_its_target_for_another_reason_fails(
+    dry_run: list[str], apply: list[str], missed: str, applied: list[bool], tmp_path: Path
+) -> None:
+    """It exits 3 for a deployment with no journal too. Nothing is applied after a dry run
+    that failed."""
+    ran: list[tuple[str, ...]] = []
+    with pytest.raises(GateError, match=f"{missed} missed the recovery target"):
+        await _reconcile(tmp_path, dry_run, apply, ran)
+    assert ["--apply" in args for args in ran] == applied
 
 
 def test_a_command_passes_on_the_exit_codes_its_caller_names(tmp_path: Path) -> None:
