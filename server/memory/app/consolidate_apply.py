@@ -261,9 +261,8 @@ async def _write(
         ch,
         input,
         cluster,
-        canonical_key=canonical_key,
+        summary=memory_repo._hydrate(canonical_row),
         now_naive=now,
-        namespace=canonical_row["namespace"],
     )
     await _record(
         ch,
@@ -364,9 +363,7 @@ async def _finish(
                 "content_sha256": summary.content_sha256,
             }
         )
-    retired = await consolidate._retire_merged(
-        ch, input, cluster, canonical_key=canonical_key, now_naive=now, namespace=summary.namespace
-    )
+    retired = await consolidate._retire_merged(ch, input, cluster, summary=summary, now_naive=now)
     await _record(
         ch,
         input,

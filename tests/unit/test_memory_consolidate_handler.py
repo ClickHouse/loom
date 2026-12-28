@@ -36,6 +36,8 @@ from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
     MEMORY_PERSISTED_COLS,
     MemoryRow,
+    build_memory_version_row,
+    identity_key,
     pg_memory,
 )
 from server.observability import degradations
@@ -127,7 +129,7 @@ def test_canonical_row_unions_facets_and_takes_earliest_anchors() -> None:
         canonical_value="Bowie eats Acana.",
         content_sha256="0" * 64,
         version=1,
-        now=_T0,
+        now=_T0.replace(microsecond=975398),
         sensitivity=_summary_sensitivity(cluster, "Bowie eats Acana."),
         label=None,
     )
@@ -145,7 +147,7 @@ def test_canonical_row_unions_facets_and_takes_earliest_anchors() -> None:
     assert not missing, f"canonical row missing {missing}"
     # New canonical key -> fresh id, created now.
     assert row["memory_id"] not in {c["memory_id"] for c in cluster}
-    assert row["created_at"] == _T0
+    assert row["created_at"] == row["updated_at"] == row["last_reinforced_at"] == _T0
 
 
 def test_canonical_row_overwriting_a_merged_key_keeps_its_identity() -> None:
@@ -193,8 +195,6 @@ class _CH:
         if "FROM loom.conflict_allowlist" in sql or "AS peer_hash" in sql:
             return []
         if "FROM loom.memory FINAL" in sql and "PREWHERE (org, namespace" in sql:
-            from server.memory.store import build_memory_version_row, identity_key
-
             heads = {
                 identity_key(r): r
                 for r in [build_memory_version_row(self.initial(r)) for r in self.rows]
@@ -385,6 +385,33 @@ def _wire(monkeypatch: pytest.MonkeyPatch, ch: _CH, llm: _LLM, *, guard: bool = 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _get_by_key)
     monkeypatch.setattr("server.memory.store.live_heads_of_key", _key_heads(_get_by_key))
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["merge", "preview"])
+@pytest.mark.asyncio
+async def test_a_lagging_conflict_cannot_send_a_member_for_a_merge(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    from server.core.ch import decision_settings, query_settings
+
+    class Lagging(_CH):
+        async def query_all(self, sql, params=None):
+            if "JOIN loom.memory_embeddings" in sql and "m.requires_review" in sql:
+                sent = query_settings()
+                # The up-to-date read already excluded the disputed member.
+                if (
+                    sent.get("select_sequential_consistency") == 1
+                    and decision_settings().items() <= sent.items()
+                ):
+                    return self.rows[:1]
+            return await super().query_all(sql, params)
+
+    ch = Lagging(_two_row_cluster())
+    llm = _LLM("This model must not be asked.")
+    _wire(monkeypatch, ch, llm)
+    preview = await handle_memory_consolidate(_input(dry_run=dry_run))
+    assert preview.examined == 1 and preview.clusters_found == 0
+    assert ch.inserts == []
 
 
 def _two_row_cluster() -> list[dict[str, Any]]:
@@ -1491,6 +1518,10 @@ def _patch_retire(
     async def _chunks(*, memory_key, **_):
         batches.append(["chunks", memory_key])
 
+    async def _current(org, namespace, ids, **_):
+        return {mid: _existing(mid, "dog") for mid in ids}
+
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", _current)
     monkeypatch.setattr("server.memory.store.write_versions_by_ids", _write)
     monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", _search_rows)
     monkeypatch.setattr("server.memory.app.set_chunks.tombstone_set_chunks_fail_open", _chunks)
@@ -1512,7 +1543,7 @@ async def _retire(
 
     batches = _patch_retire(monkeypatch, contended=contended, erased=erased, held=held, gone=gone)
     retired = await consolidate._retire_merged(
-        _CH([]), _input(), cluster, canonical_key=canonical_key, now_naive=_T0, namespace="n"
+        _CH([]), _input(), cluster, summary=_existing("summary", canonical_key), now_naive=_T0
     )
     kept = consolidate._canonical_member(cluster, canonical_key, "n")
     if contended >= settings.pg_admission_rounds:
@@ -1622,12 +1653,7 @@ async def test_merged_rows_left_live_are_recorded_beside_a_written_summary(
     dropped: list[tuple[str, str, int]] = []
 
     async def _written(*_a, **_k):
-        return {
-            "memory_key": "dog_food",
-            "memory_type": "semantic",
-            "memory_id": _FOOD_ID,
-            "namespace": "n",
-        }
+        return build_memory_version_row(_existing(_FOOD_ID, "dog_food"))
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     monkeypatch.setattr(
@@ -1838,15 +1864,10 @@ async def test_the_key_a_summary_gave_way_to_is_the_one_reported_and_kept(
     kept: list[str] = []
 
     async def _written(*_a, **_k):
-        return {
-            "memory_key": "dog_food",
-            "memory_type": "semantic",
-            "memory_id": _FOOD_ID,
-            "namespace": "n",
-        }
+        return build_memory_version_row(_existing(_FOOD_ID, "dog_food"))
 
-    async def _retire(*_a, canonical_key, **_k):
-        kept.append(canonical_key)
+    async def _retire(*_a, summary, **_k):
+        kept.append(summary.memory_key)
         return consolidate._Retired([], [])
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
@@ -2281,12 +2302,7 @@ async def _retired_run(
     summary_id = "99999999-9999-9999-9999-999999999999"
 
     async def _written(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {
-            "memory_key": "dog",
-            "memory_type": "semantic",
-            "memory_id": summary_id,
-            "namespace": "n",
-        }
+        return build_memory_version_row(_existing(summary_id, "dog"))
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     _patch_retire(monkeypatch, held=held, gone=gone)
@@ -2471,7 +2487,7 @@ async def test_a_cluster_at_the_size_cap_records_every_id(monkeypatch: pytest.Mo
     kept = rows[0]["memory_id"]
 
     async def _written(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {"memory_key": "k0", "memory_type": "semantic", "memory_id": kept, "namespace": "n"}
+        return build_memory_version_row(_existing(kept, "k0"))
 
     monkeypatch.setattr(consolidate, "_write_canonical", _written)
     _patch_retire(monkeypatch)
@@ -2545,10 +2561,12 @@ async def test_one_accepted_value_keeps_its_own_key(
         sha = sha256_value_json(food["value"])
         assert sha != food["content_sha256"]
 
+    checked: list[list[str]] = []
+
     async def _allowed(
         org: str, namespace: str, keys: list[str], **_k: Any
     ) -> set[tuple[str, str]]:
-        assert keys == ["dog_food", "dog_name"]
+        checked.append(keys)
         return {("dog_food", sha), ("other", "a" * 64)}
 
     monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
@@ -2569,11 +2587,13 @@ async def test_one_accepted_value_keeps_its_own_key(
             )
     batches = _patch_retire(monkeypatch)
     retired = await consolidate._retire_merged(
-        _CH([]), _input(), cluster, canonical_key="dog", now_naive=_T0, namespace="n"
+        _CH([]), _input(), cluster, summary=_existing("summary", "dog"), now_naive=_T0
     )
     assert retired.left_live == (["dog_food"] if kept else [])
     assert (["chunks", "dog_food"] in batches) is not kept
     assert ["chunks", "dog_name"] in batches
+    assert checked[:-1] == [["dog_food", "dog_name"]] * (2 if kept else 1)
+    assert checked[-1] == ["dog", "dog_food", "dog_name"]
 
 
 @pytest.mark.asyncio
@@ -2591,11 +2611,12 @@ async def test_a_reviewed_session_member_is_matched_by_its_stored_hash(
     assert await consolidate._allowed_members(_CH(rows), _input(), rows) == {_FOOD_ID}
 
 
+@pytest.mark.parametrize("key", ["dog_food", "dog"])
 @pytest.mark.asyncio
 async def test_a_retirement_retry_checks_for_a_review_since_its_first_attempt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
-    replies = iter([set(), {("dog_food", "")}])
+    replies = iter([set(), {(key, "")}])
 
     async def _allowed(*a: Any, **k: Any) -> set[tuple[str, str]]:
         return next(replies)
@@ -2603,10 +2624,14 @@ async def test_a_retirement_retry_checks_for_a_review_since_its_first_attempt(
     monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
     batches = _patch_retire(monkeypatch, contended=1)
     retired = await consolidate._retire_merged(
-        _CH([]), _input(), _two_row_cluster(), canonical_key="dog", now_naive=_T0, namespace="n"
+        _CH([]), _input(), _two_row_cluster(), summary=_existing("summary", "dog"), now_naive=_T0
     )
-    assert retired.left_live == ["dog_food"] and retired.ids == [_NAME_ID]
-    assert ["chunks", "dog_food"] not in batches
+    if key == "dog":
+        assert retired.left_live == ["dog_food", "dog_name"] and not retired.ids
+        assert batches == [[_FOOD_ID, _NAME_ID]]
+    else:
+        assert retired.left_live == ["dog_food"] and retired.ids == [_NAME_ID]
+        assert ["chunks", "dog_food"] not in batches
 
 
 def test_a_row_scoped_since_the_read_is_held() -> None:
@@ -2630,7 +2655,8 @@ async def test_a_merged_row_of_the_derived_shadow_is_retired_under_its_own_name(
     the shadow stays live beside the summary."""
     named: list[tuple[str, list[str]]] = []
 
-    async def _write(org, ids, build, *, namespace, skip, **_):
+    async def _write(org, ids, build, *, namespace, skip, guard_row, **_):
+        assert guard_row.namespace == "n" and guard_row.memory_id == "summary"
         named.append((namespace, list(ids)))
         for mid in ids:
             build(_existing(mid, "k").model_copy(update={"namespace": namespace}))
@@ -2651,7 +2677,7 @@ async def test_a_merged_row_of_the_derived_shadow_is_retired_under_its_own_name(
         {**_two_row_cluster()[1], "namespace": shadow},
     ]
     retired = await consolidate._retire_merged(
-        _CH([]), _input(), cluster, canonical_key="summary", now_naive=_T0, namespace="n"
+        _CH([]), _input(), cluster, summary=_existing("summary", "summary"), now_naive=_T0
     )
     assert sorted(retired.ids) == sorted([_FOOD_ID, _NAME_ID])
     assert retired.left_live == []

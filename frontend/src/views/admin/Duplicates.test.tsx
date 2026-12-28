@@ -281,6 +281,7 @@ describe("DuplicatesPanel", () => {
     try {
       render(<DuplicatesPanel />);
       await userEvent.click(await screen.findByRole("button", { name: "Open document Runbook (a.md)" }));
+      expect(screen.getByText(/Loom ignores differences in spacing/)).toHaveTextContent("check the formatting");
       await userEvent.click(screen.getByRole("button", { name: "Open document b.md" }));
       expect(open.mock.calls).toEqual([["a.md"], ["b.md"]]);
       expect(api.retireDocumentDuplicate).not.toHaveBeenCalled();
@@ -911,6 +912,24 @@ describe("Near-duplicates to merge", () => {
     await waitFor(() => expect(vi.mocked(api.listMemoryDuplicates).mock.calls.length).toBeGreaterThan(reads));
   });
 
+  it("keeps the remaining memory available when only the summary and one retirement committed", async () => {
+    vi.mocked(api.consolidateApply).mockImplementation(async (_s, _a, clusters) => ({
+      clusters: clusters.map((c) => ({
+        ...answerOf(c, "applied", "members_left_live"),
+        retired_keys: ["city/1/a"],
+      })),
+    }));
+    await previewed(previewOf(1));
+    await userEvent.click(await box("city/1"));
+    await userEvent.click(await mergeButton(1));
+    expect(await screen.findByText(/Summary saved at city\/1\. 1 memory deleted\./)).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith("1 summary needs review. Some sources stayed in place.", "info");
+    expect(screen.queryByRole("button", { name: "Open memory city/1/a" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open memory city/1/b" })).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "Merge into city/1" })).toBeNull();
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a changed cluster as skipped and offers a new preview", async () => {
     vi.mocked(api.consolidateApply).mockImplementation(async (_s, _a, clusters) => ({
       clusters: clusters.map((c) => answerOf(c, "skipped", "changed")),
@@ -919,14 +938,14 @@ describe("Near-duplicates to merge", () => {
     await userEvent.click(await box("city/1"));
     await userEvent.click(await mergeButton(1));
     expect(
-      await screen.findByText("A memory of this cluster changed since the preview. Not merged."),
+      await screen.findByText("This group changed or needs review. Check the sources and preview again."),
     ).toBeInTheDocument();
     expect(toast).toHaveBeenCalledWith("Merged 0 of 1 cluster; 1 skipped, 0 failed.", "info");
     await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
     await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledTimes(2));
     // The new preview starts with nothing ticked and no result.
     expect(await box("city/1")).not.toBeChecked();
-    expect(screen.queryByText("A memory of this cluster changed since the preview. Not merged.")).toBeNull();
+    expect(screen.queryByText("This group changed or needs review. Check the sources and preview again.")).toBeNull();
   });
 
   it("sends the clusters a call did not reach again until none is left", async () => {
@@ -1222,7 +1241,11 @@ describe("Near-duplicates to merge", () => {
     [answerOf(cluster(1)), "Merged into city/1; 2 memories deleted."],
     [
       { ...answerOf(cluster(1), "applied", "members_left_live"), retired_keys: ["city/1/a"] },
-      "Merged into city/1; 1 memory deleted. One that changed meanwhile was kept.",
+      "Summary saved at city/1. 1 memory deleted. Check the remaining sources against the summary before trying again.",
+    ],
+    [
+      { ...answerOf(cluster(1), "applied", "members_left_live"), retired_keys: [] },
+      "Summary saved at city/1. No memories deleted. Check the remaining sources against the summary before trying again.",
     ],
     [answerOf(cluster(1), "already_applied"), "Already merged."],
     [answerOf(cluster(1), "skipped", "unsafe_merge"), "Not merged: the merged text lost a detail."],

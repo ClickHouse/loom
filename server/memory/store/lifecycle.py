@@ -248,6 +248,7 @@ async def write_versions_by_ids(
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
     guard_versions: Mapping[str, int] | None = None,
+    guard_row: MemoryRow | None = None,
     whole: bool = False,
     carry: tuple[str, ...] = (),
 ) -> int:
@@ -262,7 +263,9 @@ async def write_versions_by_ids(
     reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
     fence, without changing those rows. Use `guard_versions` when the decision
-    also depends on dates, labels or status not covered by the hash.
+    also depends on dates, labels or status not covered by the hash. A caller
+    that already has the exact row to guard, even under another storage
+    namespace in the same org, can pass it as `guard_row`.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -322,6 +325,15 @@ async def write_versions_by_ids(
 
     if not rows or (whole and len(rows) < len(found)):
         return 0
+    if guard_row is not None:
+        key = identity_key(guard_row)
+        if (
+            guard_row.org != org
+            or key in guard_heads
+            or any(identity_key(r) == key for r in sources)
+        ):
+            raise ValueError("a guarded row must be a separate head in the same org")
+        guard_heads[key] = guard_row
     await insert_versions_over_heads(rows, sources, ch=ch, exact=exact, guard_heads=guard_heads)
     confirmed = rows
     if on_written is not None:

@@ -460,8 +460,8 @@ function DocumentDuplicates({ scope, reload, onDone }: { scope: Scope; reload: n
       ) : (
         <>
           <p className="mb-2 text-sm text-text-muted">
-            These documents have identical content. Open each address to compare them. Retiring a copy removes it from
-            search.
+            Loom ignores differences in spacing when it groups documents. Open each one to check the formatting,
+            especially in code. Retiring a copy removes it from search.
           </p>
           <ul className="space-y-3">
             {list.rows.map((c) => (

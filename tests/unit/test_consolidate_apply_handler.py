@@ -36,7 +36,7 @@ from server.memory.app.consolidate_apply import (
 )
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import set_aside_trace
-from server.memory.store import MemoryRow, protection_gate
+from server.memory.store import MemoryRow, _hydrate, protection_gate
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_memory_consolidate_handler import (
@@ -148,18 +148,7 @@ class _World:
         if not sent:
             return None
         row = max(sent, key=lambda r: int(r["version"]))
-        return _existing(str(row["memory_id"]), str(row["memory_key"])).model_copy(
-            update={
-                "content_sha256": row["content_sha256"],
-                "source_trace": row["source_trace"],
-                "status": row["status"],
-                "requires_review": bool(row["requires_review"]),
-                "tags": row["tags"],
-                "files": row["files"],
-                "tombstoned_at": row["tombstoned_at"],
-                "version": row["version"],
-            }
-        )
+        return _hydrate(row)
 
     async def _get_by_key(
         self, identity: Any, *, memory_key: str, include_tombstoned: bool = False, **_: Any
@@ -528,6 +517,62 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
     assert (run["status"], run["llm_model"], run["output_memory_key"]) == ("written", "", "dog")
     assert sorted(run["source_memory_ids"]) == [_NAME_ID, _FOOD_ID]
     assert run["output_memory_id"] == world.summaries()[0]["memory_id"]
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["write", "resume"])
+@pytest.mark.parametrize("member_moved", [False, True], ids=["summary", "summary-and-source"])
+@pytest.mark.asyncio
+async def test_a_summary_disputed_at_the_retirement_fence_keeps_every_source(
+    monkeypatch: pytest.MonkeyPatch, resume: bool, member_moved: bool
+) -> None:
+    """A dispute can reach the summary after the checks and before the tombstones.
+    Even an unrelated source must survive a retry against the changed summary."""
+    from server.memory.store import lifecycle
+
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+
+    if resume:
+
+        async def cut_off(*_a: Any, **_k: Any) -> None:
+            raise RuntimeError("after writing the summary")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consolidate, "_retire_merged", cut_off)
+            with pytest.raises(RuntimeError, match="after writing the summary"):
+                await _apply([cluster])
+        world.settle()
+
+    insert = lifecycle.insert_versions_over_heads
+    moved = False
+
+    async def dispute(rows: list[dict[str, Any]], *args: Any, **kwargs: Any) -> int:
+        nonlocal moved
+        if not moved and rows[0]["tombstoned_at"] is not None:
+            moved = True
+            (summary,) = world.summaries()
+            # A new version of the summary is now the head. Keep the originally
+            # written row intact, as the real insert does.
+            world.ch.inserts.append(
+                (
+                    "loom.memory",
+                    [{**summary, "status": "conflicted", "version": summary["version"] + 1}],
+                )
+            )
+            if member_moved:
+                member = world.start[_NAME_ID]
+                world.start[_NAME_ID] = member.model_copy(
+                    update={"status": "conflicted", "version": member.version + 1}
+                )
+        return await insert(rows, *args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", dispute)
+    out = await _apply([cluster])
+    assert moved
+    assert world.tombstoned() == []
+    assert out.clusters[0].retired_keys == []
+    assert out.clusters[0].reason == "members_left_live"
+    assert world.runs()[-1]["source_memory_ids"] == []
 
 
 @pytest.mark.parametrize("review", ["conflicted", "allowed", "pending"])

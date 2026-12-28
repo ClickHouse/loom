@@ -46,17 +46,23 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 /** A cluster the call that carried it did not get to: it is sent again. */
 const notReached = (r: ConsolidationApplyResult | undefined) => r?.status === "skipped" && r.reason === "not_reached";
 
+const needsComparison = (r: ConsolidationApplyResult | undefined) =>
+  r?.status === "applied" && r.reason === "members_left_live";
+
 /** What one cluster's answer says on its card. */
 export function mergeResultWords(r: ConsolidationApplyResult): string {
   const n = r.retired_keys?.length ?? 0;
   if (r.status === "applied") {
-    const kept = r.reason === "members_left_live" ? " One that changed meanwhile was kept." : "";
-    return `Merged into ${r.canonical_key}; ${n} ${plural(n, "memory", "memories")} deleted.${kept}`;
+    const deleted = n === 0 ? "No memories deleted." : `${n} ${plural(n, "memory", "memories")} deleted.`;
+    if (needsComparison(r)) {
+      return `Summary saved at ${r.canonical_key}. ${deleted} Check the remaining sources against the summary before trying again.`;
+    }
+    return `Merged into ${r.canonical_key}; ${deleted}`;
   }
   if (r.status === "already_applied") return "Already merged.";
   if (r.status === "failed") return `Not merged: ${FAILED_BECAUSE[r.reason] ?? r.reason}.`;
   if (r.status !== "skipped") return `Not merged (${r.status}).`;
-  if (r.reason === "changed") return "A memory of this cluster changed since the preview. Not merged.";
+  if (r.reason === "changed") return "This group changed or needs review. Check the sources and preview again.";
   if (r.reason === "unsafe_merge") return "Not merged: the merged text lost a detail.";
   if (r.reason === "checks_required") return "Not merged: a required regression suite covers one of its keys.";
   if (r.reason === "not_reached") return "Not reached in this call.";
@@ -211,16 +217,19 @@ export function NearDuplicateMerges({
         if (reached.size === 0) break;
         pending = pending.filter((c) => !reached.has(hashOf(c)));
       }
-      const said = chosen.map((c) => answered[hashOf(c)]?.status);
-      const merged = said.filter((s) => s === "applied" || s === "already_applied").length;
+      const replies = chosen.map((c) => answered[hashOf(c)]);
+      const said = replies.map((r) => r?.status);
+      const partial = replies.filter(needsComparison).length;
+      const merged = said.filter((s) => s === "applied" || s === "already_applied").length - partial;
       const skipped = said.filter((s) => s === "skipped").length;
       // A call that reached none of its clusters ends the run: the clusters after it were not sent.
       const unsent = said.filter((s) => s === undefined).length;
       const rest = unsent > 0 ? `, ${unsent} not sent` : "";
-      toast(
-        `Merged ${merged} of ${n} ${plural(n, "cluster", "clusters")}; ${skipped} skipped, ${n - merged - skipped - unsent} failed${rest}.`,
-        merged === n ? "ok" : "info",
-      );
+      const failed = n - merged - partial - skipped - unsent;
+      const counts = `Merged ${merged} of ${n} ${plural(n, "cluster", "clusters")}; ${skipped} skipped, ${failed} failed${rest}.`;
+      const attention = `${partial} ${plural(partial, "summary needs", "summaries need")} review. Some sources stayed in place.`;
+      const message = partial === 0 ? counts : partial === n ? attention : `${counts} ${attention}`;
+      toast(message, merged === n ? "ok" : "info");
     } catch (e) {
       // The request's clusters and the unsent ones stay ticked.
       if (run.current === mine) setMergeError(e);
@@ -399,6 +408,7 @@ function ClusterCard({
   onPreviewAgain: () => void;
 }) {
   const members = cluster.members ?? [];
+  const partial = needsComparison(result);
   const merged = result?.status === "applied" || result?.status === "already_applied";
   return (
     <li>
@@ -415,11 +425,13 @@ function ClusterCard({
           Merged memory <span className="font-mono text-text">{cluster.canonical_key}</span>
         </p>
         <p className="mt-1 text-sm whitespace-pre-wrap break-words">{cluster.canonical_value}</p>
-        <p className="mt-3 text-xs text-text-muted">Merges {cluster.cluster_size} memories</p>
+        <p className="mt-3 text-xs text-text-muted">
+          {merged ? "Previewed" : "Merges"} {cluster.cluster_size} memories
+        </p>
         <ul className="mt-1 space-y-2">
           {members.map((m) => (
             <li key={m.memory_id}>
-              {merged ? (
+              {merged && (!partial || result?.retired_keys?.includes(m.memory_key)) ? (
                 <span className="font-mono text-xs">{m.memory_key || m.memory_id}</span>
               ) : (
                 <MemoryKey beginLookup={beginLookup} memoryId={m.memory_id} memKey={m.memory_key} />
@@ -441,7 +453,7 @@ function ClusterCard({
         {result && (
           <div className="mt-3 flex flex-wrap items-center gap-2" role="status">
             <p className="text-sm">{mergeResultWords(result)}</p>
-            {result.status === "skipped" && result.reason === "changed" && (
+            {(partial || (result.status === "skipped" && result.reason === "changed")) && (
               <Button type="secondary" htmlType="button" disabled={busy} onClick={onPreviewAgain}>
                 Preview again
               </Button>

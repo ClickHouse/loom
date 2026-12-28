@@ -21,7 +21,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import governance_journal, label_scope, org_quota, pg
-from server.core.ch import statement_timeout
+from server.core.ch import decision_reads, sequential_reads, statement_timeout
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -234,6 +234,8 @@ def _consolidation_canonical_row(
     """
     from server.memory.store import MEMORY_PERSISTED_COLS
 
+    # Guard the summary at the second precision both stores keep.
+    now = to_naive_utc_second(now)
     stored_in = input.namespace if label is None else labels.store_namespace(input.namespace, label)
     same_key = _canonical_member(cluster, canonical_key, stored_in)
     tags = _union_preserving_order(cluster, "tags")
@@ -562,7 +564,9 @@ async def candidates(
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
     sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params, per_item=Rows.NONE)
-    rows = await ch.query_all(sql, params=params)
+    # A replica behind a new conflict could still offer its members to the model.
+    with sequential_reads(), decision_reads():
+        rows = await ch.query_all(sql, params=params)
     left = 0
     if params["guarded"]:
         protected = label_scope.fill(
@@ -1223,45 +1227,23 @@ class _Retired(NamedTuple):
     left_live: list[str]
 
 
-async def _retire_merged(
+class _RetiredBatch(NamedTuple):
+    versions: dict[str, int]
+    held: set[str]
+
+
+async def _retire_batch(
     ch: Any,
     input: _Identity,
-    cluster: list[dict[str, Any]],
-    *,
-    canonical_key: str,
-    now_naive: datetime,
     namespace: str,
-) -> _Retired:
-    """Tombstone the merged-from rows (except the canonical itself) and answer the ids
-    tombstoned, with the keys of those left live beside the summary: held since the
-    read, or moving through every admission round under Postgres (which tombstones
-    none of its name's rows). Each row is retired under the name it is stored under: a
-    cluster holds the caller's readable derived shadow rows beside the namespace's own.
-    `namespace`: the name the summary is stored under. The tombstone is a NEW RMT
-    version, so it must mirror EVERY persisted column: an omitted column would be zeroed
-    under FINAL (memory_id/tags/entities/created_at/pinned/content_sha256) and leave
-    memory.restore nothing to restore."""
-    from server.memory.app.set_chunks import tombstone_set_chunks_fail_open
-
-    kept = _canonical_member(cluster, canonical_key, namespace)
-    if kept is not None:
-        # The summary wrote over it and has no verbatim chunks: the old value's go.
-        await tombstone_set_chunks_fail_open(
-            org=input.org,
-            namespace=namespace,
-            memory_key=canonical_key,
-            user_id=input.user_id,
-            ch=ch,
-        )
-    merged_rows = [r for r in cluster if r is not kept]
-    by_name: dict[str, list[str]] = {}
-    for r in merged_rows:
-        # Each row is retired under the name it is stored under.
-        by_name.setdefault(str(r["namespace"]), []).append(str(r["memory_id"]))
-
-    # Compare each fresh head with the member the merge checked, even on a retry.
-    merged = {str(r["memory_id"]): r for r in merged_rows}
-
+    members: list[dict[str, Any]],
+    *,
+    summary: memory_repo.MemoryRow,
+    now_naive: datetime,
+) -> _RetiredBatch | None:
+    """Retire the members stored together, or return None if every attempt contended."""
+    merged = {str(r["memory_id"]): r for r in members}
+    ids = list(merged)
     versions: dict[str, int] = {}
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone
 
@@ -1282,32 +1264,88 @@ async def _retire_merged(
         versions[str(existing.memory_id)] = version = memory_repo.version_over(existing)
         return {"tombstoned_at": _ts, "expires_at": None, "version": version}
 
+    saved = summary.model_dump(include={"memory_id", "memory_key", "content_sha256"})
+    saved["value"] = memory_repo.stored_value_text(summary)
+    summary_id = str(summary.memory_id)
+
+    # A review can activate a member without changing its text, then record
+    # an exception before we retry. Check the summary as well as each source.
+    for _ in range(settings.pg_admission_rounds):
+        allowed = await _allowed_members(ch, input, [saved, *members])
+        if summary_id in allowed:
+            return _RetiredBatch({}, set(ids))
+        leaves = await protection_gate.skipper(input.org, namespace, "delete", ch=ch)
+        try:
+            await memory_repo.write_versions_by_ids(
+                input.org,
+                ids,
+                _tombstone,
+                namespace=namespace,
+                ch=ch,
+                skip=_skip_held,
+                guard_row=summary,
+                strong=True,
+                exact=True,
+            )
+            return _RetiredBatch(versions, held_ids)
+        except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
+            # A disputed or replaced summary cannot justify further retirements.
+            current = await memory_repo.heads_by_ids_for_write(
+                input.org, summary.namespace, [summary_id], strong=True
+            )
+            if summary_id not in current or current[summary_id].version != summary.version:
+                return _RetiredBatch({}, set(ids))
+            log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
+            versions.clear()
+            held_ids.clear()
+    return None
+
+
+async def _retire_merged(
+    ch: Any,
+    input: _Identity,
+    cluster: list[dict[str, Any]],
+    *,
+    summary: memory_repo.MemoryRow,
+    now_naive: datetime,
+) -> _Retired:
+    """Tombstone the merged-from rows (except the canonical itself) and answer the ids
+    tombstoned, with the keys of those left live beside the summary: held since the
+    read, or moving through every admission round under Postgres (which tombstones
+    none of its name's rows). Each row is retired under the name it is stored under: a
+    cluster holds the caller's readable derived shadow rows beside the namespace's own.
+    Each batch depends on the same summary, including on a retry. The tombstone is a NEW RMT
+    version, so it must mirror EVERY persisted column: an omitted column would be zeroed
+    under FINAL (memory_id/tags/entities/created_at/pinned/content_sha256) and leave
+    memory.restore nothing to restore."""
+    from server.memory.app.set_chunks import tombstone_set_chunks_fail_open
+
+    namespace, canonical_key = summary.namespace, summary.memory_key
+    kept = _canonical_member(cluster, canonical_key, namespace)
+    if kept is not None:
+        # The summary wrote over it and has no verbatim chunks: the old value's go.
+        await tombstone_set_chunks_fail_open(
+            org=input.org,
+            namespace=namespace,
+            memory_key=canonical_key,
+            user_id=input.user_id,
+            ch=ch,
+        )
+    merged_rows = [r for r in cluster if r is not kept]
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for r in merged_rows:
+        by_name.setdefault(str(r["namespace"]), []).append(r)
+
+    versions: dict[str, int] = {}
+    held_ids: set[str] = set()
     contended: set[str] = set()
-    for name, ids in sorted(by_name.items()):
-        # A moved head refuses the batch. A review may activate a member without
-        # changing the value, then record an exception before the next attempt.
-        for _ in range(settings.pg_admission_rounds):
-            allowed = await _allowed_members(ch, input, [merged[mid] for mid in ids])
-            leaves = await protection_gate.skipper(input.org, name, "delete", ch=ch)
-            try:
-                await memory_repo.write_versions_by_ids(
-                    input.org,
-                    ids,
-                    _tombstone,
-                    namespace=name,
-                    ch=ch,
-                    skip=_skip_held,
-                    strong=True,
-                    exact=True,
-                )
-                break
-            except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
-                for mid in ids:
-                    versions.pop(mid, None)
-                    held_ids.discard(mid)
-                log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
+    for name, members in sorted(by_name.items()):
+        batch = await _retire_batch(ch, input, name, members, summary=summary, now_naive=now_naive)
+        if batch is None:
+            contended.update(str(r["memory_id"]) for r in members)
         else:
-            contended.update(ids)
+            versions.update(batch.versions)
+            held_ids.update(batch.held)
     if contended:
         log.warning("memory.consolidate: merged rows kept changing; left live beside the summary")
         record_drop(
@@ -1603,9 +1641,8 @@ async def handle_memory_consolidate(
                     ch,
                     input,
                     cluster,
-                    canonical_key=canonical_key,
+                    summary=memory_repo._hydrate(canonical_row),
                     now_naive=now_naive,
-                    namespace=canonical_row["namespace"],
                 )
             await _record_consolidation_run(
                 ch,
