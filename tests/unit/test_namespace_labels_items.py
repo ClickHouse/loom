@@ -11,12 +11,12 @@ rows alone checks only the sets that hold one, or every set when it cannot tell 
 under a scope that marks no mirror read, as an earlier client's read that serves items
 and its own rows alone checks them, and a copy such a read then serves still marks it; an
 unverified answer (marked the server's), a failed check, no check and a set past the
-request's item bound admit nothing, and a set past the bound is not loaded. The bound counts the item rows a request loaded, once a load succeeds, and
-a set that does not fit refuses itself alone; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
-form field, or as bigints from Postgres, and the statement that finds the caller's own
-sets sends its ids in such parts too, and asks once per request and writer of a set,
-also from scopes built at once."""
+request's item bound admit nothing, and a set past the bound is not loaded. The bound
+counts the item rows a request loaded, once a load succeeds, and a set that does not fit
+refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
+items, the item sets load in parts that each fit a form field, or as bigints from
+Postgres, and the statement that finds the caller's own sets sends its ids in such parts
+too, and asks once per request and writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 

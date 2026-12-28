@@ -530,14 +530,14 @@ by its label, not by a sort key column, so its cost grows with the agent's shado
 than with the caller's kept rows. That bounds it: the shadow holds only labelled rows, and
 the namespace's own rows are still read by the sort key under the user the read names, as
 the term's condition on the shadow is false for them. Each store's read at `"own"`, the
-default, by a person whose writes kept a row there pays it. A key held both by the user it names and in a kept
-row answers once, with that user's row: `memory.get` looks the kept row up only after its
-reads of the user's row under the agent and under any agent miss, and `memory.list` picks
-one row of each key under an agent and session and counts the keys (`one_per_key`,
-`KEYS_COUNTED`). A `memory.delete` of a key by such a token, automatic or not, also
-removes the caller's own kept row of the key under the same agent and session, after both
-rows pass the lock, ownership and protection checks, so a store deletes what it reads
-back. A delete Loom makes in process, such as the forget step of
+default, by a person whose writes kept a row there pays it. A key held both by the user it
+names and in a kept row answers once, with that user's row: `memory.get` looks the kept
+row up only after its reads of the user's row under the agent and under any agent miss,
+and `memory.list` picks one row of each key under an agent and session and counts the keys
+(`one_per_key`, `KEYS_COUNTED`). A `memory.delete` of a key by such a token, automatic or
+not, also removes the caller's own kept row of the key under the same agent and session,
+after both rows pass the lock, ownership and protection checks, so a store deletes what it
+reads back. A delete Loom makes in process, such as the forget step of
 `memory.set_from_messages`, reaches no kept row. That get and that delete look the kept
 row up alone (`get_by_key`'s `own_kept_only`), so a row of the user they name never hides
 it. The term adds only rows the caller wrote, filed under its own person, inside the label

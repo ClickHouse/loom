@@ -1719,20 +1719,21 @@ async def _readable_item_sets(
     checks rows' items alone (`PerItemScope.checks_rows`), which marks no mirror read, as
     the rows it serves are its writer's own, and counts what the check counts for the
     request (`per_item_scope.bound`); a document it serves marks the read that serves it.
-    One that serves no per-item document as well (`_own_rows_alone`) reads every set the
-    check admits on the reader's own rows alone: its own rows carry what it may read, and
-    no other row of those sets is served."""
+    One that serves no per-item document as well (`Items.NONE`) reads every set the check
+    admits on the reader's own rows alone: its own rows carry what it may read, and no
+    other row of those sets is served."""
     if not any(s.item_count > 0 for s in sets):
         return ItemSetsRead()
     memo = _memo()
     scope = per_item_scope.current()
+    own_rows = scope.rows is Rows.OWN
     async with memo.lock:
         loaded = await _load_item_sets(org, memo, sets)
         whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         wanted = {i for items in whole.values() for i in items}
         with (
             per_item_scope.bound(replace(scope, items=Items.ADMITTED, checks_rows=True))
-            if scope.rows is Rows.OWN
+            if own_rows
             else nullcontext()
         ):
             admitted, clamped = await _checked(org, wanted)
@@ -1744,7 +1745,7 @@ async def _readable_item_sets(
             if listed.issuperset(items) and not clamped.keys().isdisjoint(items)
         )
         refused = {item: clamped[item] for i in own for item in whole[i] if item in clamped}
-        if _own_rows_alone():
+        if own_rows and scope.items is Items.NONE:
             return ItemSetsRead(own=read | own, clamped=refused)
         return ItemSetsRead(
             read,

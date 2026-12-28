@@ -61,8 +61,8 @@ from loom.session_protection import SessionProtection
 
 from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._per_item_entry import per_item_entry
-from tests.integration._previous_release import previous_build
 from tests.integration._resources import grant_rows, register_rows, unique_org
+from tests.integration.fixtures.access import previous_build
 
 SETTINGS: list[per_item.AutomaticPerItem] = ["own", False, True]
 NAMESPACE = "stores"
@@ -870,11 +870,11 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
                 assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
             listed = {i.key for i in await store.asearch(STORE_NS)}
             assert {"kept-plan", "turn-1", "turn-2"} <= listed, listed
-        reads = sent[before:]
+        requests = sent[before:]
         ops = {"memory.get", "memory.list", "memory.bulk_get", "memory.search", "memory.set"}
-        assert {s.op for s in reads} >= ops, reads
-        assert all((s.mark, s.per_item) == (None, UNSENT) for s in reads), reads
-        assert not [s.op for s in reads if s.answer.get("mirrored")], reads
+        assert {s.op for s in requests} >= ops, requests
+        assert all((s.mark, s.per_item) == (None, UNSENT) for s in requests), requests
+        assert not [s.op for s in requests if s.answer.get("mirrored")], requests
 
 
 # The TypeScript SDK, whose stores run from here with npm once its dependencies are installed.

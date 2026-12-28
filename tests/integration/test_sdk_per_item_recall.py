@@ -37,8 +37,8 @@ import httpx
 import pytest
 
 from tests.integration._per_item_entry import per_item_entry
-from tests.integration._previous_release import previous_build
 from tests.integration._resources import unique_org
+from tests.integration.fixtures.access import previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
