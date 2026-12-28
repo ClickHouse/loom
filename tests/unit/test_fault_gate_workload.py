@@ -21,7 +21,11 @@ import httpx
 import pytest
 
 from scripts.gates.testsupport.fault_gate import schedule, workload
-from scripts.gates.testsupport.fault_gate.deployment import ROOT
+from scripts.gates.testsupport.fault_gate.deployment import (
+    ROOT,
+    PostgresDeployment,
+    ReplicatedDeployment,
+)
 from scripts.gates.testsupport.fault_gate.faults import Runner
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
@@ -182,7 +186,7 @@ async def test_an_erasure_is_not_sent_again_until_the_list_says_it_is_absent(
 
     async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
         asked.append(op)
-        if asked.count("erasure.list") < 3 and len(asked) > 1 or len(asked) == 1:
+        if asked.count("erasure.list") < 3:
             return Answer(503, None, "OVERLOADED")
         if op == "erasure.list":
             return Answer(200, {"results": []})
@@ -297,14 +301,15 @@ def test_a_refused_erasure_covers_nothing() -> None:
     assert not e.covers(w) and not e.overlaps(replace(w, sent=6.0, answered=7.0))
 
 
-def test_a_contended_erasure_met_the_writes_sent_before_its_writers_stopped(
-    tmp_path: Path,
-) -> None:
+def test_a_contended_erasure_met_the_writes_open_while_its_saga_was(tmp_path: Path) -> None:
+    """Not those a refused request saw: they met no saga."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
     e = Erasure(1, "user_id", "fg-a", "u-1", 5.0, contended=True)
     write = Write(0, "memory.set", "fg-a", "ns-1", "k", user_id="u-1")
     for sent, answered, status in ((1, 2, 200), (4, 6, 200), (7, 8, 503), (12, 13, 200)):
         load.ledger.writes.append(replace(write, sent=sent, answered=answered, status=status))
+    assert load.met(e) == {"acknowledged": 0, "not_acknowledged": 0, "open": 0}
+    e.accepted = 5.0  # some time in the second from 5.0
     assert load.met(e) == {"acknowledged": 2, "not_acknowledged": 1, "open": 0}
     e.t_stop = 10.0
     assert load.met(e) == {"acknowledged": 1, "not_acknowledged": 1, "open": 0}
@@ -338,6 +343,37 @@ async def test_a_burst_is_spread_up_to_the_kill(
     }
 
 
+@pytest.mark.parametrize(
+    ("deployment", "second"), [(PostgresDeployment, "A"), (ReplicatedDeployment, "B")]
+)
+async def test_both_contended_erasures_run_before_the_kill(
+    deployment: type, second: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Under the Postgres authority a server runs its sagas one at a time: a second one sent
+    to the holder would start after the kill, on a quiet scope. The rest meet the kill."""
+    load = Workload(7, {"A": "http://a", "B": "http://b"}, tmp_path)
+    d = object.__new__(deployment)
+    monkeypatch.setattr(d, "holder", lambda: "B", raising=False)
+    runner = Runner(d, load, 7)
+    sent: list[tuple[bool, str]] = []
+    writes: list[tuple[str, str]] = []
+
+    def erase(*_: str, contended: bool, server: str) -> None:
+        sent.append((contended, server))
+
+    async def bulk_set(_org: str, ns: str, _keys: list[str], user: str, **_: str) -> None:
+        writes.append((user, ns))
+
+    monkeypatch.setattr(runner, "_erase", erase)
+    monkeypatch.setattr(load, "bulk_set", bulk_set)
+    await runner.erase_f4()
+    await asyncio.gather(*runner.background)
+    await load.client.close()
+    assert sent == [(True, "B"), (True, second), *[(False, "B")] * 5]
+    # The user's writes reach the namespace scope last, once the other's have gone.
+    assert [ns for user, ns in writes if user == "u-1"] == ["ns-2", "ns-3", "ns-4", "ns-1"]
+
+
 async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -351,12 +387,16 @@ async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
         nonlocal sent
         sent += 1
         if sent == 2:
-            runner.stop_contended()
+            await runner.stop_contended()
 
+    async def listed(_: Erasure) -> dict[str, Any]:
+        return {"status": "in_progress", "requested_at": "2026-01-01T00:00:09Z"}
+
+    monkeypatch.setattr(load, "listed", listed)
     monkeypatch.setattr(load, "bulk_set", bulk_set)
     await runner._contend("namespace", "fg-a", "ns-1")
     await load.client.close()
-    assert sent == 2 and erasure.t_stop is not None
+    assert sent == 2 and erasure.t_stop is not None and erasure.accepted is not None
 
 
 async def test_the_preloads_calls_in_flight_go_to_different_namespaces(

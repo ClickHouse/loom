@@ -4,7 +4,7 @@ Service and the chart's faultProxy values the workflow sets name the same accoun
 labels, and the gate imports without pytest, as its image holds none. And its steps against
 a stand-in for the Kubernetes API and the sidecars' polls: a window opens at the last pod's
 acknowledgement, the HPA floors and the workloads' counts are put back, the reconcile Job is
-the workers pod template, F4 sends its erasures alone to the eraser pod, F3's sender is a
+the workers pod template, F4 sends its erasures alone to named pods, F3's sender is a
 running pod and F3 heals once its held requests went upstream, F1 waits for another
 primary, each fault reports its backlog at the heal, and the stub embedder's processes
 serve one port and one mode. Every step of the hosted timeline is a method of the hosted
@@ -383,9 +383,11 @@ def test_the_reconcile_runs_as_a_job_built_from_the_workers_pod_template(
     assert (cell.logs / "reconcile.log").read_text() == "applied"
 
 
-async def test_f4_sends_its_erasures_alone_to_the_eraser_pod(
+async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """All to the pod the kill deletes, but the second contended one: a pod runs its sagas one
+    at a time, and that one would start after the kill, on a quiet scope."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
 
@@ -396,16 +398,17 @@ async def test_f4_sends_its_erasures_alone_to_the_eraser_pod(
     try:
         await runner.erase_f4()
         assert runner.eraser == "loom-web-a"
-        assert runner.wl.named == {"eraser": "http://10.0.0.1:7777"}
+        pods = {"eraser": "http://10.0.0.1:7777", "eraser 2": "http://10.0.0.2:7777"}
+        assert runner.wl.named == pods
         assert runner.wl.urls == {"A": cell.url}
         assert {runner.wl.url() for _ in range(50)} == {cell.url}
         assert runner.wl.url("eraser") == "http://10.0.0.1:7777"
         orgs = {runner.wl.org(org) for _, org, _, _ in schedule.F4_SCOPES}
         assert sent and {org for _, org, _ in sent} == orgs <= set(runner.wl.orgs)
-        assert {server for _, _, server in sent} == {"eraser"}
+        assert [server for _, _, server in sent] == ["eraser", "eraser 2", *["eraser"] * 5]
         await runner.delete_eraser_pod()
         assert ("DELETE", "/api/v1/namespaces/cell/pods/loom-web-a", None) in kube.calls
-        assert runner.wl.url("eraser") == cell.url
+        assert runner.wl.url("eraser") == runner.wl.url("eraser 2") == cell.url
     finally:
         await runner.wl.client.close()
 

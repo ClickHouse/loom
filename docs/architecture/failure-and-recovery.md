@@ -1842,8 +1842,8 @@ the gate releases the held statements and judges the other checks, not the stale
 A run also fails on a phase past its budget or when the host's memory use, sampled every five
 seconds, peaks above 12 GB. It reports, not gates, what the preload stored, each fault's stop
 time and 5xx answers by code, the writes it met by outcome, the erasures sent for it that a
-server took only after its heal or never, the writes each contended erasure met, the failover
-rebuild and reconcile times, and the copies of an erased write found outside the erasure's
+server took only after its heal or never, each contended erasure's saga status at the kill and
+the writes that saga met, the failover rebuild and reconcile times, and the copies of an erased write found outside the erasure's
 scope.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that

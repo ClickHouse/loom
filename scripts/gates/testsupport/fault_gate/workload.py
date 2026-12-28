@@ -644,10 +644,15 @@ class Workload:
         return False
 
     def met(self, e: Erasure) -> dict[str, int]:
-        """The writes in `e`'s scope answered since its request was sent, by outcome, and
-        those still open, but those sent once its writers had stopped."""
+        """The writes in `e`'s scope that were open while its saga was, by outcome, and those
+        still open, but those sent once its writers had stopped. A saga no server is known to
+        have registered met none."""
+        if e.accepted is None:
+            return {"acknowledged": 0, "not_acknowledged": 0, "open": 0}
         stop = e.t_stop if e.t_stop is not None else float("inf")
-        met = [w for w in self.ledger.writes if w.answered >= e.t_send and w.sent < stop]
+        # `accepted` is a whole second, rounded down.
+        since = e.accepted + 1.0
+        met = [w for w in self.ledger.writes if w.answered >= since and w.sent < stop]
         held = [w for w in met if e.holds(w)]
         acknowledged = sum(w.acknowledged() for w in held)
         return {
@@ -784,6 +789,15 @@ class Workload:
         if not 200 <= a.status < 300:
             return None
         return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
+
+    async def registered(self, e: Erasure) -> str:
+        """The status of `e`'s saga in erasure.list, noting when a server registered it;
+        empty when the list does not name it."""
+        row = await self.listed(e)
+        if not row:
+            return ""
+        self._registered(e, row)
+        return str(row.get("status") or "")
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
         """Poll erasure.status until the saga completes, fails for good, or `until` passes."""
