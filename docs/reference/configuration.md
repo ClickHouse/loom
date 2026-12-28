@@ -1306,6 +1306,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CONTENT_MODEL_SWITCHES` | `int` | `4` |  | Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends. |
+| `LOOM_CONTENT_WRITER_LEASE_TTL_SECONDS` | `int` | `30` |  | Seconds a content writer's lease lives past its last renewal (docs/architecture/content-writers.md#leases): a holder renews every sixth of it, counts itself lost past half of it, and a take after a holder's loss waits it plus the send bound before its first insert. |
+| `LOOM_CONTENT_WRITER_BATCH_SECONDS` | `float` | `10.0` | live | Seconds from a content writer's first queued change to the batch that writes it; a synchronous write is a batch of its own at once (docs/architecture/content-writers.md#where-writers-run). |
+| `LOOM_CONTENT_WRITER_IDLE_RELEASE_SECONDS` | `int` | `3600` |  | Seconds a content writer keeps a lease it ran no batch under, then releases it, so only namespaces written within it hold a lease (docs/architecture/content-writers.md#leases). |
+| `LOOM_CONTENT_WRITER_START_WAIT_SECONDS` | `float` | `5.0` |  | Seconds a synchronous write waits for its bucket's writer to start after a take before it answers writer_starting with retry_after_s, writing nothing (docs/architecture/content-writers.md#leases). |
+| `LOOM_CONTENT_WRITER_PORT` | `int` | `0` |  | The first port of the writer listener on the pods' private network, where content writers take forwarded writes and handover requests: each process binds the first free port from it, among content_writer_ports, and names it in its leases. 0: no listener, and this process holds no writer lease (docs/architecture/content-writers.md#forwarding). |
+| `LOOM_CONTENT_WRITER_PORTS` | `int` | `64` |  | How many ports from content_writer_port the processes of one pod may bind: at least its web processes. |
+| `LOOM_CONTENT_WRITER_SECRET` | `str` | *(unset)* |  | The writer listener's secret, held only by the server pods, which send it with every forwarded write and handover request; a request without it is refused. Required with content_writer_port. |
 
 ### Outbound screen (answers bound for an audience wider than the asker)
 

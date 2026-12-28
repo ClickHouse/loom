@@ -3282,6 +3282,47 @@
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
         },
+        "content_writer_batch_seconds": {
+          "default": 10.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds from a content writer's first queued change to the batch that writes it; a synchronous write is a batch of its own at once (docs/architecture/content-writers.md#where-writers-run)."
+        },
+        "content_writer_idle_release_seconds": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a content writer keeps a lease it ran no batch under, then releases it, so only namespaces written within it hold a lease (docs/architecture/content-writers.md#leases)."
+        },
+        "content_writer_lease_ttl_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 6,
+          "type": "integer",
+          "description": "Seconds a content writer's lease lives past its last renewal (docs/architecture/content-writers.md#leases): a holder renews every sixth of it, counts itself lost past half of it, and a take after a holder's loss waits it plus the send bound before its first insert."
+        },
+        "content_writer_port": {
+          "default": 0,
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer",
+          "description": "The first port of the writer listener on the pods' private network, where content writers take forwarded writes and handover requests: each process binds the first free port from it, among content_writer_ports, and names it in its leases. 0: no listener, and this process holds no writer lease (docs/architecture/content-writers.md#forwarding)."
+        },
+        "content_writer_ports": {
+          "default": 64,
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many ports from content_writer_port the processes of one pod may bind: at least its web processes."
+        },
+        "content_writer_start_wait_seconds": {
+          "default": 5.0,
+          "maximum": 60,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds a synchronous write waits for its bucket's writer to start after a take before it answers writer_starting with retry_after_s, writing nothing (docs/architecture/content-writers.md#leases)."
+        },
         "context_offload_max_bytes": {
           "default": 8000000,
           "type": "integer",

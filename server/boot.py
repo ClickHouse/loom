@@ -1786,6 +1786,19 @@ def start_probe_listener() -> Listener | None:
     return cell_probe.start_listener()
 
 
+async def start_content_writers(ch: Any) -> Any:
+    """This process's writer listener (LOOM_CONTENT_WRITER_PORT), where the content writers
+    it holds take forwarded writes and handover requests; None when the port is unset.
+    Refuses the boot without the Postgres authority or the listener's secret, or when the
+    batch log's table could lose an acknowledged row
+    (docs/architecture/content-writers.md)."""
+    if not settings.content_writer_port:
+        return None
+    from server.knowledge.app import writer_listener
+
+    return await writer_listener.start(ch)
+
+
 async def open_sealed_values() -> list[asyncio.Task[None]]:
     """Start the sealing root's refresh (`server.auth.sealing`), then load the active model
     configuration and refuse an embedder that cannot embed with it

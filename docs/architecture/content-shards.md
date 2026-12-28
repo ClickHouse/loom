@@ -4,7 +4,8 @@ Under the Postgres authority, a deployment with content shards keeps each conten
 namespace's documents in a shard: a ClickHouse database in a content warehouse, apart from
 the cell's own service. This page describes the tables every shard holds, how the migration
 runner applies them, and how the erasure, label and governance registries classify them.
-The [content directory](content-directory.md) maps each namespace to its shards.
+The [content directory](content-directory.md) maps each namespace to its shards, and each
+namespace's [writers](content-writers.md) make every change to its documents there.
 
 ClickHouse-only and Loom Lite never create or read a content database: only the content
 modules and the fault gate call the shard schema's runner
