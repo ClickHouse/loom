@@ -23145,18 +23145,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
        `inherited*`, `shadowed_spellings`, `org_layer` and `org_changes` are absent from
        N-1's answers, which the dashboard and the SDKs read at their defaults; N-1
        refuses `origin: "org"` in a list filter with 422.
-     - N refuses `_org` as a namespace in every token, store and request. A deployment
-       whose rows already sit under a namespace `_org` (written by a build that did not
-       refuse the name) finds them before it upgrades: `loom doctor` on N's build warns on
-       its `org_layer_name` line, naming each org and how many rows it holds, until N's
-       migrations apply. On N they become org terms of their org, so move them to an
-       ordinary namespace first, or retire the ones left over with `org.register_ontology`.
-       A rollback to N-1 leaves the rows, which N-1 never reads: each namespace loses its
-       org terms until N serves again, and its own rows read as before.
-       `tests/unit/test_schema_baseline.py` journals the file and
-       `tests/integration/test_org_ontology.py` checks N's side. The mixed-version gate
-       checks N-1's 404 for `org.register_ontology`, N's 503 for it while N-1 serves, the
-       term N stores once N-1 stops, and that N-1 then lists no org term.
+     - N refuses `_org` as a namespace in every token, store and request. N's analyst
+       event views leave the name out too (`naming.not_reserved_sql`): their text changes,
+       so the analyst entity version is 14, and N-1, at version 13, never puts its own
+       views back over N's (rule 108); after a rollback the entities stay at version 14. A
+       deployment whose rows already sit under a namespace `_org` (written by a build that
+       did not refuse the name) finds them before it upgrades: `loom doctor` on N's build
+       warns on its `org_layer_name` line, naming each org and how many rows it holds,
+       until N's migrations apply. On N they become org terms of their org, so move them
+       to an ordinary namespace first, or retire the ones left over with
+       `org.register_ontology`. A rollback to N-1 leaves the rows, which N-1 never reads:
+       each namespace loses its org terms until N serves again, and its own rows read as
+       before. `tests/unit/test_schema_baseline.py` journals the file,
+       `tests/unit/test_analysis_boundary.py` pins the entity version to the digest of the
+       event views, and `tests/integration/test_org_ontology.py` checks N's side. The
+       mixed-version gate checks N-1's 404 for `org.register_ontology`, N's 503 for it
+       while N-1 serves, the term N stores once N-1 stops, that N-1 then lists no org
+       term, and the entities' version, as rule 108 says.
 
 944. **A snapshot holds its per-item rows apart and seals each row, and a restore and a
      rollback reinstate each version with its label** (no migration; no stored form
@@ -23239,15 +23244,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      the Postgres authority N's runner then puts N's variant of `sql_v1_conversations` in
      place (`mode_views`). N-1's variant is the same text, since both build the filter from
      `naming.not_reserved_sql`, and an N-1 runner that finds a file it does not know in the
-     ledger leaves the view as N made it. A rollback keeps N's views. N's analyst event
-     views carry the same term (`analysis.event_views_sql`): their text changes, so the
-     analyst entity version is 14, and N-1, at version 13, never puts its own views back
-     over N's (rule 108); after a rollback the entities stay at version 14.
+     ledger leaves the view as N made it. A rollback keeps N's views.
      `tests/unit/test_sql_surface.py` checks that every view and the variant carry the
-     term, `tests/unit/test_analysis_boundary.py` pins the entity version to the digest of
-     the event views, and `tests/integration/test_sql_surface_live_ch.py` checks that a run
-     under `_org` does not show; the mixed-version gate checks the entities' version, as
-     rule 108 says, and nothing else of this rule.
+     term, and `tests/integration/test_sql_surface_live_ch.py` that a run under `_org` does
+     not show; the mixed-version gate does not check this rule.
 
 948. **Link target checks carry removals** (`475_link_check_labels.sql`: `label_set_id`,
      `reach_removed` and `holder_removed` on `loom.link_target_checks`;
