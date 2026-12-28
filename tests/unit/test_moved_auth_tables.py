@@ -451,8 +451,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/aliases.py:_ties_in_clickhouse": "pg:server.auth.aliases._ties_in_postgres",
         "server/auth/aliases.py:_ties_in_postgres": "pg:server.auth.aliases._ties_in_postgres",
         "server/auth/reader_identity.py:<module>": "pg:server.auth.pg_sso_links.reader_rows_many",
-        # The grant map's ClickHouse-only statement (`_TIES_AND_RANKS`), and its Postgres
-        # form, which `_read_in_postgres` sends instead.
+        # A person's spellings under ClickHouse-only (`_SPELLINGS`, sent in
+        # `_PERSON_GRANTS`), and its Postgres form, which `_read_in_postgres` sends instead.
         "server/core/grant_cache.py:<module>": "pg:server.core.grant_cache._read_in_postgres",
         "server/core/grant_cache.py:_pg_read_sql": "pg:server.core.grant_cache._pg_read_sql",
         "server/core/label_scope.py:<module>": "classification",

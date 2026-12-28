@@ -87,8 +87,8 @@ REFRESH_READS = (
     "SELECT org FROM loom.org_model_calls",
     "SELECT org, namespace, webhook_id",
     "SELECT filename FROM loom._migrations",
-    # The grant cache's refresh (server/core/grant_cache.py).
-    "WITH (SELECT (arrayFlatten(groupArrayIf(pair, own AND live AND verified))",
+    # The grant cache's refresh (server/core/grant_cache.py), as the server logs it.
+    "SELECT arrayFilter(n -> ((n.1) != ''), groupArray((namespace, rank, classes))) AS grants",
 )
 # The namespace settings a process caches for a period (its classification, retention,
 # calibration and capture settings, its entity name keys): the first call after each
