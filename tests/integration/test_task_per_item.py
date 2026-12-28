@@ -268,6 +268,11 @@ LINE_CASES: dict[str, str] = {
     # A declared summary needs a repository the code index holds.
     "run.intent": "tests/unit/test_run_intent.py::"
     "test_a_declared_summary_is_stored_with_its_line_on_every_row",
+    # A question and its answer are written in the question world.
+    "question.ask": "tests/integration/test_questions_per_item.py::"
+    "test_a_question_a_reader_is_left_out_of_is_kept_for_its_person",
+    "question.answer": "tests/integration/test_questions_per_item.py::"
+    "test_an_answer_whose_items_its_question_does_not_carry_reads_as_answered_privately",
 }
 
 
