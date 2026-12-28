@@ -106,11 +106,16 @@ class GateError(RuntimeError):
     oracle's violations."""
 
 
+def _uncopied(pointer: int, newest: int, passed: int) -> bool:
+    """Whether a replica whose log pointer is `pointer` has not copied the log's entry
+    `newest`. A log numbers its entries from 0, so 0 is an empty log, or one entry once
+    another replica's pointer (`passed`) moved past 0."""
+    return (newest > 0 or passed > 0) and pointer <= newest
+
+
 def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     """The tables `replica` has not caught up on, from each replica's `_LOGS` rows: not
-    serving, entries left to fetch or mutate, or log entries not yet copied. A log numbers
-    its entries from 0, so log_max_index 0 is an empty log, or one entry once another
-    replica's pointer passed 0."""
+    serving, entries left to fetch or mutate, or log entries not yet copied."""
     passed: dict[str, int] = defaultdict(int)
     for other, rows in logs.items():
         if other != replica:
@@ -119,7 +124,7 @@ def behind(logs: Mapping[int, Sequence[tuple[Any, ...]]], replica: int) -> int:
     return sum(
         1
         for table, busy, pointer, newest in logs[replica]
-        if busy or ((newest > 0 or passed[table] > 0) and pointer <= newest)
+        if busy or _uncopied(pointer, newest, passed[table])
     )
 
 
@@ -136,8 +141,9 @@ class CatchUp:
         self, query: Callable[[str], Sequence[tuple[Any, ...]]], passed: Mapping[str, int]
     ) -> list[str]:
         """The tables still short of their mark, each with what it waits for. `passed` is the
-        other replica's log pointers, which tell an empty log from one entry (`behind`) and
-        name the tables a replica that is starting does not list yet."""
+        other replica's log pointers, which tell an empty log from one entry (`_uncopied`) and
+        name the tables a replica that is starting does not list yet; a table those pointers
+        leave out waits until the other replica lists it."""
         # An entry the log held at the first statement was logged by the clock, and is in the
         # queue by the last one unless it is done or the pointer is still short of it.
         positions = query(_POSITIONS)
@@ -147,16 +153,18 @@ class CatchUp:
             queued[table].append(tuple(entry))
         listed = {row[0] for row in positions}
         out = [f"{table} (not listed)" for table in sorted(passed.keys() - listed)]
-        if not listed:
-            out.append("it lists no table")
+        if not listed and not passed:
+            out.append("neither replica lists a table")
         for table, unread, pointer, newest in positions:
             if unread:
                 out.append(f"{table} (its log cannot be read)")
                 continue
             mark, by = self._marks.setdefault(table, (newest, now))
+            if table not in passed:
+                out.append(f"{table} (the other replica does not list it)")
+                continue
             old = [e for e in queued[table] if e[0] <= by]
-            uncopied = (mark > 0 or passed.get(table, 0) > 0) and pointer <= mark
-            if old or uncopied:
+            if old or _uncopied(pointer, mark, passed[table]):
                 kinds = Counter(kind for _, kind, _ in old)
                 said = next((e for _, _, e in old if e), "")
                 out.append(
@@ -675,23 +683,24 @@ class ReplicatedDeployment(Deployment):
         are up by then: without the other's pointers a table this one does not list yet, or
         the only entry of a log, would pass unseen."""
         waiting = CatchUp()
+        peer = 3 - replica
         left: list[str] = []
 
         def done() -> bool:
             nonlocal left
-            asked = 3 - replica
             try:
-                other = self.ch_query(asked, _POSITIONS)
-                passed = {table: at for table, _, at, _ in other}
-                asked = replica
+                rows = self.ch_query(peer, _POSITIONS)
+            except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
+                left = [f"replica {peer} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            passed = {table: at for table, _, at, _ in rows}
+            try:
                 left = waiting.left(functools.partial(self.ch_query, replica), passed)
             except Exception as e:  # noqa: BLE001 — no answer is no proof of a catch-up
-                left = [f"replica {asked} does not answer: {type(e).__name__}: {str(e)[:200]}"]
-            else:
-                if not other:
-                    left.append(f"replica {3 - replica} lists no table")
-                if unread := [table for table, blocked, *_ in other if blocked]:
-                    left.append(f"replica {3 - replica} cannot read the logs of {unread[:12]}")
+                left = [f"replica {replica} does not answer: {type(e).__name__}: {str(e)[:200]}"]
+                return False
+            if unread := [table for table, blocked, *_ in rows if blocked]:
+                left.append(f"replica {peer} cannot read the logs of {unread[:12]}")
             return not left
 
         try:
