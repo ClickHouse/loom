@@ -21,8 +21,8 @@ it("falls back to the context when the wording cannot load", async () => {
   expect(await screen.findByText("Couldn't delete Research notes.")).toBeInTheDocument();
 });
 
-// Fails if the fallback drops a caller's Retry, which for a failed Undo is the only control
-// that can send it again.
+// Fails if the fallback drops a caller's action, such as the Retry of an Undo whose own toast
+// left as it ran.
 it("keeps a caller's action when the wording cannot load", async () => {
   render(<ToastViewport />);
   const run = vi.fn();

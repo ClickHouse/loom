@@ -3076,7 +3076,8 @@ describe("StructureTab team vocabulary", () => {
       };
 
       // Fails if a row action whose dry run failed short of a refusal says the change may
-      // have been saved, though only the dry run was sent, or asks or writes after it.
+      // have been saved, though only the dry run was sent, or asks or writes after it, or
+      // offers a Retry beside the row's own control.
       it.each([
         ["Retire customer", customer, api.registerOntologyTerm],
         ["Hide in org acme", causedBy, api.setInherited],
@@ -3094,6 +3095,7 @@ describe("StructureTab team vocabulary", () => {
           expect(toastErrorLine).toHaveBeenCalledWith(
             `Could not check where ${e.name} reaches. Nothing was saved. Lost connection to Loom.`,
             lost,
+            undefined,
           ),
         );
         expect(toastError).not.toHaveBeenCalled();
@@ -3455,7 +3457,8 @@ describe("StructureTab team vocabulary", () => {
 
       // Fails if a multi-term org action whose export or plan, the read of its reach, failed
       // short of a refusal says the change may have been saved, though only they were sent,
-      // names fewer terms than the plan covers, or asks or writes after it.
+      // names fewer terms than the plan covers, asks or writes after it, or offers a Retry
+      // beside the action's own control.
       it.each(
         multiTerm.flatMap(([action, ...rest]) =>
           (["export", "plan"] as const).map((read) => [action, read, ...rest] as const),
@@ -3468,7 +3471,9 @@ describe("StructureTab team vocabulary", () => {
           signInOrgAdmin();
           render(<StructureTab />);
           await press();
-          await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(`${said} Lost connection to Loom.`, lost));
+          await waitFor(() =>
+            expect(toastErrorLine).toHaveBeenCalledWith(`${said} Lost connection to Loom.`, lost, undefined),
+          );
           expect(toastError).not.toHaveBeenCalled();
           expect(confirmAction).not.toHaveBeenCalled();
           expect(api.applyOntology).not.toHaveBeenCalled();

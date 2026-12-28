@@ -24,8 +24,8 @@ import { isPublicationPending, PUBLICATION_PENDING, writeWarning, errorRequestId
  * either: it says something to read after its surface closed, and leaves the same ways.
  * `onLeave` runs once when a toast leaves by any way but its action: dismissed (its close
  * button or `dismissToast`), pushed off the stack, or replaced under its key. A write held
- * while its Undo is on screen is sent then. An action raised with `focus` (a Retry no control
- * on the page can stand in for) takes the focus as its toast shows, and the caller's
+ * while its Undo is on screen is sent then. An action raised with `focus` (the Retry of an
+ * Undo, whose own toast left as it ran) takes the focus as its toast shows, and the caller's
  * `onLeave` gives it back, so a dismissed toast does not drop it to the page.
  *
  * Announcement: the viewport is a persistent `aria-live="polite"` region,

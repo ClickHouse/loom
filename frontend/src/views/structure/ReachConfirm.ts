@@ -82,9 +82,7 @@ export type Retry = Pick<ToastOpts, "action" | "onLeave">;
  *  dry run writes nothing. `retry`, when given, is its Retry and where the focus goes when
  *  the toast leaves: for a change whose control left with the toast that offered it, an Undo. */
 export function toastDryRunFailed(said: string, err: unknown, retry?: Retry): void {
-  const line = `${said} ${humanizeError(err, { bare: true, read: true })}`;
-  if (!retry) return toastErrorLine(line, err);
-  toastErrorLine(line, err, retry);
+  toastErrorLine(`${said} ${humanizeError(err, { bare: true, read: true })}`, err, retry);
 }
 
 /** What a confirm reads of an org-scope dry run's answer. */

@@ -106,8 +106,8 @@ describe("toastError", () => {
   });
 
   // Fails if toastError drops a caller's action or `onLeave`, if an action raised with
-  // `focus` (an Undo's Retry, the one control that can send it again) leaves the focus where
-  // it was, or if one raised without it takes the focus.
+  // `focus` (the Retry of an Undo, whose own toast left as it ran) leaves the focus where it
+  // was, or if one raised without it takes the focus.
   it("gives the focus to an action raised with it, and runs the caller's onLeave", async () => {
     render(
       <>
