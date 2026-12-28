@@ -2955,6 +2955,28 @@ describe("StructureTab team vocabulary", () => {
         expect(dryRuns(api.setInherited)).toEqual([true]);
       });
 
+      /** A request that ended as a fetch does when the connection drops. */
+      const lost = new TypeError("Failed to fetch");
+      /** The org's two pending terms from engineering@1, as listed, exported, planned with
+       *  `reach` and applied. */
+      const pendingStarter = () => {
+        const pending = (name: string) => customer({ name, status: "pending", source: "starter:engineering@1" });
+        listed(pending("team"), pending("incident"));
+        vi.mocked(api.exportOntology).mockResolvedValue({
+          document: JSON.stringify({
+            format: "loom-ontology/1",
+            terms: ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" })),
+          }),
+          format: "json",
+          terms: 2,
+          partial: { code_refs_hidden: 0, unreadable: [] },
+        });
+        const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [], reach };
+        vi.mocked(api.planOntology).mockResolvedValue(planned);
+        vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+        return planned;
+      };
+
       // Fails if a row action whose dry run failed short of a refusal says the change may
       // have been saved, though only the dry run was sent, or asks or writes after it.
       it.each([
@@ -2964,7 +2986,6 @@ describe("StructureTab team vocabulary", () => {
       ])("says nothing was saved when the dry run of %s cannot be read", async (control, row, send) => {
         const e = row();
         listed(e);
-        const lost = new TypeError("Failed to fetch");
         vi.mocked(send).mockRejectedValueOnce(lost);
         signInOrgAdmin();
         render(<StructureTab />);
@@ -2986,21 +3007,9 @@ describe("StructureTab team vocabulary", () => {
       // export and plan of its reach run (Click UI's `loading` disables the button), or says
       // nothing meanwhile.
       it("keeps the focus on Accept all and says Checking reach… while its reach is read", async () => {
-        const pending = (name: string) => customer({ name, status: "pending", source: "starter:engineering@1" });
-        listed(pending("team"), pending("incident"));
-        vi.mocked(api.exportOntology).mockResolvedValue({
-          document: JSON.stringify({
-            format: "loom-ontology/1",
-            terms: ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" })),
-          }),
-          format: "json",
-          terms: 2,
-          partial: { code_refs_hidden: 0, unreadable: [] },
-        });
+        const planned = pendingStarter();
         const plan = held<api.OntologyPlan>();
         vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
-        const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [], reach };
-        vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
         signInOrgAdmin();
         render(<StructureTab />);
         const accept = await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" });
@@ -3137,6 +3146,80 @@ describe("StructureTab team vocabulary", () => {
             confirmLabel: "Accept",
           },
         ]);
+      });
+
+      // Fails if a multi-term org action whose export or plan, the read of its reach, failed
+      // short of a refusal says the change may have been saved, though only they were sent,
+      // or asks or writes after it.
+      it.each([
+        [
+          "Accept all",
+          async () => {
+            pendingStarter();
+            vi.mocked(api.exportOntology).mockRejectedValueOnce(lost);
+            render(<StructureTab />);
+            await userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+          },
+          "Could not check where the terms from engineering@1 reach. Nothing was accepted.",
+        ],
+        [
+          "the parent-type dialog's action",
+          async () => {
+            typeTree();
+            vi.mocked(api.planOntology).mockRejectedValueOnce(lost);
+            render(<StructureTab />);
+            await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
+            const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+            await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+          },
+          "Could not check where service reaches. Nothing was saved.",
+        ],
+        [
+          "Accept service too",
+          async () => {
+            typeTree("pending");
+            vi.mocked(api.planOntology).mockRejectedValueOnce(lost);
+            render(<StructureTab />);
+            await userEvent.click(
+              await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
+            );
+          },
+          "Could not check where microservice reaches. Nothing was saved.",
+        ],
+      ])("says nothing was saved when the reach of %s cannot be read", async (_action, press, said) => {
+        signInOrgAdmin();
+        await press();
+        await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(`${said} Lost connection to Loom.`, lost));
+        expect(toastError).not.toHaveBeenCalled();
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(api.applyOntology).not.toHaveBeenCalled();
+      });
+
+      // Fails if Accept all words a refusal of its plan, which the apply would meet too, as a
+      // reach it could not read, or a failed apply, which may have saved, as one that saved
+      // nothing; or if the lead-in ends with a full stop before the failure's colon.
+      const rolloutIncomplete = new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "rollout incomplete",
+        detail: { reason: "rollout_incomplete" },
+      });
+      it.each([
+        ["its plan is refused", rolloutIncomplete, false],
+        ["its apply fails", lost, true],
+      ])("says the change's own failure when %s", async (_case, err, asks) => {
+        pendingStarter();
+        if (asks) vi.mocked(api.applyOntology).mockRejectedValueOnce(err);
+        else vi.mocked(api.planOntology).mockRejectedValueOnce(err);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+        await waitFor(() =>
+          expect(toastError).toHaveBeenCalledWith("Could not accept the terms from engineering@1", err),
+        );
+        expect(toastErrorLine).not.toHaveBeenCalled();
+        expect(confirmAction).toHaveBeenCalledTimes(asks ? 1 : 0);
+        expect(api.applyOntology).toHaveBeenCalledTimes(asks ? 1 : 0);
       });
     });
   });

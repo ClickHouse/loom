@@ -1125,7 +1125,11 @@ export const DOCS_TEXT = {
   "ui.structure.bulk.accepted": "Accepted {n} terms from {starter}.",
   "ui.structure.bulk.accepted_one": "Accepted 1 term from {starter}.",
   "ui.structure.bulk.nothing": "Nothing to accept: no term from {starter} is still pending in {namespace}.",
-  "ui.structure.bulk.failed": "Could not accept the terms from {starter}.",
+  // A lead-in: the failure's words follow it after a colon.
+  "ui.structure.bulk.failed": "Could not accept the terms from {starter}",
+  // An org Accept all whose export or plan, which read its reach, failed short of a refusal:
+  // only they were sent. The failure's words follow, worded as a read.
+  "ui.structure.bulk.reach_failed": "Could not check where the terms from {starter} reach. Nothing was accepted.",
   // Where a file or a starter last set a term, on its row, and the latest file applied.
   "ui.structure.source_file": "Applied from {source}",
   "ui.structure.source_file_at": "Applied from {source} at {commit}",

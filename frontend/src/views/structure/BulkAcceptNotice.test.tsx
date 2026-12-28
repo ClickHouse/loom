@@ -193,11 +193,13 @@ describe("BulkAcceptNotice", () => {
     expect(vi.mocked(confirmAction).mock.calls[0][0].title).toBe("Accept 2 terms from customer@1?");
   });
 
+  // Fails if a namespace's failure is handed up as one met while an org reach was read: a
+  // namespace's Accept all reads no reach.
   it("hands a failure to the page with its starter", async () => {
     vi.mocked(exportOntology).mockRejectedValue(new Error("down"));
     const { onFailed, onAccepted } = show();
     await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
-    await waitFor(() => expect(onFailed).toHaveBeenCalledWith(expect.any(Error), "engineering@1"));
+    await waitFor(() => expect(onFailed).toHaveBeenCalledWith(expect.any(Error), "engineering@1", false));
     expect(onAccepted).not.toHaveBeenCalled();
   });
 
@@ -283,6 +285,27 @@ describe("BulkAcceptNotice", () => {
       await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
       await waitFor(() => expect(inNamespace.onAccepted).toHaveBeenCalled());
       expect(inNamespace.onChecking).not.toHaveBeenCalled();
+    });
+
+    // Fails if the page cannot tell a failed export or plan, the reach read that saved
+    // nothing, from a failed apply, which may have saved.
+    it("tells the page whether a failure came while the reach was read", async () => {
+      const lost = new TypeError("Failed to fetch");
+      vi.mocked(exportOntology).mockRejectedValueOnce(lost);
+      const first = show(null, ORG_ENTRIES, org);
+      await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+      await waitFor(() => expect(first.onFailed).toHaveBeenCalledWith(lost, "engineering@1", true));
+      expect(first.onChecking.mock.calls).toEqual([[true], [false]]);
+      expect(confirmAction).not.toHaveBeenCalled();
+      cleanup();
+      vi.clearAllMocks();
+      const plan = serves([{ kind: "entity_type", name: "team", status: "pending" }], 1);
+      vi.mocked(planOntology).mockResolvedValue({ ...plan, reach });
+      vi.mocked(applyOntology).mockRejectedValueOnce(lost);
+      const second = show(null, ORG_ENTRIES, org);
+      await userEvent.click(screen.getByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+      await waitFor(() => expect(second.onFailed).toHaveBeenCalledWith(lost, "engineering@1", false));
+      expect(confirmAction).toHaveBeenCalledTimes(1);
     });
 
     it("applies nothing when the admin declines the reach", async () => {
