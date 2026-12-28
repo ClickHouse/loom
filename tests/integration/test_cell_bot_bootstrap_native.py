@@ -293,6 +293,21 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
                 "max_agents": 1000,
                 "max_access_token_s": machines.TOKEN_TTL,
                 "platform_admin": True,
+                # A bot created with no flag holds none.
+                "read_only": False,
+                "grants_only": False,
+                "grants_only_max_role": "",
+                "acting_for": "",
+                "require_audience": False,
+                "companion_writer": "",
+                "declares_derivation": False,
+                "isolates_contexts": False,
+                "delegation": "",
+                "public_client": False,
+                "client_id_url": "",
+                "redirect_uris": [],
+                "reads_as": [],
+                "audience_groups": [],
             }
         rows = await ch.query_all(
             "SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash, token_id "
@@ -315,6 +330,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
                 "issuer": "",
                 "max_access_token_s": machines.TOKEN_TTL,
                 "platform_admin": True,
+                "flags": {},
             }
             assert audit.row_matches_hash(row)
         retired = await ch.query_all(
