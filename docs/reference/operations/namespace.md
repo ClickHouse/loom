@@ -310,7 +310,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `mine_uploads` | `bool \| None` | Whether decisions are mined from its uploads; None when not found. |
 | `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
 | `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
-| `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
+| `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. |
 | `facet_person_grouping` | `Literal['allow', 'deny'] \| None` | `deny` when facet counts and facets group_by over person-typed fields are refused here (a stored value this build does not know reads as deny), else `allow`; None when not found. |
 | `label_person_writes` | `bool \| None` | Whether people's writes here are labelled from their runs' reads (`label_person_writes`); None when not found, or when the label settings could not be read. |
 | `recall_per_item` | `Literal['', 'any', 'people', 'off'] \| None` | A collection's limit on the per-item content a clamped recall read serves (`collection.settings_set`): `any`, `people` or `off`, '' for the deployment default (a stored value this build does not know reads as off); None when not found. |

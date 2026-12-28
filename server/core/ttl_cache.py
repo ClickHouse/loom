@@ -236,6 +236,8 @@ CACHE_NAMES = frozenset(
         "knowledge.boilerplate.unread",
         "knowledge.catalog_tags",
         "knowledge.cluster_skips",
+        "knowledge.content_corpus",
+        "knowledge.content_terms",
         "knowledge.copy_stamps",
         "knowledge.copy_stamps_changed",
         "knowledge.coverage_mining_queued",

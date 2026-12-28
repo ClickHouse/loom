@@ -1107,6 +1107,21 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
+    # Recounts the term counts of each content namespace marked after a retried or lost
+    # count write, from the postings of its live versions (Postgres authority: content
+    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
+    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
+    # time in a namespace's first walk is followed by the next after the behind interval.
+    _Worker(
+        "content_recount",
+        "server.knowledge.workers.content_recount",
+        None,
+        "knowledge_content_recount_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        behind_interval="knowledge_content_recount_behind_interval_seconds",
+        max_pass_setting="knowledge_content_recount_pass_seconds",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
@@ -1672,6 +1687,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.app.ingest_jobs.offered",
+    ),
+    "content_recount": _picks(
+        "server.knowledge.app.content_recount.recount",
+        "server.knowledge.app.content_recount._marked",
     ),
     "projection_repair": _picks(
         (

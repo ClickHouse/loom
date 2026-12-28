@@ -273,6 +273,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "tombstones a removed document still live, keeping its label columns, then "
             "deletes its versions",
         ),
+        "content_recount": (
+            "no_content",
+            "writes a content shard's term counts and clears its recount marks, no labelled table",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "

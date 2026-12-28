@@ -1,0 +1,429 @@
+"""The daily recount of content namespaces' term counts
+(docs/architecture/content-shards.md#the-daily-recount).
+
+A marked namespace is recounted a step at a time: a term range read in one statement, and
+each heavy term in it read a document-key slice at a time. A step's corrections are written
+once `knowledge_content_recount_settle_s` has passed since its reads, less the keys held by
+a document written meanwhile: a batch between its count insert and its head insert at a
+read makes those keys read wrong. A step during which any document was written is held:
+its range is read again once the namespace's walk through its steps ends. A namespace's
+sweep, its walks, may span passes; the mark is cleared when a walk holds nothing back. Each
+pass starts after the namespace the last one ended on, so every marked namespace has its
+turn, and reads the walks through held steps after every first walk."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import time
+from collections import deque
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from server.core import ch, content_directory, content_placement, org_registry
+from server.knowledge.domain.content_postings import (
+    LAST_TERM,
+    RecountStep,
+    TermCount,
+    key_slices,
+    recount_steps,
+)
+from server.knowledge.store import content_postings as store
+from server.settings import settings
+from server.workers import pass_context
+
+Corrections = dict[tuple[int, int], tuple[int, int]]
+# Term ranges, each as its first and last term.
+Ranges = list[tuple[int, int]]
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_WHOLE: Ranges = [(0, LAST_TERM)]
+# A walk keeps this many runs of held steps at most; more are joined into one run from the
+# first held term to the last.
+# not a setting: it bounds a sweep's entry in the pass's cursor (`pass_context.MAX_CURSOR`)
+_HELD_RUNS = 8
+
+
+@dataclass
+class Result:
+    # Namespaces whose sweep ended with a walk that held nothing: their marks are cleared.
+    recounted: int = 0
+    # Corrections held back because a document written while the pass read them holds
+    # their key: a later walk reads them again.
+    held: int = 0
+    # Steps held because a document was written while the pass read them, with or without
+    # a correction held back.
+    held_steps: int = 0
+    # The `term_df` rows inserted as corrections.
+    corrections: int = 0
+    # The age in seconds of the oldest mark the pass leaves standing.
+    oldest_mark_s: int = 0
+
+    def as_dict(self) -> dict[str, int]:
+        return {
+            "recounted": self.recounted,
+            "held": self.held,
+            "held_steps": self.held_steps,
+            "corrections": self.corrections,
+            "oldest_mark_s": self.oldest_mark_s,
+        }
+
+
+def _ms(at: datetime) -> int:
+    """`at` in epoch milliseconds."""
+    return (store.as_utc(at) - _EPOCH) // timedelta(milliseconds=1)
+
+
+@dataclass
+class _Marked:
+    """A marked namespace of one shard as a pass works through it."""
+
+    shard: int
+    client: ch.ContentShardClient
+    mark: store.Mark
+    # Its `placement` row's generation, which must stay `active` for the pass to write.
+    generation: int
+    # The term ranges the sweep has still to read, in order: the whole term space, then the
+    # ranges of the steps the walk through it held.
+    todo: Ranges = field(default_factory=lambda: list(_WHOLE))
+    # The ranges of the steps this walk held, adjacent ones joined.
+    held: Ranges = field(default_factory=list)
+    # The walk reads what an earlier one held.
+    retry: bool = False
+    # A statement failed, or the namespace may no longer be written: the pass leaves it.
+    stopped: bool = False
+    cleared: bool = False
+    # The pass moved the sweep past a step.
+    moved: bool = False
+
+    @property
+    def key(self) -> tuple[int, int, int]:
+        return (self.shard, self.mark.org_id, self.mark.ns_id)
+
+    def passed(self, step: RecountStep, held: bool) -> None:
+        """Move the sweep past `step`, keeping its range to read again when it is held; a
+        walk that ends having held some is followed by one through what it held."""
+        self.moved = True
+        _, hi = self.todo[0]
+        if step.hi < hi:
+            self.todo[0] = (step.hi + 1, hi)
+        else:
+            del self.todo[0]
+        if held:
+            if self.held and self.held[-1][1] + 1 == step.lo:
+                self.held[-1] = (self.held[-1][0], step.hi)
+            else:
+                self.held.append((step.lo, step.hi))
+            if len(self.held) > _HELD_RUNS:
+                self.held = [(min(r[0] for r in self.held), max(r[1] for r in self.held))]
+        if not self.todo and self.held:
+            self.todo, self.held, self.retry = self.held, [], True
+
+
+@dataclass
+class _Step:
+    """A step as read, waiting for its check."""
+
+    ns: _Marked
+    step: RecountStep
+    corrections: Corrections
+    # When (the shard's clock, epoch milliseconds) its first statement was sent.
+    began_ms: int
+    # When (monotonic) a batch in flight at any of its reads has landed.
+    due: float
+
+
+async def _marked(shard: int, c: ch.ContentShardClient, refused: Collection[str]) -> list[_Marked]:
+    """The shard's marks of `active` namespaces whose org takes work now."""
+    found = [m for m in await store.marks(c) if org_registry.takes_work(m.org, refused)]
+    out: list[_Marked] = []
+    for org_id in sorted({m.org_id for m in found}):
+        mine = [m for m in found if m.org_id == org_id]
+        placed = await content_placement.rows(c, org_id, [m.ns_id for m in mine])
+        for m in mine:
+            row = placed.get(m.ns_id)
+            if row is not None and row.state == "active":
+                out.append(_Marked(shard, c, m, row.generation))
+    return out
+
+
+async def _writable(ns: _Marked) -> bool:
+    """Read just before a write: the org still takes work and the namespace's `placement`
+    row is still `active` at the generation the pass read."""
+    if not org_registry.takes_work(ns.mark.org, await org_registry.work_refused()):
+        return False
+    m = ns.mark
+    row = (await content_placement.rows(ns.client, m.org_id, [m.ns_id])).get(m.ns_id)
+    return row is not None and row.state == "active" and row.generation == ns.generation
+
+
+def _ranges(value: Any) -> Ranges:
+    """A cursor's list of term ranges; ValueError for anything else."""
+    if not isinstance(value, list):
+        raise ValueError("not a list of term ranges")
+    out = [(int(lo), int(hi)) for lo, hi in value]
+    if not all(0 <= lo <= hi <= LAST_TERM for lo, hi in out):
+        raise ValueError("not a list of term ranges")
+    return out
+
+
+def _resume(marked: list[_Marked]) -> list[_Marked]:
+    """`marked` in the order the pass takes them, each with the sweep the cursor kept for it
+    when its mark is the same: the first walks, then the walks through held steps, each
+    from the namespace after the one the last pass ended on."""
+    by_key = {ns.key: ns for ns in marked}
+    sweeps = pass_context.resume_key("sweeps")
+    for row in sweeps if isinstance(sweeps, list) else ():
+        try:
+            shard, org_id, ns_id, marked_ms, *walk = row
+            ns = by_key.get((int(shard), int(org_id), int(ns_id)))
+            if ns is None or int(marked_ms) != _ms(ns.mark.ins_time):
+                continue
+            todo, held, retry = walk or (_WHOLE, [], True)
+            todo, held = _ranges(todo), _ranges(held)
+        except (TypeError, ValueError):
+            continue
+        if todo:
+            ns.todo, ns.held, ns.retry = todo, held, bool(retry)
+    order = sorted(marked, key=lambda ns: ns.key)
+    try:
+        after = tuple(int(x) for x in pass_context.resume_key("after"))
+    except (TypeError, ValueError):
+        after = ()
+    i = next((i for i, ns in enumerate(order) if ns.key > after), 0)
+    # A walk through held steps comes last: read in a pass that the first walks leave
+    # behind, it would run every behind interval.
+    return sorted(order[i:] + order[:i], key=lambda ns: ns.retry)
+
+
+def _entry(ns: _Marked) -> list[Any]:
+    """A sweep in the cursor: its namespace and mark, then its walk, which a walk through
+    held steps over the whole term space leaves out."""
+    entry = [*ns.key, _ms(ns.mark.ins_time)]
+    if ns.retry and ns.todo == _WHOLE and not ns.held:
+        return entry
+    return [*entry, ns.todo, ns.held, int(ns.retry)]
+
+
+def _leave_cursor(order: list[_Marked], last: _Marked | None) -> None:
+    """The namespace the pass ended on, which the next pass starts after, and each sweep
+    left unfinished. A full cursor drops the walks through held steps first and the
+    namespace the pass ended on last; a dropped sweep starts over as a first walk."""
+    after = list(last.key) if last is not None else pass_context.resume_key("after")
+    unfinished = sorted(
+        (ns for ns in order if ns.todo and (ns.todo != _WHOLE or ns.held or ns.retry)),
+        key=lambda ns: (ns is not last, ns.retry),
+    )
+    room = pass_context.MAX_CURSOR - len(json.dumps({"after": after, "sweeps": []}))
+    sweeps: list[list[Any]] = []
+    for ns in unfinished:
+        entry = _entry(ns)
+        # The entry and the separator before it.
+        room -= len(json.dumps(entry)) + 2
+        if room < 0:
+            break
+        sweeps.append(entry)
+    pass_context.set_cursor(json.dumps({"after": after, "sweeps": sweeps}))
+
+
+def _room() -> float:
+    """The seconds the pass can still spend reading: what is left but the settle wait."""
+    return pass_context.time_left() - settings.knowledge_content_recount_settle_s
+
+
+@contextmanager
+def _until(deadline: float) -> Iterator[None]:
+    """A statement that ends by `deadline` (monotonic); outside a supervised pass, which has
+    no deadline, the read class's."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("the recount step ran out of time")
+    if math.isinf(left):
+        yield
+        return
+    with ch.statement_timeout(left):
+        yield
+
+
+async def _read(ns: _Marked, step: RecountStep, deadline: float) -> Corrections:
+    """A step's corrections: its term range in one statement, and each heavy term's counts
+    summed over its document-key slices, less what `term_df` holds of it."""
+    c, org_id, ns_id = ns.client, ns.mark.org_id, ns.mark.ns_id
+    heavy = [term for term, _ in step.heavy]
+    with _until(deadline):
+        rows = await store.recount(c, org_id, ns_id, step.lo, step.hi, heavy)
+    out = {(r.term, r.bucket): (r.chunks, r.postings) for r in rows}
+    for term, slices in step.heavy:
+        live: dict[int, tuple[int, int]] = {}
+        for first, last in key_slices(slices):
+            pass_context.check_stop()
+            with _until(deadline):
+                found = await store.term_slice(c, org_id, ns_id, term, first, last)
+            for bucket, (chunks, postings) in found.items():
+                had = live.get(bucket, (0, 0))
+                live[bucket] = (had[0] + chunks, had[1] + postings)
+        with _until(deadline):
+            held = await store.heavy_term_df(c, org_id, ns_id, term)
+        for bucket in live.keys() | held.keys():
+            want, have = live.get(bucket, (0, 0)), held.get(bucket, (0, 0))
+            if want != have:
+                out[term, bucket] = (want[0] - have[0], want[1] - have[1])
+    return out
+
+
+def _token(item: _Step, rows: Sequence[TermCount]) -> str:
+    """The corrections' deduplication token: the namespace, its mark, the read and the
+    corrections, so a retried insert of them adds nothing and a later read's never matches
+    it."""
+    m = item.ns.mark
+    digest = hashlib.sha256(repr(sorted(rows)).encode()).hexdigest()[:32]
+    return (
+        f"term_df:recount:{m.org_id}:{m.ns_id}:{_ms(m.ins_time)}:{item.began_ms}:"
+        f"{item.step.lo}:{digest}"
+    )
+
+
+async def _check(item: _Step, result: Result) -> None:
+    """Write the step's corrections, except for keys held by a document whose head changed
+    since `began_ms - settle`: its batch may have been in flight during the read. Any such
+    change holds the step, since a batch in flight can also cancel a key's drift so that it
+    reads as no correction."""
+    ns, m = item.ns, item.ns.mark
+    since = item.began_ms - round(settings.knowledge_content_recount_settle_s * 1000)
+    written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
+    held: set[tuple[int, int]] = set()
+    if written and item.corrections:
+        held = await store.touched(ns.client, m.org_id, m.ns_id, list(item.corrections), since)
+    rows = [
+        TermCount(m.org_id, m.ns_id, term, bucket, *found)
+        for (term, bucket), found in sorted(item.corrections.items())
+        if (term, bucket) not in held
+    ]
+    if rows:
+        if not await _writable(ns):
+            ns.stopped = True
+            return
+        await store.insert_term_counts(ns.client, rows, _token(item, rows))
+        result.corrections += len(rows)
+    result.held += len(held)
+    if written:
+        result.held_steps += 1
+    ns.passed(item.step, held=written)
+
+
+async def _finish(item: _Step, result: Result) -> None:
+    if item.ns.stopped:
+        return
+    try:
+        await _check(item, result)
+    except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+        item.ns.stopped = True
+        pass_context.note_failure(e, f"content namespace {item.ns.mark.ns_id}")
+
+
+@dataclass
+class _Reads:
+    """The pass's reads: the steps waiting for their checks, the longest step read so far,
+    and the namespace whose walk the time ran out in."""
+
+    pending: deque[_Step]
+    longest: float = 0.0
+    cut: _Marked | None = None
+
+    async def finish_due(self, result: Result) -> None:
+        while self.pending and self.pending[0].due <= time.monotonic():
+            await _finish(self.pending.popleft(), result)
+
+
+async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
+    """Read the steps of the namespace's walk from where it stands while the pass has time
+    for them and the checks after them; whether it read one."""
+    m = ns.mark
+    span = settings.knowledge_content_recount_range_postings
+    found = await store.plan(ns.client, m.org_id, m.ns_id, span)
+    read = False
+    steps = (
+        step
+        for lo, hi in list(ns.todo)
+        for step in recount_steps(found.postings, found.heavy, span, lo, hi)
+    )
+    for step in steps:
+        await reads.finish_due(result)
+        if ns.stopped:
+            break
+        if _room() <= 2 * reads.longest:
+            reads.cut = ns
+            break
+        pass_context.check_stop()
+        began, began_ms = time.monotonic(), await store.now_ms(ns.client)
+        corrections = await _read(ns, step, began + _room() / 2)
+        read = True
+        reads.longest = max(reads.longest, time.monotonic() - began)
+        due = time.monotonic() + settings.knowledge_content_recount_settle_s
+        reads.pending.append(_Step(ns, step, corrections, began_ms, due))
+    return read
+
+
+async def recount(shards: Sequence[int] | None = None) -> Result:
+    """One pass over `shards`, every registered content shard by default."""
+    result = Result()
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return result
+    if shards is None:
+        shards = sorted((await content_directory.registry()).shards)
+    marked: list[_Marked] = []
+    for shard in shards:
+        pass_context.check_stop()
+        try:
+            marked += await _marked(shard, await content_directory.client(shard), refused)
+        except Exception as e:  # noqa: BLE001 — one unreachable shard must not stop the others
+            pass_context.note_failure(e, f"content shard {shard}")
+    if not marked:
+        pass_context.mark_idle()
+        return result
+    order = _resume(marked)
+    reads = _Reads(deque())
+    last: _Marked | None = None
+    for ns in order:
+        if reads.cut is not None:
+            break
+        try:
+            if await _sweep(ns, reads, result):
+                last = ns
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+            # The steps it read are still checked; its sweep stops at the one that failed.
+            last = ns
+            pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
+        _leave_cursor(order, last)
+    while reads.pending:
+        await asyncio.sleep(max(reads.pending[0].due - time.monotonic(), 0.0))
+        pass_context.check_stop()
+        await _finish(reads.pending.popleft(), result)
+        _leave_cursor(order, last)
+    for ns in order:
+        if ns.todo or ns.stopped:
+            continue
+        try:
+            if await _writable(ns):
+                await store.clear_mark(ns.client, ns.mark)
+                ns.cleared = True
+                result.recounted += 1
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+            pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
+    _leave_cursor(order, last)
+    result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
+    # Behind only when the time ran out in a first walk. A walk through held steps is not
+    # behind, since under steady writes a sooner read would hold its steps again. A failed
+    # namespace or shard does not cancel the behind wait of a pass that moved a walk; a pass
+    # that moved none, as when every read or every insert failed, waits the partial retry.
+    if reads.cut is not None and not reads.cut.retry:
+        pass_context.mark_behind(despite_failures=any(ns.moved for ns in order))
+    return result
+
+
+__all__ = ["Result", "recount"]
