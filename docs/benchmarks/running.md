@@ -2154,13 +2154,15 @@ graph's cell at the `ef` and rescore multiplier the `graph` leg chose for every 
 and the metadata-filtered p95 the slowest filter on either method of the chosen filter
 cell. The lexical and literal targets read those legs' p95 and CPU, the cold vector
 target the slowest method's p95 over the cold leg's restarts, and the sync rate the
-documents an hour the `backfill` leg wrote. A target no leg measured reads
-`measured: null` and is not met, and eleven targets are read from no leg yet (`SOURCES`
-in `bench/documents_scale_class.py` reads them as unmeasured): `knowledge_p95_ms`,
-`knowledge_p99_ms`, `unfiltered_p95_ms`, `permission_filtered_p95_ms`, `link_depth1_ms`,
-`link_3hop_ms`, `backfill_days`, `memory_search_p95_ms`, `code_search_p95_ms`,
-`conversations_p95_ms` and `other_p95_ms`. So no class run reads admissible until legs
-measure them. A run whose verdict is not `pass`, as when a sweep left a setting moved,
+documents an hour the `backfill` leg wrote. The knowledge targets read the load mix's
+`search.plain` p95 and p99, the permission-filtered target its `search.permissioned`
+p95, and the link targets its `links.depth1` and `links.walk3` p95, each the worst over
+every leg the mix ran beside; the report's `mix` keeps each entry's worst p95 and p99
+and the count of windows that measured it. A target nothing measured reads
+`measured: null` and is not met, and six targets are read from nothing yet (`SOURCES`
+in `bench/documents_scale_class.py` reads them as unmeasured): `unfiltered_p95_ms`,
+`backfill_days`, `memory_search_p95_ms`, `code_search_p95_ms`, `conversations_p95_ms`
+and `other_p95_ms`. So no class run reads admissible until legs measure them. A run whose verdict is not `pass`, as when a sweep left a setting moved,
 is not admissible either. Only when a report reads `admissible: true` does the run print
 `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`

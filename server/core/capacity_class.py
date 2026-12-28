@@ -182,6 +182,11 @@ class Observed:
     # The active namespaces.
     namespaces: int
 
+    def of(self, kind: BoundKind) -> int:
+        """The figure a bound of `kind` is judged on."""
+        figure: int = getattr(self, kind)
+        return figure
+
 
 def parse_reading(reading: Mapping[str, Any]) -> Observed:
     """A `READING_SQL` row as the deployment's size; a missing figure reads 0."""
@@ -215,12 +220,12 @@ class Judgement:
 
 def _shares(c: ClassName, seen: Observed) -> list[tuple[float, BoundKind, int]]:
     """The share of each bound in force at class `c`, in `BOUND_KINDS` order."""
-    return [(getattr(seen, kind) / bound, kind, bound) for kind, bound in IN_FORCE[c].items()]
+    return [(seen.of(kind) / bound, kind, bound) for kind, bound in IN_FORCE[c].items()]
 
 
 def _exceeds(c: ClassName, k: BoundKind, seen: Observed) -> bool:
     """Whether the deployment is above class `c`'s bound in force of kind `k`."""
-    return int(getattr(seen, k)) > IN_FORCE[c][k]
+    return seen.of(k) > IN_FORCE[c][k]
 
 
 def _fits(c: ClassName, seen: Observed) -> bool:
@@ -341,13 +346,13 @@ def detail(j: Judgement) -> str:
             "admits one; " + next_run(j)
         )
     others = "".join(
-        f"; {kind} {getattr(j.observed, kind):,} of {bound:,}"
+        f"; {kind} {j.observed.of(kind):,} of {bound:,}"
         for kind, bound in IN_FORCE[j.admitted].items()
         if kind != j.bound_used
     )
     return (
         f"{j.admitted} admitted; bound used: {j.bound_used} {j.bound:,}; observed "
-        f"{getattr(j.observed, j.bound_used):,} ({percent(j.share)}%){others}"
+        f"{j.observed.of(j.bound_used):,} ({percent(j.share)}%){others}"
     )
 
 
