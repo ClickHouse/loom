@@ -61,6 +61,10 @@ For a `_CENSUS` table:
   namespace-only table (then it is counted only in namespace-scope erasures).
 - `ns_pred` is the namespace-scope predicate for a table the `namespace` column alone does
   not scope; `"1"` counts it org-wide.
+- `ns_also` ORs into the namespace-scope predicate the rows of the scope that its
+  `namespace` column does not name, while that column still holds the namespace's own
+  rows: a derived shadow's clusters, which its target holds (`SHADOW_CLUSTERS_EQ`). The
+  owner step deletes by the same predicate (`CENTROIDS_NS_EQ`).
 - `sequential` counts the table with sequential consistency, so a replica behind an
   acknowledged write cannot count zero while the row is there.
 - `session_step` names the owner step in the session scope, where the census finds the

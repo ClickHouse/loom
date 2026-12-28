@@ -264,7 +264,7 @@ type QueueTab =
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
-    "Check whether two similar memories disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
+    "Open a key to read the full memory. Choose which one to keep, or allow both if they apply in different situations.",
   exceptions: "An exception keeps two memories or definitions that disagree. Remove it to check the pair again.",
   stewardship:
     "An admin sets the schedule, for example to check a refund policy every 90 days. The owner follows up when it’s due. Any signed-in writer or admin can review it. Review history shows who checked each version.",
@@ -1520,6 +1520,11 @@ function conflictsOf(rows: ConflictRow[]): QueuedConflict[] {
   });
 }
 
+function hasOtherReferences(row: ConflictRow | undefined): boolean {
+  if (!row) return false;
+  return !!row.conflict_with_hidden || new Set(row.conflict_with.filter((id) => id && id !== row.memory_id)).size > 1;
+}
+
 /** Where the selection at `i` of `before` sits in `after`: the same conflict, else the next
  *  line from `i` on that is still listed, or else keeps one of its memories (a line whose key
  *  changed when a partner loaded or left), else the last line. */
@@ -1567,6 +1572,7 @@ type Comparison = Pick<ConflictRow, "memory_id" | "memory_key" | "value" | "sens
 
 /** A key can identify more than one writer's memory. */
 function comparisonLabel(row: Comparison, other?: Comparison): string {
+  if (!row.memory_key.trim()) return `Memory ${row.memory_id}`;
   if (row.memory_key !== other?.memory_key) return row.memory_key;
   const preview = (r: Comparison) =>
     r.sensitivity === "high" || r.value == null ? "" : truncate(formatValue(r.value), 54);
@@ -1842,6 +1848,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const [total, setTotal] = useState<ConflictCount | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
+  const [allFor, setAllFor] = useState<string | null>(null);
   // A lookup can display B before the queue lists it. Check that copy against the advice too.
   const [peerRead, setPeerRead] = useState<MemoryById | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
@@ -1906,6 +1913,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
     visit.current += 1;
     setQueueFor(queueKey);
     setSwapped(null);
+    setAllFor(null);
     setPeerRead(null);
     setDraft(null);
     setLastDecision(null);
@@ -2572,6 +2580,21 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
     }
   };
 
+  // References to already settled rows need no refresh. A peer on
+  // a later page can still have a live comparison with the winner.
+  const mayStillBeOpen = (id: string, settled: string) => {
+    const row = byId.get(id);
+    if (!row) return false;
+    return (
+      !!row.conflict_with_hidden ||
+      row.conflict_with.some((other) => {
+        if (other === settled || other === id || !other) return false;
+        const peer = byId.get(other);
+        return peer ? peer.conflict_with.includes(id) : next !== null;
+      })
+    );
+  };
+
   const acceptSelected = async () => {
     const signal = queueSignal.current;
     const batch = batchNow.current;
@@ -2625,8 +2648,11 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       );
       if (result.resolved) {
         setBacklog(null);
-        // The kept memory is active even if it names a third memory. Only that
-        // third memory can still need review.
+        // A winner can still be flagged against somebody else.
+        if (accepted.some((r) => mayStillBeOpen(r.memory_id, r.peer_id))) {
+          reread(false);
+          return;
+        }
         if (gone.has(current.memory_id)) setDraft(null);
         const dropped = removeResolvedRows(gone);
         if (dropped.memories > 0) setLastDecision("uncounted");
@@ -2673,9 +2699,11 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const multiple = !cut && (alsoWith.length > 0 || current.conflict_with_hidden === true);
   // Only the conflict list proves that the two memories name each other. A read by
   // id can show B's value, but cannot justify a decision scoped to B.
-  const pair = !multiple && !restate ? other : undefined;
+  const chooseScope = multiple && !!other && !restate;
+  const group = JSON.stringify([selection, current.memory_id, reload]);
+  const allConflicts = (!other && !cut && !restate) || (multiple && (!chooseScope || allFor === group));
+  const pair = !allConflicts && !restate ? other : undefined;
   const unpaired = !cut && !restate && !other && !multiple;
-  const allConflicts = multiple || unpaired;
   // A late reply, a page of peers or a swap can change what the next decision
   // means. Never record a reason written for another comparison.
   draftScope = JSON.stringify([selection, current.memory_id, peerId, allConflicts, !!restate]);
@@ -2729,11 +2757,14 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
     if (decision === "contract") {
       const resting = restingNow(identity, [current.memory_key]);
       const scope = pair && peerLabel ? `${peerLabel} stays. ` : "";
-      const settles = allConflicts
-        ? " This settles all open conflicts involving A. Only A is deleted. Memories still flagged against A become active."
-        : restate
-          ? " Any memories still flagged against A since you opened this page become active."
-          : "";
+      const settles =
+        multiple && pair
+          ? " Deleting A removes it from every comparison. The remaining memories can still need review."
+          : allConflicts
+            ? " This settles all open conflicts involving A. Only A is deleted. Other conflicts between the remaining memories stay open."
+            : restate
+              ? " This removes A from any new conflicts. Other disagreements can still need review."
+              : "";
       const yes = await confirmAction({
         signal: confirming,
         title: `Delete ${targetLabel}?`,
@@ -2744,6 +2775,14 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         danger: true,
       });
       if (!yes) return;
+    } else if (pair && decision === "revise" && hasOtherReferences(pair)) {
+      const yes = await confirmAction({
+        signal: confirming,
+        title: "Keep A and retire B?",
+        message: `Keeping ${targetLabel} retires ${peerLabel} from all its comparisons. Other disagreements involving A stay open.`,
+        confirmLabel: "Keep A and retire B",
+      });
+      if (!yes) return;
     } else if (allConflicts) {
       const keep = decision === "revise";
       const yes = await confirmAction({
@@ -2751,7 +2790,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         title: keep ? "Keep A in all its open conflicts?" : "Allow all related memories?",
         message: keep
           ? `Keeping ${targetLabel} retires every memory still flagged against it, including any outside this comparison.`
-          : `This keeps ${targetLabel} and settles all open conflicts involving A. Memories still flagged against A become active. Loom can save exceptions for pairs with two different, nonempty keys. An exception can cover any text under those keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
+          : `This keeps ${targetLabel} and settles all open conflicts involving A. Other disagreements between the remaining memories stay open. Loom can save exceptions for pairs with two different, nonempty keys. An exception can cover any text under those keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes) return;
@@ -2809,6 +2848,24 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           ),
           "ok",
         );
+      }
+      // A surviving peer can move ahead of the page cursor. An empty
+      // page already refills from the top with the count from this write.
+      const keptHere = rows.filter((row) => !gone.has(row.memory_id)).length;
+      const checkUnseen = next !== null && (res.total == null || res.total > keptHere);
+      const checkPeer = (id: string) =>
+        id !== current.memory_id &&
+        (mayStillBeOpen(id, current.memory_id) || (checkUnseen && !byId.has(id) && !!res.affected_versions?.[id]));
+      if (
+        queueNow.current === myQueue &&
+        !queueSignal.current?.aborted &&
+        res.total !== 0 &&
+        keptHere > 0 &&
+        ((pair && decision !== "contract" && mayStillBeOpen(current.memory_id, pair.memory_id)) ||
+          (decision !== "revise" && res.affected_memory_ids.some(checkPeer)))
+      ) {
+        reread(!sameVisit);
+        return;
       }
       // A previously unloaded peer can already belong to a new pair.
       // Reconcile the whole comparison before offering another decision.
@@ -2881,9 +2938,6 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       <div className="mb-3 text-sm text-text-muted tabular">
         Conflict {at + 1}
         {held !== null && ` of ${held.toLocaleString()}`} · resolve in order
-      </div>
-      <div className="mb-3 text-sm text-text-muted">
-        These memories may disagree about the same fact. Compare their values and open either key for the full memory.
       </div>
       <BacklogSummary backlog={backlog} />
       {wholeNamespace && !suggestionsAsked && (
@@ -3018,6 +3072,47 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       )}
       {bulkOutcome}
       <Panel>
+        <section
+          ref={comparison}
+          aria-label="Compare memories"
+          tabIndex={-1}
+          className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4 outline-none"
+        >
+          <Side
+            beginLookup={beginLookup}
+            label="A · this memory"
+            memoryId={current.memory_id}
+            memKey={current.memory_key}
+            value={current.value}
+            pinned={current.pinned}
+            writtenAt={current.created_at}
+            order={current.claim_order}
+            sensitive={current.sensitivity === "high"}
+          />
+          <PeerSide
+            beginLookup={beginLookup}
+            rows={rows}
+            peerId={peerId}
+            onRead={setPeerRead}
+            focusComparison={() => comparison.current?.focus({ preventScroll: true })}
+            label={
+              restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
+            }
+          />
+        </section>
+        {picked.peer && (
+          <Button
+            type="secondary"
+            htmlType="button"
+            className="mb-4"
+            onClick={() => {
+              setAllFor(null);
+              setSwapped(flip ? null : selection);
+            }}
+          >
+            Swap A and B
+          </Button>
+        )}
         {restate && (
           <p className="m-0 mb-3 text-sm">
             This memory restates the replaced value of <strong>{restate.successorKey}</strong>.
@@ -3026,7 +3121,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         {note && (
           <p className="m-0 mb-3 text-sm">
             This memory also restates the replaced value of <strong>{note.successorKey}</strong>.{" "}
-            {cut ? "It names a memory outside your read scope." : "Deciding it here clears that flag too."}
+            {cut ? "It names a memory outside your read scope." : "This flag clears when A leaves the conflict queue."}
           </p>
         )}
         {unpaired && (
@@ -3064,12 +3159,31 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           </p>
         )}
         {!staleResults && refreshBesideWarning && <div className="mb-3">{refreshConflicts}</div>}
+        {other && hasOtherReferences(other) && !restate && (
+          <p className="m-0 mb-3 text-sm">B names other memories. Swap A and B to check them before retiring B.</p>
+        )}
         {multiple && (
           <div className="mb-3 text-sm">
+            {chooseScope && (
+              <label className="flex items-center gap-2 mb-2">
+                <input
+                  type="checkbox"
+                  checked={allConflicts}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setDraft(null);
+                    setAllFor(event.currentTarget.checked ? group : null);
+                  }}
+                />
+                Apply to all open conflicts involving A
+              </label>
+            )}
             <p className="m-0">
-              {restate
-                ? "Keeping this restatement can also create exceptions for earlier conflicts. Check the other memories named by A."
-                : "This decision applies to all open conflicts involving A. Keeping A retires every memory still flagged against it."}
+              {pair
+                ? "Allow both settles A and B. Keep A retires B. Other disagreements involving A stay open. Drop A deletes it everywhere."
+                : restate
+                  ? "Keeping this restatement can also create exceptions for earlier conflicts. Check the other memories named by A."
+                  : "This decision applies to all open conflicts involving A. Keeping A retires every memory still flagged against it."}
             </p>
             {current.conflict_with_hidden && <p className="m-0">Some related memories are outside your access.</p>}
             {alsoWith.length > 0 && (
@@ -3082,60 +3196,29 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
             )}
           </div>
         )}
-        {!multiple &&
+        {!allConflicts &&
           !cut &&
           peerKey !== undefined &&
           (!current.memory_key || !peerKey || current.memory_key === peerKey) && (
             <p className="m-0 mb-3 text-sm">
-              {pair && "You can keep both memories. "}A saved exception requires two different, nonempty keys.
+              {pair && current.memory_key === peerKey
+                ? "These memories share a key. Open each one to check its writer and session. Allow both settles this pair. An edit can bring it back for review."
+                : "A saved exception requires two different, nonempty keys."}
             </p>
           )}
         {pair && current.memory_key && peerKey && current.memory_key !== peerKey && (
           <p className="m-0 mb-3 text-sm text-text-muted">
-            Allow both usually saves an exception for these two values. Some exceptions cover any text under the keys,
-            even after edits. Check the scope in Exceptions.
+            Allow both usually saves an exception for these values. Check Exceptions to see if it also covers later
+            edits.
           </p>
         )}
         {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
           <p className="m-0 mb-3 text-sm">{REVIEW_REASON[manual.get(selectedPair) ?? "missing"]}</p>
         )}
-        <section
-          ref={comparison}
-          aria-label="Compare memories"
-          tabIndex={-1}
-          className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4 outline-none"
-        >
-          <Side
-            beginLookup={beginLookup}
-            label="A · this memory"
-            memoryId={current.memory_id}
-            memKey={current.memory_key}
-            value={current.value}
-            pinned={current.pinned}
-            writtenAt={current.created_at}
-            order={current.claim_order}
-            sensitive={current.sensitivity === "high"}
-          />
-          <PeerSide
-            beginLookup={beginLookup}
-            rows={rows}
-            peerId={peerId}
-            onRead={setPeerRead}
-            focusComparison={() => comparison.current?.focus({ preventScroll: true })}
-            label={
-              restate ? "B · the value that replaced it" : cut ? "B · a memory outside your read scope" : undefined
-            }
-          />
-        </section>
-        {picked.peer && (
-          <Button
-            type="secondary"
-            htmlType="button"
-            className="mb-4"
-            onClick={() => setSwapped(flip ? null : selection)}
-          >
-            Swap A and B
-          </Button>
+        {(current.memory_key.startsWith("hint:") || peerKey?.startsWith("hint:")) && (
+          <p className="mb-3 text-sm text-text-muted">
+            Loom uses hint: keys for session notes. Open a key to check the exact memory and its writer.
+          </p>
         )}
         <TextAreaField
           ref={reasonField}
@@ -3171,6 +3254,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
             iconLeft="slide-in"
             onClick={() => {
               setDraft(null);
+              setAllFor(null);
               setIndex((i) => Math.min(queued.length - 1, i + 1));
             }}
             disabled={busy || at >= queued.length - 1}
@@ -3251,7 +3335,10 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
             conflicts={queued}
             current={picked.key}
             onPick={(i) => {
-              if (i !== at) setDraft(null);
+              if (i !== at) {
+                setAllFor(null);
+                setDraft(null);
+              }
               setIndex(i);
               comparison.current?.focus();
               comparison.current?.scrollIntoView?.({ block: "nearest" });
@@ -3502,7 +3589,7 @@ function QueueTable({
                 aria-disabled={!picking || undefined}
                 onClick={() => picking && onPick(i)}
               >
-                {peer ? `${comparisonLabel(c, peer)} and ${comparisonLabel(peer, c)}` : c.memory_key}
+                {peer ? `${comparisonLabel(c, peer)} and ${comparisonLabel(peer, c)}` : comparisonLabel(c)}
               </Link>
             ),
           },
@@ -4634,7 +4721,7 @@ function MemoryKey({
   const inspect = useStore((s) => s.inspect);
   const mounted = useMounted();
   const [opening, setOpening] = useState(false);
-  const label = memKey ?? `Related memory ${memoryId.slice(0, 12)}…`;
+  const label = memKey === undefined ? `Related memory ${memoryId.slice(0, 12)}…` : memKey.trim() ? memKey : memoryId;
   const open = async () => {
     const signal = beginLookup();
     setOpening(true);
@@ -4648,7 +4735,7 @@ function MemoryKey({
         !row.found ||
         row.namespace !== namespace ||
         row.memory_id !== memoryId ||
-        !row.memory_key ||
+        typeof row.memory_key !== "string" ||
         (memKey !== undefined && row.memory_key !== memKey) ||
         typeof row.agent !== "string"
       ) {
@@ -4682,7 +4769,9 @@ function MemoryKey({
       weight="mono"
       data-focus-key={focusKey}
       data-row-open={primary ? "" : undefined}
-      aria-label={kind ? `Open ${kind} memory ${label}` : memKey ? `Open memory ${label}` : `Open ${label}`}
+      aria-label={
+        kind ? `Open ${kind} memory ${label}` : memKey !== undefined ? `Open memory ${label}` : `Open ${label}`
+      }
       aria-disabled={opening || undefined}
       className="max-w-full break-all text-left underline"
       onClick={() => {

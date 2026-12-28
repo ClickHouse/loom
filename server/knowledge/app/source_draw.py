@@ -192,14 +192,19 @@ def _scope_key(src: KnowledgeSource) -> str | Callable[[], str]:
 
 @contextmanager
 def sync_scope(
-    src: KnowledgeSource, *, deadline: float, principal: str = "sync"
+    src: KnowledgeSource,
+    *,
+    deadline: float,
+    principal: str = "sync",
+    credential_id: str | None = None,
 ) -> Iterator[upstream_draw.DrawScope]:
     """The scope of a background turn on `src` that waits for the budget until
-    `deadline` (time.monotonic())."""
+    `deadline` (time.monotonic()), drawn on the source's credential, or on `credential_id`
+    (`upstream_draw.credential_ref`, a presenter's own connection) when one is given."""
     with upstream_draw.scope(
         src.org,
         "sync",
-        credential_id=_scope_key(src),
+        credential_id=_scope_key(src) if credential_id is None else credential_id,
         upstream=src.kind,
         principal=principal,
         declared=declared_of(src),

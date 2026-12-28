@@ -49,19 +49,19 @@ itself, its synced-through time kept, and the turn ends ok unless every reposito
 source holds, withdrawn ones aside, is `no_access`, one the turn did not reach by the
 status it last recorded. A page past the client's byte bound is asked again in smaller
 pages first, and the page after it in a full one. A page of issues, comments or the
-installation's list that fails with a server error or no answer is asked again at half the
-size, down to the operator's floor and a few times at most, with no try starting once the
-pass starts no more work (`server.clients.page_step`); once a page of issues or comments
-is stuck, the turn asks each later one once, so an outage costs it one step-down. A
-listing keeps the size that answered, while an issue's next comment page is asked at the
-full size again. A page of issues still failing leaves its repository `no_access`, `stuck`
-since the first turn that stuck there, with its stamp at the last whole page, so the next
-turn asks the page again; the first page of that listing that answers ends that, and so
-does a turn whose listings of it fail otherwise. A comment page still failing
-makes its issue wait unwritten, so a copy with fewer comments never replaces the stored
-one, and an installation's list still failing is incomplete. The installation's whole list
-is read at most once a full interval; the turns between read it as far as it names the
-source's.
+installation's list that fails with a server error, a body that is not JSON or no answer
+(`github_issues.transient`) is asked again at half the size, down to the operator's floor
+and a few times at most, with no try starting once the pass starts no more work
+(`server.clients.page_step`); once a page of issues or comments is stuck, the turn asks
+each later one once, so an outage costs it one step-down. A listing keeps the size that
+answered, while an issue's next comment page is asked at the full size again. A page of
+issues still failing leaves its repository `no_access`, `stuck` since the first turn that
+stuck there, with its stamp at the last whole page, so the next turn asks the page again;
+the first page of that listing that answers ends that, and so does a turn whose listings of
+it fail otherwise. A comment page still failing makes its issue wait unwritten, so a copy
+with fewer comments never replaces the stored one, and an installation's list still failing
+is incomplete. The installation's whole list is read at most once a full interval; the
+turns between read it as far as it names the source's.
 
 A stored issue is retired only on evidence of its own. A full listing that reaches its end
 is followed by a sweep of the repository's stored issues the turn did not list: GitHub is
@@ -1181,12 +1181,15 @@ def _withdrawn(repo: _Repository, *, counting: bool) -> bool:
 
 def _reason(e: github_issues.VendorError) -> str:
     """Why a request for a repository failed, as its state names it: `http_<status>` for
-    an answered status, else what kept an answer from being read."""
+    an answered status, else what kept an answer from being read, a body that is not JSON
+    (`bad_answer`, as `page_step.reason_of` names a page stuck on one) included."""
     if isinstance(e, github_issues.Unreachable):
         return "unreachable"
     if isinstance(e, github_issues.TooLarge):
         return "too_large"
-    return f"http_{e.status}" if e.status else "bad_answer"
+    if isinstance(e, github_issues.NotJson) or not e.status:
+        return "bad_answer"
+    return f"http_{e.status}"
 
 
 def _no_access(repo: _Repository, reason: str) -> bool:
@@ -1225,12 +1228,12 @@ def _stuck(
     repo.state.update(status="no_access", status_reason=reason, reset_at="")
     log.warning(
         "knowledge_source_sync: github source %s repository %s: page stuck at size %d after "
-        "%d tries (status %d)",
+        "%d tries (%s)",
         src.source_id,
         repo.key,
         e.size,
         e.tries,
-        e.status,
+        reason,
     )
     repo.failed_with = repo.failed_with or f"listing_stuck: {repo.key} {e}"
     return False

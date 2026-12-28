@@ -355,6 +355,7 @@ def test_the_conflict_resolver_leaves_a_held_row_owed_with_no_attempt(monkeypatc
 @held
 def test_code_ingest_records_no_error_for_a_held_repository_or_leg(monkeypatch, error) -> None:
     from server.code.app.index import ingest_pass as ip
+    from tests.unit.claims_fake import held_leases
 
     async def nothing(*a: Any, **k: Any) -> Any:
         return set()
@@ -367,6 +368,7 @@ def test_code_ingest_records_no_error_for_a_held_repository_or_leg(monkeypatch, 
     monkeypatch.setattr(ip, "prefetch_mirrors", nothing)
     monkeypatch.setattr(ip, "ingest_round_robin", nothing)
     monkeypatch.setattr(ip, "_run_repo", _raise(error))
+    held_leases(monkeypatch)
     result = ip.CodeIngestResult()
     asyncio.run(ip._run(result))
     assert not result.errors

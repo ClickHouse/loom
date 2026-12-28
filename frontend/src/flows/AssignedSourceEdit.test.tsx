@@ -738,6 +738,10 @@ describe("AssignedSourceEditDialog", () => {
   describe("switching who reads the copies", () => {
     const MIRRORED = "Only the people each document's list names";
     const EVERYONE_RADIO = "Everyone in this namespace";
+    const PER_ITEM = "Some items are only for some people";
+    const NO_RIGHTS = "Every item is meant for the whole namespace";
+    const ACK = "I acknowledge that every reader of this collection reads these copies";
+    const ACK_HASH = "d4".repeat(32);
     const MIRRORED_DETAIL: KnowledgeSourceDetail = {
       ...DETAIL,
       access: "mirrored",
@@ -827,6 +831,9 @@ describe("AssignedSourceEditDialog", () => {
       const { onOpenChange } = open();
       await documents();
       fireEvent.click(screen.getByRole("radio", { name: EVERYONE_RADIO }));
+      // A switch to everyone declares the provider's permissions first.
+      expect(button("Review")).toBeDisabled();
+      fireEvent.click(screen.getByRole("radio", { name: NO_RIGHTS }));
       fireEvent.click(button("Review"));
       expect(
         await screen.findByText("12 copies become readable by every reader of this collection (3 grants)."),
@@ -837,6 +844,7 @@ describe("AssignedSourceEditDialog", () => {
         ...MIRRORED_READ,
         max_documents: 500,
         access: "namespace",
+        upstream_rights: "none",
         preview_sha256: "1".repeat(64),
       });
       expect(
@@ -854,8 +862,89 @@ describe("AssignedSourceEditDialog", () => {
         ...MIRRORED_READ,
         max_documents: 500,
         access: "namespace",
+        upstream_rights: "none",
         preview_sha256: "2".repeat(64),
       });
+    });
+
+    // Fails when a widening of a source whose provider restricts items saves without the
+    // acknowledgement its review asks for, which the server refuses, or sends a hash the
+    // box was not ticked for.
+    it("a widening that needs the acknowledgement saves its hash once the box is ticked", async () => {
+      serve({
+        inspect: () => MIRRORED_DETAIL,
+        preview: () =>
+          widened({
+            ack_hash: ACK_HASH,
+            reader_count: 12,
+            exposure: {
+              roots: [{ id: "page-1", title: "", kind: "container" }],
+              more_roots: 0,
+              other: 0,
+              counted: 0,
+              complete: true,
+            },
+          }),
+        assign: () => ({ name: "notes", source_id: "s", created: false, changed: true, switch: "widen" }),
+      });
+      const { onOpenChange } = open();
+      await documents();
+      fireEvent.click(screen.getByRole("radio", { name: EVERYONE_RADIO }));
+      fireEvent.click(screen.getByRole("radio", { name: PER_ITEM }));
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(sent(PREVIEW)).toHaveLength(1));
+      expect(sent(PREVIEW)[0]).toMatchObject({ access: "namespace", upstream_rights: "per_item" });
+      expect(
+        await screen.findByText(
+          "Every reader of this collection reads every copy, though the provider could restrict items per person: 12 readers now.",
+        ),
+      ).toBeInTheDocument();
+      expect(button("Confirm")).toBeDisabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(button("Confirm")).not.toBeDisabled());
+      fireEvent.click(button("Confirm"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([
+        {
+          ...(sent(PREVIEW)[0] as Record<string, unknown>),
+          preview_sha256: "c3".repeat(32),
+          collection_wide_ack: ACK_HASH,
+        },
+      ]);
+    });
+
+    // Fails when a namespace source's declaration alone cannot be saved, an edit that
+    // declares nothing sends one, or one that declares is saved without the
+    // acknowledgement its review asks for.
+    it("a declaration alone is sent, and acknowledged when its review asks", async () => {
+      serve({
+        preview: (body) => previewed(body.upstream_rights ? { ack_hash: ACK_HASH, reader_count: 3 } : {}),
+        assign: () => ({ name: "notes", source_id: "s", created: false, changed: true }),
+      });
+      const { onOpenChange } = open();
+      await review();
+      expect(sent(PREVIEW)[0]).not.toHaveProperty("upstream_rights");
+      expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+      await type("page-1\npage-2");
+      expect(button("Review")).toBeDisabled();
+      fireEvent.click(screen.getByRole("radio", { name: PER_ITEM }));
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(sent(PREVIEW)).toHaveLength(2));
+      expect(sent(PREVIEW)[1]).toEqual({
+        ...READ,
+        items: [{ id: "page-1" }, { id: "page-2" }],
+        max_documents: 500,
+        upstream_rights: "per_item",
+      });
+      await screen.findByRole("checkbox", { name: ACK });
+      expect(button("Save")).toBeDisabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([
+        { ...(sent(PREVIEW)[1] as Record<string, unknown>), collection_wide_ack: ACK_HASH },
+      ]);
     });
   });
 });

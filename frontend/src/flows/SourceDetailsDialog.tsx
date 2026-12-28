@@ -443,6 +443,11 @@ export function SourceDetailsDialog({
                   // Read again: a read that started before the save answers the choice
                   // stored before it, and the read this starts ends that one.
                   onDisclosureSaved={() => setNonce((n) => n + 1)}
+                  onRenewed={() => {
+                    // Read again: the rule names the renewed count and time.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && (

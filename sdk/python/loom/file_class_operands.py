@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom import file_paired_columns
@@ -232,14 +232,18 @@ def _constant_guard(step: ast.If) -> bool:
     return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _barriers(body: list[ast.stmt]) -> set[ast.stmt]:
+def _barriers(
+    body: list[ast.stmt], *, stop: Callable[[ast.stmt], bool] | None = None
+) -> set[ast.stmt]:
     """Stop at a literal guard or an exit on every arm, including nested elif."""
     exits: set[ast.stmt] = set()
     branches = []
     pending = body.copy()
     while pending:
         step = pending.pop()
-        if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+        if stop is not None and stop(step):
+            exits.add(step)
+        elif isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             exits.add(step)
         elif isinstance(step, (ast.If, ast.For)):
             if isinstance(step, ast.If):

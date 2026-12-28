@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- keeps a source's collection-wide acknowledgement, its `upstream_rights` declaration and
+-- its `ack_due_at` stamp in the source's stored options (`COLLECTION_WIDE_ACK_MIGRATION` in
+-- server/knowledge/domain/exposure.py). A person's add or assignment that needs an
+-- acknowledgement is refused without one, a grant that widens an acknowledged source's
+-- readers takes a dry run and a confirm, and a grant that cannot take one stamps the source
+-- due, only once every live process runs this version (`machines.fleet_at`): an older
+-- build's rewrite of a source row drops the keys, and it runs a grant's dry run for real.
