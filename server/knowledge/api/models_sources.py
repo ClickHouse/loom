@@ -1784,20 +1784,22 @@ class KnowledgeSourceApiVersionHeld(BaseModel):
 
 
 class KnowledgeSourceContainer(BaseModel):
-    """One container of a source: a Slack channel, a Linear project or a GitHub repository.
+    """One container of a source: a Slack channel, a Linear project, a GitHub repository or board.
 
     It keeps its own health and synced-through time, so its failure holds it alone."""
 
     id: str = Field(
         ...,
         max_length=CONTAINER_ID_MAX,
-        description="The channel's or project's id; a repository's owner/name.",
+        description="The channel's or project's id; a repository's owner/name; a board's "
+        "board:<owner>/<number>.",
     )
     name: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel's name or the repository's owner/name; a Linear project's "
-        "id, since its turn reads no name.",
+        description="The channel's name, the repository's owner/name or the board's "
+        "<owner>/projects/<number> (its id until a turn first records it); a Linear "
+        "project's id, since its turn reads no name.",
     )
     health: ContainerHealth = Field(
         ...,
@@ -2582,8 +2584,8 @@ class KnowledgeSourceSync(BaseModel):
         default_factory=list,
         max_length=CONTAINERS_SHOWN_MAX,
         description="Slack, Linear projects and GitHub only: the source's channels, projects "
-        "or repositories, each with its own health, failing and behind first, at most 50; "
-        "none for a mirrored source or a Linear source of team or workspace items.",
+        "or repositories and boards, each with its own health, failing and behind first, at "
+        "most 50; none for a mirrored source or a Linear source of team or workspace items.",
     )
     containers_total: int = Field(
         default=0,
@@ -2593,8 +2595,9 @@ class KnowledgeSourceSync(BaseModel):
     lagging_container: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel, project or repository past the source's freshness bound "
-        "longest, a Linear project by its id; empty when none is.",
+        description="The channel, project, repository or board past the source's freshness "
+        "bound longest, a Linear project by its id and a board by <owner>/projects/<number> "
+        "(by its id until a turn first records it); empty when none is.",
     )
     revalidated: KnowledgeSourceRevalidation | None = Field(
         default=None,

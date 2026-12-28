@@ -76,12 +76,13 @@ pass budget writes nothing (no time is left to write), so a source's listing mus
 one pass; the item and walk bounds keep it there.
 
 A kind whose source reads several containers (a chat source's channels, a tracker
-source's projects, a code host source's repositories) records each one's outcome
-(`TurnResult.container`) in the sync state's `containers` (`source_containers`). A
-container that fails keeps its synced-through time and its copies and leaves the turn
+source's projects, a code host source's repositories and boards) records each one's
+outcome (`TurnResult.container`) in the sync state's `containers` (`source_containers`).
+A container that fails keeps its synced-through time and its copies and leaves the turn
 incomplete, so the stamp holds, while the others advance, the turn ends ok and the sync
-request it served is settled; a turn fails when every container failed. What else such
-a turn retires is the kind's: a tracker turn retires nothing without its whole list, a
+request it served is settled; a turn fails when every container failed. A code host
+board, whose listing writes links and no document, holds only its own entry. What else
+such a turn retires is the kind's: a tracker turn retires nothing without its whole list, a
 code host turn nothing of the failing repository, while a chat turn still applies the
 other channels' deletions and retires the channels the source dropped. A container with
 an item still waiting short of the give-up count keeps its time too: that item is not in
@@ -677,7 +678,7 @@ class TurnResult:
     disabled: dict[str, str] | None = None
     # When the turn started, ISO UTC: a first full listing's start (`changes_from`).
     started_at: str = ""
-    # The request worker ran the turn (`_sync_one` with `prompt`), which mines nothing.
+    # The request worker ran the turn (`Pass.prompt`), which mines nothing.
     prompt: bool = False
     # The kind's open session with its upstream (github: the installation its listing
     # read through), which the turn's revalidation pass reads through too: in memory
@@ -697,10 +698,10 @@ class TurnResult:
     # The id of this turn's pass record (`source_passes.PassRecord.pass_id`), one a turn:
     # not the sync loop's `Pass.pass_id`, which names a pass over every source.
     pass_id: str = field(default_factory=lambda: uuid.uuid4().hex)
-    # The containers (channels, projects, repositories) the turn read, by id (`container`);
-    # the source's container ids now, None for a kind that keeps none or a turn that did
-    # not learn them; and the container each listed item is under, by item id.
-    # `_record_turn` merges them into the sync state's `containers`.
+    # The containers (channels, projects, repositories, boards) the turn read, by id
+    # (`container`); the source's container ids now, None for a kind that keeps none or a
+    # turn that did not learn them; and the container each listed item is under, by item
+    # id. `_record_turn` merges them into the sync state's `containers`.
     containers: dict[str, source_containers.Seen] = field(default_factory=dict)
     container_ids: frozenset[str] | None = None
     listed_in: dict[str, str] = field(default_factory=dict)
@@ -715,13 +716,16 @@ class TurnResult:
         health: ContainerHealth,
         synced_through: str | None = None,
         error: str = "",
+        marks_turn: bool = True,
     ) -> None:
         """Record one container's outcome this turn; a later record of it keeps the time
         an earlier one reached. A container that could not be read (`failing`,
         `no_access`, `rate_limited`) marks the turn incomplete (`CONTAINER_FAILED`): the
         stamp holds and the engine keeps that container's copies, while the status is
         left to the turn-wide rules and the sync request is still settled, so one
-        container's failure fails no source and holds no request."""
+        container's failure fails no source and holds no request. One that holds none of
+        the source's documents (`marks_turn` False: a code host board, whose listing
+        writes links alone) holds only its own entry: the turn's documents were read."""
         key = cid[:CONTAINER_ID_MAX]
         if synced_through is None and (prior := self.containers.get(key)) is not None:
             synced_through = prior["synced_through"]
@@ -731,7 +735,7 @@ class TurnResult:
             synced_through=synced_through,
             error=error[:ERROR_MAX],
         )
-        if health in source_containers.TROUBLED:
+        if marks_turn and health in source_containers.TROUBLED:
             self.mark(TurnMark.CONTAINER_FAILED)
 
     def fail(self, status: str, error: str) -> None:
@@ -961,6 +965,10 @@ class Pass:
     # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
     # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
+    # The request worker's pass (`source_requests`), whose turns a hint or a sync request
+    # starts as soon as a request gap after the source's last turn: a github turn lists
+    # in it only the boards a sync interval old (`github_boards.step`).
+    prompt: bool = False
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -1518,28 +1526,28 @@ async def _sync_one(
     run: Pass,
     result: PassResult,
     *,
-    prompt: bool = False,
     lease_wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
 ) -> TurnResult | None:
-    """One source's turn. With `prompt`, the request worker's: `src` carries the
+    """One source's turn. In the request worker's pass (`run.prompt`): `src` carries the
     marker's org, namespace and name alone, and NoPromptTurn says the turn did not
     start (`_prompt_start`). `lease_wait_s`: how long its start and its state write wait
     for the namespace's sources lease."""
     if not _mirrored(src):
-        return await _sync_turn(src, run, result, prompt=prompt, lease_wait_s=lease_wait_s)
+        return await _sync_turn(src, run, result, lease_wait_s=lease_wait_s)
     result.private_work = True
     with private_sync.scope():
         return await _sync_turn(src, run, result)
 
 
 async def _turn_start(
-    src: KnowledgeSource, *, prompt: bool = False, wait_s: float = source_ops.SOURCES_LEASE_WAIT_S
+    src: KnowledgeSource, run: Pass, *, wait_s: float = source_ops.SOURCES_LEASE_WAIT_S
 ) -> tuple[KnowledgeSource, dict[str, str]]:
-    """The registration and the sync state a turn runs on, read under the namespace's
-    sources lease once the turn's own lease is held. The pass read both earlier, to
-    order the turns: another copy's turn, a request or an update may have written
-    since, and a turn run on the older copy would write its waits and bookkeeping
-    back over them. SourceGone when the source was removed or replaced since the pass
+    """The registration and the sync state a turn of the pass `run` runs on, read under
+    the namespace's sources lease once the turn's own lease is held, or a prompt turn's
+    (`_prompt_start`) in the request worker's pass (`run.prompt`). The pass read both
+    earlier, to order the turns: another copy's turn, a request or an update may have
+    written since, and a turn run on the older copy would write its waits and
+    bookkeeping back over them. SourceGone when the source was removed or replaced since the pass
     read it; NotDue when its admin paused it since, or when a namespace source was
     turned within half the interval (`_turned_lately`) or its upstream is held
     (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
@@ -1554,7 +1562,7 @@ async def _turn_start(
         except OverloadedError as e:
             raise StartBusy(_cursor_of(src)) from e
         with sequential_reads():
-            if prompt:
+            if run.prompt:
                 return await _prompt_start(src)
             fresh = await _registered(src)
             if fresh is None:
@@ -1667,16 +1675,15 @@ async def _sync_turn(
     run: Pass,
     result: PassResult,
     *,
-    prompt: bool = False,
     lease_wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
 ) -> TurnResult | None:
-    worker = REQUEST_WORKER if prompt else WORKER
+    worker = REQUEST_WORKER if run.prompt else WORKER
     recorded: list[passes.PassRecord] = []
     try:
         async with source_turn(src, worker):
             # A start that fails ends the turn here: no turn runs on the pass's older
             # copy, and nothing is written.
-            src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
+            src, state = await _turn_start(src, run, wait_s=lease_wait_s)
             started_at = _now_iso()
             with _turn_row(src, worker) as outcome:
                 # Every upstream call of the turn draws from the source's budget, waiting
@@ -1695,7 +1702,7 @@ async def _sync_turn(
                         )
                         return None
                     await resolve_uncharged(src, turn)
-                turn.started_at, turn.prompt = started_at, prompt
+                turn.started_at, turn.prompt = started_at, run.prompt
                 _budget_ending(src, turn, draws)
                 recorded = await _end_turn(
                     src, state, gate, turn, unread=unread, wait_s=lease_wait_s

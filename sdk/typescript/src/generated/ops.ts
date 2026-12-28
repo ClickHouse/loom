@@ -15360,11 +15360,11 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
-  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories, each with its own health, failing and behind first, at most 50; none fo */
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories and boards, each with its own health, failing and behind first, at most  */
   containers?: KnowledgeSourceContainer[];
   /** How many containers the source has, those not listed included. */
   containers_total?: number;
-  /** The channel, project or repository past the source's freshness bound longest, a Linear project by its id; empty when none is. */
+  /** The channel, project, repository or board past the source's freshness bound longest, a Linear project by its id and a board by <owner>/projects/<number> (by its */
   lagging_container?: string;
   /** For a source whose kind reads its copies again one at a time: where that stands. Null until its first revalidation pass, and for a mirrored source. */
   revalidated?: KnowledgeSourceRevalidation | null;
@@ -15531,9 +15531,9 @@ export interface KnowledgeSourceIdentities {
 }
 
 export interface KnowledgeSourceContainer {
-  /** The channel's or project's id; a repository's owner/name. */
+  /** The channel's or project's id; a repository's owner/name; a board's board:<owner>/<number>. */
   id: string;
-  /** The channel's name or the repository's owner/name; a Linear project's id, since its turn reads no name. */
+  /** The channel's name, the repository's owner/name or the board's <owner>/projects/<number> (its id until a turn first records it); a Linear project's id, since it */
   name?: string;
   /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, shared externally, archived, deleted, left or withdrawn from the installation), which */
   health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";
@@ -16466,7 +16466,7 @@ export interface OrgSourceRow {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
   last_good_pass?: KnowledgeSourcePass[];
-  /** The channel, project or repository past the row's bound longest, as knowledge.source.list's `sync.lagging_container` names it, a Linear project by its id; empty */
+  /** The channel, project, repository or board past the row's bound longest, as knowledge.source.list's `sync.lagging_container` names it, a Linear project by its id */
   lagging_container?: string;
 }
 

@@ -669,17 +669,18 @@ reason is the one to act on.
 ### A source's containers
 
 A Slack source reads channels, a Linear source of project items reads projects, and a
-GitHub source reads repositories. Each of these containers keeps its own entry under the
-`containers` key of the source's sync-state `detail`, so one that fails holds only itself:
+GitHub source reads repositories and the boards its repository items select. Each of
+these containers keeps its own entry under the `containers` key of the source's
+sync-state `detail`, so one that fails holds only itself:
 
-| Field                               | What it holds                                                                                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack writes `ok`, `failing` and `stopped`; Linear writes `ok` and `failing`; GitHub writes `ok`, `no_access`, `rate_limited` and `stopped`. |
-| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                                                                                        |
-| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`, `private_unattested`), never the upstream's text.                                                                              |
-| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                                                                               |
-| `first_seen`                        | When it was first recorded, kept through every change of health.                                                                                                                                        |
-| `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.                                                                             |
+| Field                               | What it holds                                                                                                                                                                                                                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack writes `ok`, `failing` and `stopped`; Linear writes `ok` and `failing`; GitHub writes `ok`, `no_access`, `rate_limited` and `stopped` for a repository, and `ok`, `failing`, `no_access` and `rate_limited` for a board. |
+| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                                                                                                                                                                          |
+| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`, `private_unattested`), never the upstream's text.                                                                                                                                                                |
+| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                                                                                                                                                                 |
+| `first_seen`                        | When it was first recorded, kept through every change of health.                                                                                                                                                                                                                          |
+| `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.                                                                                                                                                               |
 
 - **A failing container.** A Slack channel or Linear project whose read fails is recorded
   `failing` with the client's error code (`http_503`, `channel_not_found`, `not_found`),
@@ -708,6 +709,34 @@ GitHub source reads repositories. Each of these containers keeps its own entry u
   reach by its last status), and then it keeps the first one's error and settles no
   request. `cut_reason` does not count a failing container: the turn was not cut, one of
   its readers failed.
+- **A GitHub board.** Each board the source's repository items select is a container
+  `board:<owner>/<number>`, named `<owner>/projects/<number>` (by its id until a turn
+  first records it), recorded by the turn's board step from how its listing ended, with
+  its status as the code: a listing that ended `ok` is `ok`, one that ended `failed` (the
+  listing failed, or the link writer refused its links) or `too_large` is `failing`, and
+  one of a board the installation cannot see (`no_access`) is `no_access`; one a rate
+  limit stopped is `rate_limited`, with that code. Without the projects permission no
+  board is listed: each is recorded `no_access` with code `no_permission`. A failed
+  listing holds only the board's entry: the turn stays complete, its `sync.error` says
+  nothing of it, and the stamp, the retirements and the listing of the source's documents
+  move on, as a board's listing writes links and never a document. Two endings reach the
+  turn: the missing permission adds `boards: organization projects read missing` to
+  `sync.error`, and a rate limit ends the turn `rate_limited`, as a repository's does. A
+  pass's turn lists every board as it reads the repositories, so a board whose listings
+  end `ok` lags no more than the repositories. A turn a hint or a sync request starts
+  between passes, at least `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS` after the
+  source's last turn, lists only the boards whose last listing (`tried_at`) started a sync
+  interval before or longer (`source_sync.Pass.prompt`). So a board is listed once at each
+  pass turn of its source, as the repositories are read, plus at most once a sync interval
+  by request turns. Pass turns come a sync interval apart where one process syncs; with
+  several workers pods ([where turns run](#any-namespace)), each pod's pass can turn the
+  source half an interval after its last turn, or at once after a request turn. A listing
+  past the installation's GraphQL budget is not sent: the turn ends `rate_limited`, and
+  the source's turns wait until the budget's pause ends
+  ([upstream budgets](upstream-budgets.md)). A board a turn did not list (`pending` behind
+  a closed link write gate, a pass out of time, a request turn before its listing is a
+  sync interval old, a turn a rate limit or a refused credential ended before its board
+  step) keeps its entry, and one no item selects any more is dropped at the next turn.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
   present, less the clock skew the leg allows. A leg cut short hands the days below its
   own to the walk; when the channel's `since` was older than those days (a channel that
@@ -715,7 +744,8 @@ GitHub source reads repositories. Each of these containers keeps its own entry u
   keeps its time until the walk has listed below that `since`. A Linear project's time
   is the start of the listing, and only when the turn handled every document the
   listing found. A GitHub repository's time is the start of its listing of changes, less
-  the stamp's margin, once that listing reached its end with no issue waiting. A
+  the stamp's margin, once that listing reached its end with no issue waiting, and a
+  GitHub board's the start of its last `ok` listing, less the same margin. A
   container in which a document waited this turn, short of the give-up count, keeps its
   time: that document is not in Loom yet. Once the document is given up, the container
   advances on its next complete read.
@@ -754,11 +784,13 @@ GitHub source reads repositories. Each of these containers keeps its own entry u
   `sync.containers_total`, and name the container past the freshness bound longest in
   `sync.lagging_container`; `knowledge.source.list_org` names it in each row's
   `lagging_container`, by the same rule and bound. A Linear project is named by its id,
-  because the turn reads no project name, and a GitHub repository by its `owner/name`.
-  The health line of `loom knowledge source list` ends with the container behind longest.
-  The dashboard shows a table of the containers in the source's details and a `Behind:`
-  line on its Library → Sources row and in the State cell of its Health → Sources row. A
-  mirrored source shows none of them, as it shows none of its counts.
+  because the turn reads no project name, a GitHub repository by its `owner/name`, and a
+  GitHub board by `<owner>/projects/<number>`, its address after the scheme, or by its id
+  until a turn first records it. The health line of `loom knowledge source list` ends with
+  the container behind longest. The dashboard shows a table of the containers in the
+  source's details and a `Behind:` line on its Library → Sources row and in the State cell
+  of its Health → Sources row. A mirrored source shows none of them, as it shows none of
+  its counts.
 - **Failing items.** Each turn records each document's container (the project that
   listed it, or the channel or repository its file id names), and the record counts the
   `file_waits` entries given up on under their container; the map keeps its one entry
@@ -816,8 +848,10 @@ A `github` source's count is the installation's token, one page of the repositor
 installation reaches and one page of issues updated since the last turn for each
 repository: two more than its repositories while that page of 100 names every one of
 them, and one more for each further page of the listing or each repository a listing
-that stops early leaves to be looked up. The token request has no documented rate. A
-source with an item that sets `pulls` also ends the turn with its
+that stops early leaves to be looked up. The token request has no documented rate. Each
+board its items select adds one GraphQL query for each 100 of the board's items to a
+pass's turn, and to a turn a hint or a sync request starts once the board's last listing
+is a sync interval old. A source with an item that sets `pulls` also ends the turn with its
 [revalidation](#revalidation) pass, which reads again each stored open pull request whose
 copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which

@@ -31009,7 +31009,7 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
 
 
 class KnowledgeSourceContainer(TypedDict, total=False):
-    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
+    "One container of a source: a Slack channel, a Linear project, a GitHub repository or board."
 
     id: Required[str]
     name: NotRequired[str]
