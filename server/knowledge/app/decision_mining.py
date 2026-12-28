@@ -691,25 +691,15 @@ async def _clear_mined(src: KnowledgeSource) -> None:
 async def _record_rolling(
     turn: _Turn, rows: Sequence[MiningRow], heads: Mapping[tuple[str, str], MiningHead]
 ) -> dict[str, rolling.Recorded | None] | None:
-    """Before a rolling source's turn mines its `rows`, record the revision and derivation
-    time of each copy the turn hands to the extractor (one with a live head in `heads`
-    that `_settle_as` does not settle, a judgement `_settled` takes from `turn.judged`;
-    `rolling.MINED_KEY`, `rolling.record_mined`) in one state write, under the source's
-    mining lease the caller holds: the governance pass stamps the decisions mined from a
-    copy by its range before the copy's window ends, and an edge whose revision no range
-    holds at once, judging the edges under the same lease.
-    Address -> the copy recorded, at the revision the extractor mines (`extract_document`'s
-    `rolling_copy`): a copy derived again since waits for its next mining. A copy whose
-    decisions come due within `rolling.MINING_MARGIN` (`rolling.decision_due` of its
-    `rolling.counted_from`, from the clock's start) is not recorded and maps to None, so
-    no model call is spent on decisions a sweep would stamp before every edge citing the
-    copy is written: one near its expire age, or a legacy one counted from a clock that
-    started long ago, waits for its next derivation. An address the read of the live
-    revisions missed is absent. A copy the turn does not reach (its budget, the cap, the
-    pass's time or the governance pass asking for the lease ends the turn first) is
-    recorded too: a later turn mines it at the same revision, and a range no turn mines
-    costs one read of the source's edges when it comes due. None for a source that is not
-    rolling."""
+    """Before a rolling source's turn mines its `rows`, record in one state write the
+    revision and derivation time of each copy it hands to the extractor (`rolling.MINED_KEY`,
+    `rolling.record_mined`), under the source's mining lease the caller holds: the
+    governance pass judges the edges under that lease, so it never reads an edge of a copy
+    this turn mines before the copy's range. Address -> the copy recorded, at the revision
+    the extractor mines, or None for one whose decisions would come due within
+    `rolling.MINING_MARGIN`, which is not mined; an address the read of the live revisions
+    missed is absent. None for a source that is not rolling
+    (docs/architecture/source-governance.md#rolling-sources)."""
     src = turn.m.src
     window = rolling.rolling_of(src)
     if window is None:
@@ -727,13 +717,15 @@ async def _record_rolling(
     namespace, tag = home(src)
     with sequential_reads():
         states = await source_store.read_states(
-            src.org, src.namespace, {src.name: src.source_id}, maps=True
+            src.org,
+            src.namespace,
+            {src.name: src.source_id},
+            entries={src.name: {rolling.MINED_KEY: handed}},
         )
         live = await source_store.revisions_at(src.org, namespace, tag, handed)
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
     since = parse_iso_aware(detail.get(rolling.SINCE_KEY))
-    stored = detail.get(rolling.MINED_KEY)
-    stored = stored if isinstance(stored, dict) else {}
+    stored = rolling.mined_map(detail)
     soonest = utc_now() + rolling.MINING_MARGIN
     recorded: dict[str, rolling.Recorded | None] = {}
     added: dict[str, list[list[Any]]] = {}
@@ -744,7 +736,7 @@ async def _record_rolling(
             recorded[uri] = None
             continue
         recorded[uri] = copy
-        ranges = rolling.mined_ranges(stored.get(uri))
+        ranges = stored.get(uri, [])
         if (more := rolling.record_mined(ranges, revision, at)) != ranges:
             added[uri] = rolling.stored_ranges(more)
     if added:

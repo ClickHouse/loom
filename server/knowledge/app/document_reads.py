@@ -234,8 +234,8 @@ CitedCopy = tuple[str, str, str, int]
 async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[CitedCopy, datetime]:
     """The end of the window of each copy of `copies` whose source is rolling and recorded
     its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as the
-    decisions mined from it carry it. A copy of another source, or of a revision no range
-    holds (one mined before mining was turned on, or whose range was dropped once its
+    decisions mined from it carry it. A copy of another source, or one no recorded range
+    judges (one mined before mining was turned on, or whose range was dropped once its
     decisions were stamped), has none. One read of the source and one of its ranges for
     each source named; a failed read raises."""
     from server.knowledge.store import sources as source_store
@@ -254,11 +254,9 @@ async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[Cite
         states = await source_store.read_states(
             org, namespace, {name: src.source_id}, entries={name: {rolling.MINED_KEY: uris}}
         )
-        mined = json_object((states.get(name) or {}).get("detail", "")).get(rolling.MINED_KEY)
-        mined = mined if isinstance(mined, dict) else {}
+        mined = rolling.mined_map(json_object((states.get(name) or {}).get("detail", "")))
         for copy in cited:
-            ranges = rolling.mined_ranges(mined.get(copy[2]))
-            if (end := rolling.window_end(ranges, copy[3], window)) is not None:
+            if (end := rolling.window_end(mined.get(copy[2], []), copy[3], window)) is not None:
                 ends[copy] = end
     return ends
 

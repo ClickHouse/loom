@@ -2127,19 +2127,28 @@ def test_a_rolling_source_records_each_revision_before_any_copy_is_mined(
     world.write("u1", derived_at=fresh)
     world.write("u2", derived_at=fresh)
     recorded: list[tuple[Any, list[str]]] = []
-    write = dm.source_store.write_state
+    entries: list[list[str]] = []
+    write, read = dm.source_store.write_state, dm.source_store.read_states
 
     async def _write(*a: Any, **kw: Any) -> None:
         if rolling.MINED_KEY in kw["detail"]:
             recorded.append((kw["detail"][rolling.MINED_KEY], sorted(world.uris_mined())))
         await write(*a, **kw)
 
+    async def _read(*a: Any, **kw: Any) -> Any:
+        if "entries" in kw:
+            entries.append(sorted(kw["entries"]["decks"][rolling.MINED_KEY]))
+        return await read(*a, **kw)
+
     monkeypatch.setattr(dm.source_store, "write_state", _write)
+    monkeypatch.setattr(dm.source_store, "read_states", _read)
     world.run()
     assert sorted(world.uris_mined()) == ["u1", "u2"]
     ranges = {"u1": [[1, 1, fresh]], "u2": [[1, 1, fresh]]}
-    # One write before the first copy is mined holds both.
+    # One write before the first copy is mined holds both, after a read of their ranges
+    # alone.
     assert recorded == [(ranges, [])]
+    assert entries == [["u1", "u2"]]
     window = rolling.rolling_of(world.sources[0])
     assert window is not None
     copy = rolling.Recorded.of(1, datetime.fromisoformat(fresh), window)

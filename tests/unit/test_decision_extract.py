@@ -1294,18 +1294,25 @@ async def test_a_row_still_stated_carries_the_window_of_the_revision_it_rests_on
     """Fails when a decision a rolling copy's next revision states again, pinned or not,
     keeps the window of the revision before, which ended earlier than its purge now comes,
     or when one mined from a copy under no window keeps a window it no longer has. Only
-    its tags are written, as the one writer of the reserved window tag."""
+    its tags are written, as the one writer of the reserved window tag. Fails too when
+    the report line, dry or not, leaves out the window tag it drops."""
     c = _candidate()
     world = _World(monkeypatch, [c])
-    before = ["decision", window_tag(_ENDS - timedelta(days=2))]
-    world.record(_key(c), _same_fields(c), files=[HEADER], tags=before, pinned=pinned)
+    old = window_tag(_ENDS - timedelta(days=2))
+    world.record(_key(c), _same_fields(c), files=[HEADER], tags=["decision", old], pinned=pinned)
     if windowed:
         world.metadata = _ROLLING_META
-    report = await _run(rolling_copy=_COPY if windowed else None)
+    copy = _COPY if windowed else None
+    dry = await _run(dry_run=True, rolling_copy=copy)
+    assert world.updates == []
+    report = await _run(rolling_copy=copy)
     assert world.recorded == [] and report.records[0].action == "unchanged"
     (upd,) = world.updates
     assert upd.tags == ["decision", *([window_tag(_ENDS)] if windowed else [])]
     assert world.owned == [{WINDOW_TAG}]
+    tagged = [f"tagged {window_tag(_ENDS)}"] if windowed else []
+    assert report.records[0].note.endswith("; ".join([*tagged, f"dropped {old}"]))
+    assert dry.records[0].note.endswith(f"would drop {old}")
 
 
 @pytest.mark.asyncio

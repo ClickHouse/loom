@@ -3998,6 +3998,9 @@ def _tag_note(row: MemoryRow, tags: list[str], dry_run: bool) -> str:
     for tag in tags:
         if tag.startswith(("repo:", WINDOW_TAG)) and tag not in row.tags:
             notes.append(f"would tag {tag}" if dry_run else f"tagged {tag}")
+    for tag in row.tags:
+        if tag.startswith(WINDOW_TAG) and tag not in tags:
+            notes.append(f"would drop {tag}" if dry_run else f"dropped {tag}")
     return "; ".join(notes)
 
 

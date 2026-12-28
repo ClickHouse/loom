@@ -557,26 +557,13 @@ async def _decisions(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp the extractor's decisions citing the source with the privacy cause, once the
-    decision cascade's backfill could have given each decision mined before the window its
-    edge (`FORCED_SWEEP_EVERY` after the clock's start): at each sweep that needs it once
-    no process of an older build may still write (`_Heartbeats`, `_stamp_due`), else once
-    a window (`_stamp_once`), and never while the heartbeats cannot be read. While an
-    older process may write (a rollback or a canary), a source whose decisions may not all
-    be due, one that mines, holds a mined range or was stamped by revision in this window,
-    is not stamped, with a warning (`_step`), since the once-a-window step would stamp each
-    decision mined from a fresh copy. A mirrored source, whose `ns` (where `held` was read)
-    is its mirror, has nothing mined: its step is done at once. A hold on the source defers
-    the step with no read, the heartbeats included.
-
-    A step that reads edges holds the source's mining lease and reads the state again
-    under it: the mining worker records a copy's range, and mines the copy, only under
-    that lease (`decision_mining._record_rolling`), so every edge the step reads cites a
-    range it read, and no range is recorded while it judges them and drops the ones due.
-    A mining turn holding the lease leaves the step for later: the sweep records the time
-    (`rolling.STAMP_WANTED_KEY`), at which the turn stops before its next document, and
-    counts itself behind, so the pass comes back at its behind interval, not its next one.
-    Whether the step is done."""
+    """Stamp the extractor's decisions citing the source with the privacy cause, from
+    `FORCED_SWEEP_EVERY` after the clock's start: by revision (`_stamp_due`) once no
+    process of an older build may write, else once a window (`_stamp_once`). The edges are
+    judged under the source's mining lease, under which the mining worker records a copy's
+    range before it mines it; a turn holding it leaves the step for later and the pass
+    behind (`rolling.STAMP_WANTED_KEY`). Whether the step is done
+    (docs/architecture/source-governance.md#rolling-sources)."""
     if ns != src.namespace:
         # No extractor mines a mirrored source (`mining.refusal`): an edge citing its name
         # in its namespace is another source's, under holds this sweep did not read.
@@ -663,7 +650,7 @@ def _plan(
     by revision in the window waits for it to stop, one stamped once in the window is
     done, and any other is stamped once; else the step reads every edge (`_whole`) or the
     addresses left to read again, and with neither it is done once no range is left."""
-    ranges = _mined(detail)
+    ranges = rolling.mined_map(detail)
     if older > clock.now:
         if mining.served_mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
             return _Plan.LATER
@@ -744,44 +731,18 @@ async def _stamp_due(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp each edge once the copy revision it cites is due (`rolling.stamp_at` of the
-    mined range holding it, else at once: a decision mined before mining was turned on, or
-    one an older build's cascade kept and then released), and turn live each edge kept
-    under a provider's terms, and each due edge kept for another cause, which the cascade
-    then purges. Run under the source's mining lease, on its state `detail` read there.
-
-    It reads every edge while no read of them all completed in this window since an older
-    process last wrote (`older`, `_began`), since that process's cascade may have kept and
-    released edges the read had passed, or while a range is due (`_whole`); else only the
-    addresses left to read again (`rolling.DECISIONS_HELD_KEY`) while there are any: those
-    a hold left, and those where a due edge carries another removal's mark, which the
-    cascade may keep for that cause and only a later read turns live; else nothing
-    (`_plan`). The mining worker records each copy's range before it mines it, and mines
-    a copy only while its range comes due past the cascade's backfill of a missing edge
-    (`decision_mining._record_rolling`, `rolling.MINING_MARGIN`), so once every edge was
-    judged at one time no edge comes due before a range does, and under the terms no
-    stamped edge is kept and released again. An older build reads only
-    `rolling.DECISIONS_DONE_KEY`, which the sweep that begins a read of every edge sets,
-    under the turn lease that build's sweep takes too, so it stamps none of the decisions
-    of a window stamped by revision, as this build's own step beside an older process
-    does not.
-
-    A read of every edge cut between two pages resumes at the next sweep past its last
-    page written whole (`rolling.DECISIONS_AFTER_KEY`), never at the once-a-window step's
-    position, whose pages hold kept edges it never turned live. Once a read reaches the
-    last edge, in one sweep or several, it drops the ranges that were due when it began
-    and are still recorded as they were then (`rolling.TERMS_SPENT_KEY`): it judged every
-    edge with each of them due, so an edge at their revisions then reads as due at once,
-    the same answer. A range that came due or merged into an older one during the read
-    stays: its earlier pages judged edges at those revisions before it was due, and the
-    next sweep reads every edge again. It drops them from the state read again, still
-    under the lease, so a range recorded after the step stays. Whether the step is done:
-    nothing held and no range left."""
-    ranges, kept = _mined(detail), _held_addresses(detail)
+    """Stamp each edge once the range it is judged by is due (`rolling.stamp_at`), and turn
+    live each kept edge the terms reach, judging the edges against `detail`, the state read
+    under the source's mining lease the caller holds. Whether the step is done: nothing
+    left to read again and no range recorded
+    (docs/architecture/source-governance.md#rolling-sources)."""
+    ranges, kept = rolling.mined_map(detail), _held_addresses(detail)
     window, now = clock.rolling, clock.now
     began = _began(detail, older)
     whole = _whole(detail, ranges, began, clock)
     after = None
+    # Only a read by revision resumes: the once-a-window step's pages passed kept edges it
+    # never turned live.
     if whole and began is not None and detail.get(rolling.TERMS_SWEPT_KEY) is not True:
         after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
 
@@ -809,9 +770,12 @@ async def _stamp_due(
     # A resumed read holds what its earlier pages left, and no older list, and the ranges
     # due when it began; any other read began now, with the ranges due now.
     still = sorted({*(kept if after else ()), *found})
-    spent = _mined(detail, rolling.TERMS_SPENT_KEY) if after else _due_ranges(ranges, clock)
+    spent = (
+        rolling.mined_map(detail, rolling.TERMS_SPENT_KEY) if after else _due_ranges(ranges, clock)
+    )
     changes[rolling.TERMS_READ_AT_KEY] = (began if after and began else now).isoformat()
     changes[rolling.TERMS_SWEPT_KEY] = marked.complete
+    # An older build reads only this key, so it stamps no edge of a window stamped by revision.
     changes[rolling.DECISIONS_DONE_KEY] = True
     if not marked.complete:
         changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
@@ -865,19 +829,6 @@ def _due_ranges(
         uri: past
         for uri, mined in ranges.items()
         if (past := [m for m in mined if _come_due(m, clock)])
-    }
-
-
-def _mined(
-    detail: Mapping[str, Any], key: str = rolling.MINED_KEY
-) -> dict[str, list[rolling.Mined]]:
-    """The mined ranges of each address that holds any, under `key` (`rolling.MINED_KEY`,
-    or `rolling.TERMS_SPENT_KEY`)."""
-    stored = detail.get(key)
-    return {
-        uri: found
-        for uri, raw in (stored.items() if isinstance(stored, Mapping) else ())
-        if (found := rolling.mined_ranges(raw))
     }
 
 
@@ -940,7 +891,7 @@ async def _write_state(
         if spent:
             detail[rolling.MINED_KEY] = {
                 uri: rolling.stored_ranges(left)
-                for uri, mined in _mined(detail).items()
+                for uri, mined in rolling.mined_map(detail).items()
                 if (left := [m for m in mined if m not in spent.get(uri, ())])
             }
         await store.write_state(

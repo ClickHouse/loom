@@ -373,7 +373,7 @@ mines a copy only at the revision recorded: one derived again since waits, and i
 mining records the new revision. A decision the run writes, or finds still stated,
 carries in a `window-expires:<UTC time>` tag the earliest end of the windows of the
 copies it rests on: this copy's, and each other copy's at the revision its edge cites,
-from that copy's recorded range (`document_reads.copy_window_ends`). The tag is reserved:
+from the recorded range the edge is judged by (`document_reads.copy_window_ends`). The tag is reserved:
 only the extractor writes it, and a caller's write keeps the one stored. The purge goes by
 the edges, not the tag (below).
 The leg stamps the markable edges of the extractor's decisions in the source's namespace
@@ -383,7 +383,10 @@ due: 30 hours before the copy's expire age (`decision_due`: the decision cascade
 sweep, the purge's bound and one sweep), so the cascade has deleted the decision and its
 vectors before the window ends. An edge whose revision no range holds was mined before
 mining was turned on, or its range was dropped once due, so it is stamped at once; a
-decision a later mining moved to a fresher copy's revision is not. The cascade keeps no
+decision a later mining moved to a fresher copy's revision is not. An edge the decision
+cascade's backfill wrote cites revision 0, since the extractor's write left it out: it
+comes due with the earliest range its address holds, since its decision was mined from a
+recorded copy no older, and at once at an address that holds none. The cascade keeps no
 decision for this cause, confirmed, pinned or restored ones included, and purges the rows
 derived from it first ([terms causes](decision-lineage.md#terms-causes)). The leg also
 writes `live`, with its cause, an edge an earlier build's cascade kept under it, and with
@@ -398,8 +401,8 @@ failed). It reads every edge citing the source at each sweep until a read of the
 completes in its window (`rolling_terms_read_at`, when that read began, and
 `rolling_terms_swept`), and again at a sweep where a mined range is due; otherwise only
 the addresses it left to read again (`rolling_decisions_held`), while there are any;
-otherwise nothing: every edge mined after a complete read cites a recorded range that is
-not yet due, and under the terms no stamped edge is kept and released again. A step that
+otherwise nothing: every edge mined after a complete read is judged by a recorded range
+that is not yet due, and under the terms no stamped edge is kept and released again. A step that
 reads edges holds the source's mining lease and reads the state again under it, so no
 range is recorded and no copy mined while it judges the edges against the ranges; it drops
 the ranges past due from the state as it is then, under the same lease, so a range

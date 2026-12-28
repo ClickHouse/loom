@@ -1166,6 +1166,39 @@ async def test_an_edge_the_cascade_writes_late_is_stamped_when_its_range_comes_d
     assert world.state(src)[rolling.MINED_KEY] == {}
 
 
+async def test_an_edge_the_cascade_writes_waits_for_its_own_addresss_range(world: World) -> None:
+    """Fails when an edge the decision cascade's backfill wrote (citing no revision) is
+    stamped by the read another address's range starts, before any copy of its own
+    address comes due: it is judged by its address's earliest range, and stamped at once
+    only at an address that holds none."""
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    a_mined, b_mined = NOW - timedelta(days=2), NOW - timedelta(days=20)
+    world.state(src)[rolling.MINED_KEY] = _ranges(
+        a=[(1, 1, a_mined), (2, 2, NOW - timedelta(days=1))], b=[(1, 1, b_mined)]
+    )
+    world.edges = [
+        _edge("decision:a", A_URI, doc_revision=2),
+        _edge("decision:b", B_URI),
+        _edge("decision:none", "https://example.com/c", doc_revision=0),
+    ]
+    await world.sweep()
+    assert _stamped(world) == ["decision:none"]
+    # The backfill writes the edge of a decision mined from A that the extractor left out.
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0))
+    # B's range comes due first: the read of every edge it starts leaves A's.
+    world.now = rolling.decision_due(b_mined, window)
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:b"]
+    # A's earliest range comes due, and the backfill's edge with it; revision 2 waits.
+    world.now = rolling.decision_due(a_mined, window)
+    world.calls.clear()
+    await world.sweep()
+    assert _stamped(world) == ["decision:late"]
+
+
 async def test_a_mining_turn_holding_the_lease_defers_the_stamp_within_its_lead(
     world: World,
 ) -> None:

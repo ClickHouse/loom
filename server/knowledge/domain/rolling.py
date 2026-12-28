@@ -405,6 +405,17 @@ def mined_ranges(stored: object) -> list[Mined]:
     return sorted(found, key=lambda m: m.first)
 
 
+def mined_map(detail: Mapping[str, Any], key: str = MINED_KEY) -> dict[str, list[Mined]]:
+    """The well-formed ranges of each address that holds any in the sync state `detail`,
+    under `key` (`MINED_KEY`, or `TERMS_SPENT_KEY`)."""
+    stored = detail.get(key)
+    return {
+        uri: found
+        for uri, raw in (stored.items() if isinstance(stored, Mapping) else ())
+        if (found := mined_ranges(raw))
+    }
+
+
 def stored_ranges(ranges: Sequence[Mined]) -> list[list[Any]]:
     """`ranges` as `MINED_KEY` stores them."""
     return [[first, last, at.isoformat()] for first, last, at in ranges]
@@ -441,24 +452,29 @@ class Recorded(NamedTuple):
         )
 
 
-def _holding(ranges: Sequence[Mined], revision: int) -> Mined | None:
-    """The range of `ranges` that holds `revision`, or None."""
+def _judged_by(ranges: Sequence[Mined], revision: int) -> Mined | None:
+    """The range of an address's `ranges` that an edge citing `revision` there is judged
+    by: the one holding it, or for revision 0, which the decision cascade's backfill writes
+    on an edge the extractor's write left out, the one derived earliest, since the decision
+    was mined from a recorded copy no older. None when there is none."""
+    if revision == 0:
+        return min(ranges, key=lambda m: m.derived_at, default=None)
     return next((m for m in ranges if m.first <= revision <= m.last), None)
 
 
 def stamp_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
     """When an edge citing the copy at `revision` is stamped: `decision_due` of the range
-    holding it, else `now`: an edge mined before mining was turned on, or whose range was
-    dropped once due."""
-    held = _holding(ranges, revision)
+    it is judged by (`_judged_by`), else `now`: an edge mined before mining was turned on,
+    or whose range was dropped once due."""
+    held = _judged_by(ranges, revision)
     return now if held is None else decision_due(held.derived_at, window)
 
 
 def window_end(ranges: Sequence[Mined], revision: int, window: Rolling) -> datetime | None:
-    """The end of the window of the copy at `revision`, from the range holding it, as the
-    decisions mined from it carry it (`Recorded.ends`); None when no range holds it, for an
+    """The end of the window of the copy at `revision`, from the range it is judged by, as
+    the decisions mined from it carry it (`Recorded.ends`); None with no such range, for an
     edge `stamp_at` stamps at once."""
-    held = _holding(ranges, revision)
+    held = _judged_by(ranges, revision)
     return None if held is None else held.derived_at + timedelta(days=window.days)
 
 
@@ -536,6 +552,7 @@ __all__ = [
     "document_rolling",
     "expired_map",
     "may_be_rolling",
+    "mined_map",
     "mined_ranges",
     "record_mined",
     "rolling_kind",

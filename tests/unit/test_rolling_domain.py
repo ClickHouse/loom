@@ -349,6 +349,10 @@ def test_mined_revisions_are_kept_in_at_most_four_ranges() -> None:
     # A malformed entry is left out, never taken for a range.
     assert rolling.mined_ranges([*stored, [3, 1, NOW.isoformat()], ["1", 2, ""], 5]) == ranges
     assert rolling.mined_ranges("x") == []
+    # A sync state's map keeps each address that holds a well-formed range.
+    detail = {rolling.MINED_KEY: {URI: stored, "https://example.com/b": "x"}}
+    assert rolling.mined_map(detail) == {URI: ranges}
+    assert rolling.mined_map({rolling.MINED_KEY: "x"}) == rolling.mined_map({}) == {}
 
 
 def test_a_recorded_copy_comes_due_before_its_window_ends() -> None:
@@ -361,6 +365,9 @@ def test_a_recorded_copy_comes_due_before_its_window_ends() -> None:
 
 
 def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:
+    """Fails when an edge is not stamped by the range holding its revision, or at once with
+    none; or when an edge the decision cascade's backfill wrote, which cites revision 0,
+    is stamped at once beside a range or later than the earliest of its address's."""
     window = rolling.Rolling(14, True)
     ranges = rolling.record_mined([], 3, NOW - timedelta(days=1))
     assert rolling.stamp_at(ranges, 3, window, NOW) == rolling.decision_due(
@@ -369,18 +376,29 @@ def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:
     # Mined before mining was turned on, or its range dropped once due: stamped now.
     assert rolling.stamp_at(ranges, 2, window, NOW) == NOW
     assert rolling.stamp_at([], 3, window, NOW) == NOW
+    # The backfill's edge comes due with the earliest range, whichever revisions it holds.
+    ranges = rolling.record_mined(ranges, 1, NOW - timedelta(days=2))
+    assert rolling.stamp_at(ranges, 0, window, NOW) == rolling.decision_due(
+        NOW - timedelta(days=2), window
+    )
+    assert rolling.stamp_at([], 0, window, NOW) == NOW
 
 
 def test_an_edges_window_ends_by_its_revisions_range_or_is_unknown() -> None:
     """Fails when the window end a decision takes from another copy it rests on is not
-    the one that copy's own decisions carry (`Recorded.ends`), or when an edge no range
-    holds, which is stamped at once, names one."""
+    the one that copy's own decisions carry (`Recorded.ends`), when an edge no range
+    judges, which is stamped at once, names one, or when one the backfill wrote ends later
+    than its address's earliest range."""
     window = rolling.Rolling(14, True)
     at = NOW - timedelta(days=1)
     ranges = rolling.record_mined([], 3, at)
     assert rolling.window_end(ranges, 3, window) == rolling.Recorded.of(3, at, window).ends
     assert rolling.window_end(ranges, 2, window) is None
     assert rolling.window_end([], 3, window) is None
+    # The backfill's edge, citing revision 0, ends with its address's earliest range.
+    ranges = rolling.record_mined(ranges, 5, NOW)
+    assert rolling.window_end(ranges, 0, window) == at + timedelta(days=14)
+    assert rolling.window_end([], 0, window) is None
 
 
 def test_the_maps_keyed_by_address_are_document_maps() -> None:

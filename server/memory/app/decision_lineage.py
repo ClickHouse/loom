@@ -506,18 +506,13 @@ async def mark_source(
     `MARK_PAGE` at a time until a page is written short or `stop` answers true between two
     pages, or with `uris` those of these addresses alone.
     The stamp is the decision cascade's own phase-1 mark: state, `kept_by`, `changed_at`
-    and the judged version stay, and the cascade then decides each decision by its rules,
-    purging an unfrozen one and keeping one a person stood behind, except under a
-    provider's terms (`TERMS_CAUSES`), which keep nothing.
-    `due` is given only with a provider's terms as `cause` (ValueError otherwise): a
-    `kept` edge is then written `live` too, under the same `held` test, so the cascade
-    purges its decision: at once with its cause when that is a provider's terms (a keep
-    made before that rule), and once `due` with `cause` whatever kept it (a person's
-    removal of the document, or any other cause, keeps a row only until the terms reach
-    it). Such a due edge that still carries another privacy cause's mark is left to the
-    cascade, and its address answered in `Marked.pending`: a keep the cascade then makes
-    for that cause is turned live only by a later call over it.
-    ValueError for a cause that is no privacy cause."""
+    and the judged version stay, and the cascade then decides each decision by its rules.
+    With `due`, which needs a provider's terms (`TERMS_CAUSES`) as `cause`, a `kept` edge
+    under the same `held` test is written `live` too, with its own cause when that is a
+    terms cause, else once `due` with `cause`, so the cascade purges its decision; a due
+    edge that still carries another privacy cause's mark is left to the cascade, and its
+    address answered in `Marked.pending` (docs/architecture/decision-lineage.md#terms-causes).
+    ValueError for a cause that is no privacy cause, or `due` with another."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     if due is not None and cause not in TERMS_CAUSES:
