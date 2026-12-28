@@ -542,7 +542,7 @@ async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_faile
     async def passages(hits, input):
         return {
             payload.memory_name(hit, "n"): payload._Passage(
-                "e", "A separate receipt", (0, 0), "external"
+                "e", "A separate receipt", (0, 0), "external", False
             )
         }
 

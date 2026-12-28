@@ -287,10 +287,13 @@ async def held_by_copied_turns(
     one served before its links are readable (they are written after the chunk and their
     insert is not waited for), and one whose links name no turn, as when the request's
     evidence rows were not written or the chunk was imported. A link names its chunk by
-    session and index, which repeat across writers, so a chunk is held by the turns any
-    chunk of its session and index copies in its namespace, as a chunk takes the classes
-    of its parent key's rows under any identity. A key whose last field is no `UInt32`,
-    the type of a chunk's index, names no chunk and is left out of the read."""
+    session and index, and every request numbers its chunks from 0, so a chunk is held
+    by the turns any chunk of its session and index copies in its namespace: an
+    `external` request holds the parentless chunks the same session's other requests
+    wrote at its indexes, under any writer, and the chunks a retry writes for requests
+    of no session share the session `-`. That only adds holds, as a chunk takes the
+    classes of its parent key's rows under any identity. A key whose last field is no
+    `UInt32`, the type of a chunk's index, names no chunk and is left out of the read."""
     if not probation.held_out():
         return rows
     parentless: dict[tuple[str, str, int], list[dict[str, Any]]] = {}

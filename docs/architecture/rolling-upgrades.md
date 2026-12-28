@@ -24574,8 +24574,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
      does not check this rule.
 
-990. **`memory.ask` holds an `external` turn out on every path that reads turns** (no
-     migration; no stored shape changes; no wire field added or removed). While
+990. **`memory.ask` holds out a parentless chunk that copies an `external` turn and an
+     unclassed turn of an unattested `external` memory, and leaves held turns out of its
+     waiting and dated turn reads before they are limited** (no migration; no stored
+     shape changes; no wire field added or removed). While
      `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` holds unattested `external` rows out
      of an answer's pool (the default), N holds five kinds of text out of synthesis that
      N-1 serves. A verbatim chunk that no live row of its memory stands behind is read

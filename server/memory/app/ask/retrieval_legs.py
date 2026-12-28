@@ -328,8 +328,8 @@ async def _order_window_turns(
     list the reader gives confidently, so no second reading is triggered.
     Ordering questions only: the count version measured negative on
     multi-session. When `held_out` (the ask holds unattested `external` rows out of its
-    pool), the turns leave out those `memory.recall` names `external`. Returns (rendered
-    turns, note) or ("", "")."""
+    pool), the read leaves out the turns that store `external` before its page is cut.
+    Returns (rendered turns, note) or ("", "")."""
     from server.memory.app import ask_when_evidence as _awe
     from server.memory.domain.synth_policy import _ORDER_SET_RE
 

@@ -790,6 +790,34 @@ async def test_both_modes_hold_a_parentless_chunk_by_the_turns_it_copies(
     assert on_clickhouse == list(zip([key for key, *_ in _SERVED], expected, strict=True))
 
 
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_external_turn_holds_each_parentless_chunk_of_its_session_and_index() -> None:
+    """A link names its chunk by session and index, and each request numbers its chunks
+    from 0. So the `external` turn one request's chunk copies also holds the parentless
+    chunk another request of the session wrote at that index, which copies a turn of
+    Loom's own class; the chunk at the next index, which copies no `external` turn, is
+    served. Fails when the read holds a chunk at another index, or tells apart two chunks
+    their links name alike."""
+    from server.memory.domain import probation
+    from server.memory.store import lookups
+
+    ch = LocalCH(
+        ddl("memory_chunk_sources"),
+        ddl("memory_evidence"),
+        *_copied_turn("s9", 0, 1, "extracted"),
+        *_copied_turn("s9", 0, 2, "external"),
+        *_copied_turn("s9", 1, 3, "extracted"),
+    )
+    rows: list[dict[str, Any]] = [
+        {"memory_key": "chunk:s9:0", "namespace": _NS, "parent_classes": []},
+        {"memory_key": "chunk:s9:1", "namespace": _NS, "parent_classes": []},
+    ]
+    with probation.holding_out(True):
+        judged = await lookups.held_by_copied_turns(rows, org=_ORG, namespace=_NS, ch=ch)
+    assert [bool(r.get("parent_unattested_external")) for r in judged] == [True, False]
+
+
 class _CopiedTurnsCH(StubCH):
     """A `StubCH` that answers the read of the turns chunks copy with `external`, the
     chunks that copy an `external` turn, or fails it when `external` is None."""

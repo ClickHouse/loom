@@ -720,6 +720,33 @@ async def test_the_links_of_each_memory_are_read_under_the_label_condition(monke
     assert params["ls_u0"] == [entry]
 
 
+async def test_an_ask_with_the_hold_off_reads_each_memory_term_once(monkeypatch) -> None:
+    """Whether a link's memory is held is a second read of every term, which only an ask
+    whose pool holds rows out needs. Fails when the link statement of an ask with the
+    hold off reads the terms for it."""
+    entry = "finance#0:default_label"
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = _FakeCH([])
+    cited = "00000000-0000-0000-0000-00000000000c"
+    hits = _record_hit("lease", cited, "a", "bob", "-"), _record_hit("k", "", "", "bob", "-")
+    await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[_row_hit("home", "alice"), *hits],
+        max_chars_per_memory=60,
+        max_chars_total=5000,
+        held_out=False,
+        ch=ch,
+    )
+    sql, _params = ch.calls[0]
+    assert "false AS memory_held\n" in sql
+    assert sql.count("argMax(reach_removed, version) AS reach_removed") == 3
+    assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 3
+
+
 async def test_a_turn_carries_each_key_the_prompt_shows_its_memory_under() -> None:
     """The model is shown the records that cite the flat and not the flat, whose own key would
     name nothing, and is shown home beside the record that cites it."""

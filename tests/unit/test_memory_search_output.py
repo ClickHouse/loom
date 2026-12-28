@@ -3249,7 +3249,7 @@ async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
         requests.append((input.user_id, input.session_id, input.run_id, set(input.session_ids)))
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
+                h.memory_key, f"passage {h.memory_key}", (0, 0), "external", False
             )
             for h in hits
         }
@@ -3371,7 +3371,7 @@ async def test_a_ranked_page_reads_the_body_of_the_checked_fact(
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                "receipt", passage, (0, 0), "external"
+                "receipt", passage, (0, 0), "external", False
             )
             for h in hits
         }
@@ -3483,7 +3483,7 @@ async def test_a_cut_checks_the_fact_behind_the_served_passage(
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                "receipt", passage, (0, 0), source
+                "receipt", passage, (0, 0), source, False
             )
             for h in hits
             if h.memory_key == "second"
@@ -3955,7 +3955,7 @@ async def test_a_cut_checks_the_fact_that_gave_a_passage_its_name_match(
     async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
         return {
             payload.memory_name(h, input.namespace): payload._Passage(
-                "receipt", "Check the original receipt.", (0, 0), "external"
+                "receipt", "Check the original receipt.", (0, 0), "external", False
             )
             for h in hits
         }
