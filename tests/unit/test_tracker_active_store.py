@@ -226,7 +226,7 @@ async def test_requests_that_miss_together_share_one_read(registry, monkeypatch)
 
 def _held_refresh(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
     """The registry refresh held until the second event is set; the first is set once a
-    refresh waits on it."""
+    refresh waits on the second."""
     recorded = registry_sources.refresh_db_sources
     reached, held = asyncio.Event(), asyncio.Event()
 
