@@ -13,18 +13,23 @@ import pytest
 
 from server.auth import authz
 from server.auth.fail_closed import answered_unverified
+from server.code.domain.audit_names import NAMING_OPS
 from server.core import request_work
 from server.core.errors import BackendUnavailableError
+from server.erasure.domain import failure_reason
 from server.erasure.domain.failure_reason import caller_audit_subject, kept_as_stored
 from server.identity.app import restricted_access
+from server.identity.domain.label_settings_audit import CHANGED_EVENT as LABEL_SETTINGS_EVENT
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput, MemoryCopyRuleRunOutput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run
 from server.memory.app import copy_rule_audit
 from server.memory.app.copy_rules import run_audit_subject
+from server.memory.domain.audit_naming import NAMING_EVENTS
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     RUN_SUBJECT_KEPT,
     RUN_SUBJECT_WITHHELD,
+    SOURCE_NAMING_EVENTS,
     scoped_run_subject,
 )
 from server.operations.base import Role
@@ -372,6 +377,152 @@ def test_an_answered_subject_keeps_as_stored_the_field_names_and_the_unchanged_v
 
     expected = kept if isinstance(kept, str) else "\n".join(kept)
     assert kept_as_stored(text(stored), text(answered)) == expected
+
+
+_FAILED = "memory.delete: Code: 60. DB::Exception: Table vault.t does not exist"
+# A stored subject for each shape of event whose answer `caller_audit_subject` can change,
+# and the lines `kept_as_stored` keeps of it beside the answer of a caller who reads
+# `desk` alone, is listed `desk` alone by `code.repos` and administers no namespace.
+# `vault` stands in each subject only where that answer leaves it out.
+_ANSWERED: list[tuple[tuple[str, ...], dict[str, Any], list[str]]] = [
+    (
+        (RUN_EVENT,),
+        {"rule_id": "r1", "from_namespace": "vault", "matched": 41, "applied": 1},
+        ['"applied"', "1", '"from_namespace"', '"rule_id"', '"r1"'],
+    ),
+    (
+        ("memory.copy_rule.set", "memory.copy_to", "memory.cross_promote"),
+        {"from_namespace": "vault", "from_memory_id": "m-vault", "to_memory_id": "m-2"},
+        ['"from_memory_id"', '"from_namespace"', '"to_memory_id"', '"m-2"'],
+    ),
+    (
+        (LABEL_SETTINGS_EVENT,),
+        {
+            "from": {"default_label": ["desk", "vault"]},
+            "to": {"default_label": ["desk"]},
+            "counts": {"admins_losing": ["vault-admin@example.com"], "admins_losing_total": 1},
+            "preview_sha256": "ab" * 32,
+        },
+        [
+            '"counts"',
+            '"admins_losing"',
+            '"admins_losing_total"',
+            "1",
+            '"from"',
+            '"default_label"',
+            '"desk"',
+            '"preview_sha256"',
+            '"to"',
+            '"default_label"',
+            '"desk"',
+        ],
+    ),
+    (
+        ("knowledge.move",),
+        {"to_namespace": "vault", "source_uris": ["file:///a.md"]},
+        ['"source_uris"', '"file:///a.md"', '"to_namespace"'],
+    ),
+    (
+        ("governance.declassified",),
+        {"target": "desk", "dropped": ["desk", "vault"], "preview_sha256": "ab" * 32},
+        ['"dropped"', '"desk"', '"preview_sha256"', '"target"', '"desk"'],
+    ),
+    (
+        ("namespace.restore",),
+        {"snapshot_id": "s1", "source_namespace": "vault", "source_org": "elsewhere"},
+        ['"snapshot_id"', '"s1"', '"source_namespace"', '"source_org"'],
+    ),
+    (
+        ("procedure.fork",),
+        {"from_namespace": "vault", "memory_key": "procedure:deploy"},
+        ['"from_namespace"', '"memory_key"', '"procedure:deploy"'],
+    ),
+    (
+        (
+            "auth.sso_signin",
+            "auth.sso_linked",
+            "auth.password_link_made",
+            "auth.password_set",
+            "auth.platform_admin_minted",
+        ),
+        {"email": "a@example.com", "namespaces": ["desk", "vault"]},
+        ['"email"', '"a@example.com"', '"namespaces"', '"desk"'],
+    ),
+    (
+        ("token.minted",),
+        {
+            "subject": "sa:ci",
+            "namespaces": ["desk", "vault"],
+            "ns_roles": {"desk": "viewer", "vault": "admin"},
+        },
+        ['"namespaces"', '"desk"', '"ns_roles"', '"desk"', '"viewer"', '"subject"', '"sa:ci"'],
+    ),
+    (
+        (
+            "auth.delegation_granted",
+            "auth.delegation_revoked",
+            "auth.delegation_admin_consent_set",
+        ),
+        {"bot": "helper", "ns_roles": [["desk", "viewer"], ["vault", "viewer"]]},
+        ['"bot"', '"helper"', '"ns_roles"', '["desk", "viewer"]'],
+    ),
+    (
+        ("code.repo_group.set", "code.repo_group.delete"),
+        {"repo_group": "checkout", "members": ["desk", "vault"]},
+        ['"members"', '"desk"', '"repo_group"', '"checkout"'],
+    ),
+    (
+        ("code.repo.set_access",),
+        {"repo": "acme/shop", "applied_to": ["desk", "vault"]},
+        ['"applied_to"', '"desk"', '"repo"', '"acme/shop"'],
+    ),
+    (
+        ("erasure.failed",),
+        {"erasure_id": "e1", "error": _FAILED},
+        ['"erasure_id"', '"e1"', '"error"'],
+    ),
+    (
+        ("erasure.abandoned",),
+        {"erasure_id": "e1", "last_error": _FAILED},
+        ['"erasure_id"', '"e1"', '"last_error"'],
+    ),
+]
+_ANSWERED_EVENTS = [
+    (event, subject, kept) for events, subject, kept in _ANSWERED for event in events
+]
+
+
+@pytest.mark.parametrize(
+    ("event", "subject", "kept"), _ANSWERED_EVENTS, ids=[event for event, _, _ in _ANSWERED_EVENTS]
+)
+def test_the_subject_an_event_is_answered_keeps_as_stored_what_the_answer_did_not_change(
+    event: str, subject: dict[str, Any], kept: list[str]
+) -> None:
+    """A user's export looks for a user id in what `kept_as_stored` keeps of the subject
+    `caller_audit_subject` answers. Fails when the answer of `event` takes a shape of which
+    that text holds a name the answer left out or a word the answer put in (`withheld`,
+    the count of the names left out, a hash's length), or lacks a field's name or a value
+    the answer did not change."""
+    stored = json.dumps(subject)
+    desk = frozenset({"desk"})
+    answered = caller_audit_subject(
+        event, stored, org=ORG, readable_names=desk, listed_namespaces=desk
+    )
+    assert answered != stored
+    assert kept_as_stored(stored, answered).split("\n") == kept
+
+
+def test_every_event_whose_answer_can_change_its_subject_has_a_case_of_what_it_keeps() -> None:
+    """Fails when `caller_audit_subject` answers the subject of another event by a rule of
+    its own and no case above reads what that answer keeps as stored."""
+    changed = {
+        *NAMING_OPS,
+        *SOURCE_NAMING_EVENTS,
+        LABEL_SETTINGS_EVENT,
+        *NAMING_EVENTS,
+        *failure_reason._REASON_FIELDS,
+    }
+    assert {event for event, _, _ in _ANSWERED_EVENTS} == changed
 
 
 async def test_a_procedure_forks_ledger_row_names_the_original_only_to_a_reader_of_it(

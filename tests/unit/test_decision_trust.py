@@ -652,6 +652,86 @@ async def test_a_page_that_serves_no_quote_reads_no_cited_document(reads):
     assert not any("decision_source_unverified" in n for n in noted)
 
 
+def _classed(*namespaces: str) -> list[Any]:
+    from server.core.field_classes import Declaration
+
+    return [Declaration(ns, "customer", "customer_id", "facet:plans/customer") for ns in namespaces]
+
+
+@pytest.mark.asyncio
+async def test_a_cited_documents_title_and_topic_mask_the_values_of_a_class_the_request_does_not_read(
+    reads, monkeypatch
+):
+    """The title and the topic of the document a mined decision cites are masked under
+    that document, counted under the surface `search`: the trust fields' `source_title`
+    and a search hit's `quote.source_title` read the masked title. The participants'
+    addresses, matched and never served, stay as read. The facts of a namespace the
+    caller does not read, read for their participants alone, are left as read with no
+    values read. A request that reads the class is answered the stored title, with no
+    values read."""
+    from server.core.field_classes import EVERY
+    from server.memory.app.loom_search import fanout
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _classed(NS, OTHER))
+    classed.value("zoom://m", "ACME-7", ns=NS)
+    classed.value("zoom://m", "ACME-7", ns=OTHER)
+    emails = frozenset({"acme-7@example.com"})
+    stored = replace(
+        _facts(), title="Call with ACME-7", topic="ACME-7 renewal", participant_emails=emails
+    )
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.facts[(NS, "zoom://m")] = reads.facts[(OTHER, "zoom://m")] = stored
+
+    t = await _one(row, with_links=True)
+    assert (t.source_title, t.quote_source) == ("Call with masked", (NS, "zoom://m"))
+    hit = fanout.decision_quote(t)
+    assert hit is not None and hit.source_title == "Call with masked"
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m")]]
+
+    cited = {NS: {"zoom://m"}, OTHER: {"zoom://m"}}
+    reads.readable = False
+    docs = await decision_trust.cited_documents(ORG, cited, {NS}, with_facts=True, for_emails=True)
+    assert docs.readable == {NS}
+    assert docs.facts[(NS, "zoom://m")] == replace(
+        stored, title="Call with masked", topic="masked renewal"
+    )
+    assert docs.facts[(OTHER, "zoom://m")] == stored
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m")]] * 2
+
+    classed.held[NS] = EVERY
+    whole = await _one(row, with_links=True)
+    assert whole.source_title == "Call with ACME-7"
+    assert replace(whole, source_title="") == replace(t, source_title="")
+    assert len(classed.reads) == len(classed.counted) == 2
+
+
+@pytest.mark.asyncio
+async def test_cited_documents_whose_classes_cannot_be_read_are_withheld(reads, monkeypatch):
+    """Declarations that cannot be read withhold the facts of the cited document, as a
+    facts read that fails does: the quote is served with its words and no title, address
+    or link, a search hit names no quote source, and `degraded` names
+    `decision_trust: item_facts_unread`."""
+    from server.knowledge.app import field_masking
+    from server.memory.app.loom_search import fanout
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.facts[(NS, "zoom://m")] = replace(_facts(), title="Call with ACME-7")
+    with degradations.scoped() as noted:
+        t = await _one(row, with_links=True)
+    assert t.quote is not None and (t.quote.text, t.quote.link) == (QUOTE.text, "")
+    assert (t.source_title, t.quote_source) == ("", None)
+    assert fanout.decision_quote(t) is None
+    assert any("decision_trust: item_facts_unread" in n for n in noted)
+
+
 @pytest.mark.asyncio
 async def test_a_record_whose_row_is_gone_reads_its_origin_from_its_edges(reads):
     """A decision record whose writer's row is gone: the extractor's key reads the origin
@@ -1112,6 +1192,37 @@ async def test_with_no_time_left_the_quoted_document_is_not_read(reads):
     assert got == decision_trust.CitedDocs(set(), {}, {OTHER}), "its namespace reads unread"
     assert reads.facts_calls == [] and reads.scope_calls == []
     assert any("decision_trust: quoted_facts_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, False])
+async def test_a_namespace_the_cited_read_found_unreadable_stays_so_for_the_quoted_read(
+    reads, monkeypatch, first
+):
+    """A cited namespace the caller is not found to read has its facts read as stored,
+    for their participants alone. The read of a document a speaking edge quotes there
+    asks for the grant again, and an answer of yes does not make the namespace readable:
+    the answer serves no fact of it."""
+    answers = [first, True]
+    grants: list[str] = []
+
+    async def row_reach(org, ns, role):
+        grants.append(ns)
+        return answers[len(grants) - 1]
+
+    monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+    stored = replace(_facts(), title="Call with ACME-7")
+    reads.facts[(OTHER, "zoom://m")] = stored
+    reads.facts[(OTHER, "zoom://n")] = _facts("zoom://n")
+    cited = {OTHER: {"zoom://m"}}
+    later = _edge(_row(), doc_ns=OTHER, uri="zoom://n", quotes=(LATER,))
+    docs = await decision_trust.cited_documents(ORG, cited, {NS}, with_facts=True, for_emails=True)
+    assert (docs.readable, docs.facts) == (set(), {(OTHER, "zoom://m"): stored})
+    got = await decision_trust.speaking_documents(ORG, [later], cited, docs, {NS}, for_emails=True)
+    assert grants == [OTHER, OTHER], "the quoted document's read asked again"
+    assert got.readable == set()
+    assert set(got.facts) == {(OTHER, "zoom://m"), (OTHER, "zoom://n")}, "for the participants"
+    assert got.unread == set()
 
 
 @pytest.mark.asyncio

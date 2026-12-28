@@ -428,7 +428,7 @@ limit of the upstream ends the turn, and its last commit carries the upstream's 
 to Loom as a status and its rate-limit headers alone.
 
 **Qualification.** A profile may hold a `conformance` block: the capability words its
-reader claims, of the thirteen the
+reader claims, of the fourteen the
 [source contract](source-contract.md#capability-words) names, the absolute directory of
 the fixtures recorded from its upstream, their digest and the scopes its credential was
 granted. The block is part of the profile, so its digest moves the profile's. A claim
@@ -445,8 +445,12 @@ upstream text. The commit answers `stored`, `other_digest` for a report of anoth
 profile, or nothing from a server of the release before, which names the field in
 `ignored_args`; the worker logs the answer. A harness that fails fails each claimed word
 `harness_error` and costs the turn nothing, and a worker that sees no `contract_v2`
-sends no report. How the server reads a stored report is in
-[qualification](source-contract.md#qualification).
+sends no report. A proven `person_listing` result also carries `enumeration_complete`,
+and the report names that word only for a server that lists `person_listing` in its
+`server_features`: a server lists it once every live process runs the build that reads
+such a report, since an older one refuses a report naming a word it does not know
+([rolling upgrades](rolling-upgrades.md#the-rules)). How the server reads a stored
+report is in [qualification](source-contract.md#qualification).
 
 Every claim lists `qualify_canary` among its `features`, so a qualification turn of a
 mirrored source whose spec sends reports names a `canary`: a document id, a member's

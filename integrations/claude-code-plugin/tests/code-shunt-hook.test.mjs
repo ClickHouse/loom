@@ -1204,3 +1204,52 @@ for (const status of ["modified", "untracked"]) {
     });
   }
 }
+
+test("an unindexed checkout is named once per session, and Cursor's allow stays {}", async (t) => {
+  const { dir } = checkout({ "src/a.cpp": "int a;\n" });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-skip-")));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const read = { ...readOf(dir, "src/a.cpp"), session_id: "skip-1" };
+  const first = await runHook(read, { tmp });
+  const told = JSON.parse(first.out).hookSpecificOutput;
+  assert.equal(told.permissionDecision, undefined);
+  assert.match(told.additionalContext, /no git remote Loom can match/);
+  assert.match(told.additionalContext, /Repositories → Add repository/);
+  const second = await runHook(read, { tmp });
+  assert.equal(second.out, "");
+  const cursor = await runHook({ ...read, session_id: "skip-cursor" }, { tmp, client: ["cursor"] });
+  assert.deepEqual(JSON.parse(cursor.out), {});
+});
+
+test("only reads and searches count, and reporting off records no checkout", async (t) => {
+  const { dir } = checkout({ "a.cpp": "int a;\n" });
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-shunt-report-")));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const call = { cwd: dir, session_id: "skip-shell", tool_name: "Bash", tool_input: { command: "pwd" } };
+  const client = ["codex"];
+  const state = path.join(tmp, ".loom", "state");
+  const tallies = () => (fs.existsSync(state) ? fs.readdirSync(state).filter((f) => f.startsWith("shunt-tally")) : []);
+  // A cold cache lets Codex refresh the repository lookup even for a plain shell command.
+  assert.equal((await runHook(call, { tmp, client })).out, "");
+  assert.deepEqual(tallies(), []);
+  await runHook(readOf(dir, "a.cpp"), { tmp, env: { LOOM_SHUNT_REPORT: "off" } });
+  assert.deepEqual(tallies(), []);
+  const read = { ...call, tool_input: { command: "cat a.cpp" } };
+  const replies = await Promise.all(Array.from({ length: 4 }, () => runHook(read, { tmp, client })));
+  assert.equal(replies.filter((r) => r.out.includes("no git remote")).length, 1);
+  const check = path.join(path.dirname(HOOK), "..", "bin", "loom-code-check.mjs");
+  const status = (report) =>
+    execFileSync(process.execPath, [check, "--cwd", dir], {
+      env: hostEnv({ PATH: process.env.PATH, HOME: tmp, TMPDIR: tmp, LOOM_API_KEY: TOKEN, LOOM_SHUNT_REPORT: report }),
+      encoding: "utf8",
+    });
+  assert.match(status("on"), /local-runs: no_remote 4/);
+  assert.doesNotMatch(status("off"), /local-runs/);
+  for (const file of tallies()) assert.ok(!fs.readFileSync(path.join(state, file), "utf8").includes(dir));
+});

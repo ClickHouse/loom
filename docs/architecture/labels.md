@@ -405,17 +405,30 @@ opt-out list: a new namespace's dry run hashes the admin grant the call stores, 
 retry reads back. MCP refuses every label field at field level with `OP_NOT_ON_MCP`, a
 dry run's too: the dashboard's Governance tab and `loom namespace set` carry them.
 
-`audit.list`, `erasure.export` and a snapshot's audit tail answer that audit row as the
-settings are read back: each `default_label` list, before and after, holds the namespaces
-the caller reads, in stored order, and `default_label_hidden` beside it counts the others
-(`label_settings_audit.scoped_label_subject`, with one viewer check for each name of an
-answer). The preview hash covers every name of the label, so a row that leaves a name out
+`audit.list`, `erasure.export` and a snapshot's audit tail answer the
+`namespace.label_settings` row as the settings are read back: each `default_label` list,
+before and after, holds the namespaces the caller reads, in stored order, and
+`default_label_hidden` beside it counts the others
+(`label_settings_audit.scoped_label_subject`, with one viewer check for each name of a
+read). The preview hash covers every name of the label, so a row that leaves a name out
 carries it as its length alone, `{"chars": 64}`, the form an op's audit row keeps a field
 named for a SHA-256 in, and `audit.list` answers the row's `row_hash`, which covers the
 stored subject, as `''`. A caller who reads every name gets the row as stored, with its
 hash. The call's own audit row (`namespace.register`, `collection.settings_set`) keeps
 `default_label` as how many namespaces it names, and its ledger row and that row's digest
 are built without it ([ledger arguments](security.md#secrets)).
+
+The counts of the `namespace.label_settings` row name the admins who lose the namespace
+(`admins_losing`, at most 20), as the dry run named them to the org admin who made the
+change. A group's grant, or for a collection a grant on a collection above, can make a
+person one of them, and `grants.list` names the group, or nothing, to a member. So
+`audit.list` and `erasure.export` name them only to a caller who administers the row's
+namespace (`restricted_access.administered_namespaces`, one admin check for each
+namespace of a read whose rows name an admin). Any other caller gets `admins_losing` as
+`[]` beside `admins_losing_total`, which still counts them, and no `row_hash` from
+`audit.list`. A snapshot's audit tail names them to no caller, the namespace's admin
+included: the tail leaves the server in a file. The preview hash covers no count, so it
+stays whole beside the empty list.
 
 ### Reading a labelled namespace
 
@@ -1970,15 +1983,24 @@ namespaces it reads and of those the audience cut: the first pass of an `all_min
 of the documents leg ranks them in one scan beside its page, each over those rows alone
 (`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
 out, and no row of a target itself). Those ranked at or above the page's last row are
-counted under `withheld.label`. The count reads only sets the caller's own entries admit,
-so it never counts a row its caller could not read. Each read that takes the scope notes
-the shadow on the count open around it (`reach.note_label_withheld`), and the leg reads
-partial for the audience until a count of that shadow ran (`coverage_tally.labels_counted`).
-A list, a context pack section other than its knowledge section, a keyword-only search, a
-search of one memory namespace, and a count that fails, runs past its wait or finds no free
-pool slot leave the leg partial, never a zero. A withheld set that carries items, whose
-lists were checked for no one, a shadow with more withheld sets than
-`SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
+counted under `withheld.label`, in a count apart from that of the namespaces the audience
+cut, so either stands when the other fails. `memory.record.query` and
+`memory.record.history` count them too, with one statement beside their read that repeats
+its conditions over those rows and over the records of one user, which a read for an
+audience never serves (`record_query.build_audience_cost`, `history_audience_cost`): the
+query counts the records updated no earlier than the last row of a full page, or every one
+of its first `limit` when the page is shorter, and the history every version of the
+record. A record of one user among them leaves the leg partial, as does a request whose
+scope leaves out rows by their removals: it judges a record by its writer's memory row
+too, which no count reads, so no count is sent. The count reads only sets the caller's own
+entries admit, so it never counts a row its caller could not read. Each read that takes
+the scope notes the shadow on the count open around it (`reach.note_label_withheld`), and
+the leg reads partial for the audience until a count of that shadow ran
+(`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
+section, a keyword-only search, a search of one memory namespace, and a count that fails,
+runs past its wait or finds no free pool slot leave the leg partial, never a zero. A
+withheld set that carries items, whose lists were checked for no one, a shadow with more
+withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
 (`LabelScope.uncounted`), so every leg whose read takes the scope reads partial. A facet
 count counts none of the withheld rows, and the summary of a narrowed read states no
 `label` count, as it states no `audience` count.
@@ -3998,6 +4020,13 @@ acting for them is refused 403 `person_only` before anything is read. A decline 
 request before the requests naming the caller, which read as none while their store does not
 answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the Postgres
 authority, and is not answered `declined: false`.
+
+Neither op keeps a stored answer (`replays=False`): each admits only a person's own call,
+which its handler alone checks, so a call sent again with its idempotency key is decided
+again. A request sent again answers the request its first call opened, with
+`requested: false`, while that request is open and names the same holders; once it is closed
+or its holders changed the call opens a request, and once the row is gone it answers
+`found: false`. A decline sent again answers `declined: false`, as for any closed request.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder

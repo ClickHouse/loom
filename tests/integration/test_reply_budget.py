@@ -488,7 +488,13 @@ async def test_insights_rows_past_the_connection_budget_are_refused_or_cut_with_
     ) as http:
         added = await http.post(
             "/v1/knowledge.add",
-            json={**ident, "source_uri": "doc/rows", "content": "rows", "tags": ["kind:rows"]},
+            json={
+                **ident,
+                "source_uri": "doc/rows",
+                "content": "rows",
+                "title": "x" * 400,
+                "tags": [f"kind:{i}" for i in range(40)],
+            },
         )
         assert added.status_code == 200, added.text
 
@@ -496,9 +502,8 @@ async def test_insights_rows_past_the_connection_budget_are_refused_or_cut_with_
             arguments = {"op": "insights.query", "arguments": {**ident, "sql": sql}}
             return (await _mcp(http, "loom_op", arguments, "?reply_chars=6000"))["result"]
 
-        wide = await query(
-            "SELECT repeat('x', 10000) AS wide, count(tags) AS n FROM loom.documents"
-        )
+        columns = ", ".join(f"title AS t{i}" for i in range(30))
+        wide = await query(f"SELECT {columns} FROM loom.documents")
         assert wide["isError"] is True, wide
         refusal = wide["structuredContent"]
         assert refusal["reason"] == "reply_budget_too_small"
@@ -509,9 +514,7 @@ async def test_insights_rows_past_the_connection_budget_are_refused_or_cut_with_
         assert not narrow.get("isError"), narrow
         assert narrow["structuredContent"]["rows"] == [[1]]
 
-        many = await query(
-            "SELECT repeat('x', 400) AS wide, arrayJoin(range(40)) AS i, tags FROM loom.documents"
-        )
+        many = await query("SELECT title, tag FROM loom.documents ARRAY JOIN tags AS tag")
         assert not many.get("isError"), many
         _within(many, 6_000)
         structured = many["structuredContent"]

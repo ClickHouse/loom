@@ -26,6 +26,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.settings import settings
 from tests.integration._facet_app import ITEM_BASE, Caller, facet, facet_app, synced
 from tests.integration._item_links import Link, write_links
 from tests.integration._resources import unique_org
@@ -112,6 +113,36 @@ def _valid(op: str, answer: dict[str, Any], *paths: str) -> None:
 def _complete(coverage: dict[str, Any]) -> None:
     assert coverage["complete"] is True, coverage
     assert all(leg["state"] != "partial" for leg in coverage.get("legs", [])), coverage
+
+
+async def test_a_viewer_counts_documents_over_http_and_mcp_with_sql_off(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    org = unique_org("count-journey")
+    home = "reports"
+    async with facet_app(monkeypatch) as client:
+        writer = Caller(client, org, home, mint_test_token(org=org, namespaces=["*"]))
+        for ns, uri in [(home, "manual/a"), (home, "notes/a"), ("other", "manual/b")]:
+            await writer.ok("knowledge.add", namespace=ns, source_uri=uri, content="Out of memory")
+        viewer = Caller(
+            client, org, home, mint_test_token(org=org, namespaces=[home], roles=["viewer"])
+        )
+        plan = {
+            "namespace": home,
+            "datasets": [{"kind": "documents"}],
+            "where": [
+                {"column": {"column": "text"}, "op": "contains", "value": "out of memory"},
+                {"column": {"column": "source_uri"}, "op": "starts_with", "value": "manual/"},
+            ],
+            "aggregates": [{"fn": "count", "name": "matches"}],
+        }
+        http = await viewer.ok("knowledge.query", **plan)
+        mcp = await _call(viewer, "loom_op", {"op": "knowledge.query", "arguments": plan})
+        refused = await viewer.refused("insights.query", 503, sql="SELECT 1")
+    assert refused["code"] == "ANALYSIS_UNAVAILABLE"
+    assert http["complete"] and mcp["complete"]
+    assert http["rows"] == mcp["rows"] == [[1]]
 
 
 async def test_an_agent_on_the_coding_and_context_listing_counts_crash_reports_by_facet(

@@ -215,7 +215,9 @@ def test_the_manifest_cache_is_bounded_by_the_characters_it_holds() -> None:
     assert cache.weight == 0
     bounded = ingest_resolve._PACKAGE_JSON_CACHE
     assert bounded.maxweight == ingest_resolve.PACKAGE_JSON_CACHE_BYTES
-    bounded.put((("o", "n"), "package.json", 1), "a" * 1000 + "\U0001f600")  # 4 bytes a char held
+    bounded.put(
+        (("o", "n"), "package.json", 1), ingest_resolve._Sibling("a" * 1000 + "\U0001f600", True)
+    )  # 4 bytes a char held
     assert bounded.weight >= 4 * 1001
 
 

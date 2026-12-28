@@ -25,13 +25,16 @@ from server.knowledge.app.search import HybridSearchQuery, _common_where
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.docset import DocSetFilter
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LinkPosition, OwnedKey
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
     catalog,
     decision_mining,
     discussion_turns,
+    document_facets,
     documents,
+    facet_query,
     field_classes,
     group_members,
     item_links,
@@ -302,12 +305,38 @@ async def _mining(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _mining_budget(ch: RecordingCH, _c: dict[str, Any]) -> None:
     # A source's daily mining budget: the day's spend, the rows a spent budget queues, the
-    # rows a changed selection reopens and the counts of the queued ones.
+    # rows a changed selection reopens and the counts of the queued ones; and the rows a
+    # mining of another link scope asks to compare a decision again.
     await mining_spend.today(ORG, [(NS, _SOURCE)], _DATED.date(), ch=ch)
     await mining_spend.add(ORG, NS, _SOURCE, _DATED.date(), {mining_spend.MINING: (0.5, 1)}, ch=ch)
     await decision_mining.queue_ripe(ORG, _SOURCE, _DATED, "budget", 1, ch=ch)
     await decision_mining.reopen(ORG, _SOURCE, ["not_selected", "excluded"], 1, ch=ch)
     await decision_mining.queued_counts(ORG, [_SOURCE], ch=ch)
+    await decision_mining.ask_compare(ORG, NS, [(NS, _PUBLIC_URI, "decision:0a1b")], 1, ch=ch)
+
+
+async def _document_count(ch: RecordingCH, c: dict[str, Any]) -> None:
+    mirrors = c["mirrors"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS, _MIRROR) if mirrors else (NS,),
+        embedding_model=MODEL,
+        query_vec=[],
+        top_k=1,
+        uri_prefixes=["manual/"] if c["filtered"] else [],
+        docset=DocSetFilter(contains="deploy" if c["filtered"] else None),
+    )
+    where, params = await _common_where(query)
+    if mirrors:
+        where.append(document_facets.admission_sql())
+        params.update(
+            mirrors=[_MIRROR],
+            admitted=[(_MIRROR, _SOURCE, 1)],
+            home_from=[f"{_MIRROR}#{_SOURCE}"],
+            home_to=[NS],
+        )
+    sql = facet_query.document_count(where, mirrors=mirrors, has_prefix=bool(query.uri_prefixes))
+    await facet_query.run(sql, params, mirrors=mirrors, ch=ch)
 
 
 async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -326,6 +355,12 @@ def cases() -> list[Case]:
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
         Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
         Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "document_count",
+            facet_query.__name__,
+            _document_count,
+            {"filtered": (False, True), "mirrors": (False, True)},
+        ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
         Case(

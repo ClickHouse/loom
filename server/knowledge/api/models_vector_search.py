@@ -5,15 +5,20 @@ The methods are `exact` (a full-precision scan), `codes_first` (a scan of the
 compressed codes, rescored at full precision), `hnsw` (a graph index: candidates from a
 graph, ranked exactly; approximate, faster on a large scope, loaded in ClickHouse
 memory) and `ivf` (the compressed codes grouped into clusters, of which a search reads
-the nearest). A set also takes `brute_force`, the class's scan method, and `default`,
-which clears the scope's override so it follows the class default.
+the nearest). A set also takes `brute_force`, the scope's scan method, and `default`,
+which clears the scope's override so it follows the scope's default: the class default,
+or a derived shadow's scan.
 
 The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tracker`
 and `other`. Each has a default method, a platform setting, and each scope of it an
 override. The status lists a class's scopes only where the namespace holds its vectors
 or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
 namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
-`exact` that either is configured with.
+`exact` that either is configured with. The `derived` scope of the documents, memory and
+conversations classes is the namespace's derived shadow, read through each reader's
+label predicate: it follows the scan by default and refuses `hnsw` and `ivf`; the
+documents and conversations scopes take `exact` or `codes_first`, and memory's follows
+the memory scan, which no set changes.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
 there by the scan, since a namespace that follows an `ivf` default gets no clusters
@@ -90,17 +95,18 @@ class VectorSearchSetInput(BaseModel):
     # The class whose method is set.
     vector_class: VectorClass = "documents"
     # '' for the whole namespace; private or shared for memory; agent:<agent> for one
-    # agent's conversations; mirror for the namespace's mirrored sources, which take no
-    # method.
+    # agent's conversations; derived for the derived shadow; mirror for mirrored
+    # sources, which take no method. The derived shadow of documents or conversations
+    # takes exact or codes_first.
     scope: str = Field("", max_length=512)
-    # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
-    # to clear the scope's override, so it follows the class default. Null leaves the
-    # method as it is.
+    # exact, codes_first, hnsw or ivf; brute_force for the scope's scan method; default
+    # to clear the scope's override, so it follows the scope's default (the class
+    # default; a derived shadow's scan). Null leaves the method as it is.
     method: RequestedMethod | None = None
     # What a documents scope reads while its graph cannot serve a search: copy, its coded
     # copy (through its clusters once they are verified), or exact, a full-precision
     # scan. Null leaves it as it is. Refused for any other class, whose scopes take the
-    # exact path.
+    # exact path, and for the derived shadow, which takes no graph.
     fallback: RequestedFallback | None = None
     # True states what the change costs and writes nothing.
     dry_run: bool = False
@@ -295,12 +301,14 @@ class ScopeThreshold(BaseModel):
     # `below_minimum`; null for a scope clear with its graph helping.
     binding: Binding | None = None
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`, then `ivf`; empty when none would, as
+    # share, cheapest first: the scope's scan (the class's, `codes_first` where its vector
+    # column carries a codec, else `exact`; a derived shadow's own, that of the table
+    # holding its rows), then `hnsw`, then `ivf`; empty when none would, as
     # the report's `recommended` is. A scope whose threshold is clear lists the scan while
     # its graph is not helping, and nothing otherwise.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
-    # The physical rows the serving method scans or its graph holds.
+    # The physical rows the serving method scans or its graph holds; for memory's
+    # `derived`, those of the shadow's largest scope.
     scope_vectors: int
     # The p95 latency of one search, projected from `share`.
     projected_p95_ms: float
@@ -327,7 +335,7 @@ class ScopeStatus(BaseModel):
     # '' for the whole namespace; private, shared or chunks for memory, where chunks
     # follows the other two and no set writes it; agent:<agent>, read by a viewer as
     # agent#<n>; mirror for the documents of the namespace's mirrored sources, whose
-    # method no set changes.
+    # method no set changes; derived for the namespace's derived shadow.
     scope: str
     # A display name where the scope id does not say it: `<repository>@<branch>` for the
     # code class's whole-namespace scope of a namespace that indexes a branch; ''
@@ -353,7 +361,8 @@ class ScopeStatus(BaseModel):
     progress: int | None = Field(default=None, ge=0, le=100)
     # documents: what a search reads while the scope's graph cannot serve it: copy, its
     # coded copy (through its clusters once they are verified), or exact, a
-    # full-precision scan; null for another class.
+    # full-precision scan; null for another class and for the derived shadow, which
+    # takes no graph.
     fallback: RequestedFallback | None = None
     # recall@10 of the index against the exact scan, from its last check; for ivf, the
     # check of the serving generation or of a build under way or failed, so null while a
@@ -368,7 +377,10 @@ class ScopeStatus(BaseModel):
     # ivf: upkeep of the clusters is under way or due.
     recentre_due: bool = False
     # Live rows of the scope, not past their expiry under a retention, and the rows its
-    # index holds.
+    # index holds. For the scope `derived`, an admin's, the shadow's vectors of the class
+    # a scan of it ranks; memory's sums the shadow's private, shared and chunks scopes,
+    # where `threshold.scope_vectors` counts the largest of them alone, as the watch
+    # judges it.
     rows: int | None = None
     indexed_rows: int | None = None
     # The share, 0 to 1, of the index's rows whose source row is no longer live.
@@ -530,13 +542,15 @@ class VectorSearchReportEntry(BaseModel):
     filtered_share: float | None = None
     rate_source: RateSource
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first: the class's scan (`codes_first` where its vector column
-    # carries a codec, else `exact`), then `hnsw`, then `ivf`. A not-helping scope whose
-    # threshold is clear lists the scan. Empty for a scope no set writes (a mirror, whose
-    # method is fixed, and memory's `chunks`, which follows the `private` and `shared`
-    # scopes), for one whose configured method is still to serve (`pending_build`), where
-    # every method that would help is withheld (`graph_refused`), and where none would;
-    # each surface says which in a recommendation's place.
+    # share, cheapest first: the scope's scan (the class's, `codes_first` where its vector
+    # column carries a codec, else `exact`; a derived shadow's own, that of the table
+    # holding its rows), then `hnsw`, then `ivf`. A not-helping scope whose threshold is
+    # clear lists the scan. Empty for a scope no set writes (a mirror, whose method is
+    # fixed, memory's `chunks`, which follows the `private` and `shared` scopes, and
+    # memory's `derived`, which the memory scan ranks), for one whose configured method
+    # is still to serve (`pending_build`), where every method that would help is
+    # withheld (`graph_refused`), and where none would; each surface says which in a
+    # recommendation's place.
     recommended: list[Method] = Field(default_factory=list, max_length=4)
     # What a change to the first recommended method takes: an HNSW index's or an `ivf`
     # copy's clusters' estimate; null for a scan, which builds nothing, and with no

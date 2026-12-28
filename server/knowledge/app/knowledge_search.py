@@ -2387,9 +2387,8 @@ def _namespaces_search(
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
     not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
     chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
-    `docset`: the request's document-set
-    filter, its facet conditions among them (`SearchRequest.docset`); None takes its
-    literal filter alone (`docset_of`)."""
+    `docset`: the request's document-set filter, its facet conditions among them
+    (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
     from server.knowledge.app.search_legs import collect
     from server.knowledge.app.source_ranking import ordinary_families
@@ -2422,7 +2421,7 @@ def _namespaces_search(
             source_homes=source_homes,
             kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
-            counts_labels=coverage_tally.counting(),
+            counts_labels=coverage_tally.counting() and reach.narrowed(),
         )
         return await collect(
             base,

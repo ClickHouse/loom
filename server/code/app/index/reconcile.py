@@ -234,14 +234,16 @@ async def resolve_heal_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next pass's drain. None when nothing ran; with
-    `reraise`, a failed step raises once it is recorded. A failure reading what the step
-    needs (the denylist, the embedder) is recorded the same way."""
+    `dependents_pending` for the next pass's drain. None when nothing ran; with `reraise`, a
+    failed step raises once it is recorded. A failure reading what the step needs (the
+    denylist, the embedder) is recorded the same way. With `at_head`, `head` is the branch
+    head the heal wrote at, past which no row was written."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -274,6 +276,7 @@ async def resolve_heal_dependents(
         result=result,
         stop_after=stop_after,
         reraise=reraise,
+        at_head=at_head,
     )
 
 
@@ -332,13 +335,16 @@ async def resolve_owed_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
-    """The dependents step over the files a reconcile changed, from `owed`: each
-    path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before
-    writing the path. The delta is what the rows say changed since, so the record, not
-    memory, carries the work: its paths are cleared once the step has run, and a
-    reconcile that died after its writes, or whose step failed, leaves them for the next
-    one. With `reraise`, a failed step raises once it is recorded."""
+    """The dependents step over the files a reconcile changed, from `owed`: each path's
+    `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before writing the
+    path. The delta is what the rows say changed since, so the record, not memory, carries
+    the work: its paths are cleared once the step has run, and a reconcile that died after
+    its writes, or whose step failed, leaves them for the next one. With `reraise`, a failed
+    step raises once it is recorded. With `at_head`, `head` is the branch head the reconcile
+    healed at; a record an earlier step left runs at its own revision, which may be behind
+    rows a later heal wrote."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed
@@ -353,6 +359,7 @@ async def resolve_owed_dependents(
             result=result,
             stop_after=stop_after,
             reraise=True,
+            at_head=at_head,
         )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:

@@ -409,6 +409,7 @@ def _member(
     row: _Declaration,
     *,
     bindings: Callable[[ast.ClassDef], Counter[str]] = _bindings,
+    allow_property: bool = False,
 ) -> tuple[ast.ClassDef, ast.FunctionDef] | None:
     owner = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls.name), None)
     if not owner or bindings(owner)[row.name] != 1:
@@ -418,8 +419,18 @@ def _member(
     )
     if not fn or fn.args.posonlyargs or not fn.args.args or fn.args.args[0].arg != "self":
         return None
+    if owner.decorator_list or (
+        fn.decorator_list
+        and not (
+            allow_property
+            and len(fn.decorator_list) == 1
+            and _name(fn.decorator_list[0]) == "property"
+            and not bindings(owner)["property"]
+        )
+    ):
+        return None
     for node, expected in ((owner, cls), (fn, row)):
-        if node.decorator_list or (node.lineno, node.end_lineno) != (expected.start, expected.end):
+        if (node.lineno, node.end_lineno) != (expected.start, expected.end):
             return None
     if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn)) or any(
         isinstance(n, (ast.Return, ast.Raise)) for n in fn.body[:-1]

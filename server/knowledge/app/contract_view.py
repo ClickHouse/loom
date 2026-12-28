@@ -113,6 +113,7 @@ def word_views(caps: Capabilities) -> dict[str, WordView]:
             proven=state.proven,
             proven_at=state.proven_at,
             reason=state.reason,
+            enumeration_complete=state.enumeration_complete,
         )
         for word, state in caps.words.items()
     }

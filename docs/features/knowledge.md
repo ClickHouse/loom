@@ -616,10 +616,11 @@ operation.
   carries the options its reader reported as `reader_options`
   ([the reader's report](#the-readers-report)). To a namespace admin each extractor
   carries its audit's `serving`, `labels`, `lower_bound` and `labels_to_promote`. A namespace
-  admin adds each source's report of unresolved references, the links whose target no
-  namespace the admin reads holds, by relation, scheme and container, with
-  `loom call knowledge.source.list unresolved=true`
-  ([unresolved references](../architecture/links.md#coverage-unresolved-references)).
+  admin's `unresolved` adds each source's report of unresolved references, the links whose
+  target no namespace the admin reads holds, by relation, scheme and container: in the
+  dashboard, a source's details → Coverage → **Unresolved references**;
+  `loom knowledge source list --unresolved` ([unresolved references](#unresolved-references),
+  [the link check](../architecture/links.md#coverage-unresolved-references)).
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
@@ -766,6 +767,43 @@ form it would send is the one that passed. A refused check or add shows the serv
 error as it came back. A shared credential is typed into a password field, sent with the
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
+
+Add a source and Edit items draw each native kind's fields from the same form parts, so a
+field both offer reads the same in both. Add a source sets what a new source reads and the
+options it takes. Edit items lists what a source holds, adds repositories and links in
+fields of its own, and sends only what changed. It offers the other fields of Add a source
+but three: a `slack` source's contact for its notice, which Loom does not store; who reads
+a `linear` source's private teams, which is fixed when the source is added; and a `linear`
+team to add.
+
+| Kind     | Add a source                                                                                                                                      | Edit items                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `github` | **Repositories**, **Pull requests** and **Filters** (the issue labels and logins left out), with the checklist Check answers                      | **Repositories to add** with the **Pull requests** and **Filters** they take, each held repository's **Pull requests** switch, **Filters** and boards, **Board rules**, and a refused save's checklist |
+| `notion` | **Pages** and **Databases**, or, for a shared source of the whole workspace, **Excluded data sources** and **Excluded creators**                  | the held exclusions as items to remove, and **Excluded data sources** and **Excluded creators** to add                                                                                                 |
+| `slack`  | **Follow channels** and **Propose channels by name** with their patterns, **Channels**, the days of earlier threads, and a contact for the notice | the channels to remove, channel links to add, **Follow channels**, **Propose channels by name** and the days of earlier threads                                                                        |
+| `linear` | **Projects**, or **Teams** or the whole workspace with the **Data sets to read**, **Private teams** and **Archived issues**                       | each team's data sets, **Archived issues**, and who reads its private teams, shown without a control                                                                                                   |
+
+Both forms offer customer requests on a restricted namespace only, and Add a source draws
+**Private channels** only on a restricted namespace whose deployment allows them. Off a
+restricted namespace, Add a source in Library → Sources has **Route customer requests to
+another source…** under a Linear team's or workspace's **Data sets to read**: a second Add a
+source opens over the first with the same teams or workspace and credential and only
+**Customer requests** checked. Pick the restricted collection it goes to; its Check waits
+until that collection reads as restricted, and offers **Retry** when that read fails. The
+first dialog keeps what was typed under it. Add a source from a repository's Sources list
+has a fixed place and no such link.
+
+![Add a source over Library → Sources: a GitHub source's repositories, its Pull requests switch and Filters, and the source's options](../images/dashboard-add-source.png)
+
+Edit items opens from a source's row menu and from its details, whose **Content** section,
+for the namespace's administrator, has **Edit items and options** (**Edit settings** for a
+`recording` source) where the row menu offers Edit items; **Sync now** is in the details'
+**Last sync** row for whoever the row menu offers it. Each opens over the details, which
+read the source again when it closes, so a namespace admin sets up a source without
+leaving Library → Sources. The details also hold **Check a link** in **Coverage**,
+**Privacy and retention…** in **Access** and the spec revision in **Contract**. A save an
+older server answered without a field it sent, such as `kind_options`, says which one and
+keeps it in the form for Save to send again.
 
 A `gdrive` source's **File types to pull** field holds the `include` it sends as file
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by
@@ -2327,6 +2365,41 @@ live. What is removed, and when:
 Each page of retired copies writes one `knowledge.delete` audit row with the source's
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
+
+### Unresolved references
+
+To a namespace admin, `knowledge.source.list` with `unresolved` adds each source's report
+of the links its items assert whose target the admin cannot read: the links checked,
+those unresolved, those to schemes the source declares unresolvable (counted apart, never
+looked up), and groups by relation, scheme and container with sample target addresses. A
+target the admin cannot read counts as unresolved and is never named. Any other caller
+gets no report, and the answer's `applied` names the field. A source whose links are not
+checked has no report, and while the first walk of the namespace's links runs the report
+is not `complete`: a link not checked yet is in no count. In the dashboard the report is
+a source's details → Coverage → **Unresolved references**, read when it opens.
+
+`loom knowledge source list --unresolved` prints the report in words: a line per source,
+then a line per group with its sample addresses beneath, as the server lists them.
+`--json` prints the answer instead. `--unresolved` goes without `--progress` or
+`--unread`.
+
+```console
+$ loom knowledge source list --namespace eng --unresolved
+tracker: 5 unresolved of 35 links; 30 to schemes declared unresolvable, counted apart (checked 2026-12-17 10:04 UTC)
+  fixed_by · issue · issue://example/app: 5 unresolved
+    issue://example/app/99
+  mentions · legacy · legacy://archive: 0 unresolved, 30 declared unresolvable
+```
+
+A source with no report prints `not reported`. One with no checked link prints
+`no checked links`, or `no links checked yet` while its links are still being walked; a
+source with links adds `still checking` to its line while the walk runs. A group whose
+addresses have no scheme or no container prints `(no scheme)` or `(no container)` in its
+place, as the dashboard shows it. A group list the server cut ends with
+`more groups than shown`. The command exits 1 with nothing on
+standard output when the server did not apply `unresolved`
+(`not applied by this server: unresolved; try again after the upgrade`) or answered the
+caller no report, which a namespace admin alone reads.
 
 ### Retention of a source
 
@@ -4344,7 +4417,8 @@ worker subject to qualify the source's spec at its next claim
 reads `knowledge.source.inspect` every 10 seconds, and once more when `--wait` seconds
 have passed (600 by default, at most 3600), and once the report lands it prints each
 declared capability word as `proven <day>`, `failed: <rule>`, `not proven: <reason>` or
-`declared, not proven yet`, then the link pattern's fixture check:
+`declared, not proven yet`, then the link pattern's fixture check. A proven
+`person_listing` adds `· enumeration complete` or `· enumeration incomplete`:
 
 ```bash
 loom knowledge source sync-now --namespace docs --name decks --qualify
@@ -4407,8 +4481,9 @@ wiki: contract: proven listing (2026-12-01), list_changes (2026-12-01); failed r
 wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued
 ```
 
-The contract line adds the link pattern's check, `requalify` when a run lost a word an
-earlier run proved, and whether a pending revision is approvable. The success age runs
+The contract line adds `enumeration complete` or `enumeration incomplete` beside the day
+of a proven `person_listing`, the link pattern's check, `requalify` when a run lost a word
+an earlier run proved, and whether a pending revision is approvable. The success age runs
 from the source's registration when no turn has succeeded yet. The health line adds
 `paused until <time>` while the upstream budget holds the source back, and the failures
 when the entry counts them.
@@ -4615,9 +4690,11 @@ is `other_document`, whose hits name no speaker. The map keys each block's creat
 their page store user id (`uid:notion:<id>`), and every later write of the page leaves
 out the blocks of a person a keep-out entry on that key names, keeping everyone else's
 whole. The [person erasure](../architecture/speaker-erasure.md)'s preview and erasure take
-that id as an upstream id, `notion:<user id>`, and find the person's blocks by it; a
-`notion` source answers `no_author_ids` while the request gives none, since no email
-finds them and no name does either: a block's turn names no speaker. A page's windows are
+that id as an upstream id, `notion:<user id>`, and find the person's blocks by it, as
+the preview does by the id the workspace's user list holds under the person's email; a
+`notion` source answers `no_author_ids` while neither gives one (`directory_unreadable`
+when the list could not be read), since no email finds the blocks by itself and no name
+does either: a block's turn names no speaker. A page's windows are
 cut at its turns' edges, as a meeting's are.
 
 A child page is a document of its own. The child pages a read page holds are kept in the
@@ -5178,8 +5255,12 @@ ripe at once.
 A document is mined at its revision, with the hash of its text where its copy records
 one, so a rewrite of its metadata alone mines nothing again. The revision is recorded as
 mined only once its extraction is done, so a document whose run failed or was stopped is
-chosen again. A machine-authored document (a bot's or an agent's, or the summary of a
-meeting the store wrote beside its transcript) is never mined. A document whose chunks
+chosen again. A document is also mined again at its revision, a whole mining within its
+source's budget, when a mining of another link scope asks it to compare one of its
+decisions again ([lineage links](../architecture/decision-lineage.md#lineage-links)):
+its row keeps the decision's key until a mining compares the decision. A
+machine-authored document (a bot's or an agent's, or the summary of a meeting the store
+wrote beside its transcript) is never mined. A document whose chunks
 are not searchable yet waits, with no try counted, and is chosen again after a wait that
 doubles from a minute to half an hour. A removed document's row is deleted when the scan
 reads its removal. Each source is mined under its own lease, so two processes never mine
@@ -10348,6 +10429,35 @@ loom call knowledge.search query="checkout outage" \
   facet_counts:='["component", "severity"]'
 ```
 
+### Document counts
+
+Use `knowledge.query` with a `documents` dataset to count readable indexed documents in
+one namespace. This works with SQL analysis switched off and requires no facet fields.
+For example, this plan counts manuals that mention an error.
+
+```json
+{
+  "datasets": [{ "kind": "documents" }],
+  "where": [
+    { "column": { "column": "text" }, "op": "contains", "value": "out of memory" },
+    { "column": { "column": "source_uri" }, "op": "starts_with", "value": "manual/" }
+  ],
+  "aggregates": [{ "fn": "count", "name": "matches" }]
+}
+```
+
+Each filter is optional and may appear once. With both, a document must match both.
+`contains` finds a literal string of 1 to 200 characters in a passage, ignoring case.
+Loom refuses the text filter when a field class hides values from the caller.
+`starts_with` matches the start of the public address, including case. Omit `where`
+to count the full [set used for facet counts](#facets). This set excludes documents
+awaiting embedding under the deployment's current model, even when `complete` is true.
+
+Use one dataset and one `count` without a column. The result holds one row, such
+as `"rows": [[3]]`. Each document counts once across its matching passages and
+readable copies. If `complete` is false, report the count as a lower bound.
+`incomplete` says why some items were left out.
+
 ### Facet aggregates
 
 `knowledge.query` reads a facets dataset, `{"kind": "facets", "fields": [...]}`, as a
@@ -12256,7 +12366,8 @@ up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), f
 groups (`group_by`, a date or date-time by `day`, `month` or `year`, in UTC) and
 aggregates (`count`, `count_distinct`, `sum`, `avg`, `min`, `max`), or the rows themselves
 (`select`, each with its `row_ids`). A facets dataset reads the items' facet values instead
-([facet aggregates](#facet-aggregates)). Every row of the live snapshots is read, never a
+([facet aggregates](#facet-aggregates)). A [documents dataset](#document-counts)
+counts documents by text or address. Every row of the live snapshots is read, never a
 sample; a decimal's sum and average keep every digit a dataset holds (an average rounded
 to nine places; a dataset's number columns past its first 24 number or duration columns
 are doubles), and a sum of no values is null. A plan that needs more rows, time or memory

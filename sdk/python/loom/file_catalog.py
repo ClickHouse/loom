@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_callback_recovery import needs_recovery
 from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
@@ -21,6 +22,7 @@ from loom.file_intent import (
     sentences,
 )
 from loom.file_intervals import names_boundary
+from loom.file_java_conditions import needs_condition
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
@@ -307,8 +309,10 @@ class FileCatalog:
         query = join_locations(query)
         if (
             response_header(query, self)
+            or needs_recovery(query, self)
             or reports_tie(query, self._owners)
             or names_boundary(query)
+            or needs_condition(self, query)
         ):
             return ()
         anchors = _ordered_anchors(query)

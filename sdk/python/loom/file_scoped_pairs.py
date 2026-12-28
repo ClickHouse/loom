@@ -11,6 +11,7 @@ from loom.file_intent import (
     _REPORT_REQUEST,
     _SEPARATOR,
     _TEMPORAL,
+    ClassRole,
     class_roles,
     paired_locations,
     sentences,
@@ -197,6 +198,8 @@ class Method(NamedTuple):
     body: _Words
     splits: tuple[Split, ...]
     rejections: tuple[Rejection, ...]
+    conditions: tuple[_Words, ...]
+    inputs: frozenset[bytes] = frozenset()
 
     @property
     def identifiers(self) -> _Words:
@@ -505,16 +508,16 @@ def _object(action: str, terms: _Terms) -> tuple[bytes, _Words] | None:
     return word, modifier
 
 
-def directories_agree(catalog: FileCatalog, query: str, path: str) -> bool:
+def directories_agree(catalog: FileCatalog, query: str, *paths: str) -> bool:
     # A bare directory name can also restrict the search to another subtree.
     words = set(re.findall(r"[a-z0-9_-]+", query.lower()))
-    words.difference_update(path.lower().split("/")[:-1])
+    for path in paths:
+        words.difference_update(path.lower().split("/")[:-1])
     return not any(words.intersection(m.path.lower().split("/")[:-1]) for m in catalog._modules)
 
 
-def unscoped_report(text: str) -> bool:
-    """A location attached to the class in the report still restricts the answer."""
-    return class_report(text) and not (
+def restricted_location(text: str) -> bool:
+    return bool(
         _SCOPE.search(text)
         or _SEPARATE.search(text)
         or re.search(
@@ -526,7 +529,14 @@ def unscoped_report(text: str) -> bool:
     )
 
 
-def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile | None:
+def unscoped_report(text: str) -> bool:
+    """A location attached to the class in the report still restricts the answer."""
+    return class_report(text) and not restricted_location(text)
+
+
+def reported_classes(
+    catalog: FileCatalog, query: str, terms: _Terms
+) -> SharedFile | RelatedActions | None:
     """Find two named classes that can account for both questions in a report."""
     if "  " in query:
         return None
@@ -540,8 +550,6 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
         or _EXCLUSION.search(query)
         or OTHER_CLASS_TARGET.search(query)
         or _SEPARATE.search(query)
-        or not simple_report(pair.report)
-        or _SCOPE.search(pair.report)
         or any(_MORE_ACTIONS.search(v.action) or _SCOPE.search(v.action) for v in roles)
         or set(_ordered_anchors(query)) - names
         or any(n in catalog._owners and n not in names for n in re.findall(r"\b[A-Z]\w*\b", query))
@@ -549,12 +557,22 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     ):
         return None
     a, b = (indexed_class(catalog, v.name) for v in roles)
-    if not a or not b or a.path != b.path or max(a.start, b.start) <= min(a.end, b.end):
+    if not a or not b or not _locations(query, (a.path, b.path)):
         return None
-    if not directories_agree(catalog, query, a.path):
+    if not directories_agree(catalog, query, a.path, b.path):
         return None
-    # Count the requests before collapsing the two declarations into one file.
-    if not _locations(query, (a.path, b.path)):
+    for cls in (a, b):
+        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
+            return None
+    if a.path != b.path:
+        if re.search(r"\bbranch(?:es)?\b", query, re.I):
+            return None
+        return _related_actions(pair.report, roles, a, b, terms)
+    if (
+        not simple_report(pair.report)
+        or _SCOPE.search(pair.report)
+        or max(a.start, b.start) <= min(a.end, b.end)
+    ):
         return None
     subjects = set(terms(a.name + " " + b.name))
     left, right = (frozenset(terms(v.action)) for v in roles)
@@ -572,7 +590,117 @@ def shared_file(catalog: FileCatalog, query: str, terms: _Terms) -> SharedFile |
     if x in subjects or x in right or y in subjects or y in left:
         return None
     modifiers = (first[1] | second[1]).difference(terms(pair.report))
-    for cls in (a, b):
-        if not any(indexed_method(cls, label, rows) for label, rows in catalog._owners.items()):
-            return None
     return SharedFile(a.path, a.qualified, b.qualified, x, y, report, modifiers)
+
+
+class _Details(NamedTuple):
+    words: _Words
+    bounds: _Words = frozenset()
+    guard: _Words = frozenset()
+
+
+class RelatedActions(NamedTuple):
+    owners: tuple[str, str]
+    paths: tuple[str, str]
+    details: tuple[_Details, _Details]
+    names: tuple[_Words, _Words]
+    report: _Words
+
+    def supported(self, methods: tuple[Method, ...]) -> bool:
+        """Require separate details, with a reported value used alongside the other subject."""
+        covered: set[str] = set()
+        together = False
+        for method in methods:
+            owner = method.declaration.qualified.rpartition("::")[0]
+            if owner not in self.owners:
+                continue
+            i = self.owners.index(owner)
+            other = self.names[1 - i]
+            request = self.details[i]
+            if not request.bounds <= method.body:
+                continue
+            if request.guard and not any(request.guard <= c for c in method.conditions):
+                continue
+            details = method.body & request.words
+            # A mention of the second class alone explains neither operation.
+            if not (specific := details - other):
+                continue
+            covered.add(owner)
+            if specific & self.report and details & other:
+                together = True
+        return together and len(covered) == 2
+
+
+def _nouns(text: str) -> str:
+    # An article can make a request word an ordinary noun.
+    return re.sub(r"\b(an?|the) list\b", r"\1 collection", text, flags=re.I)
+
+
+def _details(action: str, terms: _Terms) -> _Details | None:
+    verb, _, tail = action.partition(" ")
+    if (
+        _ADVERB.fullmatch(verb)
+        or _SEPARATOR.search(action)
+        or _COMMAND.search(tail)
+        or _REPORT_REQUEST.search(_nouns(tail))
+        or re.search(
+            r"\b(?:you|they|we|i|it|he|she|must|should|that|which|is|are|was|were)\b", tail, re.I
+        )
+    ):
+        return None
+    # A condition such as "on payment failure" cannot supply the object.
+    # Check an explicit decision input against a predicate and check
+    # both endpoints of a placement against the same method.
+    guard = bounds = frozenset[bytes]()
+    if decision := re.search(r" based on (?:the )?([a-zA-Z]+)(?: mode| state)?$", tail):
+        tail = tail[: decision.start()]
+        guard = frozenset(terms(decision[1]))
+        if len(guard) != 1:
+            return None
+    elif span := re.search(r" after (?:an?|the) ([a-zA-Z]+) before (?:an?|the) ([a-zA-Z]+)$", tail):
+        tail = tail[: span.start()]
+        bounds = frozenset(terms(span[1] + " " + span[2]))
+        if len(bounds) != 2:
+            return None
+    # A source of the value is not an operand of the handoff.
+    tail = re.sub(r" returned by (?:the|an?) [a-z]+(?= to )", "", tail, count=1)
+    groups = tail.split(" to ")
+    if len(groups) > 2 or re.search(r"\b(?:before|after|by|on)\b", tail):
+        return None
+    for group in groups:
+        item = re.sub(r"^(?:an?|the) ", "", group)
+        if (
+            not re.fullmatch(r"[a-zA-Z]+(?: [a-zA-Z]+)?", item)
+            or re.search(r"\w+(?:ing|ly)\b", item)
+            or _TRAILING.fullmatch(item.split()[-1])
+        ):
+            return None
+    words = (frozenset(terms(" ".join(groups))) | guard | bounds).difference(terms("self cls"))
+    return _Details(words, bounds, guard)
+
+
+def _related_actions(
+    report: str, roles: tuple[ClassRole, ClassRole], a: _Declaration, b: _Declaration, terms: _Terms
+) -> RelatedActions | None:
+    if not simple_report(_nouns(report)) or _SCOPE.search(
+        re.sub(r" in [a-z]+ (?:mode|state)$", "", report)
+    ):
+        return None
+    first, second = (frozenset(terms(r.name)) for r in roles)
+    left, right = (_details(r.action, terms) for r in roles)
+    if not left or not right:
+        return None
+    words = left.words - right.words - first, right.words - left.words - second
+    seen = frozenset(terms(report)) - first - second
+    if (
+        not words[0] - second
+        or not words[1] - first
+        or not any(
+            item & other and item & seen for item, other in zip(words, (second, first), strict=True)
+        )
+    ):
+        return None
+    details = left._replace(words=words[0]), right._replace(words=words[1])
+    return RelatedActions(
+        (a.qualified, b.qualified), (a.path, b.path), details, (first, second), seen
+    )

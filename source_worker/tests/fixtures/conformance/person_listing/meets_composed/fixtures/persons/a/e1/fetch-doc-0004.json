@@ -1,0 +1,15 @@
+{
+  "name": "fetch-page",
+  "arguments": {
+    "id": "doc-0004"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Forbidden: the connection cannot read the page doc-0004."
+      }
+    ],
+    "isError": true
+  }
+}

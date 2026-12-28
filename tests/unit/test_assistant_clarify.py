@@ -20,6 +20,7 @@ from server.auth import reach
 from server.knowledge.app import outbound_screen
 from server.observability import metrics
 from server.operations.base import strip_titles
+from server.settings import settings
 from tests.unit._assistant_script import (
     NAMESPACE,
     ORG,
@@ -307,6 +308,8 @@ QUERY_RESULT = {
 
 
 def test_a_clarification_carries_no_chart_and_no_chart_left_out(monkeypatch):
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
+
     def counted(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         return QUERY_RESULT if name == "loom_insights_query" else {"results": []}
 

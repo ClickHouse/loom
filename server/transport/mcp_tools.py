@@ -78,7 +78,6 @@ from server.operations.toolsets import (
     assistant_ops,
     capped_list_properties,
     curated_roster,
-    hidden_from_mcp,
     is_assistant,
     is_curated,
     namespace_from_connection,
@@ -130,6 +129,7 @@ from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     callable_on_listing,
+    is_hidden,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -901,7 +901,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     # security boundary.
     readonly = toolset == "readonly"
     if is_assistant(toolset):
-        return assistant_ops()
+        return [op for op in assistant_ops() if not is_hidden(op.name, on_assistant=True)]
     if toolset == RECALL_TOOLSET:
         return [op for op in ALL_OPERATIONS if op.name in MCP_RECALL_OPS and op.read_only]
     code_tools = bool(settings.mcp_code_tools)
@@ -918,8 +918,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     upload_tools = settings.mcp_code_upload_tools
     out: list[Operation] = []
     for op in ALL_OPERATIONS:
-        hidden = hidden_from_mcp(op.name, code_upload_tools=upload_tools)
-        if hidden or op.name in SYNTHETIC_TOOL_OPS:
+        if is_hidden(op.name) or op.name in SYNTHETIC_TOOL_OPS:
             continue  # hidden, or listed by its synthetic descriptor below
         if core_only and op.name not in core_ops:
             continue

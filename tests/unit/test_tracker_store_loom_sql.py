@@ -6,8 +6,10 @@ or by value reads only its items' granules.
 
 The store holds one code host's items in three read namespaces: `team`, which the caller
 reads, `vault`, which it reads and the directory classifies restricted, and `other`,
-which it does not read, beside `team`'s derived shadow. A second store holds 100,000
-items of the namespace's repository and 20,000 of another one, for the reads' plans."""
+which it does not read, beside `team`'s derived shadow, with the items' links to release
+boards, which a spec reads release items from in place of release facets. A second store
+holds 100,000 items of the namespace's repository and 20,000 of another one, for the
+reads' plans."""
 
 from __future__ import annotations
 
@@ -72,6 +74,35 @@ SPEC = store_loom.filled(
                     },
                 }
             },
+        }
+    )
+)
+
+
+# Release membership as a code host's boards hold it: board 7 is release 1.2 and board 8
+# release 1.3, and each item's `member_of` link to a board carries its status and fix
+# version.
+BOARD_7, BOARD_8, BOARD_9 = (f"github://acme/projects/{n}" for n in (7, 8, 9))
+BOARDS = store_loom.filled(
+    SPEC.model_copy(
+        update={
+            "tables": {
+                "release_items": store_loom.DerivedTable.model_validate(
+                    {
+                        "family": "issue",
+                        "explode_links": "member_of",
+                        "targets": {BOARD_7: "1.2", BOARD_8: "1.3"},
+                        "columns": {
+                            "release_version": "target",
+                            "issue_number": "item:number",
+                            "issue_repo": "item:container",
+                            "status": "link:status",
+                            "issue_state": "facet:state|upper",
+                            "fix_version": "link:field.F_fix",
+                        },
+                    }
+                )
+            }
         }
     )
 )
@@ -187,8 +218,9 @@ def _link(
     authority: Authority = Authority.STRONG,
     removed: bool = False,
     asserter: str = "declared:host",
+    attributes: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    a = Assertion(relation, src, dst, Basis.DECLARED, authority, asserter)
+    a = Assertion(relation, src, dst, Basis.DECLARED, authority, asserter, attributes or {})
     return link_row(
         ItemRef(tl.ORG, ns, owner, 1),
         a,
@@ -220,6 +252,31 @@ LINKS = [
     _link(TEAM, pull(9), "fixes", pull(9), issue(6), asserter=EXTRACTOR_LEAD),
     _link(TEAM, pull(10), "fixes", pull(10), issue(5), asserter=EXTRACTOR_STRONG),
 ]
+
+
+def _board(ns: str, item: str, board: str, status: str, **kw: Any) -> dict[str, Any]:
+    """An item's `member_of` link to a board, as a board listing writes it: the item owns
+    it, and it carries the board's status and fix version."""
+    attributes = {"status": status, "field.F_fix": f"{status.lower()}-fix"}
+    kw.setdefault("asserter", f"board:gh/acme/{board.rsplit('/', 1)[1]}")
+    return _link(ns, item, "member_of", item, board, attributes=attributes, **kw)
+
+
+BOARD_LINKS = [
+    _board(TEAM, issue(5), BOARD_7, "Blockers"),
+    # the same link listed by a second source: one row, the first asserter's attributes
+    _board(TEAM, issue(5), BOARD_7, "Later", asserter="board:hub/acme/7"),
+    _board(TEAM, issue(6), BOARD_8, "Fixed"),
+    # a board the spec names no release for, a lead, a retracted link, a link of an item
+    # the caller does not read, and one of a derived item outside its label scope
+    _board(TEAM, issue(6), BOARD_9, "Blockers"),
+    _board(TEAM, issue(7), BOARD_7, "Blockers", authority=Authority.LEAD),
+    _board(TEAM, issue(8), BOARD_7, "Blockers", removed=True),
+    _board(OTHER, issue(20), BOARD_8, "Blockers"),
+    _board(SHADOW, issue(51), BOARD_7, "Blockers"),
+    # a change request is no issue
+    _board(TEAM, pull(9), BOARD_7, "Blockers"),
+]
 ALIASES = [
     alias_row(
         ItemRef(tl.ORG, TEAM, issue(7), 1),
@@ -241,7 +298,7 @@ def store(tmp_path_factory: pytest.TempPathFactory) -> Path:
         clickhouse_local.ddl("documents"),
         insert_sql("loom.documents", DOCS),
         insert_sql("loom.document_facets", _facets()),
-        insert_sql("loom.item_links", LINKS),
+        insert_sql("loom.item_links", [*LINKS, *BOARD_LINKS]),
         insert_sql("loom.address_aliases", ALIASES),
     )
     return path
@@ -287,10 +344,12 @@ def _reach(
     monkeypatch.setattr(label_scope, "_loader", _shadow_loader((3,)))
 
 
-def _bind(monkeypatch: pytest.MonkeyPatch, path: Path) -> tl.LoomGate:
-    """The standard tracker namespace bound to the store under `path`, its statements
-    answered there."""
-    tl.bind(monkeypatch, tl.loom_row(spec=SPEC))
+def _bind(
+    monkeypatch: pytest.MonkeyPatch, path: Path, spec: store_loom.StoreSpec = SPEC
+) -> tl.LoomGate:
+    """The standard tracker namespace bound under `spec` to the store under `path`, its
+    statements answered there."""
+    tl.bind(monkeypatch, tl.loom_row(spec=spec))
     _reach(monkeypatch)
     # a local process per statement takes a moment
     monkeypatch.setattr(settings, "tracker_live_budget_ms", 120_000)
@@ -309,19 +368,25 @@ def _source() -> TrackerSource:
 
 
 async def _projected(
-    sql: str, bound: store_loom.ItemBound | None = None
+    sql: str, bound: store_loom.ItemBound | None = None, spec: store_loom.StoreSpec = SPEC
 ) -> tuple[str, dict[str, Any]]:
-    """`sql` on the logical tables, projected for the binding's caller, and its values."""
+    """`sql` on the logical tables, projected under `spec` for the binding's caller, and
+    its values."""
     source = _source()
     await source._admit()
     scope = await source.read_scope()
-    out, extra = store_loom.rewrite(sql, SPEC, scope, bound)
+    out, extra = store_loom.rewrite(sql, spec, scope, bound)
     return out, {**extra, **scope.params}
 
 
-async def _read(store: Path, sql: str, bound: store_loom.ItemBound | None = None) -> list[Any]:
-    """`sql` on the logical tables, projected for the binding's caller."""
-    return clickhouse_local.run([], *await _projected(sql, bound), path=store)
+async def _read(
+    store: Path,
+    sql: str,
+    bound: store_loom.ItemBound | None = None,
+    spec: store_loom.StoreSpec = SPEC,
+) -> list[Any]:
+    """`sql` on the logical tables, projected under `spec` for the binding's caller."""
+    return clickhouse_local.run([], *await _projected(sql, bound, spec), path=store)
 
 
 async def test_an_item_reads_its_document_as_the_contract_names_it(binding, store) -> None:
@@ -588,6 +653,39 @@ async def test_a_derived_table_reads_one_row_per_exploded_value(binding, store) 
     ]
 
 
+async def test_a_link_table_reads_one_row_per_live_link_to_a_target(
+    monkeypatch: pytest.MonkeyPatch, store
+) -> None:
+    """Each readable issue's strong link to a release board is one row, with its board's
+    release, status and fix version: no board the spec names no release for, no lead or
+    retracted link, no link of an item the caller does not read. A link two sources list
+    is one row, with the attributes of the asserter whose name sorts first."""
+    _bind(monkeypatch, store, BOARDS)
+    sql = (
+        "SELECT release_version, issue_number, issue_repo, status, issue_state, fix_version"
+        f" FROM {store_loom.LOOM_STORE_DB}.release_items"
+        " ORDER BY release_version, issue_number"
+    )
+    rows = await _read(store, sql, spec=BOARDS)
+    assert [tuple(r.values()) for r in rows] == [
+        ("1.2", 5, REPO, "Blockers", "OPEN", "blockers-fix"),
+        ("1.3", 6, REPO, "Fixed", "", "fixed-fix"),
+    ]
+    bound = store_loom.ItemBound(facet=("release_version", ("1.2",)))
+    one = sql.replace(" ORDER BY", " WHERE release_version = '1.2' ORDER BY")
+    assert await _read(store, one, bound, BOARDS) == rows[:1]
+    items = await _source().release_items(tl.ORG, tl.NAMESPACE, "1.2")
+    assert [
+        (r["item_ref"], r["status"], r["issue_state"], r["fix_version"])
+        for r in items
+        if r["item_kind"] == "blocker"
+    ] == [(f"{REPO}#5", "Blockers", "OPEN", "blockers-fix")]
+    # the open blockers: a `Blockers` status on an open issue
+    blockers = await _source().release_blockers_with_fixes(tl.ORG, tl.NAMESPACE, version="1.2")
+    assert isinstance(blockers, list)
+    assert [b["source_id"] for b in blockers] == [f"{REPO}#5"]
+
+
 @pytest.mark.parametrize(
     ("sql", "bound"),
     [
@@ -697,10 +795,14 @@ async def test_the_copies_term_drops_a_link_a_withheld_copy_owns(
 OUTSIDE_THE_MODEL = {"fingerprint_issues": "stid"}
 
 
-async def test_every_reader_statement_runs_on_the_projections(binding, store) -> None:
-    """Each reader's statements, projected, are valid SQL on the production tables: a
-    projection that names a column wrongly or reads a type the contract does not give
-    fails here, not on a deploy."""
+@pytest.mark.parametrize("spec", [SPEC, BOARDS], ids=["facets", "links"])
+async def test_every_reader_statement_runs_on_the_projections(
+    monkeypatch: pytest.MonkeyPatch, store, spec: store_loom.StoreSpec
+) -> None:
+    """Each reader's statements, projected, are valid SQL on the production tables, with
+    release items read from facets or from links: a projection that names a column
+    wrongly or reads a type the contract does not give fails here, not on a deploy."""
+    binding = _bind(monkeypatch, store, spec)
     failed: list[str] = []
     binding.respond = _runner(store, failed)
     broken: dict[str, str] = {}
