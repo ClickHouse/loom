@@ -6757,27 +6757,107 @@ describe("ReviewQueue", () => {
     expect(resolveConflict).not.toHaveBeenCalled();
   });
 
+  it("waits before showing a loader for memory B", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("lesson_a")], next_before_version: null });
+    vi.mocked(getMemoryById).mockReturnValue(new Promise(() => {}));
+    seed("ns-a");
+    render(<ReviewQueue />);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    expect(getMemoryById).toHaveBeenCalled();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(299)));
+    expect(screen.queryByText(/Loading memory B/)).toBeNull();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+    expect(screen.getByText("Loading memory B")).toBeVisible();
+    expect(screen.queryByText(/This memory is unavailable here/)).toBeNull();
+  });
+
+  it.each([false, true])("checks an extra reference again only on a new version (changed %s)", async (changed) => {
+    const { rows } = twoResolverSuggestions();
+    vi.mocked(countReview)
+      .mockResolvedValueOnce({ total: 4, open_conflicts: 2 })
+      .mockResolvedValue({ total: 2, open_conflicts: 1 });
+    vi.mocked(resolveConflict).mockResolvedValueOnce({ resolved: true, affected_memory_ids: ["a", "b"], total: 1 });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+    expect(await screen.findByText("1 of 1 loaded", {}, WAIT)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Exceptions" }));
+    const [, , c, d] = rows;
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [changed ? { ...c, version: c.version + 1 } : c, d],
+      next_before_version: null,
+    });
+    await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+    expect(await screen.findByText("1 of 1 loaded", {}, WAIT)).toBeVisible();
+    expect(!!screen.queryByRole("button", { name: "Refresh conflicts" })).toBe(changed);
+  });
+
+  it("offers a refresh for a missing third memory without calling B missing", async () => {
+    const [a, b] = pairOf("a", "b", 10);
+    const first = { ...a, conflict_with: [b.memory_id, "id-c"] };
+    const third = { ...conflict("c"), version: 7, conflict_with: [first.memory_id] };
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: [first, b], next_before_version: null })
+      .mockResolvedValue({ rows: [first, b, third], next_before_version: null });
+    vi.mocked(countReview)
+      .mockResolvedValueOnce({ total: 2, open_conflicts: 1 })
+      .mockResolvedValue({ total: 3, open_conflicts: 2 });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of b", {}, WAIT);
+    expect(screen.queryByText(/no matching flag from B/)).toBeNull();
+    expect(screen.getByText(/A also names a memory outside this list/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Refresh conflicts" }));
+    expect(await screen.findByRole("button", { name: "a and c" }, WAIT)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Keep A in all conflicts" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
   it("retries a failed read of B and offers the exact memory without making a decision", async () => {
     const first = pairOf("a", "hint:b", 10)[0];
     vi.mocked(listConflicts).mockResolvedValue({ rows: [first], next_before_version: null });
-    vi.mocked(getMemoryById).mockRejectedValueOnce(new Error("read interrupted")).mockResolvedValue({
-      found: true,
-      memory_id: "id-hint:b",
-      namespace: "ns-a",
-      memory_key: "hint:b",
-      value: "version of B",
-      agent: "bot",
-      version: 3,
-      pinned: false,
-      created_at: "2026-09-21T00:00:00Z",
-    });
+    vi.mocked(getMemoryById)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 503,
+          message: "Read interrupted",
+          detail: { retry_after_s: 30, retryable: true },
+          requestId: "rq-memory-b",
+        }),
+      )
+      .mockResolvedValue({
+        found: true,
+        memory_id: "id-hint:b",
+        namespace: "ns-a",
+        memory_key: "hint:b",
+        value: "version of B",
+        agent: "bot",
+        version: 3,
+        pinned: false,
+        created_at: "2026-09-21T00:00:00Z",
+      });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
     const again = await screen.findByRole("button", { name: "Retry memory B" }, WAIT);
+    const notice = screen.getByRole("status", { name: "Memory B" });
+    expect(notice).toHaveTextContent("Read interrupted");
+    expect(notice).toHaveTextContent("Try again in 30 s.");
+    expect(notice).toHaveTextContent("Request id rq-memory-b.");
     expect(screen.queryByText(/This memory is unavailable here/)).toBeNull();
+    const reason = screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(reason, "Verify both claims");
     await user.click(again);
     expect(await screen.findByText("version of B")).toBeVisible();
+    expect(reason).toHaveValue("Verify both claims");
     expect(screen.getByRole("region", { name: "Compare memories" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Open memory hint:b" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Retry memory B" })).toBeNull();
@@ -6794,7 +6874,9 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(getMemoryById).toHaveBeenCalled(), WAIT);
     expect(peer.textContent).toContain("peer-0000000");
     expect(
-      await within(screen.getByRole("status", { name: "Memory B" })).findByText(/This memory is unavailable here/),
+      await within(await screen.findByRole("status", { name: "Memory B" })).findByText(
+        /This memory is unavailable here/,
+      ),
     ).toBeVisible();
     expect(screen.queryByRole("button", { name: "Retry memory B" })).toBeNull();
     expect(peer.textContent).not.toContain("lesson_a");

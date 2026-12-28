@@ -93,6 +93,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { Loading } from "../../components/ui/Loading";
 import { JOB_KEY_MISSING, RESOLVER_OFF, useHealthProblems } from "../../components/ProblemsBanner";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
@@ -100,6 +101,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
 import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { ApiError } from "../../lib/errors";
+import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
@@ -1422,16 +1424,17 @@ function laterRevision(row: ConflictRevision, previous?: ConflictRevision) {
 interface ConflictDecision {
   sequence: number;
   resolved?: ConflictVersions;
-  unseen?: Map<string, ConflictVersions>;
+  unseen?: Set<string>;
+  references?: Map<string, ConflictVersions>;
 }
 export const useConflictDecisions = create<Record<string, ConflictDecision[]>>(() => ({}));
-function conflictDecided(scope: string, resolved?: ConflictDecision["resolved"], unseen?: ConflictDecision["unseen"]) {
+function conflictDecided(scope: string, change: Omit<ConflictDecision, "sequence"> = {}) {
   reviewDecided();
   // Keep a page of decisions across visits. Removing an exception also
   // updates the list, but does not reopen previously settled versions.
   const recent = useConflictDecisions.getState()[scope] ?? [];
   const sequence = (recent.at(-1)?.sequence ?? 0) + 1;
-  const decision = { sequence, resolved, unseen };
+  const decision = { sequence, ...change };
   const history = [...recent.slice(1 - CONFLICT_PAGE), decision];
   useConflictDecisions.setState({ [scope]: history });
   return history;
@@ -1923,8 +1926,8 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
       for (const [key, version] of decision.resolved ?? []) {
         if (laterRevision(version, decidedAt.current.get(key))) decidedAt.current.set(key, version);
       }
-      for (const [key, links] of decision.unseen ?? []) {
-        earlierLinks.current.set(key, links);
+      for (const key of decision.unseen ?? []) {
+        earlierLinks.current.set(key, decision.references?.get(key) ?? new Map());
         for (const out of readsOut.current) out.add(key);
       }
     }
@@ -2012,10 +2015,12 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   const handled = useRef<{ queueKey: string; sequence: number } | null>(null);
   const announceDecision = (gone: Set<string>, handledHere: boolean, affected?: Record<string, string>) => {
     const versions: ConflictVersions = new Map();
-    const unseen = new Map<string, ConflictVersions>();
+    const unseen = new Set<string>();
+    const references = new Map<string, ConflictVersions>();
     for (const id of gone) {
       const row = byId.get(id);
-      if (!row) unseen.set(decisionKey(id), new Map());
+      if (!row) unseen.add(decisionKey(id));
+      references.set(decisionKey(id), new Map());
       const exact = affected?.[id];
       if (exact)
         versions.set(decisionKey(id), {
@@ -2025,12 +2030,14 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         });
       else if (row) versions.set(decisionKey(id), revision(row));
     }
-    if (unseen.size) {
-      for (const row of byId.values()) {
-        for (const id of row.conflict_with) unseen.get(decisionKey(id))?.set(decisionKey(row.memory_id), revision(row));
-      }
+    // A remaining row can still name a settled memory. Check the link
+    // again if the row changes or if we hadn't seen it at the decision.
+    for (const row of byId.values()) {
+      if (gone.has(row.memory_id)) continue;
+      for (const id of row.conflict_with)
+        references.get(decisionKey(id))?.set(decisionKey(row.memory_id), revision(row));
     }
-    const history = conflictDecided(queueKey, versions, unseen);
+    const history = conflictDecided(queueKey, { resolved: versions, unseen, references });
     rememberDecisions(history, handled.current?.queueKey === queueKey ? handled.current.sequence : 0);
     if (handledHere && queueNow.current === queueKey)
       handled.current = { queueKey, sequence: history[history.length - 1].sequence };
@@ -2642,7 +2649,17 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   // Both the count and the list can see A before B reaches the queue.
   const absentPeer = !cut && !restate && !other && !!peerId && !byId.has(peerId);
   const missing = missingMemories || missingConflicts;
-  const refreshBesideWarning = next === null && (absentPeer || (unpaired && missingMemories));
+  const absentReference =
+    !cut &&
+    !restate &&
+    alsoWith.some((id) => {
+      if (id === note?.successorId || byId.has(id)) return false;
+      return !decisions?.some((decision) => {
+        const seen = decision.references?.get(decisionKey(id));
+        return seen && !newer(current, seen);
+      });
+    });
+  const refreshBesideWarning = next === null && (absentPeer || absentReference || (unpaired && missingMemories));
   const held =
     missingMemories && !missingConflicts
       ? null
@@ -3006,7 +3023,9 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         )}
         {multiple && refreshBesideWarning && (
           <p className="m-0 mb-3 text-sm">
-            Memory A links to B, but the queue has no matching flag from B. Refresh to check whether B has changed.
+            {absentPeer
+              ? "Memory A links to B, but the queue has no matching flag from B. Refresh to check whether B has changed."
+              : "A also names a memory outside this list. Refresh to check for other conflicts before deciding."}
           </p>
         )}
         {!staleResults && refreshBesideWarning && <div className="mb-3">{refreshConflicts}</div>}
@@ -4454,30 +4473,34 @@ function PeerSide({
   }, [peerId, read, onRead]);
   const peer = listed ?? read;
   if (!peer) {
-    const unavailable = peerId && (
-      <div role="status" aria-label="Memory B">
-        {error != null ? (
-          <>
-            <p className="m-0">Couldn’t load this memory.</p>
-            <Link
-              component="button"
-              type="button"
-              size="sm"
-              onClick={() => {
-                focusComparison();
-                retry();
-              }}
-            >
-              Retry memory B
-            </Link>
-          </>
-        ) : fetched === undefined ? (
-          "Loading memory B…"
-        ) : (
-          "This memory is unavailable here. It may have changed or be outside your access."
-        )}
-      </div>
-    );
+    const unavailable =
+      peerId &&
+      (fetched === undefined ? (
+        <Loading key={peerId} layout="inline" label="Loading memory B" />
+      ) : (
+        <div role="status" aria-label="Memory B">
+          {error != null ? (
+            <>
+              <p className="m-0 [overflow-wrap:anywhere]">
+                Couldn’t load this memory. {errorLine(error, { read: true })}
+              </p>
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => {
+                  focusComparison();
+                  retry();
+                }}
+              >
+                Retry memory B
+              </Link>
+            </>
+          ) : (
+            "This memory is unavailable here. It may have changed or be outside your access."
+          )}
+        </div>
+      ));
     return (
       <Side
         beginLookup={beginLookup}
