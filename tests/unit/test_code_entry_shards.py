@@ -888,7 +888,9 @@ async def _pr_history_legs(
     monkeypatch.setattr(pr_history, "_fill_pr_heads", leg("heads"))
     monkeypatch.setattr(pr_history.run_links, "resolve_pending", leg("links"))
     monkeypatch.setattr(pr_history, "_backfill_windows", walk)
-    await pr_history._run(pr_history.CodePrHistoryResult())
+    result = pr_history.CodePrHistoryResult()
+    await pr_history._run(result)
+    assert not result.errors, result.errors
     return ran
 
 
