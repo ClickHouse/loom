@@ -2917,8 +2917,8 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
-# Who the label sets a re-point stores were written by: the worker, never a principal
-# (a service account named `items-repoint` writes as `process:items-repoint`).
+# A re-point's label sets name no principal: `worker:` is a kind no token's actor takes, and
+# `process:items-repoint` would read as a service account of that name (`trust.subject_of`).
 REPOINT_ACTOR: Final = "worker:items-repoint"
 
 
