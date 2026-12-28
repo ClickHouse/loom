@@ -85,8 +85,8 @@ An agent that wrote SQL over a search index sends a typed call instead. The comm
 | aggregates over a dataset a source ingested       | `knowledge.query` with a typed plan                                 |
 
 To [count matches](../features/knowledge.md#document-counts), use a `count`
-aggregate and a `text` filter with `contains`. Only the SQL examples require a
-full server with `ch_analysis_enabled` set to true. It defaults to false.
+aggregate and a `text` filter with `contains`. The `insights.query` reports require
+a full server with `ch_analysis_enabled` set to true, the default.
 
 **Surface:** `search.query` through `loom_search`, and `insights.query` and
 `knowledge.query` through `loom_op`, on a `context` connection, or over HTTP.

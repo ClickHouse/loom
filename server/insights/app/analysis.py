@@ -81,6 +81,8 @@ _STATEMENT_CODES = frozenset(
         10,  # NOT_FOUND_COLUMN_IN_BLOCK
         16,  # NO_SUCH_COLUMN_IN_TABLE
         boundary.BAD_ARGUMENTS,
+        38,  # CANNOT_PARSE_DATE
+        41,  # CANNOT_PARSE_DATETIME
         42,  # NUMBER_OF_ARGUMENTS_DOESNT_MATCH
         43,  # ILLEGAL_TYPE_OF_ARGUMENT
         44,  # ILLEGAL_COLUMN
@@ -92,6 +94,7 @@ _STATEMENT_CODES = frozenset(
         62,  # SYNTAX_ERROR
         69,  # ARGUMENT_OUT_OF_BOUND
         70,  # CANNOT_CONVERT_TYPE
+        72,  # CANNOT_PARSE_NUMBER
         81,  # UNKNOWN_DATABASE
         115,  # UNKNOWN_SETTING
         158,  # TOO_MANY_ROWS
@@ -103,9 +106,12 @@ _STATEMENT_CODES = frozenset(
         241,  # MEMORY_LIMIT_EXCEEDED
         291,  # DATABASE_ACCESS_DENIED: a file() path outside user_files
         307,  # TOO_MANY_BYTES
+        321,  # VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
         352,  # AMBIGUOUS_COLUMN_NAME
+        376,  # CANNOT_PARSE_UUID
         386,  # NO_COMMON_TYPE
         396,  # TOO_MANY_ROWS_OR_BYTES
+        407,  # DECIMAL_OVERFLOW
         452,  # SETTING_CONSTRAINT_VIOLATION
         477,  # INVALID_USAGE_OF_INPUT: input() outside an INSERT
     }
@@ -718,7 +724,7 @@ def _scrubbed(text: str) -> str:
 
 
 def quoted_line(e: BaseException, limit: int = 200) -> str:
-    """ClickHouse's first line as Loom quotes it, in a 422, the log or the CLI: its
+    """ClickHouse's first line as Loom quotes it in the log or the CLI: its
     `unhex('…')` literals cut out before the line is cut to `limit`, so no part of
     one is left."""
     return _scrubbed(error_line(e, None))[:limit]
@@ -803,12 +809,20 @@ async def _probe() -> tuple[str, bool, str]:
             problem = f"{boundary.ANALYST_USER} reads {table} unsigned: it has no scope policy"
             return problem, True, ""
     granted = await store.own_grants(password=_password(), extra={})
-    if extra_grants := sorted(granted - boundary.allowed_columns()):
+    required = boundary.allowed_columns()
+    if extra_grants := sorted(granted - required):
         # The grants can name other databases and tables: they go to the log only.
         return (
             f"{boundary.ANALYST_USER} holds grants outside the allowlist",
             True,
             f"grants: {extra_grants[:5]}",
+        )
+    # A bare count can succeed without the columns used to filter removed rows.
+    if missing := sorted(required - granted):
+        return (
+            f"{boundary.ANALYST_USER} lacks its grants on {missing[0][0]}",
+            True,
+            f"missing grants: {missing[:5]}",
         )
     return "", False, ""
 

@@ -118,6 +118,17 @@ def test_clickhouse_short_of_memory_is_answered_as_overloaded(
         asyncio.run(app.handle_insights_query(_query()))
 
 
+@pytest.mark.parametrize("code", [38, 41, 72, 321, 376, 407])
+def test_report_conversion_errors_never_quote_a_row(
+    monkeypatch: pytest.MonkeyPatch, ready: None, code: int
+) -> None:
+    message = f"Code: {code}. DB::Exception: Could not convert 'private-value'"
+    monkeypatch.setattr(app.store, "run_statement", _failing(message))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"Code {code}" in str(caught.value) and "private-value" not in str(caught.value)
+
+
 def test_a_refusal_never_quotes_a_key_pad(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
     leak = "Code: 62. DB::Exception: in filter hex(SHA256(concat(unhex('" + "36" * 64 + "'), x)))"
     monkeypatch.setattr(app.store, "run_statement", _failing(leak))
@@ -233,6 +244,26 @@ def test_a_leak_count_refused_for_want_of_grants_is_repairable(
     problem, repairable, _ = asyncio.run(app._probe())
     assert "lacks its grants on" in problem
     assert repairable
+
+
+@pytest.mark.parametrize(
+    "table", [t for t in boundary.TABLES if t.removed_at], ids=lambda t: t.name
+)
+def test_a_missing_removal_column_stops_reports_until_repaired(
+    monkeypatch: pytest.MonkeyPatch, ready: None, table: boundary.Table
+) -> None:
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "own_version", _returns(boundary.ENTITY_VERSION - 1))
+    monkeypatch.setattr(app.store, "count_rows", _returns(0))
+    monkeypatch.setattr(app.store, "read_refused", _failing("Code: 497. DB::Exception: denied"))
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    grants = boundary.allowed_columns() - {(table.name, table.removed_at)}
+    monkeypatch.setattr(app.store, "own_grants", _returns(grants))
+    problem, repairable, detail = asyncio.run(app._probe())
+    assert repairable and "lacks its grants" in problem and table.name in problem
+    assert table.removed_at in detail
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    assert asyncio.run(app._probe()) == ("", False, "")
 
 
 def test_a_foreign_permissive_policy_stops_the_repair(

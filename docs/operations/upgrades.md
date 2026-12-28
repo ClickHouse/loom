@@ -16,12 +16,16 @@ to this release, then moves to ClickHouse and Postgres, and `loom deployment mov
 stores that are not at its build's version.
 
 A full server enables [scoped reports](../architecture/assistant.md#the-analysis-op)
-by default. `insights.query` accepts only the report syntax. Replace arbitrary
-SQL before upgrading. Keep `LOOM_CH_ANALYSIS_ENABLED=false` during a rolling
-upgrade if any replica would still accept arbitrary SQL. Drain those replicas
-before enabling reports. An explicit `false` continues to disable the operation.
-If access management is separate, run `loom ch-setup --apply-analyst-sql` from
-the upgraded build to grant the columns used to exclude removed rows.
+by default. `insights.query` accepts only report syntax. Replace arbitrary SQL in
+clients before upgrading. Drain replicas that accept arbitrary SQL from client
+traffic, including HTTP, MCP and assistant calls. Keep them out of service during
+rollback too. Release 1.4 ignores `LOOM_CH_ANALYSIS_ENABLED=false`. On builds that
+support the switch, an explicit `false` disables the operation.
+
+Where an operator manages access separately, run
+`LOOM_CH_ANALYSIS_ENABLED=true loom ch-setup --apply-analyst-sql` with the upgraded
+build before serving reports. Its probe requires the columns that exclude removed
+rows.
 
 ## Which release upgrades to which
 

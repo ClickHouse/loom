@@ -128,7 +128,12 @@ _CHAIN_READ = (
     "from a decision, why reaches the decisions it restates or revises and its versions, "
     "impact the decisions that restate or revise it, each node naming its `memory_key`."
 )
-_SQL_READ = "Run one read-only SQL SELECT over the cataloged tables and any named document sets"
+_SQL_READ = (
+    "Run a report SELECT over one catalog table or docs_<name>. Use AND between "
+    "WHERE comparisons and selected names or AS aliases in GROUP BY and ORDER BY. "
+    "Compare doc_sets with SELECT (SELECT count() FROM docs_a), "
+    "(SELECT count() FROM docs_b). Each report is scoped"
+)
 _SQL_CITED = (
     "show the statement its result returns, comment lines included, else the SQL as sent, "
     "in a fenced sql block, which is its citation."
@@ -185,10 +190,10 @@ DESCRIPTIONS = {
         "with the path and line span a code citation names."
     ),
     "insights.catalog": (
-        "List the tables a read-only SQL statement over this namespace may read, each "
+        "List this namespace's report tables, each "
         "column's type and meaning, and the caps a statement runs under."
     ),
-    "insights.query": f"{_SQL_READ}, held to this namespace; {_SQL_CITED}",
+    "insights.query": f"{_SQL_READ} to this namespace; {_SQL_CITED}",
     "knowledge.query": DOCUMENT_COUNT
     + (
         "For declared facets, use a facets dataset and group by every field one "
@@ -255,8 +260,7 @@ _OVER_A_SET = {
         "A node of another namespace of this answer's set names its `namespace`."
     ),
     "insights.query": (
-        f"{_SQL_READ}, held to the namespace of this answer's set that `namespace` names; "
-        f"{_SQL_CITED}"
+        f"{_SQL_READ} to the namespace of this answer's set that `namespace` names; {_SQL_CITED}"
     ),
 }
 

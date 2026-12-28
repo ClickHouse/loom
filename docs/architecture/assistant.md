@@ -2271,7 +2271,8 @@ absent version continues with these checks:
 - a `system` table, and a column outside the allowlist (`memory.value`), must be refused;
 - an unsigned read of each allowlisted table and of the canary must fail for want of
   the scope settings (the table has a policy that reads them), and the analyst's own
-  `SHOW GRANTS` must name nothing but the allowlist and the canary.
+  `SHOW GRANTS` must match the complete set of grants for the catalog, the removal
+  timestamps and the canary. A count alone could run without the removal columns.
 
 A failed check answers `ANALYSIS_UNAVAILABLE`, which no client resends, and is a
 `loom doctor` problem. Every ClickHouse answer that is not a clean probe is a finding, a
@@ -2312,14 +2313,10 @@ access management, now and again after each upgrade and each change to the
 `insights.query` caps. The probe flags neither an older stored version nor changed caps,
 so an upgrade or a caps change can need it with no finding.
 
-Between a policy dropped by hand and the next probe, ClickHouse by default lets the
-analyst read every row of that table. The ClickHouse that Loom configures itself (the
-bundled ClickHouse in Compose and the chart's development ClickHouse) sets
-`access_control_improvements.users_without_row_policies_can_read_rows` to false, under
-which a user with no policy on a table that has policies reads nothing, while the
-permissive `USING 1` policy keeps every other user reading. Every other server,
-ClickHouse Cloud and a self-managed one included, keeps the default and has that window,
-one probe long.
+If a row policy is missing, each generated report still filters by organization,
+namespace and live rows. The probe detects missing policies and stops reports until
+they are repaired. The bundled server also sets
+`access_control_improvements.users_without_row_policies_can_read_rows` to false.
 
 ### What it can read
 
