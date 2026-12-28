@@ -288,7 +288,6 @@ async def _rows(
     conn: Any = None,
     with_aliases: bool = False,
     active_only: bool = True,
-    whole: bool = False,
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
     by a verified email only, unless `verified` is False, and active ones only, unless
@@ -297,9 +296,10 @@ async def _rows(
     answers the verified aliases at `subject`'s address, of `subject`, or of a person
     those accounts are, from the store the accounts come from, each with `alias` set
     (`owner_email` its person, `contact_email` its address): an alias ties only once
-    `alias_rows.admitted` keeps it. With `whole`, for `spellings` alone, the statement
-    answers each pair of handle and address of those accounts once, with no alias: more
-    than `WHOLE_TIE_ROWS` pairs raise `TooManySpellings`, and `whole_ties` checks nothing."""
+    `alias_rows.admitted` keeps it. The read with `verified` False is the whole one, for
+    `spellings` alone: the statement answers each pair of handle and address of those
+    accounts once, with no alias, more than `WHOLE_TIE_ROWS` pairs raise
+    `TooManySpellings`, and `whole_ties` checks nothing."""
     from server.core import pg
 
     if pg.enabled():
@@ -310,7 +310,6 @@ async def _rows(
             conn=conn,
             with_aliases=with_aliases,
             active_only=active_only,
-            whole=whole,
         )
     else:
         rows = await _rows_in_clickhouse(
@@ -320,10 +319,9 @@ async def _rows(
             verified=verified,
             with_aliases=with_aliases,
             active_only=active_only,
-            whole=whole,
         )
     # Each bound counts before the filter below: a row it drops took a place of it too.
-    if whole:
+    if not verified:
         if len(rows) > WHOLE_TIE_ROWS:
             raise TooManySpellings
     elif _WHOLE_TIES.get() and sum(1 for r in rows if not r.get("alias")) >= TIE_ROWS:
@@ -342,7 +340,6 @@ async def _rows_in_clickhouse(
     verified: bool,
     with_aliases: bool = False,
     active_only: bool = True,
-    whole: bool = False,
 ) -> list[dict[str, Any]]:
     from server.core.ch import get_client
 
@@ -356,8 +353,9 @@ async def _rows_in_clickhouse(
           AND (lower({{sub:String}}) = lower(owner_email)
                OR lower({{sub:String}}) = lower(contact_email))"""
     params: dict[str, Any] = {"org": org, "sub": subject}
-    if whole:
-        # One pair past the bound, so a read that reaches it says the store holds more.
+    if not verified:
+        # The whole read: one pair past its bound, so a read that reaches it says the
+        # store holds more.
         sql = f"SELECT DISTINCT owner_email, contact_email {tie} LIMIT {WHOLE_TIE_ROWS + 1}"
     elif not with_aliases:
         sql = f"SELECT owner_email, contact_email {tie} LIMIT {TIE_ROWS}"
@@ -386,7 +384,6 @@ async def _rows_in_postgres(
     conn: Any = None,
     with_aliases: bool = False,
     active_only: bool = True,
-    whole: bool = False,
 ) -> list[dict[str, Any]]:
     from server.auth import pg_alias_rows
     from server.core import mode_steps, pg, pg_grants
@@ -394,8 +391,8 @@ async def _rows_in_postgres(
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
     only_active = "AND n.active" if active_only else ""
-    # The whole read: each pair once, one past the bound, as `_rows_in_clickhouse` asks.
-    select, limit = ("SELECT DISTINCT", WHOLE_TIE_ROWS + 1) if whole else ("SELECT", TIE_ROWS)
+    # The whole read: each pair once, one past its bound, as `_rows_in_clickhouse` asks.
+    select, limit = ("SELECT", TIE_ROWS) if verified else ("SELECT DISTINCT", WHOLE_TIE_ROWS + 1)
     tie = (
         f"{select} n.owner_email, n.contact_email FROM loom.namespaces AS n"
         f" WHERE n.org = $1 {only_active} AND n.contact_email <> '' {only_verified}"
@@ -405,7 +402,7 @@ async def _rows_in_postgres(
     if pg.unstorable((org, subject)):
         return []
     fetch = conn.fetch if conn is not None else pg.fetch
-    if whole or not with_aliases:
+    if not (verified and with_aliases):
         return [dict(r) for r in await fetch(tie, org, subject)]
     await mode_steps.ready(pg_alias_rows.STEP)
     sql = (
@@ -491,7 +488,7 @@ async def spellings(
     reaching further fails closed. The subject first, then its lower case, then the
     tied spellings sorted, so two reads of one subject agree. Read whole and uncached,
     in one decision statement: every pair of handle and address of the accounts that
-    name the subject, each once (`_rows` with `whole`). A subject that more than
+    name the subject, each once (`_rows`, unverified). A subject that more than
     `WHOLE_TIE_ROWS` pairs name raises `TooManySpellings`, and a directory that cannot be
     read raises too: never a part of the spellings, never a guess. Under Postgres a
     caller inside a transaction passes its connection (`conn`), so the read waits for
@@ -506,7 +503,7 @@ async def spellings(
     if not has_aliases(subject):
         return out
     with own_write_reads(), decision_reads():
-        rows = await _rows(org, subject, ch, verified=False, conn=conn, whole=True)
+        rows = await _rows(org, subject, ch, verified=False, conn=conn)
     tied = {
         spelling
         for r in rows
